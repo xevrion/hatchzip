@@ -1,6 +1,6 @@
 //! ZIP compresses every entry on its own, so each entry is a unit.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -209,7 +209,7 @@ impl Format for Zip {
         };
         Ok(Box::new(ZipWorker {
             zip,
-            password: self.password.as_deref(),
+            passwords: self.password.as_deref().map(zip_password_bytes),
         }))
     }
 
@@ -245,26 +245,81 @@ impl Format for Zip {
     }
 }
 
-struct ZipWorker<'a> {
-    zip: ZipArchive<Reader>,
-    password: Option<&'a str>,
+/// The bytes a ZIP password may have been encrypted with, in the order to
+/// try them. The format never said which encoding to use: 7-Zip decrypts
+/// with the ANSI code page on Windows, so `密码` is GBK on Chinese Windows,
+/// while others use UTF-8.
+fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::with_capacity(2);
+    out.extend(crate::platform::ansi_bytes(password));
+    out.push(password.as_bytes().to_vec());
+    out
 }
 
-impl Worker for ZipWorker<'_> {
+struct ZipWorker {
+    zip: ZipArchive<Reader>,
+    /// What the password may be in bytes, the last encoding that was right first.
+    passwords: Option<Vec<Vec<u8>>>,
+}
+
+impl Worker for ZipWorker {
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
         // The zip crate checks the CRC as the stream ends, so corruption
         // surfaces as a read error inside the sink.
-        let opened = match (unit.encrypted, self.password) {
-            (false, _) => self.zip.by_index(unit.key),
-            (true, Some(pw)) => self.zip.by_index_decrypt(unit.key, pw.as_bytes()),
-            (true, None) => return Err(PasswordNeeded.into()),
+        if !unit.encrypted {
+            let mut data = self.zip.by_index(unit.key)?;
+            return sink.item(&unit.items[0], &mut data);
+        }
+        let Some(passwords) = &mut self.passwords else {
+            return Err(PasswordNeeded.into());
         };
-        let mut data = opened.map_err(|e| match e {
-            ZipError::InvalidPassword => anyhow::Error::new(WrongPassword),
-            e => anyhow::Error::new(e),
-        })?;
+        let right = password_bytes_for(&mut self.zip, unit.key, passwords)?;
+        passwords.swap(0, right);
+        let mut data = self
+            .zip
+            .by_index_decrypt(unit.key, &passwords[0])
+            .map_err(|e| match e {
+                ZipError::InvalidPassword => anyhow::Error::new(WrongPassword),
+                e => anyhow::Error::new(e),
+            })?;
         sink.item(&unit.items[0], &mut data)
     }
+}
+
+/// Which of `candidates` to open entry `index` with. A single one is not
+/// tried here: opening the entry does that. Of several, the entry's header
+/// rules out the wrong ones, but ZipCrypto's check is a single byte, so more
+/// than one can pass. Then the entry is decoded with each, writing nothing,
+/// until its checksum shows which is right.
+fn password_bytes_for<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    candidates: &[Vec<u8>],
+) -> Result<usize> {
+    if candidates.len() == 1 {
+        return Ok(0);
+    }
+    let mut passed = Vec::with_capacity(candidates.len());
+    for (i, bytes) in candidates.iter().enumerate() {
+        match zip.by_index_decrypt(index, bytes) {
+            Ok(_) => passed.push(i),
+            Err(ZipError::InvalidPassword) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let Some(&first) = passed.first() else {
+        return Err(WrongPassword.into());
+    };
+    if passed.len() == 1 {
+        return Ok(first);
+    }
+    let right = passed.into_iter().find(|&i| {
+        zip.by_index_decrypt(index, &candidates[i])
+            .is_ok_and(|mut data| io::copy(&mut data, &mut io::sink()).is_ok())
+    });
+    // With none right the entry is damaged, or the password is wrong, and
+    // extracting it reports that.
+    Ok(right.unwrap_or(first))
 }
 
 /// Refuses a name two records of the central directory at `dir_start`
@@ -1187,6 +1242,82 @@ mod tests {
         .unwrap();
         w.write_all(&vec![0xAB; len]).unwrap();
         w.finish().unwrap().into_inner()
+    }
+
+    fn zipcrypto_zip(password: &[u8]) -> Vec<u8> {
+        use ::zip::unstable::write::FileOptionsExt;
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .with_deprecated_encryption(password)
+            .unwrap();
+        w.start_file("secret.txt", opts).unwrap();
+        w.write_all(b"secret").unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    /// `café` in code page 1252 and in UTF-8.
+    fn both_encodings() -> Vec<Vec<u8>> {
+        vec![b"caf\xe9".to_vec(), b"caf\xc3\xa9".to_vec()]
+    }
+
+    fn opens(zip: &[u8], password: &[u8]) -> bool {
+        ZipArchive::new(Cursor::new(zip))
+            .unwrap()
+            .by_index_decrypt(0, password)
+            .is_ok()
+    }
+
+    /// The header of a ZipCrypto entry starts with random bytes, so of
+    /// enough archives one passes or fails the header check as wanted.
+    fn zipcrypto_zip_where(password: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+        (0..100_000)
+            .map(|_| zipcrypto_zip(password))
+            .find(|zip| wanted(zip))
+            .expect("no archive with such a header")
+    }
+
+    #[test]
+    fn a_password_in_either_encoding_opens_the_entry() {
+        let candidates = both_encodings();
+        for (i, bytes) in candidates.iter().enumerate() {
+            let zip = zipcrypto_zip(bytes);
+            let mut zip = ZipArchive::new(Cursor::new(zip)).unwrap();
+            assert_eq!(password_bytes_for(&mut zip, 0, &candidates).unwrap(), i);
+        }
+    }
+
+    /// The check in a ZipCrypto header is one byte, so the wrong encoding
+    /// can pass it. The checksum of the data decides then, whichever
+    /// encoding comes first.
+    #[test]
+    fn the_checksum_settles_which_encoding_is_right_when_both_pass_the_header() {
+        let candidates = both_encodings();
+        for (i, bytes) in candidates.iter().enumerate() {
+            let zip = zipcrypto_zip_where(bytes, |z| candidates.iter().all(|c| opens(z, c)));
+            let mut zip = ZipArchive::new(Cursor::new(zip)).unwrap();
+            assert_eq!(password_bytes_for(&mut zip, 0, &candidates).unwrap(), i);
+        }
+    }
+
+    #[test]
+    fn a_wrong_password_is_refused_in_every_encoding() {
+        let candidates = both_encodings();
+        let zip = zipcrypto_zip_where(b"right", |z| !candidates.iter().any(|c| opens(z, c)));
+        let mut zip = ZipArchive::new(Cursor::new(zip)).unwrap();
+        let err = password_bytes_for(&mut zip, 0, &candidates).unwrap_err();
+        assert!(err.is::<WrongPassword>(), "{err:#}");
+    }
+
+    /// Opening an entry twice would cost AES a second key derivation.
+    #[test]
+    fn a_single_candidate_is_not_tried_before_the_entry_is_opened() {
+        let zip = zipcrypto_zip_where(b"right", |z| !opens(z, b"wrong"));
+        let mut zip = ZipArchive::new(Cursor::new(zip)).unwrap();
+        assert_eq!(
+            password_bytes_for(&mut zip, 0, &[b"wrong".to_vec()]).unwrap(),
+            0
+        );
     }
 
     #[test]
