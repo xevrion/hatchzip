@@ -347,7 +347,7 @@ jobs:
     name: macos
     runs-on: macos-15
     # Room for four notarization requests, which usually take minutes.
-    timeout-minutes: 90
+    timeout-minutes: 240
     env:
       # Tags are signed only when the variable SIGN_MACOS is true, dry runs
       # only when SIGN_DRY_RUNS is, and either only when every secret is set.
@@ -471,7 +471,7 @@ jobs:
           notarize() {
             local out id status
             echo "notarizing $(basename "$1")"
-            out=$(xcrun notarytool submit "$1" "${auth[@]}" --wait --timeout 30m --output-format json) || true
+            out=$(xcrun notarytool submit "$1" "${auth[@]}" --wait --timeout 150m --output-format json) || true
             echo "$out"
             id=$(jq -r '.id // empty' <<< "$out" 2> /dev/null) || id=""
             status=$(jq -r '.status // empty' <<< "$out" 2> /dev/null) || status=""
@@ -483,12 +483,28 @@ jobs:
               exit 1
             fi
           }
+          # Three submissions at once: both CLI binaries in one zip, and each
+          # dmg. Apple's queue, not the upload, is what takes the time; a new
+          # team's first submissions can wait an hour or more.
+          cli="$RUNNER_TEMP/hatchzip-cli"
+          mkdir -p "$cli"
           for arch in aarch64 x86_64; do
-            zip="$RUNNER_TEMP/hatchzip-$arch-macos.zip"
-            ditto -c -k "dist/hatchzip-$arch-macos/hatchzip" "$zip"
-            notarize "$zip"
-            rm -f "$zip"
-            notarize "dist/HatchZip-$arch.dmg"
+            cp "dist/hatchzip-$arch-macos/hatchzip" "$cli/hatchzip-$arch"
+          done
+          zip="$RUNNER_TEMP/hatchzip-macos-cli.zip"
+          ditto -c -k --keepParent "$cli" "$zip"
+          pids=()
+          for file in "$zip" dist/HatchZip-aarch64.dmg dist/HatchZip-x86_64.dmg; do
+            ( notarize "$file" ) &
+            pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          rm -rf "$zip" "$cli"
+          [ "$failed" = 0 ] || exit 1
+          for arch in aarch64 x86_64; do
             xcrun stapler staple "dist/HatchZip-$arch.dmg"
           done
       # What Gatekeeper sees: the Developer ID and hardened runtime on the
