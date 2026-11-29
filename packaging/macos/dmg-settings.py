@@ -33,8 +33,10 @@ icon = "assets/icon/hatchzip.icns"
 background = "packaging/macos/dmg-background/background.tiff"
 
 # Finder counts the title bar in the window's height, so this is the
-# background's height plus the 28 point title bar of macOS 11 to 15. The
-# taller title bar of macOS 26 covers the bottom 4 points of the gradient.
+# layout's height plus the 28 point title bar of macOS 11 to 15; macOS 26's
+# is 32 points, and leaves 396 to see. The image is taller than either, and
+# than the window scrolled down to the hidden files, so it always reaches
+# the bottom edge; Finder doesn't scroll to show the rest of a background.
 window_rect = ((200, 120), (layout["width"], layout["height"] + 28))
 default_view = "icon-view"
 show_toolbar = False
@@ -55,12 +57,11 @@ text_size = layout["text_size"]
 # visible icons, since Finder scrolls the window sideways to fit an icon
 # past its right edge.
 hidden = [".background.tiff", ".VolumeIcon.icns"]
-below = layout["height"] + 2 * layout["icon_size"]
 icon_locations = {
     "HatchZip.app": (layout["app_x"], layout["icon_y"]),
     "Applications": (layout["applications_x"], layout["icon_y"]),
-    hidden[0]: (layout["app_x"], below),
-    hidden[1]: (layout["applications_x"], below),
+    hidden[0]: (layout["app_x"], layout["hidden_y"]),
+    hidden[1]: (layout["applications_x"], layout["hidden_y"]),
 }
 
 

@@ -1,9 +1,11 @@
 {
   "width": 660,
   "height": 400,
+  "image_height": 784,
   "icon_size": 128,
   "text_size": 13,
   "icon_y": 190,
+  "hidden_y": 656,
   "app_x": 170,
   "applications_x": 490
 }
