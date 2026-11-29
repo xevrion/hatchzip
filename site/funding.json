@@ -81,9 +81,9 @@
       },
       {
         "guid": "macos-signing",
-        "status": "active",
+        "status": "inactive",
         "name": "macOS signing and notarization",
-        "description": "The Apple Developer Program membership, so the macOS app is signed and notarized and opens without a warning.",
+        "description": "Done in 0.1.12: the macOS app is signed with a Developer ID and notarized. The 99 USD a year Apple Developer Program is paid by the maintainer.",
         "amount": 99,
         "currency": "USD",
         "frequency": "yearly",

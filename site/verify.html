@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>Is HatchZip safe? Verify your download</title>
-<meta name="description" content="How to check that a HatchZip download is genuine with SHA-256 checksums or signed build provenance, and why some antivirus tools flag unsigned programs.">
+<meta name="description" content="How to check that a HatchZip download is genuine with SHA-256 checksums or signed build provenance, and why some antivirus tools flag the unsigned Windows programs.">
 <link rel="canonical" href="https://hatchzip.dev/verify.html">
 <meta property="og:url" content="https://hatchzip.dev/verify.html">
 <meta property="og:type" content="website">
@@ -57,7 +57,7 @@
 </div>
 </header>
 <main>
-<p>HatchZip is a free, open-source archive extractor that works only with files on your computer and does not use the network. Its release files are not code-signed yet, so Windows SmartScreen and a few antivirus engines can warn about them. Every release file has a SHA-256 checksum, and from 0.1.3 on signed build provenance, which show that it is the file built from the public source.</p>
+<p>HatchZip is a free, open-source archive extractor that works only with files on your computer and does not use the network. From 0.1.12 its macOS downloads are signed with a Developer ID and notarized by Apple. The Windows files are not code-signed yet, so Windows SmartScreen and a few antivirus engines can warn about them. Every release file has a SHA-256 checksum, and from 0.1.3 on signed build provenance, which show that it is the file built from the public source.</p>
 <p>HatchZip is only distributed from <a href="https://github.com/xevrion/hatchzip/releases">github.com/xevrion/hatchzip</a>, from this site, and through the package managers listed in the <a href="https://github.com/xevrion/hatchzip#package-managers">README</a>. Other sites using the name, such as hatchzip.com, are not affiliated with this project.</p>
 
 <section aria-labelledby="what-it-does">
@@ -74,7 +74,7 @@
 
 <section aria-labelledby="antivirus">
 <h2 id="antivirus">Antivirus warnings</h2>
-<p>The release files are not code-signed yet. Windows SmartScreen shows "Windows protected your PC" for a new program without a signature, and macOS asks you to allow the app in System Settings. A few antivirus engines also flag new, unsigned programs, mostly the ones that score files with machine learning or behaviour rules rather than by matching known malware.</p>
+<p>The Windows release files are not code-signed yet. Windows SmartScreen shows "Windows protected your PC" for a new program without a signature: choose More info, then Run anyway. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple, so macOS opens them without a warning, at most asking once about an app downloaded from the internet. A few antivirus engines also flag new, unsigned programs, mostly the ones that score files with machine learning or behaviour rules rather than by matching known malware.</p>
 <p>The behaviours that sandboxes report for the Windows setup are what any installer does: it writes program files, adds the right-click menu and "Open with" entries to the registry, and runs the helper process of Inno Setup, the installer it is built with.</p>
 <p id="sandbox-labels">For the desktop app, some sandboxes also list abilities such as "takes screenshots", "reads the keyboard" or "uses the clipboard". These labels come from Windows functions that every app drawing its own window imports: <code>BitBlt</code> and <code>GetDC</code> put each frame of the window on screen, <code>GetKeyState</code> and raw input read the keys typed into the app while its window is in front, and the clipboard functions serve copy and paste in its text fields. With no networking library and no socket function, the app has no way to send anything anywhere, by email or otherwise.</p>
 <p>Code signing is planned. Until then, the checks below show whether a file is genuine. Each file in the <a href="#files">table</a> links to its current VirusTotal report.</p>

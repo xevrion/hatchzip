@@ -44,7 +44,7 @@
 <header class="top">
 <div>
 <h1>Code signing policy</h1>
-<p class="lead">How HatchZip's Windows programs are signed, who approves each signing, and what the programs do with your data.</p>
+<p class="lead">How HatchZip's Windows and macOS programs are signed, who approves each signing, and what the programs do with your data.</p>
 </div>
 </header>
 <main>
@@ -53,6 +53,9 @@
 <p>Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.</p>
 <p>HatchZip has applied to the SignPath Foundation. Until the application is approved, the Windows downloads are not code-signed. Every download can still be checked with its SHA-256 checksum and its signed build provenance: <a href="verify.html">Verify your download</a>.</p>
 <p>What is signed: the Windows programs <code>hatchzip.exe</code> and <code>hatchzip-gui.exe</code>, the setup <code>HatchZip-x64-setup.exe</code> and the installer <code>HatchZip-x64.msi</code> of each release. They are built from the tagged source in the public repository by the <a href="https://github.com/xevrion/hatchzip/blob/main/.github/workflows/release.yml">release workflow</a> on GitHub Actions. Nothing built anywhere else, and nothing from another project, is signed.</p>
+
+<h2 id="macos">macOS</h2>
+<p>From 0.1.12 the macOS app <code>HatchZip.app</code>, the dmgs for Apple Silicon and Intel and the command line tool <code>hatchzip</code> are signed with a Developer ID certificate, "Developer ID Application: Yash Bavadiya (YUM7LHFL47)", with the hardened runtime, and notarized by Apple. The notarization ticket is stapled to each dmg. They are signed by the same release workflow, from the tagged source, and need macOS 11 or later.</p>
 
 <h2 id="roles">Team roles</h2>
 <ul>
