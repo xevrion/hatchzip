@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds dist/HatchZip-<arch>.dmg: HatchZip.app next to a link to
-# /Applications, to drag it onto. Runs on a Mac (hdiutil, codesign), from
-# the repository root:
+# /Applications, to drag it onto, in a window laid out for that. Runs on a
+# Mac (hdiutil, codesign, and dmgbuild from requirements-dmg.txt, or the
+# one DMGBUILD names), from the repository root:
 #
 #   sh packaging/macos/build-dmg.sh aarch64 \
 #       target/aarch64-apple-darwin/release/hatchzip-gui \
@@ -63,9 +64,10 @@ else
 fi
 codesign --verify --strict --verbose=2 "$app"
 
-ln -s /Applications "$stage/Applications"
+# dmgbuild adds the Applications link, the background and the volume icon,
+# and writes the window layout itself; dmg-settings.py has the details.
 mkdir -p dist
-hdiutil create -volname HatchZip -srcfolder "$stage" -fs HFS+ -format UDZO -ov "dist/HatchZip-$arch.dmg"
+"${DMGBUILD:-dmgbuild}" -s packaging/macos/dmg-settings.py -D app="$app" HatchZip "dist/HatchZip-$arch.dmg"
 if [ -n "$identity" ]; then
     codesign --force --timestamp --sign "$identity" "dist/HatchZip-$arch.dmg"
     codesign --verify --strict --verbose=2 "dist/HatchZip-$arch.dmg"

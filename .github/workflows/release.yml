@@ -443,9 +443,14 @@ jobs:
           done
       # HatchZip.app in a dmg per architecture, with the CLI from the folder
       # the tarball was made from inside it. Signed with MACOS_SIGN_IDENTITY
-      # when the import step set it, ad hoc otherwise.
+      # when the import step set it, ad hoc otherwise. dmgbuild lays out the
+      # window; it is pinned with its dependencies, hashes included, in a
+      # venv of its own.
       - name: dmg
         run: |
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --no-deps --require-hashes -r packaging/macos/requirements-dmg.txt
+          export DMGBUILD="$RUNNER_TEMP/dmgbuild/bin/dmgbuild"
           for arch in aarch64 x86_64; do
             sh packaging/macos/build-dmg.sh "$arch" "target/$arch-apple-darwin/release/hatchzip-gui" "dist/hatchzip-$arch-macos"
           done
@@ -537,8 +542,16 @@ jobs:
 
             hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" -quiet
             app="$mnt/HatchZip.app"
-            codesign --verify --strict --deep --verbose=2 "$app"
+            # Gatekeeper on the app as the dmg has it, hidden extension and
+            # all; the strict check on a copy without the Finder info that
+            # flag lives in, which --strict refuses (see test-dmg.sh).
             gatekeeper --assess --type execute -vv "$app"
+            copy="$RUNNER_TEMP/check-$arch/HatchZip.app"
+            mkdir -p "$(dirname "$copy")"
+            ditto "$app" "$copy"
+            xattr -d com.apple.FinderInfo "$copy"
+            codesign --verify --strict --deep --verbose=2 "$copy"
+            rm -rf "$(dirname "$copy")"
             hdiutil detach "$mnt" -quiet
           done
 

@@ -10,7 +10,7 @@ runs, so any step can be repeated by hand.
 | `HatchZip-x64-setup.exe` | App, CLI (`hatchzip.exe` and `hz.exe`) | [Inno Setup 6](https://jrsoftware.org/isinfo.php) | Windows |
 | `HatchZip-x64.msi` | The same as the setup | [WiX Toolset 5](https://wixtoolset.org) | Windows |
 | `HatchZip-x64-portable.zip` | The setup's files, nothing to install; the app adds the right-click menu from Settings | `7z` | Windows |
-| `HatchZip-aarch64.dmg`, `HatchZip-x86_64.dmg` | `HatchZip.app`, with the CLI and man page inside | `hdiutil`, `codesign` | macOS |
+| `HatchZip-aarch64.dmg`, `HatchZip-x86_64.dmg` | `HatchZip.app`, with the CLI and man page inside | `hdiutil`, `codesign`, [dmgbuild](https://dmgbuild.readthedocs.io) | macOS |
 | `hatchzip_amd64.deb`, `hatchzip-x86_64.rpm` | App, CLI, `hz` link, man pages, completions, menu entry, icons | [nfpm](https://nfpm.goreleaser.com) | Ubuntu 22.04 |
 | `HatchZip-x86_64.AppImage` | App | [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy), [appimagetool](https://github.com/AppImage/appimagetool) | Ubuntu 22.04 |
 
@@ -254,7 +254,9 @@ rather than a service the workflow calls afterwards.
 
 ```sh
 cargo build --release --locked --bin hatchzip-gui --target aarch64-apple-darwin
-sh packaging/macos/build-dmg.sh aarch64 \
+python3 -m venv .venv
+.venv/bin/pip install --no-deps --require-hashes -r packaging/macos/requirements-dmg.txt
+DMGBUILD=.venv/bin/dmgbuild sh packaging/macos/build-dmg.sh aarch64 \
     target/aarch64-apple-darwin/release/hatchzip-gui dist/hatchzip-aarch64-macos
 sh packaging/macos/test-dmg.sh dist/HatchZip-aarch64.dmg
 ```
@@ -263,6 +265,15 @@ The last argument of `build-dmg.sh` is the unpacked CLI tarball for the same
 architecture. `macos/Info.plist` declares zip, 7z and tar as documents
 HatchZip can open, so it shows up in Finder's "Open With" without replacing
 Archive Utility as the default.
+
+The dmg opens as a fixed window with the app on the left, Applications on
+the right and an arrow between them. [dmgbuild](https://dmgbuild.readthedocs.io)
+writes that layout into the dmg's `.DS_Store` itself, without Finder or a
+logged in session; `macos/dmg-settings.py` holds its settings. The window's
+size and the icons' places are in `macos/dmg-background/layout.json`, which
+`macos/dmg-background/make.py` also draws the background from; the 1x, 2x
+and combined TIFF images it writes are committed, so the build doesn't need
+Pillow.
 
 The app is signed ad hoc, not with a Developer ID, and not notarized, so
 macOS asks before the first launch:
