@@ -282,6 +282,115 @@ sudo ln -sf /Applications/HatchZip.app/Contents/MacOS/hatchzip /usr/local/bin/hz
 sudo ln -sf /Applications/HatchZip.app/Contents/Resources/man/man1/hatchzip.1 /usr/local/share/man/man1/hatchzip.1
 ```
 
+## macOS: signing and notarization
+
+The release workflow can sign the macOS downloads with a Developer ID
+Application certificate and have Apple notarize them:
+
+1. `hatchzip` and `hatchzip-gui` of both architectures are signed right
+   after the build, with a secure timestamp and the hardened runtime
+   (`codesign --timestamp --options runtime`), so the smoke tests, the
+   tarballs and their checksums all use the signed programs.
+2. `build-dmg.sh` signs the two programs inside `HatchZip.app`, then the
+   bundle, inside out and without `--deep`, then builds the dmg and signs
+   it too. The app needs no entitlements: it draws with OpenGL or the
+   software renderer, has no JIT, loads no unsigned libraries and sends no
+   Apple Events.
+3. Each dmg is notarized (`xcrun notarytool submit --wait`) and the ticket
+   is stapled to it. The ticket covers the app and the CLI inside, and the
+   dmg is the outermost container, so the app itself is not stapled
+   separately; once copied out of the dmg, Gatekeeper finds its ticket
+   online.
+4. The CLI in each tarball is notarized as a zip of the binary, since
+   notarization doesn't take a tar.gz. A bare binary can't hold a stapled
+   ticket, so Gatekeeper looks it up online.
+5. The job checks the result: a Developer ID signature with the hardened
+   runtime on the CLI, `stapler validate` and `spctl` on the dmg, and
+   `codesign --verify --deep --strict` and `spctl` on the app inside it.
+   Notarization that ends in any status but Accepted fails the job, with
+   Apple's log printed.
+
+Stapling changes the dmg, so its checksum is taken afterwards, and the
+publish job's build provenance covers the final files.
+
+Signing runs only when every secret below is set. Builds of a tag are
+signed only when the repository variable `SIGN_MACOS` is `true`; with it on
+and a secret missing, the job fails instead of publishing an unsigned app.
+Dry runs are signed when `SIGN_DRY_RUNS` is `true`, the same variable the
+Windows job reads. Otherwise the app is signed ad hoc and nothing is
+notarized, as before.
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `MACOS_CERT_P12` | The Developer ID Application certificate and its private key, as a base64 `.p12` |
+| Secret | `MACOS_CERT_PASSWORD` | The `.p12` export password |
+| Secret | `APPLE_API_KEY_P8` | The App Store Connect API key, the contents of `AuthKey_<id>.p8` |
+| Secret | `APPLE_API_KEY_ID` | The API key's Key ID |
+| Secret | `APPLE_API_ISSUER_ID` | The API key's Issuer ID |
+| Variable | `APPLE_TEAM_ID` | The 10-character Team ID, shown in the certificate's name and under Membership details on developer.apple.com |
+
+The certificate is imported into a keychain the job creates with a random
+password and deletes when it ends, whether it passed or not. The `.p12` and
+`.p8` are written to the runner's temporary folder, readable only by the
+job's user, and removed after use. The identity is picked by the Team ID,
+so a certificate of another team fails the job.
+
+To set it up, on a Mac signed in to the Apple Developer account:
+
+1. **The Developer ID Application certificate.** In Xcode, Settings >
+   Accounts, select the team, Manage Certificates, then + > Developer ID
+   Application. Only the Account Holder can create one. (Or, without
+   Xcode: create a certificate signing request in Keychain Access,
+   Certificate Assistant > Request a Certificate From a Certificate
+   Authority, saved to disk, upload it at developer.apple.com >
+   Certificates, Identifiers & Profiles > Certificates > + > Developer ID
+   Application, choose the G2 Sub-CA, and open the downloaded `.cer`.) Then
+   in Keychain Access, under My Certificates, select "Developer ID
+   Application: <name> (<team ID>)" with its private key, File > Export
+   Items, save it as `cert.p12` with a strong password.
+2. **The App Store Connect API key.** In App Store Connect, Users and
+   Access > Integrations > App Store Connect API > Team Keys, generate a key
+   with the Developer role. Download `AuthKey_<key id>.p8`: it can be
+   downloaded only once. Note the Key ID next to it and the Issuer ID above
+   the list.
+3. **The secrets and variables**, read from the files so nothing is pasted
+   into a terminal's history, from the folder holding the files:
+
+   ```sh
+   base64 -i cert.p12 | gh secret set MACOS_CERT_P12 --repo xevrion/hatchzip
+   gh secret set MACOS_CERT_PASSWORD --repo xevrion/hatchzip   # prompts for it
+   gh secret set APPLE_API_KEY_P8 --repo xevrion/hatchzip < AuthKey_XXXXXXXXXX.p8
+   gh secret set APPLE_API_KEY_ID --repo xevrion/hatchzip      # prompts: the Key ID
+   gh secret set APPLE_API_ISSUER_ID --repo xevrion/hatchzip   # prompts: the Issuer ID
+   gh variable set APPLE_TEAM_ID --repo xevrion/hatchzip --body XXXXXXXXXX
+   ```
+
+   Then delete `cert.p12` and keep the `.p8` somewhere safe, or revoke the
+   key and make a new one when it's needed again.
+4. **A dry run.** Turn on signed dry runs, run the release workflow on a
+   branch, and check the macos job: the import step prints the identity,
+   each notarization ends "Accepted", and "check the signatures" passes.
+   Download the `macos` artifact and open a dmg on a Mac: it opens without
+   a warning.
+
+   ```sh
+   gh variable set SIGN_DRY_RUNS --repo xevrion/hatchzip --body true
+   gh workflow run release --repo xevrion/hatchzip --ref <branch>
+   ```
+
+   `SIGN_DRY_RUNS` also signs the Windows dry runs when SignPath or Azure is
+   set up, which may wait for a person to approve the request; set it back
+   to `false` afterwards if that's not wanted. Once the dry run passes, sign
+   the releases:
+
+   ```sh
+   gh variable set SIGN_MACOS --repo xevrion/hatchzip --body true
+   ```
+
+A Developer ID certificate is valid for five years. Apps signed with it
+keep working after it expires, since the signature is timestamped; new
+releases need a new certificate in `MACOS_CERT_P12`.
+
 ## Package managers
 
 The manifests for the AUR, winget, Homebrew, Scoop, Chocolatey, Flathub and
