@@ -29,7 +29,7 @@
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
 {"@type":"WebSite","@id":"https://hatchzip.dev/#website","name":"HatchZip","alternateName":"hatchzip.dev","url":"https://hatchzip.dev/","inLanguage":"zh-Hans"},
-{"@type":"SoftwareApplication","@id":"https://hatchzip.dev/#software","name":"HatchZip","alternateName":"hatchzip","description":"一款免费、开源的压缩包解压工具，可就地解压 ZIP、7z、RAR、tar 和分卷压缩包，只需要为解压后的文件预留空间，无需同时为压缩包和解压后的文件留出双倍空间。","applicationCategory":"UtilitiesApplication","applicationSubCategory":"压缩包解压工具","operatingSystem":"Windows 10, Windows 11, macOS, Linux","softwareVersion":"0.1.11","url":"https://hatchzip.dev/","downloadUrl":"https://github.com/xevrion/hatchzip/releases/latest","installUrl":"https://hatchzip.dev/#download","license":["https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT","https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://hatchzip.dev/img/og.png","screenshot":"https://hatchzip.dev/img/app-light.png","author":{"@type":"Person","@id":"https://hatchzip.dev/#author","name":"Yash Bavadiya","url":"https://x.com/xevrion_the1","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"codeRepository":"https://github.com/xevrion/hatchzip","sameAs":["https://github.com/xevrion/hatchzip","https://crates.io/crates/hatchzip"]},
+{"@type":"SoftwareApplication","@id":"https://hatchzip.dev/#software","name":"HatchZip","alternateName":"hatchzip","description":"一款免费、开源的压缩包解压工具，可就地解压 ZIP、7z、RAR、tar 和分卷压缩包，只需要为解压后的文件预留空间，无需同时为压缩包和解压后的文件留出双倍空间。","applicationCategory":"UtilitiesApplication","applicationSubCategory":"压缩包解压工具","operatingSystem":"Windows 10, Windows 11, macOS, Linux","softwareVersion":"0.1.12","url":"https://hatchzip.dev/","downloadUrl":"https://github.com/xevrion/hatchzip/releases/latest","installUrl":"https://hatchzip.dev/#download","license":["https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT","https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://hatchzip.dev/img/og.png","screenshot":"https://hatchzip.dev/img/app-light.png","author":{"@type":"Person","@id":"https://hatchzip.dev/#author","name":"Yash Bavadiya","url":"https://x.com/xevrion_the1","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"codeRepository":"https://github.com/xevrion/hatchzip","sameAs":["https://github.com/xevrion/hatchzip","https://crates.io/crates/hatchzip"]},
 {"@type":"FAQPage","@id":"https://hatchzip.dev/#faq","mainEntity":[
 {"@type":"Question","name":"HatchZip 安全吗？","acceptedAnswer":{"@type":"Answer","text":"HatchZip 会在开始解压前检查解压后能否放得下。每个文件都会先写入并刷新到磁盘，然后才截掉压缩包中存放它的部分，因此即使崩溃，每个文件要么已经解压出来，要么仍在压缩包中。每个文件的 CRC-32 都会经过校验，遇到损坏的文件会停止解压。如需确认下载的文件是否为官方原版，请参阅“校验下载文件”页面（英文）。"}},
 {"@type":"Question","name":"HatchZip 需要联网吗？","acceptedAnswer":{"@type":"Answer","text":"不需要。HatchZip 没有任何网络代码和网络库，没有遥测，也没有账户，从不自行检查更新。它读取磁盘上的压缩包，并把文件写到压缩包旁边。如果依赖项中引入了 HTTP、TLS 或 socket 库，它的 CI 就会失败。桌面应用中只有两个链接，分别指向源代码和最新版本（位于“帮助”菜单的“检查更新”），都会在你的浏览器中打开。"}},
@@ -103,7 +103,7 @@
 
 <h3>使用方法</h3>
 <ol>
-<li>安装。HatchZip 目前尚未进行代码签名，因此 Windows 可能会显示“Windows 已保护你的电脑”：请点击“更多信息”，再点击“仍要运行”。在 Mac 上，先打开一次应用，然后在“系统设置”的“隐私与安全性”中允许它运行。</li>
+<li>安装。Windows 下载文件目前尚未进行代码签名，因此 Windows 可能会显示“Windows 已保护你的电脑”：请点击“更多信息”，再点击“仍要运行”。在 Mac 上，应用已签名并经过 Apple 公证，macOS 最多只会询问一次是否打开它。</li>
 <li>右键点击压缩包，选择 HatchZip，再选择 Extract here（Windows 和 Linux）。在 Windows 11 上，该菜单位于“显示更多选项”中。</li>
 <li>也可以打开 HatchZip 应用，打开压缩包或把它拖到窗口上，然后选择“解压”。</li>
 </ol>
@@ -144,7 +144,7 @@
 <tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="类型">AppImage</td></tr>
 </tbody>
 </table>
-<p class="note">MSI 安装的是与安装程序相同的应用，供部署工具使用；两者任选其一安装即可。便携版 zip 包含同样的应用和命令行工具：解压到任意位置后运行 <code>hatchzip-gui.exe</code> 即可。Windows 下载文件和 macOS 应用目前尚未进行代码签名；Windows 下载文件将通过 SignPath Foundation 签名，详见<a href="code-signing.html">代码签名政策（英文）</a>。在 Windows 上请点击“更多信息”，再点击“仍要运行”。在 macOS 上，先打开一次应用，然后在“系统设置”的“隐私与安全性”中允许它运行。</p>
+<p class="note">MSI 安装的是与安装程序相同的应用，供部署工具使用；两者任选其一安装即可。便携版 zip 包含同样的应用和命令行工具：解压到任意位置后运行 <code>hatchzip-gui.exe</code> 即可。从 0.1.12 起，macOS 应用、dmg 和命令行工具均使用 Developer ID 签名并经过 Apple 公证，需要 macOS 11 或更高版本。从旧版本首次更新时，由于签名发生了变化，macOS 可能会再询问一次是否允许访问受保护的文件夹。Windows 下载文件目前尚未进行代码签名，将通过 SignPath Foundation 签名，详见<a href="code-signing.html">代码签名政策（英文）</a>。在 Windows 上请点击“更多信息”，再点击“仍要运行”。</p>
 <p>HatchZip 不使用网络。如需确认下载的文件是否为官方原版，可以比对它的 SHA-256 校验和，或验证已签名的构建来源证明：<a href="verify.html">校验下载文件（英文）</a>。</p>
 
 <p>也可以在终端中安装。Linux 和 macOS：</p>
@@ -164,7 +164,7 @@
 <li>压缩的 tar 包（<code>.tar.gz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code> 或 <code>.tar.zst</code>）会在开始解压前从头到尾完整读取一遍，因此损坏的压缩包会被拒绝，且保持原样。之后，在 NTFS（Windows）、APFS（macOS）、ext4、XFS、btrfs 以及其他支持释放文件部分空间的文件系统上，它会边解压边释放空间。在 FAT32 和 exFAT 上它仍然可以解压，中断后也能继续，但需要能同时容纳压缩包和文件的空间。</li>
 <li>在开始解压前，先检查解压后能否放得下。</li>
 <li>在开始解压前，在应用中以文件夹树的形式显示压缩包内容，并显示各文件夹的大小。</li>
-<li>桌面应用提供英语、西班牙语、印地语、简体中文和土耳其语界面，默认跟随系统语言，也可以在“设置”的“语言”中选择其他语言。</li>
+<li>桌面应用提供英语、西班牙语、印地语、俄语、简体中文和土耳其语界面，默认跟随系统语言，也可以在“设置”的“语言”中选择其他语言。</li>
 <li>桌面应用的所有选项都集中在一个“设置”窗口中，可以从“文件”菜单、窗口右上角的齿轮图标或 Ctrl+,（Mac 上为 Command+,）打开。其中包括语言和外观、解压完成后的操作、是否在解压时删除压缩包、预留空间、默认目标位置、文件已存在时的处理方式，以及右键菜单。</li>
 <li>空间足够同时容纳两者时，也可以常规解压并保留压缩包：使用 <code>--keep-archive</code>、应用中的选项，或右键菜单中的 Extract here (keep archive)。如果保留压缩包放不下，它会告诉你改用就地解压需要多少空间。</li>
 <li>可以依次解压多个压缩包，每个开始前都会检查所需空间。一旦某个压缩包未能完成，整个任务就会停止，并列出哪些已解压、哪些未解压。</li>

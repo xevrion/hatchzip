@@ -275,14 +275,18 @@ size and the icons' places are in `macos/dmg-background/layout.json`, which
 and combined TIFF images it writes are committed, so the build doesn't need
 Pillow.
 
-The app is signed ad hoc, not with a Developer ID, and not notarized, so
-macOS asks before the first launch:
+From 0.1.12 the app, the dmg and the CLI are signed with a Developer ID
+("Developer ID Application: Yash Bavadiya (YUM7LHFL47)") and notarized, with
+the ticket stapled to the dmg (see the next section). They open without a
+warning; at most macOS asks once whether to open an app downloaded from the
+internet. They need macOS 11 or later. The first update from an earlier
+build may ask once more for access to protected folders, because the
+signature changed.
 
-- macOS 15 and later: open HatchZip, close the warning, then go to System
-  Settings > Privacy & Security and click "Open Anyway".
-- macOS 14 and earlier: Control-click HatchZip in Applications, choose Open,
-  then Open again.
-- Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/HatchZip.app`
+Releases before 0.1.12 are signed ad hoc and not notarized, so macOS asks
+before their first launch: on macOS 15 and later, allow the app in System
+Settings > Privacy & Security; on macOS 14 and earlier, Control-click it in
+Applications and choose Open.
 
 The CLI and its man page are inside the app. To use them from a terminal:
 

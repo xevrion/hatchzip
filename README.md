@@ -43,7 +43,7 @@ It checks that the extraction will fit before it changes anything, keeps a safet
 
 No coding needed. **[Download for Windows](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe)** (Windows 10 and 11), or for [macOS (Apple Silicon)](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-aarch64.dmg), [macOS (Intel)](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.dmg) and [Linux](#installation).
 
-1. Run the installer. Windows may show "Windows protected your PC" because HatchZip is not code-signed yet: choose **More info**, then **Run anyway**.
+1. Run the installer. Windows may show "Windows protected your PC" because the Windows downloads are not code-signed yet: choose **More info**, then **Run anyway**. On a Mac the app is signed and notarized, so at most macOS asks once whether to open an app downloaded from the internet.
 2. Right-click the archive, choose **HatchZip**, then **Extract here**. On Windows 11 the menu is under **Show more options**. To pick the destination folder first, choose **Extract files…** instead.
 3. Or open HatchZip from the Start menu, open the archive, and choose **Extract**.
 
@@ -59,11 +59,11 @@ To keep the archive when there is room for both, choose **Extract here (keep arc
 
 Open them with **File > Settings…** (Ctrl+, or Cmd+, on macOS), or the gear at the top right of the window. Every change applies at once and is saved; the main window's own controls and the right-click menu's windows use the same settings.
 
-The app is in English, Spanish, Hindi, Simplified Chinese and Turkish. It follows the system language until another is chosen under **Language**.
+The app is in English, Spanish, Hindi, Russian, Simplified Chinese and Turkish. It follows the system language until another is chosen under **Language**.
 
 | Section | Setting | Default |
 |---|---|---|
-| General | **Language**: the system's, or English, Spanish, Hindi, Simplified Chinese or Turkish | The system language |
+| General | **Language**: the system's, or English, Spanish, Hindi, Russian, Simplified Chinese or Turkish | The system language |
 | General | **Appearance**: System, Light or Dark | System |
 | General | **After extracting**: do nothing, or open the destination folder | Do nothing |
 | General | **Close the progress window when extraction completes**, for the window the right-click menu opens | On |
@@ -116,7 +116,7 @@ Download from the [latest release](https://github.com/xevrion/hatchzip/releases/
 | Fedora, openSUSE | [`hatchzip-x86_64.rpm`](https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip-x86_64.rpm) |
 | Any Linux | [`HatchZip-x86_64.AppImage`](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage) |
 
-The installers also put the `hatchzip` command (and its short name `hz`) on your `PATH`. The Windows installers and the macOS apps are not code-signed yet: on Windows choose **More info**, then **Run anyway**; on macOS 15 and later, open the app once, then allow it under System Settings, Privacy & Security.
+The installers also put the `hatchzip` command (and its short name `hz`) on your `PATH`. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple, so they open without a warning beyond the usual question about an app downloaded from the internet (macOS 11 or later). The first update from an earlier build may ask once more for access to protected folders, because the signature changed. The Windows installers are not code-signed yet: choose **More info**, then **Run anyway**.
 
 ### Command line only
 
@@ -438,7 +438,7 @@ What it cannot protect against: if the download itself is damaged, the files bef
 
 HatchZip does not connect to the network. It has no networking code and no networking library, and CI fails if an HTTP, TLS or socket crate enters the dependency tree ([deny.toml](deny.toml)). It collects nothing and sends nothing.
 
-The release files are not code-signed yet, and some antivirus engines that score files by machine learning or behaviour flag new, unsigned programs. On VirusTotal, the v0.1.3 Windows setup is flagged by 4 of 70 engines, all heuristic or machine-learning scores; Microsoft Defender reports it clean. What sandboxes list is what any installer does: it writes program files, adds the right-click menu and "Open with" entries, and runs Inno Setup's helper process. Code signing is planned.
+The Windows release files are not code-signed yet, and some antivirus engines that score files by machine learning or behaviour flag new, unsigned programs. From 0.1.12 the macOS downloads are signed with a Developer ID and notarized by Apple. On VirusTotal, the v0.1.3 Windows setup is flagged by 4 of 70 engines, all heuristic or machine-learning scores; Microsoft Defender reports it clean. What sandboxes list is what any installer does: it writes program files, adds the right-click menu and "Open with" entries, and runs Inno Setup's helper process. Windows code signing is planned through the [SignPath Foundation](https://hatchzip.dev/code-signing.html).
 
 To check that a download is genuine, compare its SHA-256 with the `.sha256` file next to it, or verify that this repository's release workflow built it:
 
@@ -494,7 +494,7 @@ Pull requests and bug reports from people are held to the same rules, and are ve
 
 ## Sponsors
 
-HatchZip is free and open source, and it stays that way. Sponsorship pays for its maintenance, macOS signing, more formats and an outside security review; [hatchzip.dev/sponsor](https://hatchzip.dev/sponsor.html) has the details, including options for companies that embed `hatchzip-core`.
+HatchZip is free and open source, and it stays that way. Sponsorship pays for its maintenance, more formats and an outside security review; [hatchzip.dev/sponsor](https://hatchzip.dev/sponsor.html) has the details, including options for companies that embed `hatchzip-core`.
 
 Sponsor through [GitHub Sponsors](https://github.com/sponsors/xevrion) or [Buy Me a Coffee](https://buymeacoffee.com/xevrion). Sponsors from 10 USD a month are listed here, and companies from 100 USD a month with their logo.
 
