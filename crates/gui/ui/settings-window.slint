@@ -554,6 +554,15 @@ export component SettingsWindow inherits Window {
                                     root.shell-menu-toggled();
                                 }
                             }
+                            // macOS adds Quick Actions turned off, and only
+                            // the person may turn them on.
+                            if root.file-manager == FileManager.finder && root.shell-menu-on: Text {
+                                text: @tr("macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions.");
+                                color: Theme.muted;
+                                font-size: Theme.small-size;
+                                wrap: word-wrap;
+                                height: self.preferred-height;
+                            }
                         }
                         if root.shell-notice != "": Text {
                             text: root.shell-notice;

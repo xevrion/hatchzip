@@ -618,3 +618,9 @@ msgstr "एक बार में अधिकतम {} बाहर खीं�
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "आर्काइव से बाहर खींची गई प्रविष्टियाँ अभी एक्सट्रैक्ट हो रही हैं। उनके पूरा होने पर फिर से प्रयास करें।"
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgstr "macOS इन्हें बंद करके जोड़ता है। इन्हें एक बार चालू करें: Finder में किसी आर्काइव पर राइट-क्लिक करें, Quick Actions चुनें, फिर Customise…, और HatchZip की क्रियाओं पर टिक लगाएँ।"
+
+msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgstr "इन्हें देखने के लिए Finder में Quick Actions, Customise… में इन पर एक बार टिक लगाएँ।"

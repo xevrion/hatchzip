@@ -618,3 +618,9 @@ msgstr "Tek seferde en fazla {} dışarı sürüklenebilir. Daha fazlası için 
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Arşivden dışarı sürüklenen öğeler hâlâ çıkarılıyor. Bittiğinde tekrar deneyin."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgstr "macOS bunları kapalı olarak ekler. Bir kez açın: Finder'da bir arşive sağ tıklayın, Hızlı Eylemler'i, ardından Özelleştir…'i seçin ve HatchZip eylemlerini işaretleyin."
+
+msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunları bir kez işaretleyin."

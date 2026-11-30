@@ -1053,6 +1053,14 @@ impl App {
                             messages.invoke_menu_removed()
                         }
                         .to_string();
+                        // macOS adds Quick Actions turned off; only the
+                        // person may turn them on.
+                        if on
+                            && matches!(platform::SHELL_MENU_NAME, platform::ShellMenuName::Finder)
+                        {
+                            text.push(' ');
+                            text.push_str(&messages.invoke_menu_added_finder());
+                        }
                         // The other menus went through; say which one didn't.
                         for line in &skipped {
                             text.push(' ');
