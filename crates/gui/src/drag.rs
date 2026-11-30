@@ -24,7 +24,7 @@ use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::engine::{Outcome, Progress, Run};
 use hatchzip_core::journal::Paths;
-use hatchzip_core::session::{self, State};
+use hatchzip_core::session::{self, Output, State};
 
 /// Every folder a drag writes has a name starting with this, so a drop of
 /// one of them back onto the window can be told apart from a real archive.
@@ -162,7 +162,7 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     let state = session::open(
         &primary,
         &paths,
-        Some(output(work)),
+        Output::Computed(output(work)),
         Some(entries),
         false,
         source.password.as_deref(),

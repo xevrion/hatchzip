@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>Sponsor HatchZip</title>
-<meta name="description" content="HatchZip is free and open source. Sponsorship pays for its maintenance, macOS signing, new formats and a security review. Options for individuals and companies.">
+<meta name="description" content="HatchZip is free and open source. Sponsorship pays for its maintenance, new formats and a security review. Options for individuals and companies.">
 <link rel="canonical" href="https://hatchzip.dev/sponsor.html">
 <meta property="og:url" content="https://hatchzip.dev/sponsor.html">
 <meta property="og:type" content="website">
@@ -23,7 +23,7 @@
 {"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Sponsor HatchZip","item":"https://hatchzip.dev/sponsor.html"}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <div class="page">
@@ -67,7 +67,7 @@
 <tr><th scope="row">GitHub stars</th><td data-label="Value"><!--stat:stars-->2,442<!--/stat--></td></tr>
 <tr><th scope="row">Release downloads</th><td data-label="Value"><!--stat:downloads-->18,654<!--/stat--> (Windows <!--stat:downloads-windows-->13,820<!--/stat-->, Linux <!--stat:downloads-linux-->2,702<!--/stat-->, macOS <!--stat:downloads-macos-->2,132<!--/stat-->), not counting checksum files</td></tr>
 <tr><th scope="row">Contributors</th><td data-label="Value"><!--stat:contributors-->9<!--/stat--></td></tr>
-<tr><th scope="row">Archive formats</th><td data-label="Value">ZIP, 7z, RAR 5 and 4, tar, tar.gz, tar.xz, split archives; tar.bz2, tar.zst and native split ZIP in the next release</td></tr>
+<tr><th scope="row">Archive formats</th><td data-label="Value">ZIP, 7z, RAR 5 and 4, tar, tar.gz, tar.bz2, tar.xz, tar.zst, split archives including native split ZIP</td></tr>
 <tr><th scope="row">License</th><td data-label="Value">MIT OR Apache-2.0</td></tr>
 </tbody>
 </table>
@@ -76,8 +76,8 @@
 <h2 id="funds">What sponsorship pays for</h2>
 <ul>
 <li><strong>Maintenance time.</strong> Reviewing contributors' pull requests, fixing bugs and making releases. Every change that touches how the archive is freed gets crash tests on Linux, macOS and Windows.</li>
-<li><strong>macOS signing.</strong> The Apple Developer Program costs 99 USD a year. With it, the macOS app is signed and notarized and opens without a warning. Windows signing is provided free by the <a href="code-signing.html">SignPath Foundation</a>.</li>
-<li><strong>More formats.</strong> <code>.tar.bz2</code>, <code>.tar.zst</code> and native split ZIP (<code>.z01</code>) are in the next release.</li>
+<li><strong>Code signing.</strong> macOS signing is done in 0.1.12: the app, the dmg and the command line tool are signed with a Developer ID and notarized, and the 99 USD a year Apple Developer Program is paid by the maintainer. Windows signing is still to come, provided free by the <a href="code-signing.html">SignPath Foundation</a> once the application is approved.</li>
+<li><strong>More formats.</strong> <code>.tar.bz2</code>, <code>.tar.zst</code> and native split ZIP (<code>.z01</code>) now extract in place; single-frame <code>.tar.zst</code> in place is next.</li>
 <li><strong>A security review.</strong> HatchZip deletes archive bytes as it goes, so the code that decides what is safe to free deserves an independent review.</li>
 </ul>
 
