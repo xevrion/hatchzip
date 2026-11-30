@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds dist/HatchZip-<arch>.dmg: HatchZip.app next to a link to
-# /Applications, to drag it onto. Runs on a Mac (hdiutil, codesign), from
-# the repository root:
+# /Applications, to drag it onto, in a window laid out for that. Runs on a
+# Mac (hdiutil, codesign, and dmgbuild from requirements-dmg.txt, or the
+# one DMGBUILD names), from the repository root:
 #
 #   sh packaging/macos/build-dmg.sh aarch64 \
 #       target/aarch64-apple-darwin/release/hatchzip-gui \
@@ -11,9 +12,13 @@
 # man page go inside the app too, so the one download has everything; the
 # app's README section in packaging/README.md shows how to put them on PATH.
 #
-# Not signed with a Developer ID or notarized yet. The app is signed ad hoc,
-# which Apple Silicon requires to run anything at all; Gatekeeper still asks
-# the user to confirm the first launch.
+# By default the app is signed ad hoc, which Apple Silicon requires to run
+# anything at all; Gatekeeper still asks the user to confirm the first
+# launch. With MACOS_SIGN_IDENTITY set to a Developer ID Application
+# identity in the keychain search list (its name or SHA-1), the programs and
+# the bundle are signed with it under the hardened runtime, and so is the
+# dmg. Notarizing the dmg is left to the caller; see "macOS: signing and
+# notarization" in packaging/README.md.
 set -eu
 
 arch="$1"
@@ -42,11 +47,28 @@ sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.pl
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"
 
-# Inside out: the helper first, then the bundle, whose signature covers it.
-codesign --force --sign - "$app/Contents/MacOS/hatchzip"
-codesign --force --sign - "$app"
+# Inside out: the programs first, then the bundle, whose signature covers
+# them. No --deep: it signs nested code with the bundle's options, which is
+# not what each piece needs. No entitlements either: the app draws with
+# OpenGL and has no JIT, unsigned libraries or Apple Events to send, so the
+# hardened runtime's defaults fit it.
+identity="${MACOS_SIGN_IDENTITY:-}"
+if [ -n "$identity" ]; then
+    for bin in hatchzip hatchzip-gui; do
+        codesign --force --timestamp --options runtime --sign "$identity" "$app/Contents/MacOS/$bin"
+    done
+    codesign --force --timestamp --options runtime --sign "$identity" "$app"
+else
+    codesign --force --sign - "$app/Contents/MacOS/hatchzip"
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict --verbose=2 "$app"
 
-ln -s /Applications "$stage/Applications"
+# dmgbuild adds the Applications link, the background and the volume icon,
+# and writes the window layout itself; dmg-settings.py has the details.
 mkdir -p dist
-hdiutil create -volname HatchZip -srcfolder "$stage" -fs HFS+ -format UDZO -ov "dist/HatchZip-$arch.dmg"
+"${DMGBUILD:-dmgbuild}" -s packaging/macos/dmg-settings.py -D app="$app" HatchZip "dist/HatchZip-$arch.dmg"
+if [ -n "$identity" ]; then
+    codesign --force --timestamp --sign "$identity" "dist/HatchZip-$arch.dmg"
+    codesign --verify --strict --verbose=2 "dist/HatchZip-$arch.dmg"
+fi

@@ -11,7 +11,7 @@ use anyhow::Result;
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::engine::Job;
 use hatchzip_core::human;
-use hatchzip_core::session::{self, State, display_name};
+use hatchzip_core::session::{self, Output, State, display_name};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, TimerMode};
 
@@ -31,16 +31,17 @@ use crate::{
 const REPO: &str = "https://github.com/xevrion/hatchzip";
 const RELEASES: &str = "https://github.com/xevrion/hatchzip/releases/latest";
 /// What the Open dialog offers. `.r00` is the second volume of an old-style
-/// RAR set; any volume opens the whole set.
+/// RAR set and `.z01` the first part of a split ZIP; any volume opens the
+/// whole set.
 const ARCHIVE_EXTENSIONS: &[&str] = if hatchzip_core::archive::RAR_SUPPORTED {
     &[
         "zip", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "tbz", "xz", "txz", "zst", "tzst", "rar",
-        "r00", "exe", "001",
+        "r00", "z01", "exe", "001",
     ]
 } else {
     &[
         "zip", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "tbz", "xz", "txz", "zst", "tzst", "exe",
-        "001",
+        "z01", "001",
     ]
 };
 
@@ -63,6 +64,8 @@ struct Loaded {
     mode: Mode,
     /// Half extracted by a run that keeps the archive.
     kept: bool,
+    /// Half extracted by a run of entries chosen in the tree.
+    selected: bool,
     output: PathBuf,
     job: Option<Job>,
     password: Option<String>,
@@ -77,11 +80,18 @@ fn load(archive: &Path, password: Option<String>, reads: &Arc<Reads>) -> Result<
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let (state, password) =
-        session::open_encrypted(&primary, &paths, None, false, password, reads, |wrong| {
-            crate::password::ask(&file_name, wrong)
-        })?;
+    let (state, password) = session::open_encrypted(
+        &primary,
+        &paths,
+        Output::Default,
+        None,
+        false,
+        password,
+        reads,
+        |wrong| crate::password::ask(&file_name, wrong),
+    )?;
     let mut kept = false;
+    let mut selected = false;
     let (job, mode, output, total, left) = match state {
         State::Fresh(job, out) => {
             let total = job.remaining_size();
@@ -90,6 +100,7 @@ fn load(archive: &Path, password: Option<String>, reads: &Arc<Reads>) -> Result<
         State::Resume(job, journal) => {
             let left = job.remaining_size();
             kept = journal.keep;
+            selected = journal.only.is_some();
             (
                 Some(job),
                 Mode::Resume,
@@ -111,6 +122,7 @@ fn load(archive: &Path, password: Option<String>, reads: &Arc<Reads>) -> Result<
         entries: Entries::new(job.as_ref().map(entries::collect).unwrap_or_default()),
         mode,
         kept,
+        selected,
         output,
         job,
         password,
@@ -145,6 +157,8 @@ struct App {
     mode: Cell<Mode>,
     /// The half-extracted run being resumed keeps its archive.
     kept_run: Cell<bool>,
+    /// ... and extracts only the entries chosen when it started.
+    selected_run: Cell<bool>,
     output: RefCell<PathBuf>,
     /// Where a fresh archive goes next to itself, before the default
     /// destination in Settings applies.
@@ -181,10 +195,24 @@ struct App {
     /// The folder it returns is still wanted: choosing "Next to the
     /// archive" or resetting while it is open turns this off.
     pick_wanted: Cell<bool>,
+    /// "After extracting" opened the parent's folder for this run, so a
+    /// nested queue finishing inside it doesn't open it a second time.
+    folder_opened: Cell<bool>,
 }
+
+/// Answers the folder picker of "Extract selected…" in tests.
+type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+    /// Answers the folder picker of "Extract selected…" instead of a dialog.
+    static PICKED: RefCell<Option<FolderAnswer>> = const { RefCell::new(None) };
+}
+
+/// Makes "Extract selected…" take its folder from `answer` instead of
+/// asking with a dialog, which a test without a display can't answer.
+pub fn answer_folder_picker(answer: impl Fn() -> Option<PathBuf> + 'static) {
+    PICKED.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 
 /// Runs `f` on the UI thread with the app, from any thread.
@@ -251,6 +279,7 @@ pub fn build(
         name: RefCell::new(String::new()),
         mode: Cell::new(Mode::Fresh),
         kept_run: Cell::new(false),
+        selected_run: Cell::new(false),
         output: RefCell::new(PathBuf::new()),
         next_to: RefCell::new(PathBuf::new()),
         output_chosen: Cell::new(false),
@@ -269,6 +298,7 @@ pub fn build(
         summary: RefCell::new(None),
         picking: Cell::new(false),
         pick_wanted: Cell::new(false),
+        folder_opened: Cell::new(false),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -277,7 +307,11 @@ pub fn build(
     // already going.
     app.runner.when_extracted(|| {
         with_app(|app| {
-            if app.settings.borrow().after_extracting == AfterExtracting::OpenFolder {
+            if app.settings.borrow().after_extracting == AfterExtracting::OpenFolder
+                && !app.folder_opened.replace(true)
+            {
+                // The run's output, once, even when a nested queue just
+                // finished in folders inside it.
                 app.open_folder();
             }
         });
@@ -371,6 +405,21 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
         }
     });
     let a = app.clone();
+    ui.on_choose_entry(move |row, mode| {
+        let count = match (a.entries.borrow().as_ref(), usize::try_from(row)) {
+            (Some(tree), Ok(index)) => tree.choose(index, mode),
+            _ => return,
+        };
+        let ui = a.ui();
+        ui.set_selection_count(plural_count(count));
+        ui.set_selection_text(
+            ui.global::<Messages>()
+                .invoke_selection_count(text::count(count).into(), plural_count(count)),
+        );
+    });
+    let a = app.clone();
+    ui.on_extract_selected(move || a.extract_selected());
+    let a = app.clone();
     ui.on_open_archive(move || a.pick_archive());
     let a = app.clone();
     ui.on_change_output(move || a.pick_output());
@@ -378,6 +427,8 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_keep_free_edited(move |text| a.keep_free_edited(&text));
     let a = app.clone();
     ui.on_extract(move || a.extract());
+    let a = app.clone();
+    ui.on_extract_inside(move || a.extract_inside());
     let a = app.clone();
     ui.on_test(move || a.test());
     let a = app.clone();
@@ -450,6 +501,7 @@ impl App {
         if self.runner.running() {
             return;
         }
+        self.runner.clear_queue();
         let ui = self.ui();
         let generation = self.next_generation();
         self.next_plan_generation();
@@ -458,6 +510,7 @@ impl App {
         show_task(&ui, TaskView::default());
         ui.set_plan(PlanView::default());
         ui.set_entries(ModelRc::default());
+        ui.set_selection_count(0);
         *self.entries.borrow_mut() = None;
         ui.set_archive_name(
             path.file_name()
@@ -537,6 +590,8 @@ impl App {
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
         ui.set_kept_run(loaded.kept);
+        ui.set_selection_count(0);
+        self.selected_run.set(loaded.selected);
         // A half-extracted archive goes on where it started.
         let output = match loaded.mode {
             Mode::Fresh => self.settings.borrow().output_for(&loaded.output),
@@ -1059,29 +1114,163 @@ impl App {
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
+        self.runner.clear_queue();
         let ui = self.ui();
         let output = self.output.borrow().clone();
         let keep = self.keeps_archive();
         let request = Request::Extract {
             archive,
             // A resume must go where it started; the journal knows where.
-            output: (self.mode.get() == Mode::Fresh).then(|| output.clone()),
+            // Only a folder picked in the dialog is the person's word.
+            output: match self.mode.get() {
+                Mode::Fresh if self.output_chosen.get() => Output::Named(output.clone()),
+                Mode::Fresh => Output::Computed(output.clone()),
+                _ => Output::Default,
+            },
             keep_free: self.keep_free.get(),
             verify_first: ui.get_verify_first(),
             keep_archive: keep,
             password: self.password.borrow().clone(),
             here: false,
             existing: self.settings.borrow().existing_files,
+            only: None,
+            nested: None,
         };
+        let mut task = Task::extract(&self.name.borrow(), Some(&output), keep);
+        if self.mode.get() == Mode::Resume && self.selected_run.get() {
+            task = task.selecting();
+        }
+        self.start_extraction(task, request);
+    }
+
+    fn start_extraction(&self, task: Task, request: Request) {
+        self.runner.clear_queue();
+        // A new run may open the folder once more.
+        self.folder_opened.set(false);
         // On Windows our read handle would block the exclusive one the
         // extraction takes, so the worker closes it first, waiting out any
         // plan still being worked out.
         let job = self.job.replace(SharedJob::default());
         self.runner.start_after(
             move || drop(job.lock().map(|mut j| j.take())),
-            Task::extract(&self.name.borrow(), Some(&output), keep),
+            task,
             request,
         );
+    }
+
+    /// Asks where the rows chosen in the tree go, starting where the whole
+    /// archive would, then extracts only those, keeping the archive
+    /// whatever "Remove the archive during extraction" says.
+    fn extract_selected(&self) {
+        if self.runner.running() || self.mode.get() != Mode::Fresh {
+            return;
+        }
+        let chosen = match self.entries.borrow().as_ref() {
+            Some(tree) => tree.chosen(),
+            None => return,
+        };
+        if chosen.is_empty() {
+            return;
+        }
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        let only: Vec<PathBuf> = chosen.into_iter().map(PathBuf::from).collect();
+        if let Some(answer) = PICKED.with(|p| p.borrow().as_ref().map(|f| f())) {
+            if let Some(dir) = answer {
+                self.extract_only(&archive, only, dir);
+            }
+            return;
+        }
+        let ui = self.ui();
+        let output = self.output.borrow().clone();
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(ui.global::<Messages>().invoke_destination_title().as_str())
+            .set_parent(&ui.window().window_handle());
+        // The destination itself may not exist yet; its parent does.
+        if let Some(dir) = output.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let _ = slint::spawn_local(async move {
+            if let Some(dir) = dialog.pick_folder().await {
+                with_app(|app| app.extract_only(&archive, only, dir.path().to_path_buf()));
+            }
+        });
+    }
+
+    /// `archive` is the one open when the folder was asked for: the picker
+    /// may not block the window, and the paths belong to that archive.
+    fn extract_only(&self, archive: &Path, only: Vec<PathBuf>, output: PathBuf) {
+        if self.runner.running()
+            || self.mode.get() != Mode::Fresh
+            || self.archive.borrow().as_deref() != Some(archive)
+        {
+            return;
+        }
+        let request = Request::Extract {
+            archive: archive.to_path_buf(),
+            output: Output::Named(output.clone()),
+            keep_free: self.keep_free.get(),
+            verify_first: self.ui().get_verify_first(),
+            keep_archive: true,
+            password: self.password.borrow().clone(),
+            here: false,
+            existing: self.settings.borrow().existing_files,
+            only: Some(only),
+            nested: None,
+        };
+        let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
+        self.start_extraction(task, request);
+    }
+
+    /// Queues the archives this run left in the output, each into its own
+    /// folder next to it. Only the files the run wrote are considered, so a
+    /// file that was already there is never extracted as if it were new.
+    fn extract_inside(&self) {
+        let (nested, written) = self
+            .runner
+            .task
+            .borrow()
+            .as_ref()
+            .map(|t| (t.nested.clone(), t.written.clone()))
+            .unwrap_or_default();
+        let nested: Vec<PathBuf> = nested
+            .into_iter()
+            .filter(|p| hatchzip_core::archive::nested_kind(p).is_some())
+            .collect();
+        if nested.is_empty() {
+            return;
+        }
+        let keep = self
+            .runner
+            .task
+            .borrow()
+            .as_ref()
+            .map(Task::keeps_archive)
+            .unwrap_or_else(|| self.keeps_archive());
+        let keep_free = self
+            .runner
+            .keep_free()
+            .unwrap_or_else(|| self.keep_free.get());
+        let verify_first = self.ui().get_verify_first();
+        let password = self.password.borrow().clone();
+        let jobs = nested
+            .iter()
+            .map(|path| {
+                let (task, mut request) = crate::task_window::nested_job(
+                    path,
+                    written.clone(),
+                    keep,
+                    keep_free,
+                    verify_first,
+                );
+                if let Some(p) = &password {
+                    request.set_password(p.clone());
+                }
+                (task, request)
+            })
+            .collect();
+        self.runner.start_queue(jobs);
     }
 
     /// Stops a half-done extraction for good and makes the archive whole.
@@ -1089,15 +1278,26 @@ impl App {
         if self.runner.running() {
             return;
         }
-        let Some(archive) = self.archive.borrow().clone() else {
+        let Some(archive) = self
+            .runner
+            .archive()
+            .or_else(|| self.archive.borrow().clone())
+        else {
             return;
         };
+        let name = self
+            .runner
+            .task
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.name.borrow().clone(), |t| t.name().to_string());
+        self.runner.clear_queue();
         // Restore writes to the archive, so our read handle goes first, as
         // for an extraction.
         let job = self.job.replace(SharedJob::default());
         self.runner.start_after(
             move || drop(job.lock().map(|mut j| j.take())),
-            Task::restore(&self.name.borrow()),
+            Task::restore(&name),
             Request::Restore { archive },
         );
     }
@@ -1106,6 +1306,7 @@ impl App {
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
+        self.runner.clear_queue();
         let request = Request::Test {
             archive,
             password: self.password.borrow().clone(),
@@ -1114,6 +1315,7 @@ impl App {
     }
 
     fn back(&self) {
+        self.runner.clear_queue();
         let was_test = self
             .runner
             .task
@@ -1130,12 +1332,17 @@ impl App {
         }
         // Anything else may have changed the archive: look again. The path
         // is copied out first, since opening replaces it.
-        let path = self.archive.borrow().clone();
+        let path = self
+            .runner
+            .archive()
+            .or_else(|| self.archive.borrow().clone());
         if let Some(path) = path {
             self.open(path);
         }
     }
 
+    /// The run's output, not the last nested archive's folder. The "After
+    /// extracting" setting opens this once per run.
     fn open_folder(&self) {
         let task = self.runner.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {

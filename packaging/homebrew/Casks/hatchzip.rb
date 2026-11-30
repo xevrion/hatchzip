@@ -4,9 +4,9 @@
 cask "hatchzip" do
   arch arm: "aarch64", intel: "x86_64"
 
-  version "0.1.10"
-  sha256 arm:   "f84b75ff639936973c856c65fae79af8a3d6f23bc38c08a308482a9183fc6244",
-         intel: "7ceb2ba5bf3704873c5dc4330452bf1483ec67ea9437a4abfe066adbd3403a32"
+  version "0.1.12"
+  sha256 arm:   "957fd4ee1e28d069cca655f55f5aea948d197401d63e75308d19cdc64e237ea2",
+         intel: "4d37d16ff3ad2021edefec5c14c94b563f920963f108182540187eccfed8cbbc"
 
   url "https://github.com/xevrion/hatchzip/releases/download/v#{version}/HatchZip-#{arch}.dmg"
   name "HatchZip"
@@ -40,11 +40,4 @@ cask "hatchzip" do
     "~/Library/Saved Application State/io.github.xevrion.hatchzip.savedState",
     "~/Library/Services/hatchzip-*.workflow",
   ]
-
-  caveats <<~EOS
-    HatchZip is signed ad hoc, not with a Developer ID, so macOS asks before
-    the first launch. On macOS 15 and later, open HatchZip once, then click
-    "Open Anyway" in System Settings > Privacy & Security. On macOS 14 and
-    earlier, Control-click HatchZip in Applications and choose Open.
-  EOS
 end

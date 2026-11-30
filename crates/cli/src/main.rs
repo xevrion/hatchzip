@@ -1,4 +1,5 @@
 mod cli;
+mod json;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -72,6 +73,7 @@ fn fail(e: &anyhow::Error) -> u8 {
 fn open(
     archive: &Path,
     output: Option<PathBuf>,
+    only: Option<&[PathBuf]>,
     writable: bool,
     secret: Secret,
 ) -> Result<(State, Paths)> {
@@ -79,10 +81,13 @@ fn open(
     let reads = Arc::new(Reads::default());
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
+    // A folder given here was typed with `-o`.
+    let output = output.map_or(session::Output::Default, session::Output::Named);
     let opened = session::open_encrypted_noting(
         &primary,
         &paths,
         output,
+        only,
         writable,
         secret.password,
         &reads,
@@ -189,9 +194,13 @@ fn run(command: Command) -> Result<u8> {
             space,
             yes,
             nested,
+            only,
         } => {
             let opts = Options {
-                keep: keep.keep_archive,
+                // The entries left out stay in the archive, so it is kept.
+                keep: keep.keep_archive || !only.is_empty(),
+                implied_keep: !keep.keep_archive && !only.is_empty(),
+                only: (!only.is_empty()).then_some(only),
                 replace: replace.replace,
                 skip_existing: replace.skip_existing,
                 verify_first,
@@ -207,10 +216,25 @@ fn run(command: Command) -> Result<u8> {
             keep,
             replace,
             space,
-        } => check_all(target, keep.keep_archive, replace.replace, space),
-        Command::List { archives, secret } => {
+            json: as_json,
+        } => {
+            if as_json {
+                check_json_all(target, keep.keep_archive, space)
+            } else {
+                check_all(target, keep.keep_archive, replace.replace, space)
+            }
+        }
+        Command::List {
+            archives,
+            secret,
+            json: as_json,
+        } => {
             let archives = distinct(&archives)?;
-            Ok(each(&archives, true, |a| list(a, secret.clone())))
+            if as_json {
+                list_json_all(&archives, secret)
+            } else {
+                Ok(each(&archives, true, |a| list(a, secret.clone())))
+            }
         }
         Command::Test { archives, secret } => {
             let archives = distinct(&archives)?;
@@ -244,11 +268,30 @@ fn run(command: Command) -> Result<u8> {
 }
 
 /// The archives as given, minus repeats. Volumes of one split set count
-/// once, so `game.7z.*` from a shell glob means the one archive.
+/// once, so `game.7z.*` from a shell glob means the one archive. The glob
+/// also matches the progress files next to the first volume
+/// (`game.z01.hatchzip`, ...), which are left out when their archive is
+/// given too.
 fn distinct(archives: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let owner = |a: &Path| {
+        let name = a.to_str()?;
+        [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
+            .iter()
+            .find_map(|s| name.strip_suffix(s))
+            .map(PathBuf::from)
+    };
+    let mut given = std::collections::HashSet::new();
+    for a in archives.iter().filter(|a| owner(a.as_path()).is_none()) {
+        given.insert(locate(a)?.0);
+    }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for a in archives {
+        if let Some(of) = owner(a.as_path())
+            && given.contains(&locate(&of)?.0)
+        {
+            continue;
+        }
         if seen.insert(locate(a)?.0) {
             out.push(a.clone());
         }
@@ -387,6 +430,176 @@ fn check_all(target: Target, keep: bool, replace: bool, space: Space) -> Result<
     Ok(code)
 }
 
+fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
+    let archives = distinct(&target.archives)?;
+    let mut results = Vec::with_capacity(archives.len());
+    let mut first_code = 0;
+
+    for archive in &archives {
+        let (result, code) = match open(
+            archive,
+            target.output.clone(),
+            None,
+            false,
+            target.secret.clone(),
+        ) {
+            Ok((State::Fresh(job, out), _)) => {
+                let metadata = json::ArchiveMetadata {
+                    archive_path: json::archive_path(archive),
+                    state: Some(json::ArchiveState::Fresh),
+                    format: Some(job.format_name.to_string()),
+                    archive_size_bytes: Some(job.storage.original_len()),
+                    entry_count: Some(job.item_count()),
+                    remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+                };
+
+                let refusal = job.in_place_refusal();
+
+                match session::plan(&job, &out, false, space.keep_free, keep) {
+                    Ok(plan) => {
+                        let code = match in_place_possible(&job, keep) {
+                            Err(error) => fail(&error),
+                            Ok(()) if plan.fits => 0,
+                            Ok(()) => EXIT_NO_SPACE,
+                        };
+
+                        (
+                            json::CheckArchive {
+                                archive: metadata,
+                                space_plan: Some(json::CheckSpacePlan {
+                                    needed_bytes: plan.needed,
+                                    available_bytes: plan.free,
+                                    reserved_bytes: plan.keep_free,
+                                    fits_in_place: if refusal.is_some() {
+                                        None
+                                    } else {
+                                        Some(plan.in_place_fits())
+                                    },
+                                    fits_with_archive_kept: Some(plan.normal_fits()),
+                                    in_place_refusal_reason: refusal,
+                                }),
+                                error: None,
+                            },
+                            code,
+                        )
+                    }
+                    Err(error) => check_json_failure(metadata, error),
+                }
+            }
+
+            Ok((State::Resume(job, journal), _)) => {
+                let metadata = json::ArchiveMetadata {
+                    archive_path: json::archive_path(archive),
+                    state: Some(json::ArchiveState::Resuming),
+                    format: Some(journal.format.clone()),
+                    archive_size_bytes: None,
+                    entry_count: Some(job.item_count()),
+                    remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+                };
+
+                let refusal = job.in_place_refusal();
+
+                match session::keeps_archive(&journal, keep) {
+                    Err(error) => check_json_failure(metadata, error),
+
+                    Ok(keep) => {
+                        match session::plan(&job, &journal.output, true, space.keep_free, keep) {
+                            Ok(plan) => {
+                                let code = if plan.fits { 0 } else { EXIT_NO_SPACE };
+
+                                (
+                                    json::CheckArchive {
+                                        archive: metadata,
+                                        space_plan: Some(json::CheckSpacePlan {
+                                            needed_bytes: plan.needed,
+                                            available_bytes: plan.free,
+                                            reserved_bytes: plan.keep_free,
+                                            fits_in_place: if keep {
+                                                None
+                                            } else {
+                                                Some(plan.fits)
+                                            },
+                                            fits_with_archive_kept: if keep {
+                                                Some(plan.fits)
+                                            } else {
+                                                None
+                                            },
+                                            in_place_refusal_reason: refusal,
+                                        }),
+                                        error: None,
+                                    },
+                                    code,
+                                )
+                            }
+                            Err(error) => check_json_failure(metadata, error),
+                        }
+                    }
+                }
+            }
+
+            Ok((State::Orphan(journal), _)) => (
+                json::CheckArchive {
+                    archive: json::ArchiveMetadata {
+                        archive_path: json::archive_path(archive),
+                        state: Some(json::ArchiveState::Resuming),
+                        format: Some(journal.format),
+                        archive_size_bytes: None,
+                        entry_count: Some(0),
+                        remaining_uncompressed_size_bytes: Some(0),
+                    },
+                    space_plan: None,
+                    error: None,
+                },
+                0,
+            ),
+
+            Err(error) => {
+                let metadata = json::ArchiveMetadata {
+                    archive_path: json::archive_path(archive),
+                    state: None,
+                    format: None,
+                    archive_size_bytes: None,
+                    entry_count: None,
+                    remaining_uncompressed_size_bytes: None,
+                };
+
+                check_json_failure(metadata, error)
+            }
+        };
+
+        if first_code == 0 && code != 0 {
+            first_code = code;
+        }
+
+        results.push(result);
+    }
+
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+
+    serde_json::to_writer(&mut output, &json::JsonDocument::new(results))?;
+    writeln!(output)?;
+
+    Ok(first_code)
+}
+
+fn check_json_failure(
+    metadata: json::ArchiveMetadata,
+    error: anyhow::Error,
+) -> (json::CheckArchive, u8) {
+    let message = format!("{error:#}");
+    let code = fail(&error);
+
+    (
+        json::CheckArchive {
+            archive: metadata,
+            space_plan: None,
+            error: Some(message),
+        },
+        code,
+    )
+}
+
 fn check(
     archive: &Path,
     output: Option<PathBuf>,
@@ -394,7 +607,7 @@ fn check(
     (keep, replace): (bool, bool),
     space: &Space,
 ) -> Result<u8> {
-    let (state, _) = open(archive, output, false, secret)?;
+    let (state, _) = open(archive, output, None, false, secret)?;
     let fits = match state {
         State::Fresh(job, out) => {
             in_place_possible(&job, keep)?;
@@ -442,7 +655,7 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
 }
 
 fn list(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, false, secret)?.0 {
+    let job = match open(archive, None, None, false, secret)?.0 {
         State::Fresh(job, _) | State::Resume(job, _) => job,
         State::Orphan(_) => bail!("no entries remain in this archive"),
     };
@@ -468,8 +681,110 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     Ok(0)
 }
 
+fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
+    let mut results = Vec::with_capacity(archives.len());
+    let mut first_code = 0;
+
+    for archive in archives {
+        let (result, code) = match open(archive, None, None, false, secret.clone()) {
+            Ok((State::Fresh(job, _), _)) => {
+                (list_json_job(archive, job, json::ArchiveState::Fresh), 0)
+            }
+            Ok((State::Resume(job, _), _)) => {
+                (list_json_job(archive, job, json::ArchiveState::Resuming), 0)
+            }
+            Ok((State::Orphan(journal), _)) => {
+                let error = anyhow::anyhow!("no entries remain in this archive");
+                let message = format!("{error:#}");
+                let code = fail(&error);
+
+                (
+                    json::ListArchive {
+                        archive: json::ArchiveMetadata {
+                            archive_path: json::archive_path(archive),
+                            state: Some(json::ArchiveState::Resuming),
+                            format: Some(journal.format.to_string()),
+                            archive_size_bytes: None,
+                            entry_count: Some(0),
+                            remaining_uncompressed_size_bytes: Some(0),
+                        },
+                        entries: Some(Vec::new()),
+                        error: Some(message),
+                    },
+                    code,
+                )
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                let code = fail(&error);
+
+                (
+                    json::ListArchive {
+                        archive: json::ArchiveMetadata {
+                            archive_path: json::archive_path(archive),
+                            state: None,
+                            format: None,
+                            archive_size_bytes: None,
+                            entry_count: None,
+                            remaining_uncompressed_size_bytes: None,
+                        },
+                        entries: None,
+                        error: Some(message),
+                    },
+                    code,
+                )
+            }
+        };
+
+        if first_code == 0 && code != 0 {
+            first_code = code;
+        }
+
+        results.push(result);
+    }
+
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+
+    serde_json::to_writer(&mut output, &json::JsonDocument::new(results))?;
+    writeln!(output)?;
+
+    Ok(first_code)
+}
+
+fn list_json_job(archive: &Path, job: Job, state: json::ArchiveState) -> json::ListArchive {
+    let entries = job
+        .units
+        .iter()
+        .rev()
+        .flat_map(|unit| {
+            unit.items
+                .iter()
+                .map(move |item| json::ListEntry::from_item(item, unit.encrypted))
+        })
+        .collect();
+
+    let archive_size_bytes = match state {
+        json::ArchiveState::Fresh => Some(job.storage.original_len()),
+        json::ArchiveState::Resuming => None,
+    };
+
+    json::ListArchive {
+        archive: json::ArchiveMetadata {
+            archive_path: json::archive_path(archive),
+            state: Some(state),
+            format: Some(job.format_name.to_string()),
+            archive_size_bytes,
+            entry_count: Some(job.item_count()),
+            remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+        },
+        entries: Some(entries),
+        error: None,
+    }
+}
+
 fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, false, secret)?.0 {
+    let job = match open(archive, None, None, false, secret)?.0 {
         State::Fresh(job, _) => job,
         _ => bail!(
             "this archive is partially extracted and cannot be tested. Run extract to resume it, or restore to undo it"
@@ -590,9 +905,9 @@ fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
 enum Ended {
     Extracted {
         output: PathBuf,
-        /// Archives this run wrote, found by extension and signature. Empty
-        /// without `--nested`.
-        nested: Vec<PathBuf>,
+        /// Every file this run wrote and the person did not keep, as absolute
+        /// paths: what `--nested` may pick archives from.
+        written: Vec<PathBuf>,
     },
     /// Stopped with the given status; `saved` if a journal holds progress.
     Stopped { code: u8, saved: bool },
@@ -601,6 +916,10 @@ enum Ended {
 #[derive(Clone)]
 struct Options {
     keep: bool,
+    /// The archive is kept because of `--only`, not `--keep-archive`.
+    implied_keep: bool,
+    /// Only these entries, and the folders among them, are extracted.
+    only: Option<Vec<PathBuf>>,
     replace: bool,
     skip_existing: bool,
     verify_first: bool,
@@ -615,6 +934,9 @@ struct Options {
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     let archives = distinct(&target.archives)?;
     opts.several = archives.len() > 1;
+    if opts.several && opts.only.is_some() {
+        bail!("--only selects entries of one archive; give a single archive with it");
+    }
     // A mistyped name is cheap to catch before the first archive is
     // removed, rather than halfway through.
     if opts.several {
@@ -661,12 +983,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             },
         };
         match ended {
-            Ended::Extracted { output, nested } => {
+            Ended::Extracted { output, written } => {
                 done += 1;
                 if !outputs.contains(&output) {
                     outputs.push(output);
                 }
-                nested_candidates.extend(nested);
+                nested_candidates.extend(written);
             }
             Ended::Stopped { code, saved } => {
                 if opts.several {
@@ -681,18 +1003,22 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             .iter()
             .filter_map(|a| locate(a).ok().map(|(p, _)| p))
             .collect();
+        let written: std::collections::HashSet<PathBuf> =
+            nested_candidates.iter().cloned().collect();
         let mut nested: Vec<PathBuf> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for path in nested_candidates {
-            // A split set counts once, by its first volume, and the parent
-            // archives are never nested.
-            let Ok((primary, _)) = locate(&path) else {
+            // Extracting a set in place removes every volume, so each one
+            // must be a file this run wrote, never one the person had.
+            let Some(primary) = hatchzip_core::session::nested_offer(&path, &written) else {
                 continue;
             };
-            if parents.contains(&primary) || !seen.insert(primary) {
+            // A split set counts once, by its first volume, and the parent
+            // archives are never nested.
+            if parents.contains(&primary) || !seen.insert(primary.clone()) {
                 continue;
             }
-            nested.push(path);
+            nested.push(primary);
         }
         if nested.is_empty() {
             say!("No archives among the extracted files.");
@@ -860,17 +1186,29 @@ fn extract(
     if opts.keep {
         let (_, paths) = locate(archive)?;
         if paths.exists() {
-            session::keeps_archive(&Journal::load(&paths)?.0, true)?;
+            let journal = Journal::load(&paths)?.0;
+            // --only keeps the archive without --keep-archive being typed,
+            // so the advice is about --only.
+            if opts.implied_keep && !journal.keep {
+                bail!(
+                    "this archive is partially extracted in place with every entry, and --only \
+                     needs the archive kept. Resume without --only, or run restore first. \
+                     Nothing was modified"
+                );
+            }
+            session::keeps_archive(&journal, true)?;
         }
     }
-    let (state, paths) = open(archive, output, true, secret)?;
+    let (state, paths) = open(archive, output, opts.only.as_deref(), true, secret)?;
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
             if let Some(warning) = engine::finish_orphaned(&mut journal, &paths)? {
                 eprintln!("warning: {warning}");
             }
-            if journal.keep {
+            if journal.only.is_some() {
+                say!("This extraction was started with --only; the archive is kept.");
+            } else if journal.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
             say!(
@@ -879,12 +1217,17 @@ fn extract(
             );
             return Ok(Ended::Extracted {
                 output: journal.output,
-                nested: Vec::new(),
+                written: Vec::new(),
             });
         }
         State::Resume(job, journal) => {
             let keep = session::keeps_archive(&journal, opts.keep)?;
-            if keep && !opts.keep {
+            if journal.only.is_some() && opts.only.is_none() {
+                say!(
+                    "This extraction was started with --only; only the selected entries are \
+                     extracted, and the archive is kept."
+                );
+            } else if keep && !opts.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
             if !report(&job, &journal.output, Some(&journal), keep_free, keep)? {
@@ -898,6 +1241,11 @@ fn extract(
         }
         State::Fresh(job, out) => {
             in_place_possible(&job, opts.keep)?;
+            if opts.implied_keep {
+                say!(
+                    "Only the selected entries are extracted, so the archive is kept (--only implies --keep-archive)."
+                );
+            }
             let found = session::existing(&job, &out)?;
             if opts.skip_existing {
                 kept.clone_from(&found);
@@ -1014,13 +1362,12 @@ fn extract(
                 entries(count),
                 output.display()
             );
-            let nested = candidates
+            let written = candidates
                 .into_iter()
                 .filter(|p| !kept.contains(p))
-                .map(|p| output.join(p))
-                .filter(|p| hatchzip_core::archive::nested_kind(p).is_some())
+                .filter_map(|p| std::path::absolute(output.join(p)).ok())
                 .collect();
-            Ok(Ended::Extracted { output, nested })
+            Ok(Ended::Extracted { output, written })
         }
         Ok(Outcome::Paused) => {
             if !opts.several {

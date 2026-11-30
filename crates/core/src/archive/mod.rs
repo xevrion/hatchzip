@@ -76,6 +76,7 @@ pub struct Item {
     pub mtime: Option<SystemTime>,
 }
 
+#[derive(Clone)]
 pub struct Unit {
     /// Where the unit's bytes begin. Once it is committed the archive is
     /// truncated to this offset.
@@ -142,6 +143,9 @@ impl std::error::Error for Unsupported {}
 
 /// The format name of RAR archives in the journal.
 pub const RAR: &str = "rar";
+
+/// The format name of native split ZIPs (`.z01`, ..., `.zip`) in the journal.
+pub const SPLIT_ZIP: &str = zip::SPLIT;
 
 /// Whether this build extracts RAR archives. Builds without UnRAR refuse
 /// them before anything is touched.
@@ -276,6 +280,7 @@ pub fn open(
     };
     match name.as_str() {
         "zip" => zip::open(storage, tail, password),
+        zip::SPLIT => zip::open_split(storage, tail, password),
         "7z" => sevenz::open(storage, tail, password),
         "tar" => tar::open(storage, tail),
         #[cfg(feature = "rar")]
@@ -298,6 +303,10 @@ pub struct NewIndex {
     /// Written over bytes below `keep`: the 7z start header, which has to
     /// point at the new header.
     pub patches: Vec<(u64, Vec<u8>)>,
+    /// `append` is a new last volume of its own, created at the last
+    /// recorded part's path, which the extraction deleted, instead of being
+    /// written at `keep`: a native split ZIP whose `.zip` is gone.
+    pub new_last: bool,
 }
 
 /// Lists the entries of a [`SolidStream`]'s walk from `from` once to the
@@ -356,6 +365,14 @@ pub fn rebuild_index(
     keep: u64,
     hard_links: &[(&Path, &Path)],
 ) -> Result<NewIndex> {
+    if format == zip::SPLIT {
+        let (append, new_last) = zip::rebuild_split_index(storage.parts(), &tail, keep)?;
+        return Ok(NewIndex {
+            append,
+            patches: Vec::new(),
+            new_last,
+        });
+    }
     let (append, patches) = match format {
         "zip" => (zip::rebuild_index(&tail, keep)?, Vec::new()),
         "tar" => (tar::closing(hard_links)?, Vec::new()),
@@ -370,10 +387,20 @@ pub fn rebuild_index(
         RAR => return Err(no_rar()),
         other => bail!("unknown archive format '{other}' in the journal"),
     };
-    Ok(NewIndex { append, patches })
+    Ok(NewIndex {
+        append,
+        patches,
+        new_last: false,
+    })
 }
 
 fn sniff(storage: &Storage) -> Result<&'static str> {
+    // Named `.z01` and opened with its `.zip`: the first segment of a native
+    // split ZIP. Its index is in the last segment, in a form only `zip`'s
+    // split reader takes.
+    if storage.parts().len() > 1 && storage::is_split_zip(storage.primary()) {
+        return Ok(zip::SPLIT);
+    }
     let mut head = [0u8; 512];
     let mut r = storage.reader(None);
     let n = read_up_to(&mut r, &mut head)?;
@@ -614,7 +641,14 @@ pub fn detect(path: &Path) -> Option<&'static str> {
 /// The format `path` holds if its name claims an archive format and its
 /// signature agrees. Both matter: `.jar`, `.docx`, `.pk3` and `.apk` are
 /// ZIPs, and `.ova` and `.gem` are tars, and none of them should be offered.
+///
+/// A `.z01` that starts like the first segment of a native split ZIP is
+/// [`SPLIT_ZIP`]. That says nothing about the rest of the set, which
+/// [`crate::session::nested_offer`] checks before offering it.
 pub fn nested_kind(path: &Path) -> Option<&'static str> {
+    if storage::is_split_zip(path) {
+        return starts_like_split_zip(path).then_some(SPLIT_ZIP);
+    }
     let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     let expected = if name.ends_with(".zip") {
         "zip"
@@ -642,6 +676,24 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
         return None;
     };
     (detect(path)? == expected).then_some(expected)
+}
+
+/// Whether the file at `path` starts the way the split reader takes a first
+/// segment: the split marker `zip -s` writes, or the marker of a split that
+/// needed one segment, then a local header; or a local header straight
+/// away. `detect` never names such a file, as the marker is no signature.
+fn starts_like_split_zip(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut head = [0u8; 8];
+    let Ok(n) = fs::File::open(path).and_then(|mut f| read_up_to(&mut f, &mut head)) else {
+        return false;
+    };
+    let head = &head[..n];
+    let local: &[u8] = b"PK\x03\x04";
+    head.starts_with(local)
+        || ((head.starts_with(b"PK\x07\x08") || head.starts_with(b"PK00")) && &head[4..] == local)
 }
 
 fn read_up_to(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {

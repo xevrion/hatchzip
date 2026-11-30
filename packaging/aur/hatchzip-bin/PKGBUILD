@@ -7,7 +7,7 @@
 # .sha256 published next to them on the release page.
 
 pkgname=hatchzip-bin
-pkgver=0.1.10
+pkgver=0.1.12
 pkgrel=1
 pkgdesc='Extract huge archives in place, without needing room for both the archive and its contents'
 arch=('x86_64')
@@ -35,8 +35,8 @@ _release="https://github.com/xevrion/hatchzip/releases/download/v$pkgver"
 # the download cache from mixing versions up.
 source_x86_64=("$pkgname-$pkgver-x86_64-linux.tar.gz::$_release/hatchzip-x86_64-linux.tar.gz"
                "$pkgname-$pkgver-amd64.deb::$_release/hatchzip_amd64.deb")
-sha256sums_x86_64=('508b9534e2451040745de5f1cb140ee2d050e8ed114e280158d8110b392ab929'
-                   '1fccb075a591227e1cbefdde2024aa4ca1760240a41b839772b62497da52b6a8')
+sha256sums_x86_64=('105f07cd83a0356fc6b84bd2949bbd82084c9cc7e31d9fb04ae3b909addb4783'
+                   '71093e634c99404b8d530232291541772816678e74b08abed14ec01372f35617')
 
 prepare() {
   # makepkg unpacks the .deb itself; this unpacks the files inside it.

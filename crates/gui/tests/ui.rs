@@ -420,6 +420,183 @@ fn here_flow() {
     assert!(task_window::build(one(TaskKind::ExtractFiles(None), &archive), stay_open()).is_err());
 }
 
+/// A finished extraction offers the archives among the files it wrote, once,
+/// and clicking the offer extracts each into its own folder.
+fn nested_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deeper = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    deeper
+        .start_file("deep.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    deeper.write_all(b"deep").unwrap();
+    let deeper = deeper.finish().unwrap().into_inner();
+    let inner = dir.path().join("inner.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&inner).unwrap());
+    w.start_file("inside.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(b"inside").unwrap();
+    w.start_file("deeper.zip", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(&deeper).unwrap();
+    w.finish().unwrap();
+    let inner_bytes = std::fs::read(&inner).unwrap();
+
+    let outer = dir.path().join("game.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&outer).unwrap());
+    w.start_file("data/inner.zip", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(&inner_bytes).unwrap();
+    w.finish().unwrap();
+
+    let drops = Drops::default();
+    let ui = main_window::build(
+        Some(outer.clone()),
+        &drops,
+        Settings {
+            keep_free: 0,
+            ..Settings::default()
+        },
+        None,
+    )
+    .unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert!(ui.get_plan().fits, "{:?}", ui.get_plan().refusal);
+
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert!(!outer.exists(), "the outer archive is gone");
+    let nested = dir.path().join("game/data/inner.zip");
+    assert!(nested.exists(), "the nested archive is in the output");
+    assert_eq!(ui.get_task().inside, "Extract and remove 1 archive inside");
+    inside_window(&ui, "Extract and remove 1 archive inside");
+    // It still fits at the main window's smallest size, in English and in
+    // Spanish, which is the widest.
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    inside_window(&ui, "Extract and remove 1 archive inside");
+    ui.invoke_open_settings();
+    let settings_window = main_window::settings_window().expect("Settings opens");
+    settings_window.set_language_index(2);
+    settings_window.invoke_choose_language(2);
+    let spanish = ui
+        .global::<hatchzip_gui::Messages>()
+        .invoke_inside_count_remove(1, "1".into());
+    assert_eq!(spanish, "Extraer y eliminar el archivo que contiene");
+    let mut view = ui.get_task();
+    view.inside = spanish.clone();
+    ui.set_task(view);
+    inside_window(&ui, spanish.as_str());
+    settings_window.set_language_index(1);
+    settings_window.invoke_choose_language(1);
+    let english = ui
+        .global::<hatchzip_gui::Messages>()
+        .invoke_inside_count_remove(1, "1".into());
+    let mut view = ui.get_task();
+    view.inside = english;
+    ui.set_task(view);
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    shot(ui.window(), "nested-1-offer");
+
+    click_control(&ui, "Extract and remove 1 archive inside");
+    let w = ui.as_weak();
+    wait_until("the nested extraction", move || {
+        let ui = w.unwrap();
+        !nested.exists() && ui.get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        std::fs::read(dir.path().join("game/data/inner/inside.txt")).unwrap(),
+        b"inside"
+    );
+    assert!(
+        dir.path().join("game/data/inner/deeper.zip").exists(),
+        "an archive inside the nested one stays where it landed"
+    );
+    assert!(!dir.path().join("game/data/inner/deeper").exists());
+    assert_eq!(ui.get_task().inside, "", "one level only");
+    shot(ui.window(), "nested-2-done");
+    ui.hide().unwrap();
+}
+
+/// The right-click window offers the same archives when it is set to stay
+/// open after the extraction.
+fn nested_task_window_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("inner.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&inner).unwrap());
+    w.start_file("inside.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(b"inside").unwrap();
+    w.finish().unwrap();
+    let inner_bytes = std::fs::read(&inner).unwrap();
+
+    let outer = dir.path().join("game.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&outer).unwrap());
+    w.start_file("data/inner.zip", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(&inner_bytes).unwrap();
+    w.finish().unwrap();
+
+    // The task window follows the selected language; use the widest label.
+    slint::select_bundled_translation("es").unwrap();
+    let settings = Settings {
+        keep_free: 0,
+        ..stay_open()
+    };
+    let (ui, start) = task_window::build(one(TaskKind::ExtractTo, &outer), settings).unwrap();
+    start();
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        let t = w.unwrap().get_task();
+        t.phase == Phase::Done || t.phase == Phase::Failed
+    });
+    assert_eq!(
+        ui.get_task().phase,
+        Phase::Done,
+        "{}",
+        ui.get_task().message
+    );
+    assert_eq!(
+        ui.get_task().inside,
+        "Extraer y eliminar el archivo que contiene"
+    );
+    let _ = ui.window().take_snapshot().unwrap();
+    ui.window().set_size(LogicalSize::new(420.0, 270.0));
+    let _ = ui.window().take_snapshot().unwrap();
+    let button =
+        ElementHandle::find_by_accessible_label(&ui, "Extraer y eliminar el archivo que contiene")
+            .next()
+            .expect("the offer is visible");
+    let p = button.absolute_position();
+    let s = button.size();
+    let window = ui.window().size().to_logical(ui.window().scale_factor());
+    assert!(
+        p.x >= 0.0
+            && p.y >= 0.0
+            && p.x + s.width <= window.width + 0.5
+            && p.y + s.height <= window.height + 0.5,
+        "the offer fits at 420 x 270: position {p:?}, size {s:?}, window {window:?}"
+    );
+    ui.invoke_extract_inside();
+    let nested = dir.path().join("game/data/inner.zip");
+    let w = ui.as_weak();
+    wait_until("the nested extraction", move || {
+        let ui = w.unwrap();
+        !nested.exists() && ui.get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        std::fs::read(dir.path().join("game/data/inner/inside.txt")).unwrap(),
+        b"inside"
+    );
+    ui.hide().unwrap();
+}
+
 /// By default the small window closes itself once everything is extracted,
 /// as other extractors' do, but a test's result stays on screen.
 fn close_flow() {
@@ -531,6 +708,118 @@ fn keep_flow(scheme: ColorScheme, tag: &str) {
     );
     assert!(!session::locate(&archive).unwrap().1.exists());
     shot(ui.window(), &format!("{tag}-18-keep-done"));
+    ui.hide().unwrap();
+}
+
+/// Two rows chosen in the tree, one with a click and one with Space,
+/// extract through "Extract selected…" into the folder picked, and only
+/// those, while the archive stays as it was although "Remove the archive
+/// during extraction" is on.
+fn selection_flow(scheme: ColorScheme, tag: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let before = std::fs::read(&archive).unwrap();
+    let drops = Drops::default();
+    let ui = main_window::build(
+        Some(archive.clone()),
+        &drops,
+        Settings {
+            keep_free: 0,
+            ..Settings::default()
+        },
+        None,
+    )
+    .unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert!(ui.get_remove_archive());
+    assert_eq!(ui.get_selection_count(), 0);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Extract selected…")
+            .next()
+            .is_none(),
+        "nothing chosen, nothing to offer"
+    );
+
+    // The single root opens by itself: Northwind, bin, data, README.txt.
+    // A plain click only moves the cursor; Space chooses the row under it.
+    click_control(&ui, "Northwind/README.txt");
+    assert_eq!(ui.get_selection_count(), 0, "a plain click chooses nothing");
+    let key = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    };
+    let chosen = |path: &str| inside_window(&ui, path).accessible_checked();
+    key(Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+    key(Key::UpArrow);
+    key(Key::Space);
+    assert_eq!(chosen("Northwind/data"), Some(true));
+    key(Key::Space);
+    assert_eq!(
+        chosen("Northwind/data"),
+        Some(false),
+        "Space again takes the row out, although the cursor is on it"
+    );
+    assert_eq!(
+        inside_window(&ui, "Northwind/data").accessible_item_selected(),
+        Some(true),
+        "the cursor is the selected item"
+    );
+    key(Key::Space);
+    assert_eq!(ui.get_selection_count(), 2);
+    for path in ["Northwind/README.txt", "Northwind/data"] {
+        assert_eq!(chosen(path), Some(true), "{path} is chosen");
+    }
+    assert_eq!(chosen("Northwind/bin"), Some(false));
+    // Extract still removes the archive, and the footer still says so.
+    let removed = "The archive is removed progressively during extraction. An interrupted \
+                   extraction can be resumed. 2 items selected. Extracting the selection keeps \
+                   the archive unchanged.";
+    inside_window(&ui, removed);
+    key(Key::Escape);
+    assert_eq!(ui.get_selection_count(), 0, "Escape empties the selection");
+    assert_eq!(chosen("Northwind/README.txt"), Some(false));
+    key(Key::Space);
+    key(Key::DownArrow);
+    key(Key::Space);
+    assert_eq!(ui.get_selection_count(), 2);
+    inside_window(&ui, "Extract selected…");
+    // With rows chosen the main button says it still takes everything.
+    inside_window(&ui, "Extract all");
+    shot(ui.window(), &format!("{tag}-21-selection"));
+
+    let picked = dir.path().join("picked");
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    ui.invoke_extract_selected();
+    let w = ui.as_weak();
+    wait_until("the extraction of the selection", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        ui.get_task().message,
+        "The selected entries were extracted. The archive was kept."
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    assert_eq!(
+        std::fs::read(picked.join("Northwind/README.txt")).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    for i in 0..30u8 {
+        assert_eq!(
+            std::fs::read(picked.join(format!("Northwind/data/level{i:02}.pak"))).unwrap(),
+            vec![i; 40_000 + usize::from(i) * 1000]
+        );
+    }
+    assert!(!picked.join("Northwind/bin").exists(), "bin was not chosen");
+    assert!(!session::locate(&archive).unwrap().1.exists());
+    shot(ui.window(), &format!("{tag}-22-selection-done"));
     ui.hide().unwrap();
 }
 
@@ -834,8 +1123,16 @@ fn give_back_flow(scheme: ColorScheme, tag: &str) {
     // exists, so the archive is half extracted.
     let (primary, paths) = session::locate(&archive).unwrap();
     let reads = Default::default();
-    let State::Fresh(job, out) = session::open(&primary, &paths, None, true, None, &reads).unwrap()
-    else {
+    let State::Fresh(job, out) = session::open(
+        &primary,
+        &paths,
+        session::Output::Default,
+        None,
+        true,
+        None,
+        &reads,
+    )
+    .unwrap() else {
         panic!("a new archive opens fresh");
     };
     session::begin(&job, &paths, out, false, None).unwrap();
@@ -1320,6 +1617,7 @@ fn windows_end_to_end() {
         main_window_flow(scheme, tag);
         tree_accessibility_edges(scheme);
         keep_flow(scheme, tag);
+        selection_flow(scheme, tag);
         task_window_flow(scheme, tag);
         reserve_offer_flow(scheme, tag);
         replace_flow(scheme, tag);
@@ -1335,4 +1633,6 @@ fn windows_end_to_end() {
     close_flow();
     here_flow();
     keep_setting_flow();
+    nested_flow();
+    nested_task_window_flow();
 }

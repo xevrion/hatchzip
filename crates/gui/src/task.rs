@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use hatchzip_core::human;
 
 use crate::text::{Rate, count, plan_view, reading_text};
-use crate::work::{Counters, Update};
+use crate::work::{Counters, Update, Written};
 use crate::{Phase, PlanView, TaskView};
 
 /// Where this archive sits when several were queued from one right-click.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Queue {
     #[default]
     Single,
@@ -28,6 +28,8 @@ pub enum Queue {
         at: usize,
         of: usize,
         left: usize,
+        /// The archives after this one, by name: what a stop leaves out.
+        rest: Vec<String>,
     },
 }
 
@@ -47,6 +49,13 @@ pub struct Task {
     pub resumable_failure: Option<String>,
     /// What the finished run could not do, shown after its result.
     pub warning: Option<String>,
+    /// Archives among the files the run left, to offer extracting next.
+    pub nested: Vec<PathBuf>,
+    /// The run resumed, so `nested` covers only the entries it still had.
+    pub nested_partial: bool,
+    /// The files the run wrote, which each job for `nested` checks its
+    /// archive against again.
+    pub written: Written,
     /// The person closed the password or replace prompt, so the run never
     /// started.
     pub cancelled: bool,
@@ -63,6 +72,8 @@ pub struct Task {
     /// The extraction keeps the archive: nothing to count down, nothing to
     /// restore.
     keep: bool,
+    /// Only the entries chosen in the tree are extracted.
+    selected: bool,
     rate: Rate,
     /// When the current check began, as the ticks saw it.
     checking_since: Option<Instant>,
@@ -97,6 +108,18 @@ impl Task {
         task
     }
 
+    /// An extraction of the entries chosen in the tree, which always keeps
+    /// the archive.
+    pub fn selecting(mut self) -> Self {
+        self.selected = true;
+        self.keep = true;
+        self
+    }
+
+    pub fn extracts_selection(&self) -> bool {
+        self.selected
+    }
+
     pub fn test(name: &str) -> Self {
         let mut task = Self::new(true, name);
         task.view.detail = "Verifying every entry. No files are written.".into();
@@ -122,6 +145,9 @@ impl Task {
             restore_result: None,
             resumable_failure: None,
             warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
             cancelled: false,
             lower_reserve: None,
             queue: Queue::Single,
@@ -130,6 +156,7 @@ impl Task {
             restoring: false,
             resumable: false,
             keep: false,
+            selected: false,
             rate: Rate::default(),
             checking_since: None,
         };
@@ -146,6 +173,8 @@ impl Task {
         self.restoring
     }
 
+    /// Whether the current run keeps the archive, as the engine reported: a
+    /// resumed run goes on the way its journal started.
     pub fn keeps_archive(&self) -> bool {
         self.keep
     }
@@ -227,6 +256,9 @@ impl Task {
                 self.resumable_failure = None;
                 self.warning = None;
                 self.space = None;
+                self.nested = Vec::new();
+                self.nested_partial = false;
+                self.written = Written::default();
                 self.cancelled = false;
                 v.fraction = 0.0;
                 v.amounts = "".into();
@@ -284,15 +316,26 @@ impl Task {
             Update::Extracted {
                 output,
                 keep,
+                selected,
                 warning,
+                nested,
+                nested_partial,
+                written,
             } => {
                 self.keep = keep;
+                // A right-click resume of a selection learns it only here.
+                self.selected |= selected;
                 self.warning = warning;
+                self.nested = nested;
+                self.nested_partial = nested_partial;
+                self.written = written;
                 v.phase = Phase::Done;
                 v.fraction = 1.0;
                 v.rate = "".into();
                 v.archive_left = "".into();
-                v.message = if keep {
+                v.message = if self.selected {
+                    "The selected entries were extracted. The archive was kept."
+                } else if keep {
                     "All entries were extracted. The archive was kept."
                 } else {
                     "All entries were extracted. The archive was removed."
@@ -504,7 +547,11 @@ mod tests {
         t.apply(Update::Extracted {
             output: "/games/game".into(),
             keep: false,
+            selected: false,
             warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
         });
         assert_eq!(t.view.phase, Phase::Done);
         assert_eq!(t.view.heading, "Extraction complete");
@@ -540,7 +587,11 @@ mod tests {
         t.apply(Update::Extracted {
             output: "/games/game".into(),
             keep: true,
+            selected: false,
             warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
         });
         assert_eq!(
             t.view.message,
@@ -777,7 +828,11 @@ mod tests {
             task.apply(Update::Extracted {
                 output: "out".into(),
                 keep,
+                selected: false,
                 warning: None,
+                nested: Vec::new(),
+                nested_partial: false,
+                written: Written::default(),
             });
             assert_eq!(task.keeps_archive(), keep);
         }
