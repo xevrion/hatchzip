@@ -226,6 +226,16 @@ impl Paths {
         }
     }
 
+    /// Whether these are the archive's own progress files, the ones next to
+    /// it. Only a run keeping them there is noted in [`crate::chosen`]. One
+    /// keeping its journal in a folder of its own, like a drag out of the
+    /// app's window, is never resumed: with no record its journal is refused
+    /// (see [`crate::session::check_output`]), and a record of its folder
+    /// could only vouch for a journal planted next to the archive naming it.
+    pub fn beside_archive(&self) -> bool {
+        fsutil::same_path(&self.journal, &Self::for_archive(&self.archive).journal)
+    }
+
     /// Writes the stub journal of a native split ZIP's extraction. Only over
     /// a stub an earlier run left: see [`Self::check_stub`].
     fn write_stub(&self) -> Result<()> {
@@ -310,7 +320,10 @@ impl Paths {
     }
 
     pub fn remove(&self) -> Result<()> {
-        crate::chosen::forget(&self.archive);
+        // Another run's record would be lost, and it can't be resumed.
+        if self.beside_archive() {
+            crate::chosen::forget(&self.archive);
+        }
         for p in [&self.folders, &self.tail, &self.journal] {
             match fs::remove_file(p) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {

@@ -938,8 +938,12 @@ pub fn begin(
     crate::sfv::check_volumes(&job.storage)?;
     // Whatever the folder: a resume trusts the journal only when this
     // computer recorded starting the extraction (see [`check_output`]), so
-    // a run that can't be recorded could never be resumed.
-    crate::chosen::remember(&paths.archive, &output)?;
+    // a run that can't be recorded could never be resumed. A run keeping its
+    // journal elsewhere is never resumed, and its record would replace this
+    // archive's (see [`Paths::beside_archive`]).
+    if paths.beside_archive() {
+        crate::chosen::remember(&paths.archive, &output)?;
+    }
     // A choice for a file that has gone since it was made has nothing to
     // keep.
     let only_found = |paths: &[PathBuf]| -> Vec<PathBuf> {

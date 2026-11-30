@@ -142,7 +142,7 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     let (primary, beside) = session::locate(&source.archive)?;
     // That run may be shortening the archive, and its journal is what it
     // trusts; a drag must not read the one or touch the other.
-    if beside.exists() {
+    if beside.any_exist() {
         bail!(
             "this archive is partially extracted. Resume or restore it first, then drag the \
              entries again. Nothing was modified"
@@ -158,7 +158,10 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     };
     let reads = Arc::new(Reads::default());
     // Read-only: no lock, so the window's own handle on it stays valid,
-    // and nothing in it can be written.
+    // and nothing in it can be written. The folder is one this app worked
+    // out, so it vouches for no journal; with this run's journal kept in
+    // `work`, away from the archive, none is recorded as chosen either, and
+    // one left in `work` by a crash is refused rather than resumed.
     let state = session::open(
         &primary,
         &paths,
@@ -292,6 +295,26 @@ mod tests {
         path
     }
 
+    /// Where the engine notes the folders extractions were started in while
+    /// these tests run, away from the profile of whoever runs them.
+    fn state_dir() -> PathBuf {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let dir = std::env::temp_dir().join(format!("hatchzip-drag-tests-{}", std::process::id()));
+        // SAFETY: set once, before any test of this binary reads it.
+        ONCE.call_once(|| unsafe { std::env::set_var("HATCHZIP_STATE_DIR", &dir) });
+        dir
+    }
+
+    /// Whether a record of a chosen folder names a path in `dir`.
+    fn recorded_in(dir: &Path) -> bool {
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        fs::read_dir(state_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| fs::read_to_string(e.path()).is_ok_and(|t| t.contains(&name)))
+    }
+
     fn source(archive: &Path) -> Source {
         Source {
             archive: archive.to_path_buf(),
@@ -302,6 +325,7 @@ mod tests {
 
     #[test]
     fn extracts_only_the_dragged_entries_and_keeps_the_archive() {
+        state_dir();
         let dir = tempfile::tempdir().unwrap();
         let archive = make_zip(dir.path());
         let before = fs::read(&archive).unwrap();
@@ -342,6 +366,45 @@ mod tests {
         }
         assert!(is_ours(&extracted(&work, Path::new("game/readme.txt"))));
         assert!(!is_ours(&archive));
+        // A record of the drag's folder would vouch for a journal planted
+        // next to the archive that names it.
+        assert!(!recorded_in(dir.path()), "no folder is recorded as chosen");
+    }
+
+    #[test]
+    fn a_journal_left_in_the_work_folder_is_not_resumed() {
+        state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let work = dir.path().join("work");
+        extract(&source(&archive), &["game/readme.txt".into()], &work).unwrap();
+        // As a run that crashed would leave it, with the entry still to do.
+        let paths = Paths {
+            archive: session::locate(&archive).unwrap().0,
+            journal: work.join("journal"),
+            tail: work.join("tail"),
+            folders: work.join("folders"),
+            stub: None,
+        };
+        let state = session::open(
+            &paths.archive,
+            &paths,
+            Output::Computed(output(&work)),
+            None,
+            false,
+            None,
+            &Arc::new(Reads::default()),
+        )
+        .unwrap();
+        let State::Fresh(job, out) = state else {
+            panic!("nothing was left to resume");
+        };
+        fs::remove_dir_all(&out).unwrap();
+        session::begin(&job, &paths, out, true, None).unwrap();
+        let err = extract(&source(&archive), &["game/readme.txt".into()], &work).unwrap_err();
+        assert!(err.to_string().contains("no record"), "{err:#}");
+        assert!(work.join("journal").exists(), "the journal is left alone");
+        assert!(!output(&work).exists(), "nothing was extracted");
     }
 
     #[test]
