@@ -116,7 +116,9 @@ component EntryList inherits VerticalLayout {
         }
     }
     Line { }
-    Rectangle {
+    area := Rectangle {
+        // Where the last row ends, in the list's coordinates.
+        property <length> rows-bottom: list.content-y + root.entries.length * root.row-height;
         if root.entries.length == 0: Text {
             text: root.empty-text;
             color: Theme.muted;
@@ -205,6 +207,25 @@ component EntryList inherits VerticalLayout {
             }
         }
     }
+        // A plain click in the space below the last row empties the
+        // selection, as in a file manager. ListView takes nothing but rows,
+        // so this lies over the list instead, sized to that space: it never
+        // takes a click or a drag from a row, and the wheel passes through.
+        if root.entries.length > 0 && area.rows-bottom < list.visible-height: TouchArea {
+            x: list.x;
+            y: list.y + max(0px, area.rows-bottom);
+            width: list.visible-width;
+            height: list.visible-height - max(0px, area.rows-bottom);
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.click-mode = event.modifiers.shift ? 2 : (event.modifiers.control || event.modifiers.meta) ? 1 : 0;
+                }
+            }
+            clicked => {
+                scope.focus();
+                if root.click-mode == 0 { root.choose(root.selected, 3); }
+            }
+        }
     }
     scope := FocusScope {
         height: 0px;

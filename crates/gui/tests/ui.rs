@@ -789,6 +789,58 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     key(Key::DownArrow);
     key(Key::Space);
     assert_eq!(ui.get_selection_count(), 2);
+
+    // A click in the empty space below the rows empties the selection, as
+    // in a file manager, but not with Ctrl, Cmd or Shift held, nor a click outside
+    // the list.
+    let last = inside_window(&ui, "Northwind/README.txt");
+    let below = slint::LogicalPosition::new(
+        last.absolute_position().x + last.size().width / 2.0,
+        last.absolute_position().y + last.size().height * 2.5,
+    );
+    for (modifier, name) in [
+        (Key::Control, "Ctrl"),
+        (Key::Meta, "Cmd"),
+        (Key::Shift, "Shift"),
+    ] {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        click_at(&ui, below);
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+        assert_eq!(
+            ui.get_selection_count(),
+            2,
+            "a click with {name} in empty space keeps the selection"
+        );
+    }
+    for _ in 0..2 {
+        click_control(&ui, "Verify archive before extracting");
+    }
+    assert_eq!(
+        ui.get_selection_count(),
+        2,
+        "a click outside the list keeps the selection"
+    );
+    click_at(&ui, below);
+    assert_eq!(
+        ui.get_selection_count(),
+        0,
+        "a click in empty space empties the selection"
+    );
+    assert_eq!(chosen("Northwind/data"), Some(false));
+    // The list keeps the keyboard: Space chooses the row under the cursor.
+    key(Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+    key(Key::UpArrow);
+    key(Key::Space);
+    assert_eq!(ui.get_selection_count(), 2);
+    for path in ["Northwind/README.txt", "Northwind/data"] {
+        assert_eq!(chosen(path), Some(true), "{path} is chosen");
+    }
+
     inside_window(&ui, "Extract selected…");
     // With rows chosen the main button says it still takes everything.
     inside_window(&ui, "Extract all");
@@ -1426,7 +1478,13 @@ fn click_control(ui: &MainWindow, label: &str) {
     let button = inside_window(ui, label);
     let p = button.absolute_position();
     let s = button.size();
-    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    click_at(
+        ui,
+        slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0),
+    );
+}
+
+fn click_at(ui: &MainWindow, position: slint::LogicalPosition) {
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position });
     ui.window().dispatch_event(WindowEvent::PointerPressed {
