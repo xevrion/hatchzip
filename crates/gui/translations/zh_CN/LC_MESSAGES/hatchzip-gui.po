@@ -157,6 +157,9 @@ msgstr "已添加右键菜单项。"
 msgid "Context menu entries removed."
 msgstr "已移除右键菜单项。"
 
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "请将 HatchZip 移到“应用程序”文件夹并从那里打开，然后再次开启此选项。"
+
 msgid "No entries remaining"
 msgstr "没有剩余条目"
 
@@ -603,3 +606,9 @@ msgstr "一次最多可拖出 {}。更多内容请使用“解压所选项…”
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "从压缩包拖出的条目仍在解压。完成后请重试。"
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgstr "macOS 添加时默认关闭这些操作。请开启一次：在“访达”中右键点按压缩包，选择“快速操作”，然后选择“自定…”，并勾选 HatchZip 的操作。"
+
+msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgstr "要显示它们，请在“访达”中打开“快速操作”里的“自定…”，勾选一次。"

@@ -157,6 +157,9 @@ msgstr "Se han añadido entradas al menú contextual."
 msgid "Context menu entries removed."
 msgstr "Se han eliminado entradas del menú contextual."
 
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "Mueve HatchZip a la carpeta Aplicaciones, ábrelo desde allí y vuelve a activar esta opción."
+
 msgid "No entries remaining"
 msgstr "No quedan entradas"
 
@@ -615,3 +618,9 @@ msgstr "Se pueden arrastrar hasta {} a la vez. Usa Extraer selección… para m�
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Las entradas arrastradas fuera del archivo todavía se están extrayendo. Inténtalo de nuevo cuando terminen."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgstr "macOS las añade desactivadas. Actívalas una vez: haz clic derecho en un archivo en el Finder, elige Acciones rápidas, luego Personalizar…, y marca las acciones de HatchZip."
+
+msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgstr "Para verlas, márcalas una vez en Acciones rápidas, Personalizar… en el Finder."

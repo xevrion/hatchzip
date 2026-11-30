@@ -268,6 +268,29 @@ fn every_setting_applies_at_once_and_is_saved() {
         assert!(!ui.get_shell_menu_on());
     }
 
+    // macOS adds the Quick Actions turned off, so the page says how to turn
+    // them on while the switch is on. Only the property is set here, so this
+    // machine's Finder menu is left alone.
+    let hint = "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions.";
+    let shows_hint = |settings: &SettingsWindow| {
+        ElementHandle::find_by_accessible_label(settings, hint)
+            .next()
+            .is_some()
+    };
+    let section = settings.get_section();
+    let was_on = settings.get_shell_menu_on();
+    settings.set_section(2);
+    settings.set_shell_menu_on(false);
+    assert!(!shows_hint(&settings), "not while the switch is off");
+    settings.set_shell_menu_on(true);
+    assert_eq!(
+        shows_hint(&settings),
+        std::env::consts::OS == "macos",
+        "the Quick Actions hint shows on macOS only"
+    );
+    settings.set_shell_menu_on(was_on);
+    settings.set_section(section);
+
     // The language, which the window words itself in at once.
     settings.set_language_index(2);
     settings.invoke_choose_language(2);

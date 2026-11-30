@@ -622,8 +622,17 @@ msgstr[2] "Извлечь и удалить {} вложенных архивов
 msgid "Only the files this run wrote were checked for archives."
 msgstr "На наличие архивов проверены только файлы, записанные за этот запуск."
 
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "Переместите HatchZip в папку «Программы», откройте его оттуда и снова включите этот параметр."
+
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "За один раз можно перетащить не больше {}. Для большего используйте «Извлечь выбранное…»."
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Элементы, перетащенные из архива, ещё извлекаются. Повторите попытку, когда они будут готовы."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgstr "macOS добавляет их выключенными. Включите их один раз: нажмите правой кнопкой на архив в Finder, выберите «Быстрые действия», затем «Настроить…» и отметьте действия HatchZip."
+
+msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgstr "Чтобы они появились, один раз отметьте их в Finder: «Быстрые действия», «Настроить…»."

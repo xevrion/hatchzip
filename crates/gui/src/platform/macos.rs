@@ -23,8 +23,8 @@ use crate::drag::{Drag, Source};
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Finder;
 
-/// hatchzip-shell can't add Finder entries yet, so the setting is hidden.
-pub const SHELL_MENU: bool = false;
+/// Finder's Quick Actions.
+pub const SHELL_MENU: bool = true;
 
 /// The menu bar is the system's, at the top of the screen.
 pub const IN_WINDOW_MENU: bool = false;
