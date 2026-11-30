@@ -612,3 +612,9 @@ msgstr "Başlatılmadı: {}."
 
 msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
 msgstr "HatchZip'i Uygulamalar klasörüne taşıyın, oradan açın ve bu seçeneği yeniden etkinleştirin."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "Tek seferde en fazla {} dışarı sürüklenebilir. Daha fazlası için Seçimi çıkar… seçeneğini kullanın."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "Arşivden dışarı sürüklenen öğeler hâlâ çıkarılıyor. Bittiğinde tekrar deneyin."

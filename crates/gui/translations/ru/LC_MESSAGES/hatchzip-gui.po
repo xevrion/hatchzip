@@ -624,3 +624,9 @@ msgstr "На наличие архивов проверены только фа�
 
 msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
 msgstr "Переместите HatchZip в папку «Программы», откройте его оттуда и снова включите этот параметр."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "За один раз можно перетащить не больше {}. Для большего используйте «Извлечь выбранное…»."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "Элементы, перетащенные из архива, ещё извлекаются. Повторите попытку, когда они будут готовы."
