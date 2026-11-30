@@ -24,7 +24,7 @@
 <meta property="article:modified_time" content="2026-11-20">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"WinRAR 明明有空间却提示磁盘空间不足的原因","description":"WinRAR 的临时文件夹、FAT32 的 4 GB 单文件限制、磁盘配额，或者压缩包确实放不下：如何判断是哪一种，以及各自的解决方法。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-11-20","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-winrar-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://x.com/xevrion_the1","sameAs":["https://github.com/xevrion"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://x.com/xevrion_the1"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"WinRAR 提示磁盘空间不足","item":"https://hatchzip.dev/zh-winrar-not-enough-space.html"}]}]}
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"WinRAR 明明有空间却提示磁盘空间不足的原因","description":"WinRAR 的临时文件夹、FAT32 的 4 GB 单文件限制、磁盘配额，或者压缩包确实放不下：如何判断是哪一种，以及各自的解决方法。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-11-20","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-winrar-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"WinRAR 提示磁盘空间不足","item":"https://hatchzip.dev/zh-winrar-not-enough-space.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=7">
@@ -69,7 +69,7 @@
 </header>
 <main>
 <p class="answer">如果解压的目标磁盘还有空间，先看看 WinRAR 实际把文件写到了哪里。从 WinRAR 窗口中拖出文件，或者直接打开压缩包里的文件时，WinRAR 会先把文件解压到 Windows 临时文件夹，而它通常在 C: 盘。FAT32 格式的 U 盘无法存放 4 GiB 及以上的单个文件。请改用 Extract To（解压到），并检查磁盘的文件系统。</p>
-<p class="note">作者：<a href="https://x.com/xevrion_the1">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a>（英文）的开发者。更新于 <time class="nw" datetime="2026-11-20">2026-11-20</time>。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a>（英文）的开发者。更新于 <time class="nw" datetime="2026-11-20">2026-11-20</time>。</p>
 
 <section aria-labelledby="messages">
 <h2 id="messages">“Not enough disk space”和“There is not enough space on the disk”是什么意思？</h2>
