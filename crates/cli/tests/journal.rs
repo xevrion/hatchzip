@@ -166,8 +166,36 @@ fn a_journal_in_an_old_format_without_its_record_is_refused() {
 
 /// Where a run notes the folder of the extraction it starts.
 fn record(archive: &Path) -> PathBuf {
-    let hash = crc32fast::hash(archive.as_os_str().as_encoded_bytes());
+    let hash = if cfg!(any(windows, target_os = "macos")) {
+        crc32fast::hash(archive.to_string_lossy().to_lowercase().as_bytes())
+    } else {
+        crc32fast::hash(archive.as_os_str().as_encoded_bytes())
+    };
     state_dir().join(format!("{hash:08x}.json"))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_run_resumes_and_restores_when_archive_path_case_differs() {
+    let tmp = TempDir::new().unwrap();
+    let archive = half_extracted(tmp.path());
+    let alt = tmp.path().join("GAME.TAR");
+    if !alt.exists() {
+        return;
+    }
+    assert_ok(&extract_here(&alt, &[]));
+    let out = tmp.path().join("game");
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert_consumed(&archive);
+    assert!(!record(&archive).exists());
+
+    let tmp = TempDir::new().unwrap();
+    let archive = half_extracted(tmp.path());
+    let alt = tmp.path().join("GAME.TAR");
+    assert_ok(&restore(&alt, None));
+    assert!(!record(&archive).exists());
 }
 
 /// A journal this computer has no record of, such as one that came with
