@@ -553,7 +553,7 @@ fn compressed_tar_streams_are_refused_without_touching_them() {
 /// extracts as a ZIP.
 #[test]
 fn a_zip_with_a_bzip2_tar_name_extracts_as_a_zip() {
-    for name in ["game.tbz2", "game.tbz"] {
+    for name in ["game.tbz2", "game.tbz", "game.tar.bz2"] {
         let tmp = TempDir::new().unwrap();
         let files = sample_files();
         let archive = zip_of(tmp.path(), name, &files);
@@ -562,6 +562,46 @@ fn a_zip_with_a_bzip2_tar_name_extracts_as_a_zip() {
         assert_tree(&out, &files);
         assert_consumed(&archive);
     }
+}
+
+/// Only the file's own name counts for `.tar` fallback, and ZIP magic wins
+/// over `.tar.` in the filename.
+#[test]
+fn a_zip_inside_a_tar_named_folder_or_named_tar_zip_extracts() {
+    let files = sample_files();
+
+    // Plain ZIP inside a folder whose name contains `.tar.`.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("backup.tar.old");
+    fs::create_dir(&dir).unwrap();
+    let archive = zip_of(&dir, "game.zip", &files);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+
+    // Self-extracting ZIP inside a folder whose name contains `.tar.`.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("backup.tar.old");
+    fs::create_dir(&dir).unwrap();
+    let plain = zip_of(tmp.path(), "plain.zip", &files);
+    let mut sfx = b"MZ pretend this is a self-extracting exe stub".repeat(30);
+    sfx.extend(fs::read(&plain).unwrap());
+    fs::remove_file(&plain).unwrap();
+    let archive = dir.join("setup.exe");
+    fs::write(&archive, sfx).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+
+    // ZIP whose own filename contains `.tar.`.
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "backup.tar.zip", &files);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
 }
 
 #[test]

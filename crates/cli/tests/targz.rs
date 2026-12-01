@@ -936,6 +936,37 @@ fn a_gzip_file_that_is_not_a_tar_is_refused() {
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
 
+#[test]
+fn plain_gzip_is_not_treated_as_tar_gz_from_parent_folder_or_suffix() {
+    let bytes = gzip(b"not a tar archive\n", &[], 6);
+
+    for (folder, name) in [
+        (Some("backup.tar.gz.old"), "notes.gz"),
+        (None, "notes.tar.gz.bak"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let dir = match folder {
+            Some(f) => {
+                let d = tmp.path().join(f);
+                fs::create_dir(&d).unwrap();
+                d
+            }
+            None => tmp.path().to_path_buf(),
+        };
+        let archive = dir.join(name);
+        fs::write(&archive, &bytes).unwrap();
+        let run = extract(&archive, &tmp.path().join("out"), &[]);
+        assert!(!run.status.success(), "{name}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("does not contain a tar archive"),
+            "{name}: {stderr}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), bytes, "{name}");
+        assert_no_side_files(&archive);
+    }
+}
+
 /// Points closer together than the block a punch rounds to still free space.
 /// NTFS rounds a punch inwards to 64 KiB and APFS to its block size, so with
 /// a point every 50 KiB and the next punch starting at the previous byte,
