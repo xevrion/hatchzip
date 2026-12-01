@@ -221,6 +221,11 @@ pub trait Format: Send + Sync {
         PasswordCheck::Sample
     }
 
+    /// Finds out which of the encodings a password may have is right, for
+    /// the workers made afterwards, from `unit`, writing nothing. A unit of
+    /// more than `limit` bytes is not decoded for that.
+    fn settle_password(&self, _unit: &Unit, _limit: u64) {}
+
     /// Proves the password from the headers alone; only called when
     /// [`password_check`](Self::password_check) says it can.
     fn prove_password(&self) -> Result<()> {

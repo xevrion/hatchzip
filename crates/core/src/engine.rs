@@ -797,6 +797,7 @@ impl Job {
             // the archive is partly gone.
             PasswordCheck::WholeUnit => u64::MAX,
         };
+        self.format.settle_password(unit, ENOUGH);
         let mut worker = self.format.worker(1)?;
         let mut sink = ProbeSink {
             left,
