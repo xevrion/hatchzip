@@ -52,9 +52,9 @@
       {
         "guid": "maintenance",
         "status": "active",
-        "name": "Maintenance and releases",
-        "description": "Part-time maintenance for a year: reviewing contributors' pull requests, fixing bugs, security fixes, and releases tested with crash tests on Linux, macOS and Windows.",
-        "amount": 12000,
+        "name": "Part-time maintenance",
+        "description": "Part-time maintenance: reviews, releases, support. A year of reviewing contributors' pull requests, fixing bugs and security issues, answering bug reports, and making releases tested with crash tests on Linux, macOS and Windows.",
+        "amount": 25000,
         "currency": "USD",
         "frequency": "yearly",
         "channels": ["bank", "github-sponsors"]

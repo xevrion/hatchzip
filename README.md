@@ -508,11 +508,11 @@ Pull requests and bug reports from people are held to the same rules, and are ve
   </picture>
 </a>
 
-## Sponsors
+## Sponsor HatchZip
 
-HatchZip is free and open source, and it stays that way. Sponsorship pays for its maintenance, more formats and an outside security review; [hatchzip.dev/sponsor](https://hatchzip.dev/sponsor.html) has the details, including options for companies that embed `hatchzip-core`.
+HatchZip is free and open source, and it stays that way: no paywall, no ads and no sponsor logos in the app. Sponsorship pays for part-time maintenance (reviews, releases and support), an independent security review of the code that frees archive space, and new formats such as single-frame `.tar.zst`.
 
-Sponsor through [GitHub Sponsors](https://github.com/sponsors/xevrion) or [Buy Me a Coffee](https://buymeacoffee.com/xevrion). Sponsors from 10 USD a month are listed here, and companies from 100 USD a month with their logo.
+Sponsor through [GitHub Sponsors](https://github.com/sponsors/xevrion), or see [hatchzip.dev/sponsor.html](https://hatchzip.dev/sponsor.html) for every option, including company sponsorship. [SPONSORS.md](SPONSORS.md) has the sponsor policy and the list of sponsors.
 
 ## License
 
