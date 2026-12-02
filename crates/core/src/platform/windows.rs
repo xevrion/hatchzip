@@ -56,6 +56,25 @@ pub fn open_existing_no_follow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens an existing regular file for reading only, failing if `path` is a
+/// link, a junction or anything but a file, so a link swapped in after the
+/// folder was listed is never read through.
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 /// Opens an existing folder to set its time, failing if `path` is a link, a
 /// junction or anything but a folder. Windows needs backup semantics to open
 /// a folder at all.
@@ -461,6 +480,91 @@ pub fn link_count(path: &Path) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     Ok(info.nNumberOfLinks.into())
+}
+
+/// A moment as local wall-clock time: year, month, day, hour, minute and
+/// second, as a ZIP entry's MS-DOS time records it.
+pub fn local_parts(t: std::time::SystemTime) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx,
+    };
+
+    const SECS_FROM_1601_TO_1970: i64 = 11_644_473_600;
+    let secs = crate::fsutil::epoch_secs(t)?.checked_add(SECS_FROM_1601_TO_1970)?;
+    let ticks = u64::try_from(secs).ok()?.checked_mul(10_000_000)?;
+    let ticks = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: every pointer is to a local. A null zone means the active one,
+    // with the daylight saving rules of the date given.
+    unsafe {
+        if FileTimeToSystemTime(&ticks, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some((
+        local.wYear,
+        u8::try_from(local.wMonth).ok()?,
+        u8::try_from(local.wDay).ok()?,
+        u8::try_from(local.wHour).ok()?,
+        u8::try_from(local.wMinute).ok()?,
+        u8::try_from(local.wSecond.min(59)).ok()?,
+    ))
+}
+
+/// The Unix mode a ZIP entry records for a file. Windows has none, so it
+/// is made up from the type and the read-only attribute, as Info-ZIP does.
+pub fn zip_mode(meta: &fs::Metadata) -> u32 {
+    if meta.file_type().is_symlink() {
+        0o120777
+    } else if meta.is_dir() {
+        0o40755
+    } else if meta.permissions().readonly() {
+        0o100444
+    } else {
+        0o100644
+    }
+}
+
+/// The volume a file is on, to tell a mount point inside a folder. Folders
+/// mounted inside another volume are reparse points, which pack treats as
+/// links, so nothing is needed here.
+pub fn device(_meta: &fs::Metadata) -> Option<u64> {
+    None
+}
+
+/// A link target as a ZIP entry stores it, with `/` between components so
+/// it works on every system it is extracted on.
+pub fn zip_link_target(target: &Path) -> Option<String> {
+    target.to_str().map(|t| t.replace('\\', "/"))
+}
+
+/// Folders pack refuses to take as a source, or a source that holds one:
+/// Windows, the programs and their data, and the home folder whole.
+pub fn system_folders() -> Vec<std::path::PathBuf> {
+    let mut all: Vec<std::path::PathBuf> = [
+        "SystemRoot",
+        "windir",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(std::path::PathBuf::from)
+    .collect();
+    if let Some(home) = std::env::home_dir() {
+        all.push(home.join("AppData"));
+        all.push(home);
+    }
+    all
 }
 
 /// An archive path as UnRAR's C interface takes it: a wide string here.

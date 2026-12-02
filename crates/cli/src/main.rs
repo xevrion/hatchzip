@@ -23,6 +23,7 @@ use hatchzip_core::archive::{Damaged, Kind, PasswordNeeded, WrongPassword};
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::human;
 use hatchzip_core::journal::{Journal, Paths};
+use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, display_name, locate};
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
@@ -245,6 +246,20 @@ fn run(command: Command) -> Result<u8> {
             Ok(code)
         }
         Command::Restore { archive, output } => restore(&archive, output.as_deref()),
+        Command::Pack {
+            folder,
+            output,
+            level,
+            store,
+            check,
+        } => {
+            let method = if store {
+                pack::Method::Store
+            } else {
+                pack::Method::Deflate(level.unwrap_or(6))
+            };
+            pack_folder(&folder, output, method, check)
+        }
         Command::Completions { shell } => {
             // Named after however we were called, so `hz completions bash`
             // completes the `hz` alias.
@@ -823,6 +838,139 @@ fn check_sfv(storage: &Storage) -> Result<Option<PathBuf>> {
     let result = session::check_sfv(storage, &|| STOP.load(Ordering::Relaxed));
     reading.finish();
     result
+}
+
+/// `old-site` packs into `old-site.zip`, next to it.
+fn default_pack_output(folder: &Path) -> PathBuf {
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push(".zip");
+    folder.with_file_name(name)
+}
+
+fn count(n: u64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+fn pack_folder(
+    folder: &Path,
+    output: Option<PathBuf>,
+    method: pack::Method,
+    check: bool,
+) -> Result<u8> {
+    let archive = output.unwrap_or_else(|| default_pack_output(folder));
+    let plan = pack::plan(folder, &archive, method)?;
+    say!(
+        "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
+        plan.source.display(),
+        human(plan.bytes),
+        count(plan.files, "file", "files"),
+        count(plan.folders, "folder", "folders"),
+        count(plan.links, "link", "links"),
+    );
+    say!("  archive                      {}", plan.archive.display());
+    match method {
+        pack::Method::Store => say!("  method                       stored"),
+        pack::Method::Deflate(level) => {
+            say!("  method                       deflate, level {level}")
+        }
+    }
+    say!("  available                    {}", human(plan.available));
+    say!(
+        "  required at most             {BOLD}{}{BOLD:#}",
+        human(plan.needed)
+    );
+    say!("  {DIM}note: the folder is kept, so space is required for the whole archive{DIM:#}");
+    if !plan.same_disk {
+        say!("  {DIM}note: the archive goes on another drive than the folder{DIM:#}");
+    }
+    if plan.leftover {
+        say!(
+            "  {DIM}note: {} is left from an earlier run that stopped, and is removed first{DIM:#}",
+            plan.temp.display()
+        );
+    }
+    if !plan.skipped.is_empty() {
+        eprintln!(
+            "{ERROR}warning:{ERROR:#} {} outside the folder, left out:",
+            if plan.skipped.len() == 1 {
+                "1 symbolic link points".to_string()
+            } else {
+                format!("{} symbolic links point", plan.skipped.len())
+            }
+        );
+        for s in plan.skipped.iter().take(10) {
+            eprintln!("  {} -> {}", s.name, s.target.display());
+        }
+        if plan.skipped.len() > 10 {
+            eprintln!("  and {} more", plan.skipped.len() - 10);
+        }
+    }
+    if check {
+        if plan.fits() {
+            say!("Nothing was written.");
+            return Ok(0);
+        }
+        println!(
+            "{ERROR}The archive may not fit:{ERROR:#} at most {} is required and {} is available. \
+             Compressible files need less; if the disk fills, the partial archive is removed. \
+             Nothing was written.",
+            human(plan.needed),
+            human(plan.available)
+        );
+        return Ok(EXIT_NO_SPACE);
+    }
+    if !plan.fits() {
+        eprintln!(
+            "{ERROR}warning:{ERROR:#} the archive may not fit. If the disk fills, the partial \
+             archive is removed and the folder is unchanged."
+        );
+    }
+
+    ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::Relaxed) {
+            std::process::exit(EXIT_PAUSED.into());
+        }
+        eprintln!("\nStopping. The partial archive is removed; the folder is unchanged.");
+    })
+    .context("installing Ctrl+C handler")?;
+    let bar = progress_bar(plan.bytes, "Packing");
+    let b = bar.clone();
+    let result = pack::pack(&plan, method, &STOP, &mut |n| b.inc(n));
+    bar.finish_and_clear();
+    let size = match result {
+        Ok(size) => size,
+        Err(e) if e.is::<pack::Stopped>() => {
+            eprintln!("Stopped. The partial archive was removed and the folder is unchanged.");
+            return Ok(EXIT_PAUSED);
+        }
+        Err(e) if e.is::<pack::NoSpace>() => {
+            eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+            return Ok(EXIT_NO_SPACE);
+        }
+        Err(e) => return Err(e),
+    };
+    let ratio = if plan.bytes == 0 {
+        String::new()
+    } else {
+        format!(
+            ", {:.0}% of the files' size",
+            size as f64 * 100.0 / plan.bytes as f64
+        )
+    };
+    say!(
+        "{GOOD}Packed{GOOD:#} {}, {} and {} into {} ({}{ratio}). The folder was not changed.",
+        count(plan.files, "file", "files"),
+        count(plan.folders, "folder", "folders"),
+        count(plan.links, "link", "links"),
+        plan.archive.display(),
+        human(size),
+    );
+    Ok(0)
 }
 
 fn entries(n: usize) -> String {

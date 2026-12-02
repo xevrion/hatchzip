@@ -330,6 +330,32 @@ hatchzip test game.7z    # read every file and verify its checksum, writing noth
 
 Plain tar has no checksums for file contents, so `test` on a tar only proves every file can be read in full.
 
+### Pack a folder into a ZIP
+
+```sh
+hatchzip pack old-site --check             # what would be packed, and the space it needs
+hatchzip pack old-site -o old-site.zip     # pack it; old-site is kept unchanged
+hatchzip pack old-site --store             # store files without compressing them
+hatchzip pack old-site --level 9           # deflate level, 1 (fastest) to 9 (smallest)
+```
+
+`pack` writes a new ZIP from a folder: every file, folder (empty ones included) and symbolic link inside it becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
+
+**`pack` keeps the folder.** Nothing in it is removed or changed, so free space is required for the whole archive; packing in place, removing each file once it is safely in the archive, is planned and not part of this release. An archive on the same disk as its files is not a backup.
+
+The archive is written as `old-site.zip.hatchzip-pack-part`, flushed to disk, its index read back, and only then renamed to `old-site.zip`, so an interrupted run or a crash never leaves a partial archive under the name given. The next run removes the leftover file. An existing file is never overwritten. `Ctrl+C` stops the run and removes the partial archive.
+
+Refused before anything is written:
+
+- an archive inside the folder being packed;
+- the root of a drive, a mount point, the system's own folders (such as `/usr`, `/System`, `C:\Windows`, `Program Files`) and the home folder taken whole, or a folder that holds one of them; a folder inside the home folder is fine;
+- another drive mounted inside the folder;
+- devices, pipes and sockets, names that are not valid Unicode, and files named like HatchZip's progress files.
+
+A symbolic link is stored as a link and never followed. A link whose target is outside the folder, such as `/etc/hosts` or `../../elsewhere`, is left out with a warning. Hard links are packed as separate files.
+
+`--check` lists the counts, the free space, and the most space the archive can take, which is the files' total size plus headers, since files that are already compressed don't shrink. It writes nothing, and exits with status 3 when that most does not fit.
+
 ### Machine-readable output (JSON)
 
 The `list` and `check` commands support `--json` for scripts and other tools:

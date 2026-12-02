@@ -55,6 +55,25 @@ pub fn open_existing_no_follow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens an existing regular file for reading only, failing if `path` is a
+/// link or anything but a file, so a link swapped in after the folder was
+/// listed is never read through.
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        // A FIFO swapped in would otherwise block the open until a writer came.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 /// Opens an existing folder to set its mode and time, failing if `path` is
 /// a link or anything but a folder.
 pub fn open_folder_no_follow(path: &Path) -> io::Result<File> {
@@ -159,6 +178,55 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     }
     std::os::unix::fs::symlink(target, link)
+}
+
+/// A moment as local wall-clock time: year, month, day, hour, minute and
+/// second, as a ZIP entry's MS-DOS time records it.
+// `time_t` is 32 bits on some systems.
+#[allow(clippy::unnecessary_cast)]
+pub fn local_parts(t: SystemTime) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    let secs = crate::fsutil::epoch_secs(t)? as libc::time_t;
+    // SAFETY: all zeros is a valid `tm`, as above.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are to locals; `localtime_r` keeps neither.
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return None;
+    }
+    Some((
+        u16::try_from(tm.tm_year + 1900).ok()?,
+        u8::try_from(tm.tm_mon + 1).ok()?,
+        u8::try_from(tm.tm_mday).ok()?,
+        u8::try_from(tm.tm_hour).ok()?,
+        u8::try_from(tm.tm_min).ok()?,
+        // A leap second reads as 60.
+        u8::try_from(tm.tm_sec.min(59)).ok()?,
+    ))
+}
+
+/// The Unix mode a ZIP entry records for a file, type bits included.
+pub fn zip_mode(meta: &fs::Metadata) -> u32 {
+    meta.mode()
+}
+
+/// The device a file is on, to tell a mount point inside a folder.
+pub fn device(meta: &fs::Metadata) -> Option<u64> {
+    Some(meta.dev())
+}
+
+/// A link target as a ZIP entry stores it. Unix paths already use `/`.
+pub fn zip_link_target(target: &Path) -> Option<String> {
+    target.to_str().map(str::to_owned)
+}
+
+/// Folders below the home folder that pack refuses to take whole, and the
+/// home folder itself.
+pub fn home_folders(extra: &[&str]) -> Vec<std::path::PathBuf> {
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    let mut all: Vec<_> = extra.iter().map(|e| home.join(e)).collect();
+    all.push(home);
+    all
 }
 
 #[cfg(test)]

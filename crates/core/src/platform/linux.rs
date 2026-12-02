@@ -4,9 +4,10 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, link_count, local_time,
-    name_problem, open_exclusive, open_existing_no_follow, open_folder_no_follow, path_len,
-    same_filesystem, set_len_now, sync_dir, unlock_folder,
+    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, link_count,
+    local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
+    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
+    unlock_folder, zip_link_target, zip_mode,
 };
 
 /// `PATH_MAX` is 4096 bytes including the terminating NUL; `.hatchzip-part`
@@ -166,6 +167,20 @@ fn xfs_ignores_case(any: &File) -> Option<bool> {
     let mut geometry: Geometry = unsafe { std::mem::zeroed() };
     let got = unsafe { libc::ioctl(any.as_raw_fd(), FSGEOMETRY_V1, &mut geometry) };
     (got == 0).then_some(geometry.flags & FLAGS_DIRV2CI != 0)
+}
+
+/// Folders pack refuses to take as a source, or a source that holds one:
+/// the system's own, and the home folder whole.
+pub fn system_folders() -> Vec<std::path::PathBuf> {
+    let mut all: Vec<std::path::PathBuf> = [
+        "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root",
+        "/run", "/sbin", "/srv", "/sys", "/usr", "/var",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    all.extend(super::unix::home_folders(&[]));
+    all
 }
 
 /// An archive path as UnRAR's C interface takes it: a narrow string here.

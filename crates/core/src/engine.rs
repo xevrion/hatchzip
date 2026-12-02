@@ -1157,11 +1157,18 @@ fn threads_per_unit(units: usize) -> u32 {
 }
 
 /// Added to a file's name while it is written.
-const PART_SUFFIX: &str = ".hatchzip-part";
+pub(crate) const PART_SUFFIX: &str = ".hatchzip-part";
 
 /// Added to an archive's name for its journal, saved tail and folder list,
 /// and to a split ZIP's `.zip` for its stub; see [`crate::journal::Paths`].
-const PROGRESS_SUFFIXES: [&str; 3] = [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"];
+/// `.hatchzip-pack` is kept for the journal of a pack that removes its
+/// sources, so no archive can bring one along before that exists.
+pub(crate) const PROGRESS_SUFFIXES: [&str; 4] = [
+    ".hatchzip",
+    ".hatchzip-tail",
+    ".hatchzip-folders",
+    ".hatchzip-pack",
+];
 
 pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut part = dest.as_os_str().to_owned();
