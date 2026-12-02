@@ -1030,6 +1030,14 @@ fn an_entry_named_like_a_part_file_is_refused() {
     let bytes = tar_bytes(&[Tar::File("docs.HATCHZIP-PART/a.txt", b"a\n")]);
     let archive = write(tmp.path(), "folder.tar", bytes);
     assert_refused(&archive, "'docs.HATCHZIP-PART/a.txt' uses a name ending");
+
+    // The name pack writes an archive under, which its next run removes.
+    let mut z = ZipWriter::new(Cursor::new(Vec::new()));
+    z.start_file("Site.Zip.HatchZip-Pack-Part", stored())
+        .unwrap();
+    z.write_all(b"PK\x03\x04").unwrap();
+    let archive = write(tmp.path(), "pack.zip", z.finish().unwrap().into_inner());
+    assert_refused(&archive, "uses a name ending in .hatchzip-pack-part");
 }
 
 /// One name past 255 bytes, counting the `.hatchzip-part` it is written

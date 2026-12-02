@@ -35,6 +35,7 @@ const MADE_BY: u16 = (3 << 8) | 63;
 
 const ZIP64_TAG: u16 = 0x0001;
 const TIME_TAG: u16 = 0x5455;
+const NTFS_TAG: u16 = 0x000A;
 
 const U32_MAX: u64 = 0xFFFF_FFFF;
 const U16_MAX: u64 = 0xFFFF;
@@ -45,8 +46,8 @@ pub const CENTRAL_FIXED: u64 = 46;
 /// The ZIP64 end record and locator plus the classic end record.
 pub const END_RECORDS: u64 = 56 + 20 + 22;
 /// The most extra data a header gets: ZIP64 sizes and offset, and the
-/// extended timestamp.
-pub const EXTRA_MAX: u64 = 4 + 24 + 9;
+/// larger of the two time fields, the NTFS one.
+pub const EXTRA_MAX: u64 = 4 + 24 + 36;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -72,6 +73,9 @@ struct Record {
     dos_time: u16,
     dos_date: u16,
     unix_time: Option<u32>,
+    /// The time as Windows counts it, for times the extended timestamp
+    /// can't hold.
+    ntfs_time: Option<u64>,
     crc: u32,
     compressed: u64,
     size: u64,
@@ -81,10 +85,20 @@ struct Record {
     zip64_sizes: bool,
 }
 
-/// The most a raw deflate stream of `size` bytes can take, as zlib's
-/// `deflateBound` works it out, plus a little slack.
-pub fn deflate_bound(size: u64) -> u64 {
-    size + (size >> 12) + (size >> 14) + (size >> 25) + 7 + 16
+/// The most a raw deflate stream of `size` bytes can take at `level`.
+/// Levels 2 to 9 stay within zlib's `deflateBound`, plus a little slack.
+/// Level 1 is zlib-rs's `deflate_quick`, which writes fixed-code blocks
+/// and grows incompressible data by up to 9 bits a byte where zlib's
+/// bound allows less than 0.03%: 33,554,432 bytes of noise came out as
+/// 35,389,397 there. Its bound is zlib-ng's `DEFLATE_QUICK_OVERHEAD` (an
+/// eighth) on top of zlib's.
+pub fn deflate_bound(size: u64, level: u32) -> u64 {
+    let zlib = size + (size >> 12) + (size >> 14) + (size >> 25) + 7 + 16;
+    if level <= 1 {
+        zlib + (size >> 3) + 64
+    } else {
+        zlib
+    }
 }
 
 /// Whether an entry of `size` bytes needs ZIP64 sizes in its local header.
@@ -92,7 +106,7 @@ pub fn deflate_bound(size: u64) -> u64 {
 fn needs_zip64_sizes(size: u64, method: Method) -> bool {
     match method {
         Method::Store => size >= U32_MAX,
-        Method::Deflate(_) => deflate_bound(size) >= U32_MAX,
+        Method::Deflate(level) => deflate_bound(size, level) >= U32_MAX,
     }
 }
 
@@ -118,11 +132,24 @@ fn dos_time(t: Option<SystemTime>) -> (u16, u16) {
     (time, date)
 }
 
-/// Seconds since 1970 as the extended timestamp holds them, when they fit
-/// in the unsigned 32 bits HatchZip's reader takes them as.
+/// Seconds since 1970 as the extended timestamp holds them. Info-ZIP and
+/// the field's own description read them as signed 32 bits, so only 1970
+/// to January 2038 goes here; HatchZip's reader would take up to 2106, but
+/// other readers would see 1901.
 fn unix_time(t: Option<SystemTime>) -> Option<u32> {
     let secs = t?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    u32::try_from(secs).ok()
+    i32::try_from(secs).ok().map(|s| s as u32)
+}
+
+/// 100-nanosecond steps since 1601, as the NTFS extra field holds them,
+/// for a time outside what the extended timestamp holds.
+fn ntfs_time(t: Option<SystemTime>) -> Option<u64> {
+    const SECS_FROM_1601_TO_1970: i64 = 11_644_473_600;
+    if unix_time(t).is_some() {
+        return None;
+    }
+    let secs = crate::fsutil::epoch_secs(t?)?.checked_add(SECS_FROM_1601_TO_1970)?;
+    u64::try_from(secs).ok()?.checked_mul(10_000_000)
 }
 
 fn version_needed(method: u16, zip64: bool, dir: bool) -> u16 {
@@ -206,6 +233,7 @@ impl Writer {
             dos_time,
             dos_date,
             unix_time: unix_time(meta.mtime),
+            ntfs_time: ntfs_time(meta.mtime),
             crc: crc32fast::hash(data),
             compressed: size,
             size,
@@ -224,7 +252,9 @@ impl Writer {
     /// what the file held when it was opened; a file that grows or shrinks
     /// while it is read is an error, since its header was sized for it.
     /// Deflate that comes out larger than the data is written again stored,
-    /// as Info-ZIP does. `read` hears how many bytes each read took, and
+    /// as Info-ZIP does. That includes output past 4 GiB from a file whose
+    /// header has no room for ZIP64 sizes, which a bound that held would
+    /// never give. `read` hears how many bytes each read took, and
     /// `stop` is checked between reads.
     pub fn add_file(
         &mut self,
@@ -268,6 +298,7 @@ impl Writer {
             dos_time,
             dos_date,
             unix_time: unix_time(meta.mtime),
+            ntfs_time: ntfs_time(meta.mtime),
             crc: 0,
             compressed: 0,
             size: 0,
@@ -302,7 +333,10 @@ impl Writer {
                 meta.name
             )));
         }
-        if !record.zip64_sizes && compressed >= U32_MAX {
+        // Deflate past 4 GiB from a file below it is larger than the file,
+        // so `add_file` writes it again stored and the header patched here
+        // is overwritten. Stored data is never larger than the file.
+        if !record.zip64_sizes && compressed >= U32_MAX && method == Method::Store {
             return Err(io::Error::other(format!(
                 "'{}' came out larger than its header was sized for",
                 meta.name
@@ -328,7 +362,7 @@ impl Writer {
             put64(&mut extra, r.size);
             put64(&mut extra, r.compressed);
         }
-        time_field(&mut extra, r.unix_time);
+        time_field(&mut extra, r);
         let (csize, size) = if r.zip64_sizes {
             (U32_MAX, U32_MAX)
         } else {
@@ -401,7 +435,7 @@ impl Writer {
                 put16(&mut extra, fields.len() as u16);
                 extra.extend_from_slice(&fields);
             }
-            time_field(&mut extra, r.unix_time);
+            time_field(&mut extra, r);
             let sat = |v: u64, wide: bool| if wide { U32_MAX as u32 } else { v as u32 };
             put32(&mut cd, CENTRAL);
             put16(&mut cd, MADE_BY);
@@ -492,12 +526,22 @@ fn copy(
     }
 }
 
-fn time_field(extra: &mut Vec<u8>, t: Option<u32>) {
-    if let Some(t) = t {
+fn time_field(extra: &mut Vec<u8>, r: &Record) {
+    if let Some(t) = r.unix_time {
         put16(extra, TIME_TAG);
         put16(extra, 5);
         extra.push(1); // modification time only
         put32(extra, t);
+    } else if let Some(t) = r.ntfs_time {
+        put16(extra, NTFS_TAG);
+        put16(extra, 32);
+        put32(extra, 0); // reserved
+        put16(extra, 1); // the times attribute
+        put16(extra, 24);
+        // Modification, access and creation; only the first is known.
+        for _ in 0..3 {
+            put64(extra, t);
+        }
     }
 }
 
@@ -520,7 +564,7 @@ fn put64(v: &mut Vec<u8>, x: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
 
     fn temp(name: &str) -> std::path::PathBuf {
         let dir =
@@ -619,6 +663,50 @@ mod tests {
         assert!(bytes.windows(4).any(|w| w == END64.to_le_bytes()));
         assert!(bytes.windows(4).any(|w| w == LOCATOR64.to_le_bytes()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn noise(len: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect()
+    }
+
+    /// The bound holds the worst deflate does at every level: noise, which
+    /// no level shrinks, at sizes around the encoder's block lengths.
+    #[test]
+    fn deflate_stays_within_its_bound_at_every_level() {
+        for len in [0, 1, 100, 65_535, 65_536, 1 << 20, 3 << 20] {
+            let data = noise(len, len as u32 + 7);
+            for level in 1..=9 {
+                let mut enc =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+                enc.write_all(&data).unwrap();
+                let out = enc.finish().unwrap().len() as u64;
+                let bound = deflate_bound(len as u64, level);
+                assert!(out <= bound, "level {level}, {len} bytes: {out} > {bound}");
+            }
+        }
+    }
+
+    /// Past January 2038 the extended timestamp would read as 1901
+    /// elsewhere, so the NTFS field holds the time instead.
+    #[test]
+    fn times_past_2038_go_in_the_ntfs_field() {
+        let t = |secs| Some(UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        assert_eq!(unix_time(t(i32::MAX as u64)), Some(i32::MAX as u32));
+        assert_eq!(ntfs_time(t(i32::MAX as u64)), None);
+        assert_eq!(unix_time(t(i32::MAX as u64 + 1)), None);
+        let ticks = ntfs_time(t(4_000_000_000)).unwrap();
+        assert_eq!(
+            crate::fsutil::from_filetime(ticks),
+            Some(UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000))
+        );
     }
 
     #[test]

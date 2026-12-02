@@ -218,6 +218,34 @@ pub fn zip_link_target(target: &Path) -> Option<String> {
     target.to_str().map(str::to_owned)
 }
 
+/// A path as the C calls take it.
+pub fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the path holds a NUL byte"))
+}
+
+/// Renames `from` to `to` only if nothing is at `to`, on a file system that
+/// has no rename that refuses to replace. A hard link fails when `to`
+/// exists, so it does the job where hard links work. Without them (FAT,
+/// exFAT), only a check just before the rename is left.
+pub fn rename_no_replace_fallback(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            // The archive is complete under its name either way; a second
+            // name left behind is a leftover the next run removes.
+            let _ = fs::remove_file(from);
+            return Ok(());
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
 /// Folders below the home folder that pack refuses to take whole, and the
 /// home folder itself.
 pub fn home_folders(extra: &[&str]) -> Vec<std::path::PathBuf> {

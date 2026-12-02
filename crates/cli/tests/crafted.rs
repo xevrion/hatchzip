@@ -448,6 +448,7 @@ fn entries_named_like_progress_files_are_refused() {
         "sub/x.zip.HatchZip-Tail",
         "x.7z.001.hatchzip-folders",
         "x.hatchzip/readme.txt",
+        "X.Zip.HatchZip-Pack",
     ] {
         let tmp = TempDir::new().unwrap();
         let mut files = Files::from([("readme.txt".to_string(), b"hello".to_vec())]);

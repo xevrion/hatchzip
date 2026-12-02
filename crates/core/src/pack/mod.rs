@@ -23,6 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use writer::{Meta, Writer};
 pub use writer::{Method, Stopped};
 
+use crate::archive::Kind as ArchiveKind;
 use crate::{fsutil, platform};
 
 /// Added to the archive's name while it is written.
@@ -57,9 +58,11 @@ struct Entry {
     mtime: Option<SystemTime>,
 }
 
-/// A symbolic link left out, since its target is outside the folder.
-pub struct Skipped {
-    /// As the archive would have named it.
+/// A symbolic link whose target is outside the folder. It is stored as is
+/// and never followed, as every link is, and listed so the person knows the
+/// archive refers to something it does not hold.
+pub struct Outside {
+    /// As the archive names it.
     pub name: String,
     pub target: PathBuf,
 }
@@ -72,8 +75,9 @@ pub struct Plan {
     pub archive: PathBuf,
     /// Where the archive is written until it is complete.
     pub temp: PathBuf,
-    /// A file left at [`Plan::temp`] by an earlier run that stopped.
-    /// [`pack`] removes it, unless a run is still writing it.
+    /// A file left at [`Plan::temp`] by an earlier run that stopped: empty,
+    /// or starting as a ZIP does. [`pack`] removes it, unless a run is
+    /// still writing it.
     pub leftover: bool,
     entries: Vec<Entry>,
     pub files: u64,
@@ -81,7 +85,8 @@ pub struct Plan {
     pub links: u64,
     /// The files' sizes, summed.
     pub bytes: u64,
-    pub skipped: Vec<Skipped>,
+    /// Links stored whose targets are outside the folder.
+    pub outside: Vec<Outside>,
     /// The most space the archive can take with this method: every file
     /// stored or at deflate's worst, with every header and record.
     pub needed: u64,
@@ -115,20 +120,17 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
     temp.push(TEMP_SUFFIX);
     let temp = PathBuf::from(temp);
     let leftover = match fs::symlink_metadata(&temp) {
-        Ok(m) if m.is_file() => true,
-        Ok(_) => bail!(
-            "{} already exists and is not a file HatchZip left. Move it away and run the \
-             command again. Nothing was written",
-            temp.display()
-        ),
+        Ok(m) if m.is_file() && left_by_pack(&temp)? => true,
+        Ok(_) => bail!(not_ours(&temp)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
     };
 
     let mut walk = Walk {
+        source: source.clone(),
         device: platform::device(&meta),
         entries: Vec::new(),
-        skipped: Vec::new(),
+        outside: Vec::new(),
         refused: Vec::new(),
     };
     walk.dir(&source, &mut Vec::new())?;
@@ -171,7 +173,7 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
                 bytes += size;
                 match method {
                     Method::Store => size,
-                    Method::Deflate(_) => writer::deflate_bound(size),
+                    Method::Deflate(level) => writer::deflate_bound(size, level),
                 }
             }
         };
@@ -191,7 +193,7 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
         folders,
         links,
         bytes,
-        skipped: walk.skipped,
+        outside: walk.outside,
         needed,
     })
 }
@@ -268,9 +270,11 @@ fn archive_path(archive: &Path, source: &Path) -> Result<PathBuf> {
 }
 
 struct Walk {
+    /// The folder, canonical.
+    source: PathBuf,
     device: Option<u64>,
     entries: Vec<Entry>,
-    skipped: Vec<Skipped>,
+    outside: Vec<Outside>,
     /// Why each item that can't be packed can't, one line each.
     refused: Vec<String>,
 }
@@ -303,13 +307,17 @@ impl Walk {
 
     fn item(&mut self, path: &Path, rel: &mut Vec<String>) -> Result<()> {
         let name = rel.join("/");
-        let last = rel.last().map(|s| s.to_lowercase()).unwrap_or_default();
-        if let Some(why) = reserved(&last) {
+        let last = rel.last().map(String::as_str).unwrap_or_default();
+        if let Some(why) = reserved(&last.to_lowercase()).or_else(|| unreadable_name(last)) {
             self.refused.push(format!("{name}: {why}"));
             return Ok(());
         }
         let meta =
             fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+        if let Some(why) = platform::special_file(path, &meta) {
+            self.refused.push(format!("{name}: {why}"));
+            return Ok(());
+        }
         let mtime = meta.modified().ok();
         let mode = platform::zip_mode(&meta);
         let ft = meta.file_type();
@@ -322,17 +330,19 @@ impl Walk {
                 ));
                 return Ok(());
             };
-            if inside(&rel[..rel.len() - 1], &target) {
-                self.entries.push(Entry {
-                    name,
-                    path: path.to_owned(),
-                    kind: Kind::Link(text),
-                    mode,
-                    mtime,
+            if !inside(&self.source, &rel[..rel.len() - 1], &target) {
+                self.outside.push(Outside {
+                    name: name.clone(),
+                    target,
                 });
-            } else {
-                self.skipped.push(Skipped { name, target });
             }
+            self.entries.push(Entry {
+                name,
+                path: path.to_owned(),
+                kind: Kind::Link(text),
+                mode,
+                mtime,
+            });
         } else if ft.is_dir() {
             if self.device.is_some() && platform::device(&meta) != self.device {
                 self.refused.push(format!(
@@ -394,13 +404,53 @@ fn reserved(lower: &str) -> Option<String> {
     None
 }
 
-/// Whether a link in the folder `parent` (components below the source)
-/// pointing at `target` stays inside the source, judged by its text alone.
-fn inside(parent: &[String], target: &Path) -> bool {
-    let mut depth = parent.len();
+/// Why a name that is fine on this system would not come back under the
+/// same name. HatchZip's reader, like the zip crate and Windows tools,
+/// takes `\` for a folder separator and a `:` for a drive, so `a\b.txt`
+/// would come back as a folder, `..\x` would be refused as a way out of
+/// the destination, and `x:y.txt` would lose its start. On macOS a `/` in a
+/// Finder name is a `:` on disk. Names this system cannot create are
+/// refused too, as extraction would refuse them here.
+fn unreadable_name(name: &str) -> Option<String> {
+    if name.contains('\\') {
+        return Some(
+            "the name holds a backslash, which ZIP readers take for a folder separator; \
+             rename it"
+                .into(),
+        );
+    }
+    if name.contains(':') {
+        return Some(
+            "the name holds a colon (a slash in the Finder), which ZIP readers take for a \
+             drive; rename it"
+                .into(),
+        );
+    }
+    platform::name_problem(name).map(|why| format!("extraction would refuse the name: {why}"))
+}
+
+/// Whether a link in the folder `parent` (components below `source`, the
+/// canonical folder) pointing at `target` stays inside the folder, judged
+/// by its text alone. An absolute target counts as inside when it names a
+/// path under the folder.
+fn inside(source: &Path, parent: &[String], target: &Path) -> bool {
     if target.as_os_str().is_empty() {
         return false;
     }
+    if target.has_root() {
+        let mut path = PathBuf::new();
+        for c in target.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    path.pop();
+                }
+                c => path.push(c),
+            }
+        }
+        return path.starts_with(source) && path != source;
+    }
+    let mut depth = parent.len();
     for c in target.components() {
         match c {
             Component::CurDir => {}
@@ -439,6 +489,8 @@ pub fn pack(
     if plan.leftover {
         remove_leftover(&plan.temp)?;
     }
+    // The lock is held from here until the archive has its name: a second
+    // run on the same output finds this file locked and leaves it alone.
     let file = platform::create_new_no_follow(&plan.temp)
         .with_context(|| format!("creating {}", plan.temp.display()))?;
     // Two runs writing one archive would remove each other's file.
@@ -451,48 +503,96 @@ pub fn pack(
             return Err(e).with_context(|| format!("locking {}", plan.temp.display()));
         }
     }
-    let written = write(plan, file, method, stop, read);
-    let size = match written {
-        Ok(size) => size,
+    let (file, size) = match write(plan, file, method, stop, read) {
+        Ok(written) => written,
         Err(e) => {
             let _ = fs::remove_file(&plan.temp);
             return Err(explain(e));
         }
     };
-    // The name was free when the plan was made; something may have taken it.
-    if fs::symlink_metadata(&plan.archive).is_ok() {
-        let _ = fs::remove_file(&plan.temp);
-        bail!(
-            "{} appeared while the archive was written, and pack never overwrites a file. \
-             Nothing was kept",
-            plan.archive.display()
-        );
+    // The name was free when the plan was made; something may have taken
+    // it since, and this rename never replaces it.
+    match platform::rename_no_replace(&plan.temp, &plan.archive) {
+        Ok(()) => {}
+        Err(e) => {
+            let _ = fs::remove_file(&plan.temp);
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                bail!(
+                    "{} appeared while the archive was written, and pack never overwrites a \
+                     file. Nothing was kept",
+                    plan.archive.display()
+                );
+            }
+            return Err(e).with_context(|| {
+                format!(
+                    "renaming {} to {}. Nothing was kept",
+                    plan.temp.display(),
+                    plan.archive.display()
+                )
+            });
+        }
     }
-    fs::rename(&plan.temp, &plan.archive)
-        .with_context(|| format!("renaming {} to its name", plan.temp.display()))?;
     fsutil::sync_dir(plan.archive.parent().unwrap_or(Path::new(".")))?;
+    drop(file);
     Ok(size)
+}
+
+/// Every file pack writes starts with a local header, unless the run
+/// stopped before the first one reached the disk.
+fn left_by_pack(temp: &Path) -> Result<bool> {
+    let mut f = platform::open_read_no_follow(temp)
+        .with_context(|| format!("opening {}", temp.display()))?;
+    let mut start = [0u8; 4];
+    let mut n = 0;
+    while n < start.len() {
+        match io::Read::read(&mut f, &mut start[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
+        }
+    }
+    Ok(n == 0 || (n == 4 && start == *b"PK\x03\x04"))
+}
+
+fn not_ours(temp: &Path) -> String {
+    format!(
+        "{} already exists and is not an archive HatchZip was writing. Move it away and run the \
+         command again. Nothing was written",
+        temp.display()
+    )
 }
 
 /// A temporary archive a run that stopped left behind, removed unless a run
 /// still has it open.
 fn remove_leftover(temp: &Path) -> Result<()> {
-    if let Ok(f) = platform::open_existing_no_follow(temp) {
-        match f.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                bail!("another HatchZip run is writing {}", temp.display())
-            }
-            Err(fs::TryLockError::Error(e)) => {
-                return Err(e).with_context(|| format!("locking {}", temp.display()));
-            }
+    // Held until the file is gone, so no run that starts writing in the
+    // meantime has its file removed.
+    let lock = match platform::open_existing_no_follow(temp) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", temp.display())),
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            bail!("another HatchZip run is writing {}", temp.display())
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", temp.display()));
         }
     }
-    match fs::remove_file(temp) {
+    // It may have changed since the plan looked.
+    if !left_by_pack(temp)? {
+        bail!(not_ours(temp));
+    }
+    let removed = match fs::remove_file(temp) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).with_context(|| format!("removing {}", temp.display())),
-    }
+    };
+    drop(lock);
+    removed
 }
 
 fn write(
@@ -501,7 +601,7 @@ fn write(
     method: Method,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
-) -> Result<u64> {
+) -> Result<(fs::File, u64)> {
     let crash_after: Option<usize> = knob("HATCHZIP_PACK_CRASH_AFTER").and_then(|v| v.parse().ok());
     let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
     for (i, e) in plan.entries.iter().enumerate() {
@@ -534,11 +634,14 @@ fn write(
     let file = w.finish().context("writing the archive's index")?;
     file.sync_all().context("flushing the archive to disk")?;
     verify(&file, plan)?;
-    Ok(file.metadata()?.len())
+    let size = file.metadata()?.len();
+    Ok((file, size))
 }
 
 /// Reads the index back through the zip crate, a reader that is not this
-/// writer, and checks it lists every entry under its name.
+/// writer, and checks it lists every entry under its name. Then reads it
+/// as extraction would and checks each entry comes back at the path and
+/// as the kind it was packed from.
 fn verify(file: &fs::File, plan: &Plan) -> Result<()> {
     let bad = |e: anyhow::Error| anyhow!("the archive written does not read back: {e:#}");
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(e.into()))?;
@@ -558,6 +661,29 @@ fn verify(file: &fs::File, plan: &Plan) -> Result<()> {
         let name = got.name().map_err(|e| bad(e.into()))?;
         if name != want {
             return Err(bad(anyhow!("entry {i} reads as '{name}', not '{want}'")));
+        }
+    }
+    drop(zip);
+
+    let units = crate::archive::read_back_zip(|| file).map_err(bad)?;
+    for (e, unit) in plan.entries.iter().zip(&units) {
+        let path: PathBuf = e.name.split('/').collect();
+        let kind = match e.kind {
+            Kind::Dir => ArchiveKind::Dir,
+            Kind::File(_) => ArchiveKind::File,
+            Kind::Link(_) => ArchiveKind::Symlink,
+        };
+        match unit.items.as_slice() {
+            [item] if item.path == path && item.kind == kind => {}
+            [item] => {
+                return Err(bad(anyhow!(
+                    "'{}' would be extracted as {:?} at {}",
+                    e.name,
+                    item.kind,
+                    item.path.display()
+                )));
+            }
+            _ => return Err(bad(anyhow!("'{}' does not read as one entry", e.name))),
         }
     }
     Ok(())
@@ -589,14 +715,29 @@ mod tests {
 
     #[test]
     fn links_inside_the_folder_are_told_from_links_out_of_it() {
-        assert!(inside(&[], Path::new("a")));
-        assert!(inside(&parts(&["d"]), Path::new("../a")));
-        assert!(inside(&parts(&["d", "e"]), Path::new("./../../x/y")));
-        assert!(!inside(&[], Path::new("../a")));
-        assert!(!inside(&parts(&["d"]), Path::new("../../a")));
-        assert!(!inside(&parts(&["d"]), Path::new("a/../../..")));
-        assert!(!inside(&[], Path::new("/etc/passwd")));
-        assert!(!inside(&[], Path::new("")));
+        let src = std::env::temp_dir().join("site");
+        let inside = |parent: &[String], target: &str| inside(&src, parent, Path::new(target));
+        assert!(inside(&[], "a"));
+        assert!(inside(&parts(&["d"]), "../a"));
+        assert!(inside(&parts(&["d", "e"]), "./../../x/y"));
+        assert!(!inside(&[], "../a"));
+        assert!(!inside(&parts(&["d"]), "../../a"));
+        assert!(!inside(&parts(&["d"]), "a/../../.."));
+        assert!(!inside(&[], "/etc/passwd"));
+        assert!(!inside(&[], ""));
+        let under = src.join("index.html");
+        assert!(inside(&[], under.to_str().unwrap()));
+        let back_out = src.join("d/../../elsewhere");
+        assert!(!inside(&[], back_out.to_str().unwrap()));
+        assert!(!inside(&[], src.to_str().unwrap()));
+    }
+
+    #[test]
+    fn names_that_would_come_back_different_are_refused() {
+        for name in ["..\\evil.txt", "a\\b.txt", "x:y.txt", "c:z.txt"] {
+            assert!(unreadable_name(name).is_some(), "{name}");
+        }
+        assert!(unreadable_name("plain name.txt").is_none());
     }
 
     #[test]

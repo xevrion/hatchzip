@@ -124,8 +124,9 @@ fn sample(root: &Path) -> PathBuf {
     src
 }
 
+/// Phase 1 only keeps the source, and says so on every run.
 fn pack(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
-    let mut all = vec!["pack"];
+    let mut all = vec!["pack", "--keep-source"];
     all.extend_from_slice(args);
     hatchzip(&all, env)
 }
@@ -359,31 +360,146 @@ fn names_extraction_would_refuse_are_refused() {
     }
 }
 
-/// A link out of the folder is left out with a warning, never followed;
-/// the rest is packed.
+/// Links out of the folder are stored as they are and listed, never
+/// followed, and come back as the same links. An absolute link to a path
+/// inside the folder is not listed as outside.
 #[cfg(unix)]
 #[test]
-fn links_out_of_the_folder_are_left_out() {
+fn links_out_of_the_folder_are_stored_and_listed() {
     let tmp = TempDir::new().unwrap();
     let src = sample(tmp.path());
     let secret = tmp.path().join("secret.txt");
     fs::write(&secret, b"not in the folder").unwrap();
     std::os::unix::fs::symlink(&secret, src.join("absolute")).unwrap();
     std::os::unix::fs::symlink("../../secret.txt", src.join("deep/relative")).unwrap();
+    let canonical = fs::canonicalize(&src).unwrap();
+    std::os::unix::fs::symlink(canonical.join("index.html"), src.join("absolute-inside")).unwrap();
+    let before = manifest(&src);
     let archive = tmp.path().join("site.zip");
     let out = pack(&[s(&src), "-o", s(&archive)], &[]);
     assert_ok(&out);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("2 symbolic links point outside"), "{err}");
+    assert!(err.contains("absolute ->"), "{err}");
+    assert!(err.contains("deep/relative ->"), "{err}");
+    assert!(!err.contains("absolute-inside"), "{err}");
     let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
-    assert!(zip.by_name("absolute").is_err());
-    assert!(zip.by_name("deep/relative").is_err());
-    assert!(zip.by_name("scripts/index-link").unwrap().is_symlink());
+    for name in ["absolute", "deep/relative", "absolute-inside"] {
+        assert!(zip.by_name(name).unwrap().is_symlink(), "{name}");
+    }
     for i in 0..zip.len() {
         let mut data = Vec::new();
         zip.by_index(i).unwrap().read_to_end(&mut data).unwrap();
         assert!(data != b"not in the folder", "a link was followed");
     }
+    drop(zip);
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&archive, &back, &[]));
+    assert_eq!(manifest(&back), before);
+}
+
+/// Names that are fine here but that HatchZip's reader would take apart
+/// (a backslash is a separator to it, a colon a drive) are refused, since
+/// the archive would not come back to the same tree.
+#[cfg(unix)]
+#[test]
+fn names_that_would_come_back_different_are_refused() {
+    for name in ["..\\evil.txt", "a\\b.txt", "x:y.txt", "c:z.txt"] {
+        let tmp = TempDir::new().unwrap();
+        let src = sample(tmp.path());
+        fs::write(src.join("deep").join(name), b"x").unwrap();
+        let archive = tmp.path().join("site.zip");
+        assert_refused(tmp.path(), &[s(&src), "-o", s(&archive)], &[], name);
+        assert!(!archive.exists(), "{name}");
+    }
+}
+
+/// A junction is not followed and not taken for a link: it is refused, as
+/// a mounted drive would be.
+#[cfg(windows)]
+#[test]
+fn junctions_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    let target = tmp.path().join("elsewhere");
+    fs::create_dir_all(&target).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(src.join("junction"))
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "-o", s(&tmp.path().join("site.zip"))],
+        &[],
+        "junction",
+    );
+}
+
+/// Without --keep-source nothing is written: removing sources is not in
+/// this release, and plain `pack` is kept for it.
+#[test]
+fn pack_needs_keep_source() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    let before = listing(tmp.path());
+    let archive = tmp.path().join("site.zip");
+    for extra in [&[][..], &["--check"][..]] {
+        let mut args = vec!["pack", s(&src), "-o", s(&archive)];
+        args.extend_from_slice(extra);
+        let out = hatchzip(&args, &[]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--keep-source"), "{err}");
+        assert_eq!(listing(tmp.path()), before);
+    }
+}
+
+/// A file at the temporary name that is not a ZIP pack started is not
+/// removed: it may be someone's.
+#[test]
+fn a_foreign_file_at_the_temporary_name_is_kept() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    let temp = tmp.path().join("site.zip.hatchzip-pack-part");
+    fs::write(&temp, b"someone's notes").unwrap();
+    let archive = tmp.path().join("site.zip");
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "-o", s(&archive)],
+        &[],
+        "is not an archive HatchZip was writing",
+    );
+    assert_eq!(fs::read(&temp).unwrap(), b"someone's notes");
+}
+
+/// 65,536 entries need the ZIP64 end records by count alone, with nothing
+/// forcing them; the zip crate and HatchZip's `test` both read the result.
+/// Extracting them back would take minutes on macOS, which flushes each
+/// file on its own; pack already read the index back as extraction does.
+#[test]
+fn zip64_by_entry_count_reads_back() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("many");
+    for d in 0..64 {
+        let dir = src.join(format!("d{d:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        for f in 0..1024 {
+            fs::write(dir.join(format!("{f:04}")), b"").unwrap();
+        }
+    }
+    let before = manifest(&src);
+    let archive = tmp.path().join("many.zip");
+    assert_ok(&pack(&[s(&src), "-o", s(&archive), "--store"], &[]));
+    let bytes = fs::read(&archive).unwrap();
+    assert!(bytes.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]));
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert_eq!(zip.len(), 64 + 64 * 1024);
+    drop(zip);
+    assert_ok(&hatchzip(&["test", s(&archive)], &[]));
+    assert_eq!(manifest(&src), before);
 }
 
 #[cfg(unix)]

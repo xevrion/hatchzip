@@ -10,6 +10,42 @@ pub use super::unix::{
     unlock_folder, zip_link_target, zip_mode,
 };
 
+/// Renames `from` to `to`, failing with `AlreadyExists` instead of
+/// replacing a file already at `to`.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (f, t) = (super::unix::c_path(from)?, super::unix::c_path(to)?);
+    // Through `syscall`, since older musl releases have no `renameat2`
+    // wrapper and the release binaries are linked against musl.
+    // SAFETY: both strings outlive the call, which keeps neither.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        // A kernel before 3.15, or a file system without the flag.
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+            super::unix::rename_no_replace_fallback(from, to)
+        }
+        _ => Err(e),
+    }
+}
+
+/// Why pack can't read this item faithfully, when it is a file whose data
+/// is somewhere else. Linux has nothing of the kind pack can tell.
+pub fn special_file(_path: &Path, _meta: &std::fs::Metadata) -> Option<&'static str> {
+    None
+}
+
 /// `PATH_MAX` is 4096 bytes including the terminating NUL; `.hatchzip-part`
 /// is added to a file's path while it is written.
 pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();

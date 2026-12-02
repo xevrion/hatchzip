@@ -252,7 +252,17 @@ fn run(command: Command) -> Result<u8> {
             level,
             store,
             check,
+            keep_source,
         } => {
+            if !keep_source {
+                bail!(
+                    "pack needs --keep-source in this release. Removing the folder's files as \
+                     they go into the archive is not available yet, and plain `pack` is kept \
+                     free for it. Run `hatchzip pack {} --keep-source` to make an archive and \
+                     keep the folder",
+                    folder.display()
+                );
+            }
             let method = if store {
                 pack::Method::Store
             } else {
@@ -894,20 +904,21 @@ fn pack_folder(
             plan.temp.display()
         );
     }
-    if !plan.skipped.is_empty() {
+    if !plan.outside.is_empty() {
         eprintln!(
-            "{ERROR}warning:{ERROR:#} {} outside the folder, left out:",
-            if plan.skipped.len() == 1 {
+            "{DIM}note:{DIM:#} {} outside the folder. Stored as links, never followed; the \
+             archive does not hold what they point to:",
+            if plan.outside.len() == 1 {
                 "1 symbolic link points".to_string()
             } else {
-                format!("{} symbolic links point", plan.skipped.len())
+                format!("{} symbolic links point", plan.outside.len())
             }
         );
-        for s in plan.skipped.iter().take(10) {
+        for s in plan.outside.iter().take(10) {
             eprintln!("  {} -> {}", s.name, s.target.display());
         }
-        if plan.skipped.len() > 10 {
-            eprintln!("  and {} more", plan.skipped.len() - 10);
+        if plan.outside.len() > 10 {
+            eprintln!("  and {} more", plan.outside.len() - 10);
         }
     }
     if check {

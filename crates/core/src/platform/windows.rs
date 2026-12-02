@@ -532,11 +532,89 @@ pub fn zip_mode(meta: &fs::Metadata) -> u32 {
     }
 }
 
-/// The volume a file is on, to tell a mount point inside a folder. Folders
-/// mounted inside another volume are reparse points, which pack treats as
-/// links, so nothing is needed here.
+/// The volume a file is on, to tell a mount point inside a folder. A
+/// volume mounted in a folder is a mount-point reparse point, which
+/// [`special_file`] refuses, so nothing is needed here.
 pub fn device(_meta: &fs::Metadata) -> Option<u64> {
     None
+}
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+/// Why pack can't read this item faithfully, when it is something other
+/// than a plain file, folder or symbolic link. `meta` is the item's own,
+/// not followed. Rust calls every name-surrogate reparse point a link,
+/// junctions and mounted volumes included, and calls other reparse points
+/// files, though opening one without following it reaches its stub rather
+/// than its data. So everything but a real symbolic link is refused here.
+pub fn special_file(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
+    use std::os::windows::fs::MetadataExt;
+    let attrs = meta.file_attributes();
+    if attrs
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+    {
+        return Some(
+            "a cloud placeholder or offline file whose data is not on this disk; make it \
+             available offline first, or move it out of the folder",
+        );
+    }
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return None;
+    }
+    match reparse_tag(path) {
+        Some(IO_REPARSE_TAG_SYMLINK) => None,
+        Some(IO_REPARSE_TAG_MOUNT_POINT) => {
+            Some("a junction or a mounted drive, which pack does not follow")
+        }
+        _ => Some(
+            "a reparse point that is not a symbolic link, such as a deduplicated or cloud \
+             file, which pack cannot read faithfully",
+        ),
+    }
+}
+
+/// The reparse tag of the item at `path`, which the directory entry holds.
+fn reparse_tag(path: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: all zeros is a valid `WIN32_FIND_DATAW`.
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `wide` is NUL-terminated and `data` is a local the call fills.
+    let find = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+    if find == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: `find` came from `FindFirstFileW` and is closed once.
+    unsafe { FindClose(find) };
+    // `dwReserved0` is the tag when the entry is a reparse point.
+    Some(data.dwReserved0)
+}
+
+/// Renames `from` to `to`, failing with `AlreadyExists` instead of
+/// replacing a file already at `to`: `fs::rename` passes
+/// `MOVEFILE_REPLACE_EXISTING`, this does not.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (f, t) = (wide(from), wide(to));
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// A link target as a ZIP entry stores it, with `/` between components so

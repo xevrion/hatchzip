@@ -89,6 +89,33 @@ fn listing<R: Read + Seek>(
     tail_start: u64,
     password: Option<&str>,
 ) -> Result<Opened> {
+    let units = units(&mut zip)?;
+    Ok(Opened {
+        name,
+        format: Box::new(Zip {
+            storage: storage.clone(),
+            meta: zip.metadata(),
+            password: password.map(str::to_owned),
+        }),
+        units,
+        tail_start,
+    })
+}
+
+/// What extraction would make of a ZIP pack just wrote, read with the same
+/// rules as [`open`]: overlapping entries refused, and every entry under
+/// the path and kind extraction gives it. Pack compares this with what it
+/// meant to write, so a name the writer and the reader see differently
+/// fails the pack instead of the extraction.
+pub(crate) fn read_back<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<Vec<Unit>> {
+    let mut zip = open_archive(&mut make)?;
+    if zip.has_overlapping_entries()? {
+        bail!("entries in the archive overlap");
+    }
+    units(&mut zip)
+}
+
+fn units<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<Unit>> {
     // The extended timestamp field (written by Info-ZIP zip) and the NTFS
     // field (written by 7-Zip and Windows tools) hold the modification time
     // in UTC; the DOS time beside them has no zone. An entry already
@@ -161,17 +188,7 @@ fn listing<R: Read + Seek>(
             encrypted: e.encrypted(),
         });
     }
-
-    Ok(Opened {
-        name,
-        format: Box::new(Zip {
-            storage: storage.clone(),
-            meta,
-            password: password.map(str::to_owned),
-        }),
-        units,
-        tail_start,
-    })
+    Ok(units)
 }
 
 /// zip 9.5 reads every name with Windows rules on every system, so a later

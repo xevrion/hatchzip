@@ -225,28 +225,33 @@ pub enum Command {
         #[arg(short, long, value_name = "DIR")]
         output: Option<PathBuf>,
     },
-    /// Pack a folder into a new ZIP archive. The folder is kept unchanged
+    /// Pack a folder into a new ZIP archive, keeping the folder (--keep-source)
     #[command(
-        long_about = "Pack a folder into a new ZIP archive. The folder is kept unchanged.\n\n\
+        long_about = "Pack a folder into a new ZIP archive. The folder is kept unchanged, so \
+            free space is required for the whole archive; one archive on the same disk as its \
+            files is not a backup.\n\n\
+            This release only makes archives that keep the source, and --keep-source is \
+            required: removing each file once it is safely in the archive is planned, and \
+            plain `pack` is kept free for it.\n\n\
             Every file, folder and symbolic link inside the folder becomes an entry, with its \
             path relative to the folder, its modification time and its Unix permissions. Files \
             are compressed with deflate, or stored with --store; a file deflate would make \
             larger is stored. ZIP64 is used where a file, the archive or the number of entries \
-            needs it. HatchZip extracts the result in place like any other ZIP, and 7-Zip, \
-            unzip and bsdtar open it.\n\n\
-            Nothing in the folder is removed or changed: this release always keeps the source \
-            files, so free space is required for the whole archive. One archive on the same \
-            disk is not a backup.\n\n\
+            needs it. Before the archive gets its name it is read back with HatchZip's own \
+            reader, so it extracts in place like any other ZIP; 7-Zip, unzip and bsdtar open \
+            it too.\n\n\
             The archive is written under its name plus .hatchzip-pack-part, flushed to disk, \
-            its index read back, and only then renamed, so an interrupted run never leaves a partial \
-            archive under the name given; the next run removes the leftover. An existing file \
-            is never overwritten.\n\n\
+            its index read back, and only then renamed, so an interrupted run never leaves a \
+            partial archive under the name given; the next run removes the leftover. An \
+            existing file is never overwritten.\n\n\
             Refused before anything is written: an archive inside the folder, a drive's root, \
             a mount point, system folders and the home folder taken whole, or a folder holding \
             one of them, another drive mounted inside the folder, devices, pipes and sockets, \
-            names that are not valid Unicode, and HatchZip's own progress files. A symbolic \
-            link is stored as a link, never followed; a link whose target is outside the \
-            folder is left out with a warning. Hard links are packed as separate files.\n\n\
+            junctions and other reparse points, cloud placeholders, names that are not valid \
+            Unicode, names with a backslash or a colon, names extraction would refuse on this \
+            system, and HatchZip's own progress files. A symbolic link is stored as a link, \
+            never followed; links whose targets are outside the folder are stored too and \
+            listed. Hard links are packed as separate files.\n\n\
             --check prints what would be packed and the most space the archive can take, and \
             writes nothing."
     )]
@@ -265,6 +270,9 @@ pub enum Command {
         /// Show what would be packed and the space required, without writing anything
         #[arg(long)]
         check: bool,
+        /// Keep the folder's files. Required: this release never removes them
+        #[arg(long)]
+        keep_source: bool,
     },
     /// Print a shell completion script
     #[command(long_about = "Print a shell completion script.\n\n\

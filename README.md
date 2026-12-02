@@ -332,29 +332,31 @@ Plain tar has no checksums for file contents, so `test` on a tar only proves eve
 
 ### Pack a folder into a ZIP
 
+`pack` writes a new ZIP from a folder and keeps the folder unchanged, so free space is required for the whole archive. An archive on the same disk as its files is not a backup. Packing in place, removing each file once it is safely in the archive, is planned and not part of this release, so every run needs `--keep-source`; plain `pack` is kept free for that.
+
 ```sh
-hatchzip pack old-site --check             # what would be packed, and the space it needs
-hatchzip pack old-site -o old-site.zip     # pack it; old-site is kept unchanged
-hatchzip pack old-site --store             # store files without compressing them
-hatchzip pack old-site --level 9           # deflate level, 1 (fastest) to 9 (smallest)
+hatchzip pack old-site --keep-source --check            # what would be packed, and the space it needs
+hatchzip pack old-site --keep-source -o old-site.zip    # pack it; old-site is kept unchanged
+hatchzip pack old-site --keep-source --store            # store files without compressing them
+hatchzip pack old-site --keep-source --level 9          # deflate level, 1 (fastest) to 9 (smallest)
 ```
 
-`pack` writes a new ZIP from a folder: every file, folder (empty ones included) and symbolic link inside it becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
+Every file, folder (empty ones included) and symbolic link inside the folder becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. Before the archive gets its name, it is read back with the reader extraction uses, and every entry must come back at the path it was packed from, so HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
 
-**`pack` keeps the folder.** Nothing in it is removed or changed, so free space is required for the whole archive; packing in place, removing each file once it is safely in the archive, is planned and not part of this release. An archive on the same disk as its files is not a backup.
-
-The archive is written as `old-site.zip.hatchzip-pack-part`, flushed to disk, its index read back, and only then renamed to `old-site.zip`, so an interrupted run or a crash never leaves a partial archive under the name given. The next run removes the leftover file. An existing file is never overwritten. `Ctrl+C` stops the run and removes the partial archive.
+The archive is written as `old-site.zip.hatchzip-pack-part`, locked, flushed to disk, its index read back, and only then renamed to `old-site.zip` with a rename that never replaces a file, so an interrupted run or a crash never leaves a partial archive under the name given. The next run removes the leftover file, if it is empty or starts as a ZIP does and no other run holds it; any other file at that name is left alone and the run refused. An existing file is never overwritten. `Ctrl+C` stops the run and removes the partial archive.
 
 Refused before anything is written:
 
 - an archive inside the folder being packed;
 - the root of a drive, a mount point, the system's own folders (such as `/usr`, `/System`, `C:\Windows`, `Program Files`) and the home folder taken whole, or a folder that holds one of them; a folder inside the home folder is fine;
-- another drive mounted inside the folder;
-- devices, pipes and sockets, names that are not valid Unicode, and files named like HatchZip's progress files.
+- another drive mounted inside the folder, and on Windows junctions and reparse points other than symbolic links;
+- cloud placeholders whose data is not on the disk (OneDrive Files On-Demand and offline files on Windows, iCloud Drive placeholders on macOS);
+- devices, pipes and sockets, names that are not valid Unicode, and files named like HatchZip's progress files;
+- names that would not come back under the same name: a backslash, which ZIP readers take for a folder separator, a colon (a `/` in a Finder name), which they take for a drive, and names extraction refuses on this system.
 
-A symbolic link is stored as a link and never followed. A link whose target is outside the folder, such as `/etc/hosts` or `../../elsewhere`, is left out with a warning. Hard links are packed as separate files.
+A symbolic link is stored as a link and never followed. Links whose targets are outside the folder, such as `/etc/hosts` or `../../elsewhere`, are stored as they are and listed, since the archive does not hold what they point to. Hard links are packed as separate files.
 
-`--check` lists the counts, the free space, and the most space the archive can take, which is the files' total size plus headers, since files that are already compressed don't shrink. It writes nothing, and exits with status 3 when that most does not fit.
+`--check` lists the counts, the free space, and the most space the archive can take, which is the files' total size plus headers, since files that are already compressed don't shrink (at level 1, up to an eighth more, the most its fast encoder can grow incompressible data). It writes nothing, and exits with status 3 when that most does not fit.
 
 ### Machine-readable output (JSON)
 
