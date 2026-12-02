@@ -45,7 +45,7 @@
     tooMany: '条目太多，本页无法读完。请使用 hatchzip check。',
     readError: '浏览器无法读取这个文件。',
     encNames: '这个 RAR 的文件名已加密，没有密码就无法读取大小。请输入解压后的大小，或使用 hatchzip check（它会询问密码）。',
-    sevenZ: '7z 把文件列表压缩保存在压缩包里，本页不解压它，所以下面的大小是根据文件大小估算的：解压后的大小至少按压缩包大小计算。如果你知道实际大小（7-Zip 的“属性”中显示），请在下方输入。',
+    sevenZ: '7z 把文件列表压缩保存在压缩包里，本页不解压它，所以下面的大小是根据文件大小估算的：解压后的大小至少按压缩包大小计算。因此无法判断是否放得下。如果你知道实际大小（7-Zip 的“属性”中显示），请在下方输入。',
     compressedTar: '这是压缩的 tar（或其他压缩文件）。不解压就无法知道里面有多少数据。',
     solidRar: '这是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，所以它需要的空间与普通解压相同。',
     linksRar: '这个 RAR 包含链接。HatchZip 会在改动任何内容之前拒绝它。',
@@ -62,6 +62,9 @@
     needs: (x) => `需要 ${x} 可用空间`,
     about: (x) => `约需 ${x} 可用空间`,
     atMost: (x) => `最多约需 ${x} 可用空间`,
+    atLeast: (x) => `至少约需 ${x} 可用空间`,
+    estimatedVerdict: '请在下方输入解压后的大小，才能判断是否放得下。',
+    sparseTar: '这个 tar 包含稀疏文件，HatchZip 不支持稀疏文件。请运行 hatchzip check 查看它的结果。',
     peakNormal: (a, c) => `磁盘峰值占用：压缩包 ${a} + 解压出的文件 ${c}。`,
     peakTemp: (a, c) => `磁盘峰值占用约为：压缩包 ${a} + 两倍的解压内容 ${c}。前提是临时文件夹在同一块磁盘上，并且文件是从那里复制出来的。临时文件夹在其他磁盘上时，那块磁盘也需要放得下解压内容。`,
     peakHz: '磁盘峰值占用约为解压内容加上 HatchZip 一次释放的最大部分，因为它从压缩包末尾开始解压，每完成一部分就把它从压缩包上截掉。',
@@ -94,7 +97,7 @@
     tooMany: 'This archive has too many entries for the page to read. Use hatchzip check.',
     readError: 'The browser could not read this file.',
     encNames: 'This RAR has encrypted file names, so the sizes cannot be read without the password. Type the unpacked size below, or use hatchzip check, which asks for the password.',
-    sevenZ: '7z keeps its file list compressed inside the archive, and the page does not decompress it. The sizes below are a size estimate from file size: the contents are taken to be at least as large as the archive. If you know the real size (7-Zip shows it under Properties), type it below.',
+    sevenZ: '7z keeps its file list compressed inside the archive, and the page does not decompress it. The sizes below are a size estimate from file size: the contents are taken to be at least as large as the archive. That is too uncertain for a yes or no. If you know the real size (7-Zip shows it under Properties), type it below.',
     compressedTar: 'This is a compressed tar (or another compressed file). How much it holds cannot be known without decompressing it.',
     solidRar: 'This is a solid RAR. HatchZip extracts it only while keeping the archive, so it needs as much space as a normal extraction.',
     linksRar: 'This RAR holds links. HatchZip refuses it before changing anything.',
@@ -111,6 +114,9 @@
     needs: (x) => `Needs ${x} free`,
     about: (x) => `Needs about ${x} free`,
     atMost: (x) => `Needs at most about ${x} free`,
+    atLeast: (x) => `Needs at least about ${x} free`,
+    estimatedVerdict: 'Type the unpacked size below to see whether it fits.',
+    sparseTar: 'This tar holds a sparse file, which HatchZip does not support. Run hatchzip check to see what it reports.',
     peakNormal: (a, c) => `At the peak the drive holds the archive (${a}) plus the contents (${c}).`,
     peakTemp: (a, c) => `At the peak the drive holds about the archive (${a}) plus twice the contents (${c}), when the temporary folder is on this drive and the files are copied out of it. When the temporary folder is on another drive, that drive needs room for the contents too.`,
     peakHz: 'At the peak the drive holds about the contents plus the largest part HatchZip frees at once, since it extracts from the end of the archive and cuts each finished part off the archive file.',
@@ -142,11 +148,13 @@
   const sizeIn = $('space-size');
   const sizeUnitIn = $('space-size-unit');
   const out = $('space-result');
+  const status = $('space-status');
 
   $('space-nojs').hidden = true;
   form.hidden = false;
 
-  // Windows counts a GB as 1024^3 bytes; macOS, Linux and HatchZip as 10^9.
+  // Windows counts a GB as 1024^3 bytes; macOS and HatchZip as 10^9. Linux
+  // tools differ (df -h uses 1024^3), so Linux keeps the decimal default.
   const ua = navigator.userAgent;
   if (/Windows/.test(ua)) {
     unitIn.value = 'win-gb';
@@ -253,8 +261,8 @@
   // `.zip`.
   function partOf(name) {
     let m;
-    if ((m = /^(.*)\.(\d{3,})$/.exec(name))) return { set: 'num', stem: m[1], n: +m[2] };
-    if ((m = /^(.*)\.part(\d+)\.rar$/i.exec(name))) return { set: 'part', stem: m[1], n: +m[2] };
+    if ((m = /^(.*)\.(\d{3,})$/.exec(name))) return { set: 'num', stem: m[1], n: +m[2], width: m[2].length };
+    if ((m = /^(.*)\.part(\d+)\.rar$/i.exec(name))) return { set: 'part', stem: m[1], n: +m[2], width: m[2].length };
     if ((m = /^(.*)\.z(\d{2,})$/i.exec(name))) return { set: 'zip', stem: m[1], n: +m[2] };
     if ((m = /^(.*)\.zip$/i.exec(name))) return { set: 'zip', stem: m[1], n: Infinity };
     if ((m = /^(.*)\.([r-y])(\d{2})$/i.exec(name))) {
@@ -265,10 +273,11 @@
     return { set: 'single', stem: name, n: 1 };
   }
 
-  function partName(set, stem, n) {
+  // `width` is the zero padding the picked names use (.part01.rar, .0001).
+  function partName(set, stem, n, width = 1) {
     switch (set) {
-      case 'num': return `${stem}.${String(n).padStart(3, '0')}`;
-      case 'part': return `${stem}.part${n}.rar`;
+      case 'num': return `${stem}.${String(n).padStart(Math.max(3, width), '0')}`;
+      case 'part': return `${stem}.part${String(n).padStart(width, '0')}.rar`;
       case 'zip': return n === Infinity ? `${stem}.zip` : `${stem}.z${String(n).padStart(2, '0')}`;
       case 'rar': {
         if (n === 1) return `${stem}.rar`;
@@ -286,13 +295,15 @@
     const notes = [];
     if (info.length === 1) {
       const p = info[0];
+      // A lone name like clip.1080 is a file, not part 1080 of a set.
+      if (p.set === 'num' && p.width > 3) Object.assign(p, { set: 'single', stem: p.file.name, n: 1 });
       if (p.set === 'zip' && p.n !== Infinity) {
         throw new Fail(S.missing(partName('zip', p.stem, Infinity)));
       }
       if (p.set === 'num') notes.push(S.onlyOne(p.file.name));
       if ((p.set === 'part' || p.set === 'num' || p.set === 'rar') && p.n > 1) {
         const want = [];
-        for (let n = 1; n < p.n && want.length < 10; n++) want.push(partName(p.set, p.stem, n));
+        for (let n = 1; n < p.n && want.length < 10; n++) want.push(partName(p.set, p.stem, n, p.width));
         throw new Fail(S.missing(want.join(', ')));
       }
       return { parts: [p], kind: p.set === 'zip' ? 'single' : p.set, notes };
@@ -309,7 +320,7 @@
     const finite = info.filter((p) => p.n !== Infinity);
     const top = finite.length ? finite[finite.length - 1].n : 0;
     for (let n = 1; n <= top; n++) {
-      if (!have.has(n)) missing.push(partName(first.set, first.stem, n));
+      if (!have.has(n)) missing.push(partName(first.set, first.stem, n, info[0].width));
     }
     if (first.set === 'zip' && !have.has(Infinity)) missing.push(partName('zip', first.stem, Infinity));
     if (missing.length) {
@@ -497,6 +508,9 @@
     let end = 0;
     let pos = 0;
     let paxSize = null;
+    let paxReal = null;
+    let paxSparse = false;
+    let sparse = false;
     while (pos + 512 <= src.size) {
       const h = await src.read(pos, 512);
       if (h.every((x) => x === 0)) break;
@@ -508,16 +522,30 @@
           const text = new TextDecoder().decode(await src.read(pos + 512, stored));
           const m = /(?:^|\n)\d+ size=(\d+)\n/.exec(text);
           if (m) paxSize = +m[1];
+          // A pax sparse file: size= is what is stored, the file is larger.
+          const r = /(?:^|\n)\d+ GNU\.sparse\.(?:realsize|size)=(\d+)\n/.exec(text);
+          if (r) paxReal = +r[1];
+          if (/(?:^|\n)\d+ GNU\.sparse\./.test(text)) paxSparse = true;
         }
         pos += 512 + Math.ceil(stored / 512) * 512;
         continue;
       }
       const dataLen = type === 'S' ? stored : paxSize ?? stored;
-      let real = dataLen;
+      let real = paxReal ?? dataLen;
       if (type === 'S') real = tarNumber(h, 483, 12);
       const file = type === '0' || type === '\0' || type === '7' || type === 'S';
+      if (file && (type === 'S' || paxSparse)) sparse = true;
       const start = end;
       pos += 512;
+      // An old GNU sparse header with more map entries than fit is followed
+      // by extension blocks, each saying in byte 504 whether another follows.
+      if (type === 'S' && h[482]) {
+        let more = 1;
+        while (more && pos + 512 <= src.size) {
+          more = (await src.read(pos, 512))[504];
+          pos += 512;
+        }
+      }
       end = pos + Math.ceil(dataLen / 512) * 512;
       units.push({
         start,
@@ -530,10 +558,12 @@
       });
       pos = end;
       paxSize = null;
+      paxReal = null;
+      paxSparse = false;
       if (units.length > MAX_ENTRIES) throw new Fail(S.tooMany);
       if (units.length % 5000 === 0) progress(units.length);
     }
-    return { format: 'tar', units, top: src.size, tailStart: end, notes: [] };
+    return { format: 'tar', units, top: src.size, tailStart: end, refuse: sparse ? 'sparse' : null, notes: [] };
   }
 
   async function readRar5(src, set, progress) {
@@ -753,12 +783,18 @@
     return e;
   }
 
-  function show(nodes) {
+  // `say` is the short text for screen readers; the results themselves are
+  // not a live region, so typing doesn't re-announce them.
+  function show(nodes, say) {
     out.replaceChildren(...nodes);
+    if (say !== undefined && status.textContent !== say) status.textContent = say;
   }
 
   function parseAmount(input, unit) {
-    const v = parseFloat(String(input.value).replace(',', '.'));
+    let t = String(input.value).trim().replace(/\s/g, '');
+    // 1,500 or 1,500.5 is thousands; a lone comma is a decimal point (1,5).
+    t = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(t) ? t.replace(/,/g, '') : t.replace(',', '.');
+    const v = parseFloat(t);
     if (!Number.isFinite(v) || v < 0) return null;
     return v * unitScale(unit.value);
   }
@@ -809,16 +845,20 @@
     if (contents === null) {
       nodes.push(el('p', '', S.typeSize));
       nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
-      show(nodes);
+      show(nodes, `${nodes[0].textContent} ${S.typeSize}`);
       return;
     }
 
     const normal = known ? a.units.reduce((s, u) => s + onDisk(u.size), 0) : contents;
     const temp = 2 * normal;
     let hz = null;
-    let hzLabel = S.about;
+    let hzLabel = estimated ? S.atLeast : S.about;
     const hzNotes = [];
-    if (!same) {
+    if (a.refuse === 'links') {
+      hzNotes.push(S.linksRar);
+    } else if (a.refuse === 'sparse') {
+      hzNotes.push(S.sparseTar);
+    } else if (!same) {
       hz = known ? normal + Math.max(0, a.top - a.tailStart) : normal;
       hzNotes.push(S.hzOther);
     } else if (a.format === 'ctar') {
@@ -837,8 +877,6 @@
     } else if (a.refuse === 'solid') {
       hz = normal;
       hzNotes.push(S.solidRar);
-    } else if (a.refuse === 'links') {
-      hzNotes.push(S.linksRar);
     } else {
       hz = inPlace(a, margin);
       hzNotes.push(S.peakHz);
@@ -850,18 +888,24 @@
     hzNotes.push(S.reserve);
 
     const scale = Math.max(normal, temp, hz || 0, free || 0, 1);
+    // With a 7z's size only estimated, every figure is a lower bound, too
+    // loose to say yes or no.
+    const sure = !estimated;
+    const normalBar = bar(S.normal, normal, estimated ? S.atLeast : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', sure);
+    const tempBar = bar(S.temp, temp, estimated ? S.atLeast : S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp', sure);
+    const hzBar = bar(S.hz, hz, hzLabel, hzNotes, free, scale, true, 'hz', sure);
     const bars = el('div', 'space-bars');
-    bars.append(bar(S.normal, normal, S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal'));
-    bars.append(bar(S.temp, temp, S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp'));
-    bars.append(bar(S.hz, hz, hzLabel, hzNotes, free, scale, true, 'hz'));
+    bars.append(normalBar, tempBar, hzBar);
     nodes.push(bars);
     if (free === null) nodes.push(el('p', '', S.noFree));
     nodes.push(el('p', '', S.exact));
     nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
-    show(nodes);
+    // The live region gets one short line: the summary and HatchZip's figure.
+    const hzLine = hzBar.querySelector('.space-need');
+    show(nodes, `${nodes[0].textContent} ${S.hz}${zh ? '：' : ': '}${hzLine ? hzLine.textContent : hzNotes[0]}`);
   }
 
-  function bar(label, need, phrase, notes, free, scale, isHz, cls) {
+  function bar(label, need, phrase, notes, free, scale, isHz, cls, sure) {
     const box = el('div', `space-bar space-${cls}`);
     box.append(el('h3', '', label));
     if (need !== null) {
@@ -878,7 +922,9 @@
       box.append(track);
       const line = el('p', 'space-need');
       line.append(el('strong', '', phrase(size(need))));
-      if (free !== null) {
+      if (free !== null && !sure) {
+        line.append(' ', el('span', '', S.estimatedVerdict));
+      } else if (free !== null) {
         let verdict;
         if (!isHz) {
           verdict = free >= need ? S.fits(size(free - need)) : S.short(size(need - free));
@@ -902,10 +948,10 @@
     const mine = ++token;
     analysis = null;
     if (!files.length) {
-      show([]);
+      show([], '');
       return;
     }
-    show([el('p', '', S.reading)]);
+    show([el('p', '', S.reading)], S.reading);
     const progress = (n) => {
       if (mine === token) show([el('p', '', S.readingN(count.format(n)))]);
     };
@@ -928,13 +974,19 @@
       render();
     } catch (err) {
       if (mine !== token) return;
-      show([el('p', 'space-no', err instanceof Fail ? err.message : S.damaged(String(err && err.message)))]);
+      const msg = err instanceof Fail ? err.message : S.damaged(String(err && err.message));
+      show([el('p', 'space-no', msg)], msg);
     }
   }
 
   form.addEventListener('submit', (e) => e.preventDefault());
   filesIn.addEventListener('change', analyze);
-  for (const input of [freeIn, sizeIn]) input.addEventListener('input', render);
+  let typing = 0;
+  const later = () => {
+    clearTimeout(typing);
+    typing = setTimeout(render, 300);
+  };
+  for (const input of [freeIn, sizeIn]) input.addEventListener('input', later);
   for (const input of [unitIn, fsIn, sameIn, sizeUnitIn]) input.addEventListener('change', render);
   if (filesIn.files && filesIn.files.length) analyze();
 })();

@@ -89,13 +89,13 @@
 <input type="text" id="space-free" inputmode="decimal" autocomplete="off" aria-describedby="space-free-help">
 <label class="sr" for="space-unit">单位</label>
 <select id="space-unit">
-<option value="gb">GB（macOS 和 Linux 的算法）</option>
-<option value="tb">TB（macOS 和 Linux 的算法）</option>
+<option value="gb">GB（macOS 的算法）</option>
+<option value="tb">TB（macOS 的算法）</option>
 <option value="win-gb">GB（Windows 的算法）</option>
 <option value="win-tb">TB（Windows 的算法）</option>
 </select>
 </div>
-<p class="note" id="space-free-help">浏览器看不到你的磁盘，所以请输入资源管理器（此电脑）或访达中显示的可用空间。Windows 把 1 GB 算作 1,073,741,824 字节；macOS、Linux 和 HatchZip 算作 1,000,000,000 字节。</p>
+<p class="note" id="space-free-help">浏览器看不到你的磁盘，所以请输入资源管理器（此电脑）或访达中显示的可用空间。Windows 把 1 GB 算作 1,073,741,824 字节；macOS 和 HatchZip 算作 1,000,000,000 字节。在 Linux 上，<code>df -h</code> 也按 1,073,741,824 字节计算，所以请为它的数字选择 Windows 选项，或者运行 <code>df -H</code>。</p>
 </div>
 <div class="space-field">
 <label for="space-fs">磁盘的文件系统</label>
@@ -120,8 +120,8 @@
 <input type="text" id="space-size" inputmode="decimal" autocomplete="off">
 <label class="sr" for="space-size-unit">单位</label>
 <select id="space-size-unit">
-<option value="gb">GB（macOS 和 Linux 的算法）</option>
-<option value="tb">TB（macOS 和 Linux 的算法）</option>
+<option value="gb">GB（macOS 的算法）</option>
+<option value="tb">TB（macOS 的算法）</option>
 <option value="win-gb">GB（Windows 的算法）</option>
 <option value="win-tb">TB（Windows 的算法）</option>
 </select>
@@ -129,13 +129,14 @@
 </div>
 </form>
 
-<div id="space-result" class="space-result" aria-live="polite"></div>
+<p id="space-status" class="sr" aria-live="polite" aria-atomic="true"></p>
+<div id="space-result" class="space-result"></div>
 </section>
 
 <section aria-labelledby="three">
 <h2 id="three">这三个数字分别是什么意思？</h2>
 <ul>
-<li><strong>普通解压（保留压缩包）</strong>是大多数解压工具的做法，也是 HatchZip 使用 <code>--keep-archive</code> 时的做法。写入文件时压缩包仍留在磁盘上，所以磁盘必须同时放下两者：需要的可用空间就是解压内容的大小。本页像 HatchZip 一样，把每个文件向上取整到 4 KiB，因为文件在磁盘上占用的是整块空间。</li>
+<li><strong>普通解压（保留压缩包）</strong>是大多数解压工具的做法。写入文件时压缩包仍留在磁盘上，所以磁盘必须同时放下两者：需要的可用空间就是解压内容的大小。本页像 HatchZip 一样，把每个文件向上取整到 4 KiB，因为文件在磁盘上占用的是整块空间。HatchZip 使用 <code>--keep-archive</code> 时需要的空间与此相近，另外还要加上它事先保存的一个小索引，以及默认保留的 2 GB。</li>
 <li><strong>先解压到临时文件夹的工具</strong>会先把文件写入临时文件夹，再复制到你指定的位置。临时文件夹在同一块磁盘上时，磁盘可能同时存放压缩包、临时文件夹中的一份和最终的一份：约为压缩包加两倍的解压内容。临时文件夹在其他磁盘上时（在 Windows 上通常是 C: 盘的用户文件夹），需要放下解压内容的是那块磁盘。</li>
 <li><strong>HatchZip 就地解压</strong>从压缩包末尾开始解压，每完成一部分就把它从压缩包上截掉，所以空间会边解压边还回来。它需要的是任一时刻最多占用的可用空间：正在解压的那部分的文件，加上之前各部分写入的、超出它们还回的压缩包字节的部分。峰值时磁盘上大约只有解压内容，而不是压缩包加解压内容。HatchZip 默认还会保留 2 GB 可用空间，可用 <code>--keep-free</code> 修改。</li>
 </ul>
@@ -208,6 +209,6 @@
 </footer>
 </div>
 </div>
-<script src="space.js?v=1"></script>
+<script src="space.js?v=2"></script>
 </body>
 </html>

@@ -89,13 +89,13 @@
 <input type="text" id="space-free" inputmode="decimal" autocomplete="off" aria-describedby="space-free-help">
 <label class="sr" for="space-unit">Unit</label>
 <select id="space-unit">
-<option value="gb">GB (as macOS and Linux show it)</option>
-<option value="tb">TB (as macOS and Linux show it)</option>
+<option value="gb">GB (as macOS shows it)</option>
+<option value="tb">TB (as macOS shows it)</option>
 <option value="win-gb">GB (as Windows shows it)</option>
 <option value="win-tb">TB (as Windows shows it)</option>
 </select>
 </div>
-<p class="note" id="space-free-help">Browsers can't see your drives, so type the free space shown in Explorer (This PC) or Finder. Windows counts 1 GB as 1,073,741,824 bytes; macOS, Linux and HatchZip count 1,000,000,000.</p>
+<p class="note" id="space-free-help">Browsers can't see your drives, so type the free space shown in Explorer (This PC) or Finder. Windows counts 1 GB as 1,073,741,824 bytes; macOS and HatchZip count 1,000,000,000. On Linux, <code>df -h</code> also counts 1,073,741,824, so pick the Windows option for its figure, or run <code>df -H</code>.</p>
 </div>
 <div class="space-field">
 <label for="space-fs">File system of the drive</label>
@@ -120,8 +120,8 @@
 <input type="text" id="space-size" inputmode="decimal" autocomplete="off">
 <label class="sr" for="space-size-unit">Unit</label>
 <select id="space-size-unit">
-<option value="gb">GB (as macOS and Linux show it)</option>
-<option value="tb">TB (as macOS and Linux show it)</option>
+<option value="gb">GB (as macOS shows it)</option>
+<option value="tb">TB (as macOS shows it)</option>
 <option value="win-gb">GB (as Windows shows it)</option>
 <option value="win-tb">TB (as Windows shows it)</option>
 </select>
@@ -129,13 +129,14 @@
 </div>
 </form>
 
-<div id="space-result" class="space-result" aria-live="polite"></div>
+<p id="space-status" class="sr" aria-live="polite" aria-atomic="true"></p>
+<div id="space-result" class="space-result"></div>
 </section>
 
 <section aria-labelledby="three">
 <h2 id="three">What do the three figures mean?</h2>
 <ul>
-<li><strong>Normal extraction (keep the archive)</strong> is what most extractors do, and HatchZip with <code>--keep-archive</code>. The archive stays on the drive while the files are written, so the drive must hold both: the free space needed is the size of the contents. The page counts each file rounded up to 4 KiB, the way HatchZip does, since a file takes whole blocks on disk.</li>
+<li><strong>Normal extraction (keep the archive)</strong> is what most extractors do. The archive stays on the drive while the files are written, so the drive must hold both: the free space needed is the size of the contents. The page counts each file rounded up to 4 KiB, the way HatchZip does, since a file takes whole blocks on disk. HatchZip with <code>--keep-archive</code> needs about the same, plus the small index it saves first and the 2 GB it keeps free.</li>
 <li><strong>A tool that extracts to a temp folder first</strong> writes the files into a temporary folder and copies them to where you asked. When that folder is on the same drive, the drive can hold the archive, the copy in the temporary folder and the final copy at once: about the archive plus twice the contents. When the temporary folder is on another drive, as it often is on Windows (the user's folder on C:), that drive needs room for the contents instead.</li>
 <li><strong>HatchZip in place</strong> extracts from the end of the archive and cuts each finished part off the archive file, so the space comes back as it goes. What it needs is the most free space it ever uses up at once: the files of the part being extracted, plus whatever the parts before it wrote beyond the archive bytes they gave back. At the peak the drive holds about the contents, not the archive and the contents. HatchZip also keeps 2 GB free by default; <code>--keep-free</code> changes that.</li>
 </ul>
@@ -208,6 +209,6 @@
 </footer>
 </div>
 </div>
-<script src="space.js?v=1"></script>
+<script src="space.js?v=2"></script>
 </body>
 </html>
