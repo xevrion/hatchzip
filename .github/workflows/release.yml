@@ -643,6 +643,110 @@ jobs:
             dist/HatchZip-x86_64.AppImage*
           if-no-files-found: error
 
+  # `pip install hatchzip`: the CLI as a wheel per platform, built by maturin
+  # from pyproject.toml with the `rar` feature, plus an sdist. Built on every
+  # run, so a dry run checks them too; published to PyPI by the `pypi` job
+  # below, only on a tag and only once PUBLISH_PYPI is true. The Linux wheels
+  # are built in the manylinux and musllinux containers, aarch64 cross
+  # compiled. The macOS wheel holds one universal binary for both
+  # architectures. These binaries are not the Developer ID signed ones from
+  # the macos job: see "PyPI" in packaging/README.md. Their artifacts are
+  # named pypi-*, so they are not attached to the GitHub release.
+  pypi-wheels:
+    name: wheel ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64-manylinux
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            manylinux: '2014'
+            test: true
+          - name: linux-x86_64-musllinux
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            test: false
+          - name: linux-aarch64-manylinux
+            os: ubuntu-24.04
+            target: aarch64-unknown-linux-gnu
+            manylinux: '2014'
+            test: false
+          - name: linux-aarch64-musllinux
+            os: ubuntu-24.04
+            target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            test: false
+          - name: macos-universal2
+            os: macos-15
+            target: universal2-apple-darwin
+            manylinux: ''
+            test: true
+          - name: windows-x86_64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            manylinux: ''
+            test: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          command: build
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --locked --out dist
+      # Installed from the wheel into a fresh venv, the way a user gets it,
+      # then the same smoke test as the other downloads, RAR set included.
+      # The other wheels can't be installed on these runners.
+      - name: install and smoke test
+        if: matrix.test
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python -m venv "$RUNNER_TEMP/venv"
+            py="$RUNNER_TEMP/venv/Scripts/python.exe" exe="$RUNNER_TEMP/venv/Scripts/hatchzip.exe"
+          else
+            python3 -m venv "$RUNNER_TEMP/venv"
+            py="$RUNNER_TEMP/venv/bin/python" exe="$RUNNER_TEMP/venv/bin/hatchzip"
+          fi
+          "$py" -m pip install --quiet --no-index --only-binary :all: --find-links dist hatchzip
+          "$exe" --version
+          "$py" .github/scripts/smoke.py "$exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  pypi-sdist:
+    name: sdist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   publish:
     needs: [linux, linux-arm, windows, macos, linux-packages]
     if: startsWith(github.ref, 'refs/tags/')
@@ -715,3 +819,48 @@ jobs:
             src/packaging/snap
             src/packaging/winget
           if-no-files-found: error
+
+  # Uploads the wheels and the sdist to PyPI with Trusted Publishing: PyPI
+  # trusts this workflow, in this repository, in the `pypi` environment, so
+  # no token is stored anywhere. Off until the variable PUBLISH_PYPI is true;
+  # the one-time setup is "PyPI" in packaging/README.md. Runs after the
+  # GitHub release is published, so PyPI never gets a version the releases
+  # page doesn't have. A version PyPI already has is skipped, since PyPI
+  # never lets a file be replaced.
+  pypi:
+    needs: [publish, pypi-wheels, pypi-sdist]
+    if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/hatchzip/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: pypi-*
+          merge-multiple: true
+      # Every file is of the tag's version, so a tag that doesn't match the
+      # workspace version can't publish something else.
+      - name: check the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          version="${TAG#v}"
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              "hatchzip-$version-"*.whl | "hatchzip-$version.tar.gz") ;;
+              *) echo "::error::$(basename "$f") is not hatchzip $version"; exit 1 ;;
+            esac
+          done
+          # One wheel per pypi-wheels matrix entry, and the sdist.
+          wheels=(dist/*.whl)
+          [ -f "dist/hatchzip-$version.tar.gz" ] && [ "${#wheels[@]}" = 6 ]
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          skip-existing: true
