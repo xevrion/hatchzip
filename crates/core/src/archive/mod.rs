@@ -413,12 +413,14 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     if is_tar(head) {
         return Ok("tar");
     }
-    let ext = storage.primary().to_string_lossy().to_ascii_lowercase();
+    let name = storage
+        .primary()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
     if starts(b"\x1F\x8B") {
         // Look inside: a plain .gz of one file is not an archive.
-        let named = [".tar.gz", ".tgz", ".taz"]
-            .iter()
-            .any(|e| ext.ends_with(e) || ext.contains(&format!("{e}.")));
+        let named = named_with(&name, &[".tar.gz", ".tgz", ".taz"]);
         if gzip_holds_tar(storage)? || named {
             return Ok(targz::NAME);
         }
@@ -463,13 +465,7 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         )?;
         // Like a .tar.gz, a stream that doesn't start with a ustar header is
         // still taken as a tar when its own name says so.
-        let named = named_bzip2(
-            &storage
-                .primary()
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-        );
+        let named = named_with(&name, &[".tar.bz2", ".tbz2", ".tbz"]);
         if is_tar(&first.0[..first.1]) || named {
             return Ok(tarbz2::NAME);
         }
@@ -485,7 +481,7 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         // Look inside, as for gzip: a plain .zst of one file is not an
         // archive. pzstd puts a skippable frame first, so the magic alone
         // does not say where the first real frame is.
-        if named_zstd(&ext) || tarzst::holds_tar(storage)? {
+        if named_with(&name, &[".tar.zst", ".tzst"]) || tarzst::holds_tar(storage)? {
             return Ok(tarzst::NAME);
         }
         bail!(
@@ -496,7 +492,11 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     if starts(b"Rar!\x1A\x07") {
         return Ok(RAR);
     }
-    if ext.ends_with(".tar") || ext.contains(".tar.") {
+    if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
+        return Ok("zip");
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".tar") || lower.contains(".tar.") {
         return Ok("tar");
     }
     // Anything else gets a ZIP parse: self-extracting archives put an
@@ -504,28 +504,15 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     Ok("zip")
 }
 
-/// The file's own name says `.tar.bz2`, alone or before a numeric split
-/// suffix such as `.001`. The folders it sits in don't count.
-fn named_bzip2(name: &str) -> bool {
+/// The file's own name ends with one of `exts`, alone or before a numeric
+/// split suffix such as `.001`. The folders it sits in don't count.
+fn named_with(name: &str, exts: &[&str]) -> bool {
     let name = name.to_ascii_lowercase();
     let base = match name.rsplit_once('.') {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => &name,
     };
-    [".tar.bz2", ".tbz2", ".tbz"]
-        .iter()
-        .any(|e| base.ends_with(e))
-}
-
-/// The file's own name says `.tar.zst`, alone or before a numeric split
-/// suffix such as `.001`. The folders it sits in don't count.
-fn named_zstd(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let base = match name.rsplit_once('.') {
-        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
-        _ => &name,
-    };
-    [".tar.zst", ".tzst"].iter().any(|e| base.ends_with(e))
+    exts.iter().any(|e| base.ends_with(e))
 }
 
 /// Whether the gzip stream `storage` opens with a tar header.
@@ -751,21 +738,51 @@ fn is_symlink_mode(mode: Option<u32>) -> bool {
 
 #[cfg(test)]
 mod named_tests {
-    use super::named_bzip2;
+    use super::named_with;
 
     #[test]
-    fn only_the_file_name_and_a_split_number_select_bzip2() {
-        for yes in ["a.tar.bz2", "A.TBZ2", "a.tbz", "a.tar.bz2.001", "a.tbz2.12"] {
-            assert!(named_bzip2(yes), "{yes}");
-        }
-        for no in [
-            "a.zip",
-            "a.tar.bz2.old",
-            "a.tar.bz2.",
-            "a.bz2",
-            "a.tar.gz.001",
+    fn only_the_file_name_and_a_split_number_select_compressed_tar() {
+        for (exts, yes, no) in [
+            (
+                &[".tar.gz", ".tgz", ".taz"][..],
+                &["a.tar.gz", "A.TGZ", "a.taz", "a.tar.gz.001", "a.tgz.12"][..],
+                &[
+                    "a.zip",
+                    "a.tar.gz.bak",
+                    "a.tar.gz.",
+                    "a.gz",
+                    "a.tar.bz2.001",
+                ][..],
+            ),
+            (
+                &[".tar.bz2", ".tbz2", ".tbz"][..],
+                &["a.tar.bz2", "A.TBZ2", "a.tbz", "a.tar.bz2.001", "a.tbz2.12"][..],
+                &[
+                    "a.zip",
+                    "a.tar.bz2.old",
+                    "a.tar.bz2.",
+                    "a.bz2",
+                    "a.tar.gz.001",
+                ][..],
+            ),
+            (
+                &[".tar.zst", ".tzst"][..],
+                &["a.tar.zst", "A.TZST", "a.tar.zst.001", "a.tzst.12"][..],
+                &[
+                    "a.zip",
+                    "a.tar.zst.old",
+                    "a.tar.zst.",
+                    "a.zst",
+                    "a.tar.gz.001",
+                ][..],
+            ),
         ] {
-            assert!(!named_bzip2(no), "{no}");
+            for name in yes {
+                assert!(named_with(name, exts), "{name}");
+            }
+            for name in no {
+                assert!(!named_with(name, exts), "{name}");
+            }
         }
     }
 }
