@@ -90,6 +90,7 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
             "Español",
             "हिन्दी",
             "Русский",
+            "Svenska",
             "Türkçe",
             "简体中文"
         ]
@@ -99,7 +100,8 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
     assert!(ui.get_formats().contains("Supported formats"));
     assert!(ui.get_summary().contains("1 entry"), "{}", ui.get_summary());
 
-    choose(&settings, 6);
+    let chinese = names.iter().position(|name| name == "简体中文").unwrap() as i32;
+    choose(&settings, chinese);
     assert!(
         ui.get_formats().contains("支持的格式"),
         "{}",
@@ -116,7 +118,7 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
         "{}",
         ui.get_shell_menu_label()
     );
-    assert_eq!(settings.get_language_index(), 6);
+    assert_eq!(settings.get_language_index(), chinese);
     // The first entry is worded again; the names stay in their own scripts
     // whatever is showing.
     assert_eq!(
