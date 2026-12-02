@@ -350,6 +350,20 @@ fn first_not_apart<'a>(
     None
 }
 
+/// The tail is read into memory when the extraction begins and stays there
+/// until it ends. An index is nowhere near [`max_tail`], so a fresh
+/// extraction of an archive that holds more after its last unit is refused.
+pub(crate) fn check_tail(len: u64, tail_start: u64) -> Result<()> {
+    if len.saturating_sub(tail_start) > max_tail() {
+        bail!(
+            "this archive holds more than {} after its last entry, which HatchZip would \
+             have to keep in memory for the whole extraction. The archive was not modified",
+            human(max_tail())
+        );
+    }
+    Ok(())
+}
+
 /// What [`Job::open`] refuses in any archive's units, whatever the format:
 /// data past the end of the file, two units at one offset, sizes no disk
 /// holds, names this system can't create and entries listed twice. Drops
@@ -595,16 +609,9 @@ impl Job {
         let storage = Arc::new(storage);
         let opened = archive::open(&storage, None, password)?;
         let top = storage.original_len();
-        // The tail is read into memory when the extraction begins and stays
-        // there until it ends. An index is nowhere near this big. A run
-        // that already began has it loaded, so only a new one is refused.
-        if top.saturating_sub(opened.tail_start) > max_tail() {
-            bail!(
-                "this archive holds more than {} after its last entry, which HatchZip would \
-                 have to keep in memory for the whole extraction. The archive was not modified",
-                human(max_tail())
-            );
-        }
+        // A run that already began has the tail loaded, so only a new one
+        // is refused.
+        check_tail(top, opened.tail_start)?;
         Self::build(storage, opened, top)
     }
 
@@ -2895,12 +2902,21 @@ mod tests {
     }
 
     /// A listing is planned by the same replay as the job it lists, so a
-    /// caller that only read the index gets the numbers `check` prints.
+    /// caller that only read the index gets the numbers `check` prints. The
+    /// hard link is listed at 0, as a tar header stores it, and the tar
+    /// parser hands the job it at its target's size.
     #[test]
     fn a_listing_plans_like_the_job_it_lists() {
-        use crate::listing::{Entry, ListedUnit, Listing};
+        use crate::listing::{Entry, EntryKind, ListedUnit, Listing};
         let (dir, storage) = storage("listing-plan");
-        let units = vec![unit(0, "a", 5000), unit(20, "b", 1), unit(30, "c", 9000)];
+        let mut link = unit(10, "l", 9000);
+        link.items[0].kind = Kind::HardLink("c".into());
+        let units = vec![
+            unit(0, "a", 5000),
+            link,
+            unit(20, "b", 1),
+            unit(30, "c", 9000),
+        ];
         let listed = units
             .iter()
             .map(|u| ListedUnit {
@@ -2908,10 +2924,18 @@ mod tests {
                 entries: u
                     .items
                     .iter()
-                    .map(|i| Entry {
-                        name: i.path.to_string_lossy().into_owned(),
-                        size: i.size,
-                        kind: i.kind.clone(),
+                    .map(|i| {
+                        let (size, kind) = match &i.kind {
+                            Kind::HardLink(t) => {
+                                (0, EntryKind::HardLink(t.to_string_lossy().into_owned()))
+                            }
+                            _ => (i.size, EntryKind::File),
+                        };
+                        Entry {
+                            name: i.path.to_string_lossy().into_owned(),
+                            size,
+                            kind,
+                        }
                     })
                     .collect(),
             })

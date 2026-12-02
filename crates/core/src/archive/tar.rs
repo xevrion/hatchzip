@@ -4,9 +4,8 @@
 //! stops at the truncation point, where the zeros read like the end of the
 //! archive.
 
-use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use ::tar::EntryType;
@@ -64,7 +63,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             target,
         });
     }
-    size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
+    super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
 
     Ok(Opened {
         name: "tar",
@@ -82,7 +81,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
 /// nothing: "./", and pax global headers, which carry defaults such as the
 /// commit id `git archive` records. Shared with compressed tar, so both
 /// refuse and accept exactly the same entries. A hard link's size is left
-/// at 0 for [`size_links`] to fill in.
+/// at 0 for [`super::size_links`] to fill in.
 pub(super) fn describe<R: Read>(
     e: &mut ::tar::Entry<'_, R>,
 ) -> Result<Option<(Item, Option<Vec<u8>>)>> {
@@ -160,24 +159,6 @@ fn pax_mtime<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Option<i64> {
         .parse::<f64>()
         .ok()?;
     value.is_finite().then(|| value.floor() as i64)
-}
-
-/// Gives every hard link the size of the file it points to. Links are
-/// copied where the filesystem can't hard link, so the space check counts
-/// them at that size, and the file may come after the link in the archive,
-/// so this waits for the whole listing.
-pub(super) fn size_links<'a>(items: impl IntoIterator<Item = &'a mut Item>) {
-    let mut items: Vec<&mut Item> = items.into_iter().collect();
-    let files: HashMap<PathBuf, u64> = items
-        .iter()
-        .filter(|i| i.kind == Kind::File)
-        .map(|i| (i.path.clone(), i.size))
-        .collect();
-    for item in &mut items {
-        if let Kind::HardLink(target) = &item.kind {
-            item.size = files.get(target).copied().unwrap_or(0);
-        }
-    }
 }
 
 impl Format for Tar {

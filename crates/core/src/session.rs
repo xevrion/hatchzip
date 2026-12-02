@@ -364,7 +364,7 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
 /// A link at the default output folder, next to the archive, would send the
 /// extraction wherever it points. A folder the person names is theirs to
 /// choose.
-fn refuse_linked_default(output: &Path) -> Result<()> {
+pub(crate) fn refuse_linked_default(output: &Path) -> Result<()> {
     if fs::symlink_metadata(output).is_ok_and(|m| m.is_symlink()) {
         bail!(
             "{} is a link, so files extracted there would land somewhere else. Remove the link, \

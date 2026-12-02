@@ -10,15 +10,41 @@
 //! bytes can show (overlapping ZIP entries, a damaged stream, a wrong
 //! password, a format's own refusals) is still checked when the archive is
 //! opened with [`session::open`], as for any other.
+//!
+//! Names follow one rule for every format, [`safe_path`], which is stricter
+//! than the ZIP and tar parsers in a few cases: a ZIP name such as `a/../b`
+//! or `C:/x`, which the ZIP parser resolves to `b` and `x`, is refused here,
+//! and so is a tar folder entry whose name leaves the output folder, such as
+//! `../x/`, which the tar parser skips. A listing never accepts a name that
+//! opening the archive refuses.
 
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::archive::{Item, Kind, Unit, safe_path};
+use crate::archive::{self, Item, Kind, Unit, safe_path};
 use crate::engine::{self, CaseClashes};
 use crate::fsutil;
 use crate::session::{self, SpacePlan};
+
+/// What an entry is, as the archive's index records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    /// Its size is the length of the link target, as tar and ZIP count it.
+    Symlink,
+    /// A hard link to the entry stored under this name, checked like
+    /// [`Entry::name`]. Its own size is ignored: it is counted at its
+    /// target's size, since links are copied where the filesystem can't
+    /// hard link.
+    HardLink(String),
+    /// A sparse file, such as a GNU tar sparse entry. Refused.
+    Sparse,
+    /// Anything else the index can record, such as a device or a FIFO,
+    /// named for the message. Refused, as the tar parser refuses it.
+    Other(String),
+}
 
 /// One entry as the archive's index names it.
 #[derive(Clone, Debug)]
@@ -29,9 +55,7 @@ pub struct Entry {
     pub name: String,
     /// The size once extracted.
     pub size: u64,
-    /// For [`Kind::HardLink`], the target is the stored name of the entry
-    /// it links to, checked like [`Entry::name`].
-    pub kind: Kind,
+    pub kind: EntryKind,
 }
 
 /// A byte range of the archive that decodes on its own: a ZIP entry from
@@ -61,10 +85,12 @@ impl Listing {
     /// create (a device name or a trailing dot on Windows, a name longer
     /// than the filesystem allows), an entry listed twice, a file or link
     /// where another entry needs a folder, a hard link to anything but a
-    /// file in the listing, names ending in `.hatchzip-part` or the
-    /// progress file suffixes, data past the end of the archive, two units
-    /// at one offset and sizes no disk holds. Names that differ only in
-    /// case depend on the destination: see [`Listing::check_destination`].
+    /// file in the listing, sparse files, devices and other entries that
+    /// can't be created, names ending in `.hatchzip-part` or the progress
+    /// file suffixes, data past the end of the archive, two units at one
+    /// offset, sizes no disk holds and more than 1 GB after the last unit.
+    /// Names that differ only in case depend on the destination: see
+    /// [`Listing::check_destination`].
     pub fn new(len: u64, tail_start: u64, units: Vec<ListedUnit>) -> Result<Self> {
         let mut checked = Vec::with_capacity(units.len());
         for (key, unit) in units.into_iter().enumerate() {
@@ -81,7 +107,12 @@ impl Listing {
                 encrypted: false,
             });
         }
+        archive::size_links(checked.iter_mut().flat_map(|u| &mut u.items));
+        engine::check_tail(len, tail_start)?;
         engine::check_units(&mut checked, len, tail_start, len)?;
+        // A unit left empty, such as one holding only `./`, is one the
+        // parsers never make: its bytes go with the unit below it.
+        checked.retain(|u| !u.items.is_empty());
         let case_clashes = engine::check_layout(&checked)?;
         Ok(Self {
             units: checked,
@@ -101,14 +132,29 @@ impl Listing {
     /// would be refused for what the listing holds: names that differ only
     /// in case where the folder they meet in isn't known to keep them
     /// apart, a full path longer than this system allows, a link on the way
-    /// to an entry, and a destination that can't become a folder. Files
-    /// already at the entries' paths are not looked at: whether those are
-    /// replaced is the extraction's choice.
+    /// to an entry, and a destination that can't become a folder. A
+    /// relative `out` is resolved against the current folder first, as an
+    /// extraction resolves it. Files already at the entries' paths are not
+    /// looked at: whether those are replaced is the extraction's choice.
+    ///
+    /// A folder the person named may itself be a link. One the caller
+    /// worked out, such as from the archive's name, goes through
+    /// [`Listing::check_default_destination`] instead.
     pub fn check_destination(&self, out: &Path) -> Result<()> {
-        self.case_clashes.check(out)?;
-        session::check_path_lengths(&self.units, out)?;
-        session::no_links_on_the_way(&self.units, out)?;
-        session::check_destination(out, false)
+        let out = std::path::absolute(out)?;
+        self.case_clashes.check(&out)?;
+        session::check_path_lengths(&self.units, &out)?;
+        session::no_links_on_the_way(&self.units, &out)?;
+        session::check_destination(&out, false)
+    }
+
+    /// [`Listing::check_destination`] for an output folder the caller
+    /// worked out rather than one the person named: a link there is
+    /// refused, as [`session::open`] refuses one at the folder it names
+    /// after the archive.
+    pub fn check_default_destination(&self, out: &Path) -> Result<()> {
+        session::refuse_linked_default(&std::path::absolute(out)?)?;
+        self.check_destination(out)
     }
 
     /// `(peak, end)` as [`Job::space_needed`](crate::engine::Job::space_needed)
@@ -134,9 +180,10 @@ impl Listing {
         keep_free: u64,
         keep_archive: bool,
     ) -> Result<SpacePlan> {
-        self.check_destination(out)?;
-        let reclaims = fsutil::same_filesystem(archive_dir, out);
-        let free = fsutil::available_space(out)?;
+        let out = std::path::absolute(out)?;
+        self.check_destination(&out)?;
+        let reclaims = fsutil::same_filesystem(archive_dir, &out);
+        let free = fsutil::available_space(&out)?;
         let (normal_needs, normal_end) = self.space_needed(false);
         let (in_place_needs, in_place_end) = self.space_needed(reclaims);
         // The saved index is deleted at the end, when the archive is kept too.
@@ -176,15 +223,21 @@ impl Listing {
 fn item(entry: Entry) -> Result<Option<Item>> {
     let Entry { name, size, kind } = entry;
     let kind = match kind {
-        Kind::HardLink(target) => {
-            let Some(target) = safe_path(&target.to_string_lossy()) else {
+        EntryKind::File => Kind::File,
+        EntryKind::Dir => Kind::Dir,
+        EntryKind::Symlink => Kind::Symlink,
+        EntryKind::HardLink(target) => {
+            let Some(target) = safe_path(&target) else {
                 bail!(
                     "hard link '{name}' points outside the destination folder; extraction refused"
                 );
             };
             Kind::HardLink(target)
         }
-        kind => kind,
+        EntryKind::Sparse => bail!("'{name}' is a sparse file, which is not supported"),
+        EntryKind::Other(what) => {
+            bail!("'{name}' is a {what} entry, which cannot be created")
+        }
     };
     let Some(path) = safe_path(&name) else {
         let itself = name.split(['/', '\\']).all(|p| p.is_empty() || p == ".");
@@ -203,7 +256,8 @@ fn item(entry: Entry) -> Result<Option<Item>> {
 }
 
 /// Builds a listing from bare paths, for callers that only want the name
-/// checks: every name a file of size 0 in a unit of its own.
+/// checks: every name an entry of size 0 in a unit of its own, a folder
+/// when it ends in `/` or `\`, a file otherwise.
 pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let units: Vec<ListedUnit> = names
         .into_iter()
@@ -213,7 +267,11 @@ pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
             entries: vec![Entry {
                 name: name.to_owned(),
                 size: 0,
-                kind: Kind::File,
+                kind: if name.ends_with(['/', '\\']) {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                },
             }],
         })
         .collect();
@@ -230,11 +288,11 @@ mod tests {
         Entry {
             name: name.into(),
             size,
-            kind: Kind::File,
+            kind: EntryKind::File,
         }
     }
 
-    fn entry(name: &str, kind: Kind) -> Entry {
+    fn entry(name: &str, kind: EntryKind) -> Entry {
         Entry {
             name: name.into(),
             size: 0,
@@ -261,12 +319,15 @@ mod tests {
         format!("{:#}", zip_like(entries).err().expect("refused"))
     }
 
+    /// `a/../b` and `C:/evil` are refused here though the ZIP parser
+    /// resolves them inside the folder: the listing is the stricter one.
     #[test]
     fn names_that_leave_the_folder_are_refused() {
         for name in [
             "../evil",
             "a/../../evil",
             "a/..",
+            "a/../b",
             "C:/evil",
             "C:\\evil",
             "a\0b",
@@ -280,7 +341,7 @@ mod tests {
         }
         let err = refusal(vec![
             file("a", 1),
-            entry("link", Kind::HardLink("../a".into())),
+            entry("link", EntryKind::HardLink("../a".into())),
         ]);
         assert!(err.contains("points outside"), "{err}");
     }
@@ -291,7 +352,7 @@ mod tests {
             file("/abs/a.txt", 1),
             file("./b.txt", 2),
             file("c\\d.txt", 3),
-            entry("./", Kind::Dir),
+            entry("./", EntryKind::Dir),
         ])
         .unwrap();
         let mut paths: Vec<_> = listing
@@ -307,6 +368,7 @@ mod tests {
             .collect();
         assert_eq!(paths, want);
         assert!(check_names(["docs/readme.txt", "src/main.rs"]).is_ok());
+        assert!(check_names(["docs/", "docs/readme.txt", "src\\", "src/main.rs"]).is_ok());
     }
 
     /// Device names are this system's call, exactly as when an archive is
@@ -332,9 +394,9 @@ mod tests {
         assert!(twice.contains("more than once"), "{twice}");
         let file_folder = refusal(vec![file("d", 1), file("d/inner.txt", 1)]);
         assert!(file_folder.contains("requires a folder"), "{file_folder}");
-        let inside_link = refusal(vec![entry("d", Kind::Symlink), file("d/inner.txt", 1)]);
+        let inside_link = refusal(vec![entry("d", EntryKind::Symlink), file("d/inner.txt", 1)]);
         assert!(inside_link.contains("requires a folder"), "{inside_link}");
-        let dangling = refusal(vec![entry("l", Kind::HardLink("gone".into()))]);
+        let dangling = refusal(vec![entry("l", EntryKind::HardLink("gone".into()))]);
         assert!(dangling.contains("not a file in the archive"), "{dangling}");
         let part = refusal(vec![file("a.TXT.HatchZip-Part", 1)]);
         assert!(part.contains(".hatchzip-part"), "{part}");
@@ -355,6 +417,64 @@ mod tests {
         assert!(past.err().unwrap().is::<crate::archive::Damaged>());
         let huge = zip_like(vec![file("a", 1 << 62), file("b", 1 << 62)]);
         assert!(huge.err().unwrap().is::<crate::archive::Damaged>());
+        let tail = Listing::new(2_000_000_200, 200, vec![at(0, "a"), at(100, "b")]);
+        let tail = format!("{:#}", tail.err().unwrap());
+        assert!(tail.contains("after its last entry"), "{tail}");
+    }
+
+    #[test]
+    fn entries_that_cannot_be_created_are_refused() {
+        let sparse = refusal(vec![entry("disk.img", EntryKind::Sparse)]);
+        assert!(sparse.contains("sparse file"), "{sparse}");
+        let fifo = refusal(vec![entry("pipe", EntryKind::Other("Fifo".into()))]);
+        assert!(
+            fifo.contains("Fifo entry, which cannot be created"),
+            "{fifo}"
+        );
+    }
+
+    /// A tar header stores 0 for a hard link, and the link may come before
+    /// its file. It is counted at its target's size, as when the tar is
+    /// opened, since a filesystem without hard links gets a copy.
+    #[test]
+    fn hard_links_count_at_their_targets_size() {
+        let link = entry("link", EntryKind::HardLink("./data.bin".into()));
+        let listing = zip_like(vec![link, file("data.bin", 10_240)]).unwrap();
+        assert_eq!(listing.space_needed(false).0, 50 + 2 * 12_288);
+        let total: u64 = listing
+            .units()
+            .iter()
+            .flat_map(|u| &u.items)
+            .map(|i| i.size)
+            .sum();
+        assert_eq!(total, 2 * 10_240);
+    }
+
+    /// The `./` unit holds nothing, so its bytes go with the unit below,
+    /// as the tar parser leaves them.
+    #[test]
+    fn units_left_empty_are_dropped() {
+        let listing = Listing::new(
+            1_600,
+            1_536,
+            vec![
+                ListedUnit {
+                    start: 0,
+                    entries: vec![file("a", 1)],
+                },
+                ListedUnit {
+                    start: 1_024,
+                    entries: vec![entry("./", EntryKind::Dir)],
+                },
+                ListedUnit {
+                    start: 512,
+                    entries: vec![file("b", 1)],
+                },
+            ],
+        )
+        .unwrap();
+        let starts: Vec<u64> = listing.units().iter().map(|u| u.start).collect();
+        assert_eq!(starts, [512, 0]);
     }
 
     /// The clash is found from the names alone; whether it is refused
@@ -375,6 +495,44 @@ mod tests {
         }
         let apart = zip_like(vec![file("Makefile", 1), file("src/makefile", 1)]).unwrap();
         assert!(apart.check_destination(out.path()).is_ok());
+    }
+
+    /// A relative folder is measured where it resolves to, so a name that
+    /// only fits under the short relative path is refused.
+    #[test]
+    fn a_relative_destination_is_measured_resolved() {
+        let max = crate::platform::MAX_PATH_LEN;
+        let mut name = String::new();
+        while name.len() + 200 < max - "out/".len() {
+            name.push_str(&"x".repeat(199));
+            name.push('/');
+        }
+        name.push_str(&"y".repeat(max - "out/".len() - name.len()));
+        let listing = zip_like(vec![file(&name, 1)]).unwrap();
+        assert!(crate::platform::path_len(&Path::new("out").join(&name)) <= max);
+        let err = format!(
+            "{:#}",
+            listing.check_destination(Path::new("out")).unwrap_err()
+        );
+        assert!(err.contains("longer than this system allows"), "{err}");
+    }
+
+    /// A link at a folder the caller worked out is refused; one the person
+    /// named is theirs to choose.
+    #[test]
+    fn a_linked_default_destination_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let out = dir.path().join("out");
+        if crate::platform::create_symlink(&out, &real).is_err() {
+            // Windows without the right to make links.
+            return;
+        }
+        let listing = zip_like(vec![file("a.txt", 1)]).unwrap();
+        assert!(listing.check_destination(&out).is_ok());
+        let err = listing.check_default_destination(&out).unwrap_err();
+        assert!(err.to_string().contains("is a link"), "{err}");
     }
 
     #[test]
