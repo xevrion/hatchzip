@@ -1,6 +1,6 @@
 # Website
 
-The HatchZip website: static pages, no build step. The only scripts are Cloudflare Web Analytics and Umami, which count visits without cookies; the Content-Security-Policy on every page allows them and nothing else.
+The HatchZip website: static pages, no build step. The only scripts are Cloudflare Web Analytics and Umami, which count visits without cookies; the Content-Security-Policy on every page allows them and nothing else. The exception is the space calculator (`space.html`, `zh-space.html`), which runs `space.js` from this site and has no analytics; its CSP allows that script and sets `connect-src 'none'`. After changing `space.js` or `space.css`, bump the `?v=` number where those pages link them.
 
 | File | Purpose |
 |---|---|
@@ -10,6 +10,7 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 | `stats.py` | Fills in the live numbers between `<!--stat:NAME-->` markers; the pages workflow runs it every hour |
 | `verify.html` | Verify your download: what HatchZip does, checksums, provenance, and the release file table |
 | `update-verify.py` | Regenerates the release file table in `verify.html` |
+| `space.html`, `zh-space.html`, `space.js`, `space.css` | How much space an archive needs to extract. The only page with a script of its own: `space.js` reads the archive's headers in the browser, and the page's CSP (in the HTML and in `_headers`) allows that one script and no connections or analytics |
 | `not-enough-space-to-extract.html`, `winrar-not-enough-space.html`, `7zip-not-enough-space.html` | Guides for people whose extraction ran out of disk space |
 | `indexnow.py`, `4114b1f4eb288ada55a869db5d3b852f.txt` | Submits the sitemap's URLs to IndexNow; the key file proves the site is ours |
 | `style.css` | All styles, light and dark |

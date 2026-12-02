@@ -1,0 +1,98 @@
+/* The space calculator on space.html and zh-space.html. Colours come from
+   style.css. */
+
+.space-form {
+  max-width: 90ch;
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--side);
+}
+
+.space-form[hidden], .space-form [hidden] { display: none; }
+
+.space-field { margin: 0 0 14px; }
+.space-field:last-child { margin-bottom: 0; }
+
+.space-field > label,
+.space-field > .space-legend {
+  display: block;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.space-field .note { margin: 4px 0 0; }
+
+.space-form input[type="file"],
+.space-form input[type="text"],
+.space-form select {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 6px 8px;
+  max-width: 100%;
+}
+
+.space-form input[type="text"] { width: 9em; }
+
+.space-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.space-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.space-check input { margin-top: 0.35em; }
+
+.space-form input:focus-visible,
+.space-form select:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.space-result { max-width: 90ch; }
+.space-summary { font-weight: 600; }
+.space-notes { padding-left: 24px; }
+
+.space-bar { margin: 0 0 20px; }
+.space-bar h3 { margin: 16px 0 6px; }
+
+.space-track {
+  position: relative;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--bg);
+}
+
+.space-fill {
+  display: block;
+  height: 100%;
+  background: var(--muted);
+}
+
+.space-hz .space-fill { background: var(--link); }
+
+/* Where the free space typed in ends. */
+.space-mark {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 3px;
+  margin-left: -1px;
+  background: var(--fg);
+}
+
+.space-need { margin: 6px 0 2px; }
+.space-bar .note { margin: 2px 0; }
+.space-ok, .space-no { font-weight: 600; }
+.space-read { color: var(--muted); font-size: 0.875rem; }
