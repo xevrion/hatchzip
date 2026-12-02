@@ -339,6 +339,16 @@ These are refused while the archive is still untouched:
 - Anything at the name an entry's file is first written under, `<name>.hatchzip-part`, replacing files or not: it would be in the way, and a resume would delete it as its own. An entry whose name, or the name of a folder on its path, ends in `.hatchzip-part`, ignoring case, since it would share that name with another entry's file.
 - An entry whose name, or the name of a folder on its path, ends in `.hatchzip`, `.hatchzip-tail` or `.hatchzip-folders`, ignoring case. A resume trusts progress files of those names for the archive next to them, so an archive must not be able to bring any. The archives found inside another are not offered when progress files are next to them.
 
+## Checking a listing
+
+`hatchzip_core::listing` runs the checks above that depend only on the entries, for a caller that has read an archive's index itself and has not got the archive on disk, such as a tool that fetches a ZIP central directory over the network. Nothing in it opens, creates or writes a file.
+
+- `Listing::new(len, tail_start, units)` takes each unit's offset and its entries' stored names, sizes and kinds. Names go through the same `safe_path` as tar and 7z, and the units through the same checks as `Job::open`: names outside the output folder, names this system can't create, entries listed twice, files or links where a folder is needed, hard links to anything but a file, `.hatchzip-part` and progress file names, data past the end, two units at one offset and sizes no disk holds. The messages are the same.
+- `Listing::check_destination(out)` adds what depends on the output folder: names that differ only in case, path lengths, links on the way, and a destination that can't become a folder. Files already at the entries' paths are not looked at.
+- `Listing::plan(out, archive_dir, keep_free, keep_archive)` returns a `SpacePlan` from the same replay as [the space check](#the-space-check). A listing has no data offsets, so a large entry that could stream is counted whole: the plan never asks for less than `hatchzip check`, and can ask for more for one large stored or deflated entry on a filesystem that punches holes. The archive is assumed to be in `archive_dir` already.
+
+What only the archive's bytes show (overlapping ZIP entries, damage, a wrong password, each format's own refusals) is still checked when the archive is opened.
+
 ## Operating systems
 
 Everything that differs between systems lives in `crates/core/src/platform/`, one file per system:
