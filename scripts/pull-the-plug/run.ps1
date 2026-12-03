@@ -371,10 +371,9 @@ function Invoke-ToEnd {
     return $p.ExitCode
 }
 
-Find-HatchZip
-
 switch ($mode) {
     'auto' {
+        Find-HatchZip
         Initialize-Work
         if ($Seed -ne 0) { $rng = New-Object Random($Seed) } else { $rng = New-Object Random }
         if ($MaxDelay -le 0) {
@@ -439,8 +438,10 @@ switch ($mode) {
             Assert-Ours $Work
             $script:Work = (Resolve-Path -LiteralPath $Work).ProviderPath
             Read-State
+            Find-HatchZip
             Write-Host "Continuing the run in $($script:Work) for another cut"
         } else {
+            Find-HatchZip
             Initialize-Work
         }
         $verify = Join-Path $PSScriptRoot 'run.ps1'
