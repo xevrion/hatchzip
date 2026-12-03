@@ -194,18 +194,51 @@ pub fn set_len_now(file: &File, len: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Compares backing volume GUIDs (DOS share prefixes on network paths).
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    };
+
     let volume = |p: &Path| {
-        fs::canonicalize(p)
-            .ok()
-            .and_then(|p| match p.components().next() {
-                Some(Component::Prefix(prefix)) => {
-                    Some(prefix.as_os_str().to_string_lossy().to_lowercase())
-                }
-                _ => None,
-            })
+        let f = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(p)
+            .ok()?;
+        let path = final_path_with(&f, VOLUME_NAME_GUID)
+            .or_else(|| final_path_with(&f, VOLUME_NAME_DOS))?;
+        volume_prefix(&path)
     };
     volume(a).is_some_and(|v| Some(v) == volume(b))
+}
+
+fn volume_prefix(path: &str) -> Option<String> {
+    match Path::new(path).components().next() {
+        Some(Component::Prefix(prefix)) => {
+            Some(prefix.as_os_str().to_string_lossy().to_lowercase())
+        }
+        _ => None,
+    }
+}
+
+fn final_path_with(file: &File, flags: u32) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let handle = file.as_raw_handle();
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let len =
+        unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) };
+    if len == 0 || len >= buf.len() as u32 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
@@ -270,24 +303,12 @@ fn punch_unit(path: &Path) -> u64 {
 /// The same, for the archive itself: the volume is taken from its handle,
 /// since the caller has no path to give.
 fn punch_unit_of(file: &File) -> u64 {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_DOS};
+    use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
 
-    let handle = file.as_raw_handle();
-    let needed =
-        unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
-    if needed == 0 {
+    let Some(path) = final_path_with(file, VOLUME_NAME_DOS) else {
         return PUNCH_UNIT_FALLBACK;
-    }
-    let mut buf = vec![0u16; needed as usize];
-    let len = unsafe {
-        GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, VOLUME_NAME_DOS)
     };
-    if len == 0 || len >= buf.len() as u32 {
-        return PUNCH_UNIT_FALLBACK;
-    }
-    let name = plain_path(&String::from_utf16_lossy(&buf[..len as usize]));
-    punch_unit(Path::new(&name))
+    punch_unit(Path::new(&plain_path(&path)))
 }
 
 /// A path from `GetFinalPathNameByHandleW` without the verbatim prefix the
@@ -697,5 +718,37 @@ mod tests {
             super::ignores_case(tmp.path()),
             tmp.path().join("probe.txt").exists()
         );
+    }
+
+    #[test]
+    fn same_filesystem_identifies_volume_even_while_archive_is_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("archive.bin");
+        let out = tmp.path().join("out");
+        fs::write(&archive, b"data").unwrap();
+        fs::create_dir(&out).unwrap();
+
+        assert!(super::same_filesystem(&archive, &out));
+        let _lock = super::open_exclusive(&archive).unwrap();
+        assert!(super::same_filesystem(&archive, &out));
+        assert!(!super::same_filesystem(
+            &archive,
+            &tmp.path().join("missing")
+        ));
+    }
+
+    #[test]
+    fn volume_prefix_distinguishes_volume_guids_and_unc_shares() {
+        let a = super::volume_prefix(r"\\?\Volume{AAAA}\a");
+        assert!(a.is_some());
+        assert_eq!(a, super::volume_prefix(r"\\?\Volume{aaaa}\b"));
+        assert_ne!(a, super::volume_prefix(r"\\?\Volume{bbbb}\a"));
+
+        let share = super::volume_prefix(r"\\?\UNC\Host\Share\a");
+        assert!(share.is_some());
+        assert_eq!(share, super::volume_prefix(r"\\?\UNC\host\share\b"));
+        assert_ne!(share, super::volume_prefix(r"\\?\UNC\host\other\a"));
+
+        assert_eq!(super::volume_prefix(r"relative\path"), None);
     }
 }
