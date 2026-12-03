@@ -673,7 +673,9 @@ jobs:
           - name: linux-aarch64-manylinux
             os: ubuntu-24.04
             target: aarch64-unknown-linux-gnu
-            manylinux: '2014'
+            # The 2014 image's ARM cross compiler predates C++14, which
+            # UnRAR needs.
+            manylinux: '2_28'
             test: false
           - name: linux-aarch64-musllinux
             os: ubuntu-24.04
