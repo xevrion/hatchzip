@@ -1,26 +1,38 @@
-# nixpkgs
+# Nix packaging
 
-`package.nix` is the package for a nixpkgs submission, at
-`pkgs/by-name/ha/hatchzip/package.nix`. It builds the command line tool from
-the release tag without the `rar` feature, so the build is MIT/Apache-2.0
-throughout, adds the `hz` short name, completions and the man page, and runs
-the test suite as a debug build, since the tests lower limits through
-environment variables that only debug builds read (`test_knob` in
-`crates/core/src/engine.rs`).
+HatchZip provides a Nix flake for building and running the CLI. The flake is the
+canonical packaging definition and the path used to test Nix builds.
 
-Built and tested on x86_64-linux at v0.1.8 (2026-10-30): every test binary
-passed, and `hatchzip --version`, `hz --version` and a real extraction ran
-from the output.
+`package.nix` is kept as a reusable derivation that takes `src` and `version` as
+arguments. It contains the build and installation logic, including shell
+completions, the `hz` symlink and the man page.
+
+## nixpkgs
+
+When submitting HatchZip to nixpkgs, the package definition must be maintained
+separately in nixpkgs.
+
+nixpkgs does not allow import-from-derivation (IFD), so it cannot import
+`package.nix` from the fetched upstream source or read its `Cargo.toml` and
+`Cargo.lock` during evaluation. Instead, the nixpkgs expression should carry its
+own copy of the package definition, using `fetchFromGitHub` for the source and
+`cargoHash` for Cargo dependencies.
+
+The nixpkgs expression can be based directly on `package.nix`, keeping the build
+and installation logic consistent between both definitions. The nixpkgs package
+should use an explicit version and source hash.
 
 Before submitting:
 
 1. nixpkgs needs a maintainer for a new package: add yourself to
-   `maintainers/maintainer-list.nix` in a first commit (`maintainers: add
-   xevrion`), then set `maintainers = with lib.maintainers; [ xevrion ];`.
-2. Read nixpkgs' CONTRIBUTING, including its policy on disclosing automated
-   or AI assistance in commits.
-3. Commit as `hatchzip: init at <version>` and open the PR with their
-   template.
+   `maintainers/maintainer-list.nix` in a first commit
+   (`maintainers: add xevrion`), then set
+   `maintainers = with lib.maintainers; [ xevrion ];`.
+2. Read nixpkgs' CONTRIBUTING, including its policy on disclosing automated or
+   AI assistance in commits.
+3. Commit as `hatchzip: init at <version>` and open the PR with their template.
 
-For a new version, update `version`, then the `hash` and `cargoHash` from
-the mismatch nix reports on the first build (or run `nix-update hatchzip`).
+When updating the nixpkgs package, update its `version`, source `hash` and
+`cargoHash`. These hashes are independent of the upstream flake: the source hash
+verifies the fetched source, while `cargoHash` verifies the vendored Cargo
+dependencies.
