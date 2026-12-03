@@ -4,8 +4,8 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, link_count,
-    local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
+    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
+    link_count, local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
     open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
     unlock_folder, zip_link_target, zip_mode,
 };

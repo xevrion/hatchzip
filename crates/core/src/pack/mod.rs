@@ -120,7 +120,7 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
     temp.push(TEMP_SUFFIX);
     let temp = PathBuf::from(temp);
     let leftover = match fs::symlink_metadata(&temp) {
-        Ok(m) if m.is_file() && left_by_pack(&temp)? => true,
+        Ok(m) if m.is_file() && left_by_another_pack(&temp)? => true,
         Ok(_) => bail!(not_ours(&temp)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
@@ -537,11 +537,23 @@ pub fn pack(
     Ok(size)
 }
 
-/// Every file pack writes starts with a local header, unless the run
-/// stopped before the first one reached the disk.
-fn left_by_pack(temp: &Path) -> Result<bool> {
-    let mut f = platform::open_read_no_follow(temp)
+/// [`left_by_pack`] for a file no lock is held on yet. A run still writing
+/// it holds a lock, which Windows enforces on reads: such a file is pack's,
+/// and [`pack`] then says another run is writing it.
+fn left_by_another_pack(temp: &Path) -> Result<bool> {
+    let f = platform::open_read_no_follow(temp)
         .with_context(|| format!("opening {}", temp.display()))?;
+    match left_by_pack(&f, temp) {
+        Err(e) if e.downcast_ref().is_some_and(platform::is_locked) => Ok(true),
+        r => r,
+    }
+}
+
+/// Every file pack writes starts with a local header, unless the run
+/// stopped before the first one reached the disk. Read through `f`, from
+/// its start: a second handle can't read a file this process has locked
+/// on Windows.
+fn left_by_pack(mut f: &fs::File, temp: &Path) -> Result<bool> {
     let mut start = [0u8; 4];
     let mut n = 0;
     while n < start.len() {
@@ -583,7 +595,7 @@ fn remove_leftover(temp: &Path) -> Result<()> {
         }
     }
     // It may have changed since the plan looked.
-    if !left_by_pack(temp)? {
+    if !left_by_pack(&lock, temp)? {
         bail!(not_ours(temp));
     }
     let removed = match fs::remove_file(temp) {

@@ -84,6 +84,11 @@ pub fn open_folder_no_follow(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Locks here are advisory, so a read never fails because of one.
+pub fn is_locked(_e: &io::Error) -> bool {
+    false
+}
+
 /// Gives the owner full access to a folder that an earlier, interrupted run
 /// already set, so it can be opened and looked into to be set again. The
 /// caller has just checked that `path` is no link.

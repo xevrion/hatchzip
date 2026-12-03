@@ -5,6 +5,13 @@ use std::path::{Component, Path};
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_DELETE: u32 = 0x4;
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
+/// Whether a read failed because another handle holds a lock on the bytes.
+/// Locks on Windows are mandatory, even between two handles of one process.
+pub fn is_locked(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
+}
 
 /// Opens the archive for writing so that nobody else can write to it. A
 /// byte-range lock would be mandatory here and block our own readers, so the
