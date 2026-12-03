@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>解压这个压缩包需要多少空间？</title>
+<meta name="description" content="选择一个 ZIP、RAR、7z 或 tar 压缩包，或者分卷压缩包的全部分卷，即可看到普通解压、先解压到临时文件夹的工具，以及 HatchZip 就地解压各需要多少可用磁盘空间。在浏览器中读取，不上传任何内容。">
+<link rel="canonical" href="https://hatchzip.dev/zh-space.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/space.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-space.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/space.html">
+<meta property="og:url" content="https://hatchzip.dev/zh-space.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="解压这个压缩包需要多少空间？">
+<meta property="og:description" content="用三种方式看一个压缩包解压需要多少可用磁盘空间。本页只在浏览器中读取文件头，不上传任何内容。">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
+<meta property="article:published_time" content="2026-12-03">
+<meta property="article:modified_time" content="2026-12-03">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"WebApplication","name":"解压这个压缩包需要多少空间？","description":"在浏览器中读取 ZIP、RAR、7z 或 tar 压缩包的文件头，显示普通解压、先解压到临时文件夹的工具，以及 HatchZip 就地解压各需要多少可用磁盘空间。不上传任何内容。","url":"https://hatchzip.dev/zh-space.html","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript","isAccessibleForFree":true,"inLanguage":"zh-Hans","dateModified":"2026-12-03","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"解压需要多少空间","item":"https://hatchzip.dev/zh-space.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="space.css?v=1">
+</head>
+<body>
+<div class="page">
+<aside class="side">
+<a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="网站">
+<ul>
+<li><a href="zh.html">首页</a></li>
+<li><a href="zh.html#download">下载</a></li>
+</ul>
+<p class="label">指南</p>
+<ul>
+<li><a href="zh-space.html" aria-current="page">解压需要多少空间</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">空间不足无法解压</a></li>
+<li><a href="zh-winrar-not-enough-space.html">WinRAR 空间不足</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 空间不足</a></li>
+</ul>
+<p class="label">项目</p>
+<ul>
+<li><a href="verify.html">校验下载文件（英文）</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">源代码</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">报告问题</a></li>
+</ul>
+<p class="label">语言</p>
+<ul>
+<li><a href="space.html" lang="en" hreflang="en">English</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="面包屑导航">
+<ol>
+<li><a href="zh.html">HatchZip</a></li>
+<li aria-current="page">解压需要多少空间</li>
+</ol>
+</nav>
+<h1>解压这个压缩包需要多少空间？</h1>
+</header>
+<main>
+<p class="answer">普通解压需要能放下压缩包里全部内容的可用空间，因为压缩包要一直留在磁盘上，直到解压结束。先把文件解压到同一块磁盘上的临时文件夹的工具，可能需要约两倍的空间。HatchZip 就地解压，边解压边把压缩包占用的空间还回来，所以它需要的可用空间约为解压内容减去压缩包，再加上它一次释放的最大部分，以及默认保留的 2 GB。在下方选择你的压缩包，即可看到它的三个数字。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a>（英文）的开发者。更新于 <time class="nw" datetime="2026-12-03">2026-12-03</time>。</p>
+
+<section aria-labelledby="calc">
+<h2 id="calc">我的压缩包需要多少空间？</h2>
+<p id="space-nojs">这个计算器需要 JavaScript，而当前浏览器关闭或阻止了它。没有它时，<code>hatchzip check game.zip</code> 会给出你的磁盘上的确切数字，且不做任何改动。<a href="zh.html#download">下载 HatchZip</a>，其中包含命令行工具。</p>
+
+<form id="space-form" class="space-form" hidden>
+<div class="space-field">
+<label for="space-files">压缩包，或分卷压缩包的全部分卷</label>
+<input type="file" id="space-files" multiple aria-describedby="space-files-help">
+<p class="note" id="space-files-help">分卷压缩包请一次选中全部分卷（<code>.z01</code> 到 <code>.zip</code>、从 <code>.part1.rar</code> 起、<code>.rar</code> 加从 <code>.r00</code> 起，或从 <code>.001</code> 起）。本页只在这个浏览器中读取文件头，不上传任何内容。</p>
+</div>
+<div class="space-field">
+<label for="space-free">磁盘的可用空间</label>
+<div class="space-inline">
+<input type="text" id="space-free" inputmode="decimal" autocomplete="off" aria-describedby="space-free-help">
+<label class="sr" for="space-unit">单位</label>
+<select id="space-unit">
+<option value="gb">GB（macOS 的算法）</option>
+<option value="tb">TB（macOS 的算法）</option>
+<option value="win-gb">GB（Windows 的算法）</option>
+<option value="win-tb">TB（Windows 的算法）</option>
+</select>
+</div>
+<p class="note" id="space-free-help">浏览器看不到你的磁盘，所以请输入资源管理器（此电脑）或访达中显示的可用空间。Windows 把 1 GB 算作 1,073,741,824 字节；macOS 和 HatchZip 算作 1,000,000,000 字节。在 Linux 上，<code>df -h</code> 也按 1,073,741,824 字节计算，所以请为它的数字选择 Windows 选项，或者运行 <code>df -H</code>。</p>
+</div>
+<div class="space-field">
+<label for="space-fs">磁盘的文件系统</label>
+<select id="space-fs">
+<option value="ntfs">NTFS（Windows）</option>
+<option value="apfs">APFS（macOS）</option>
+<option value="ext4">ext4 或 XFS（Linux）</option>
+<option value="btrfs">btrfs（Linux）</option>
+<option value="exfat">exFAT（很多 U 盘和 SD 卡）</option>
+<option value="fat32">FAT32（较旧的 U 盘）</option>
+</select>
+</div>
+<div class="space-field">
+<div class="space-check">
+<input type="checkbox" id="space-same" checked>
+<label for="space-same">压缩包就在我要解压到的磁盘上</label>
+</div>
+</div>
+<div class="space-field" id="space-size-row" hidden>
+<label for="space-size">解压后的大小（如果知道）</label>
+<div class="space-inline">
+<input type="text" id="space-size" inputmode="decimal" autocomplete="off">
+<label class="sr" for="space-size-unit">单位</label>
+<select id="space-size-unit">
+<option value="gb">GB（macOS 的算法）</option>
+<option value="tb">TB（macOS 的算法）</option>
+<option value="win-gb">GB（Windows 的算法）</option>
+<option value="win-tb">TB（Windows 的算法）</option>
+</select>
+</div>
+</div>
+</form>
+
+<p id="space-status" class="sr" aria-live="polite" aria-atomic="true"></p>
+<div id="space-result" class="space-result"></div>
+</section>
+
+<section aria-labelledby="three">
+<h2 id="three">这三个数字分别是什么意思？</h2>
+<ul>
+<li><strong>普通解压（保留压缩包）</strong>是大多数解压工具的做法。写入文件时压缩包仍留在磁盘上，所以磁盘必须同时放下两者：需要的可用空间就是解压内容的大小。本页像 HatchZip 一样，把每个文件向上取整到 4 KiB，因为文件在磁盘上占用的是整块空间。HatchZip 使用 <code>--keep-archive</code> 时需要的空间与此相近，另外还要加上它事先保存的一个小索引，以及默认保留的 2 GB。</li>
+<li><strong>先解压到临时文件夹的工具</strong>会先把文件写入临时文件夹，再复制到你指定的位置。临时文件夹在同一块磁盘上时，磁盘可能同时存放压缩包、临时文件夹中的一份和最终的一份：约为压缩包加两倍的解压内容。临时文件夹在其他磁盘上时（在 Windows 上通常是 C: 盘的用户文件夹），需要放下解压内容的是那块磁盘。</li>
+<li><strong>HatchZip 就地解压</strong>从压缩包末尾开始解压，每完成一部分就把它从压缩包上截掉，所以空间会边解压边还回来。它需要的是任一时刻最多占用的可用空间：正在解压的那部分的文件，加上之前各部分写入的、超出它们还回的压缩包字节的部分。峰值时磁盘上大约只有解压内容，而不是压缩包加解压内容。HatchZip 默认还会保留 2 GB 可用空间，可用 <code>--keep-free</code> 修改。</li>
+</ul>
+</section>
+
+<section aria-labelledby="temp">
+<h2 id="temp">为什么临时文件夹会让所需空间翻倍？</h2>
+<p>因为有一段时间文件存在两份。有些解压工具会先解压到临时文件夹，例如从压缩包窗口中拖出文件，或者直接打开压缩包里的文件时，然后再把文件复制到目标位置。<a href="zh-winrar-not-enough-space.html">WinRAR 指南</a>和 <a href="zh-7zip-not-enough-space.html">7-Zip 指南</a>介绍了它们各自在什么情况下这样做，以及如何避免：使用“解压”或“解压到”，它们会直接写入你选择的文件夹。</p>
+<p>本页无法知道你用的是哪个工具，也不知道它的临时文件夹在哪里，所以这个数字是同一块磁盘上的最坏情况。</p>
+</section>
+
+<section aria-labelledby="method">
+<h2 id="method">本页如何算出 HatchZip 的数字？</h2>
+<p>和 <code>hatchzip check</code> 的算法相同。它列出 HatchZip 每次释放的部分（ZIP、tar 和 RAR 为一个条目），然后从最后一部分到第一部分重放整个解压过程：每一部分加上它的文件，完成后还回它在压缩包中占用的字节。这个累计值达到的最高点就是所需空间，起点是 HatchZip 开始前保存的索引。在能释放文件中间部分的磁盘上（NTFS、APFS、ext4、XFS、btrfs），一个较大的文件（512 MB 或以上）如果是存储或 deflate 压缩的，还可以边解压边释放；本页按 HatchZip 的方式计算这一点，并使用 HatchZip 为你所选文件系统采用的余量。</p>
+<p class="note">核实于 2026-12-03，依据 <a href="https://github.com/xevrion/hatchzip/blob/main/crates/core/src/engine.rs">HatchZip 0.1.12 的空间规划代码</a>（英文）。在测试压缩包上（ZIP、ZIP64、自解压 ZIP、两种分卷 ZIP、pax 和 GNU tar、RAR 5 和 RAR 4 分卷，以及 APFS 上一个 700 MB 的存储 ZIP），本页得出的字节数与 <code>hatchzip check --json</code> 相同。但它仍标为“约”，因为一些细节（文件系统的块大小、ZIP 条目之间的数据描述符）会让它略有出入。</p>
+</section>
+
+<section aria-labelledby="formats">
+<h2 id="formats">本页能读取哪些压缩包？</h2>
+<table class="stack">
+<caption>本页对每种格式读取的内容</caption>
+<thead>
+<tr><th scope="col">格式</th><th scope="col">读取的内容</th><th scope="col">解压后的大小</th><th scope="col">HatchZip 的数字</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">ZIP、ZIP64、自解压 <code>.exe</code>、分卷 <code>.z01</code> 到 <code>.zip</code> 以及 <code>.zip.001</code></th><td data-label="读取的内容">结尾记录和中央目录</td><td data-label="解压后的大小">准确</td><td data-label="HatchZip 的数字">约，与 <code>hatchzip check</code> 算法相同</td></tr>
+<tr><th scope="row">RAR 5 和 RAR 4，单个文件和分卷</th><td data-label="读取的内容">每个分卷中的每个文件头</td><td data-label="解压后的大小">准确，文件名加密的除外</td><td data-label="HatchZip 的数字">约；固实 RAR 只能在保留压缩包的情况下解压</td></tr>
+<tr><th scope="row">普通 tar，以及 <code>.tar.001</code> 分卷</th><td data-label="读取的内容">每个条目的文件头，跳过数据</td><td data-label="解压后的大小">准确</td><td data-label="HatchZip 的数字">约，与 <code>hatchzip check</code> 算法相同</td></tr>
+<tr><th scope="row">7z，以及 <code>.7z.001</code> 分卷</th><td data-label="读取的内容">起始头，用来检查分卷是否齐全</td><td data-label="解压后的大小">根据文件大小估算，或使用你输入的大小</td><td data-label="HatchZip 的数字">只有最坏情况：整个压缩包是一个固实块</td></tr>
+<tr><th scope="row"><code>.tar.gz</code>、<code>.tgz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code>、<code>.tar.zst</code></th><td data-label="读取的内容">开头几个字节，用来识别格式</td><td data-label="解压后的大小">不解压就无法知道，请输入</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
+</tbody>
+</table>
+<p>缺少的分卷会被指出：编号中有空缺（<code>.z02</code>、<code>.part2.rar</code>、<code>.7z.002</code>），分卷 ZIP 缺少 <code>.zip</code>，RAR 分卷的最后一卷表示后面还有分卷，或者 7z、ZIP 分卷在结尾记录之前就结束了。</p>
+</section>
+
+<section aria-labelledby="private">
+<h2 id="private">本页会上传我的压缩包吗？</h2>
+<p>不会。本页用浏览器的文件接口在你的浏览器中读取压缩包，而且只读取存放文件头的部分：ZIP 读取最后几 KB 和中央目录；tar 和 RAR 读取每个文件头附近的一小块。它会显示读取了多少字节，从不读取整个文件。</p>
+<p>它也无法发送任何内容。本页的 Content-Security-Policy 只允许一个脚本，即本站的 <a href="https://github.com/xevrion/hatchzip/blob/main/site/space.js"><code>space.js</code></a>，并设置了 <code>connect-src 'none'</code> 和 <code>form-action 'none'</code>，所以浏览器会拒绝脚本发起的任何连接和任何表单提交。与网站其他页面不同，本页没有访问统计。hatchzip.dev 的其他页面没有自己的脚本，只有<a href="https://github.com/xevrion/hatchzip/blob/main/site/README.md">网站 README</a>（英文）中列出的两个访问计数器。</p>
+</section>
+
+<section aria-labelledby="limits">
+<h2 id="limits">本页无法知道什么？</h2>
+<ul>
+<li>你的可用空间。网页看不到你的磁盘，所以只有输入可用空间后，这些数字才能给出放得下或放不下的结论。</li>
+<li>7z 或压缩的 tar 里面有什么。7z 把文件列表压缩保存，压缩的 tar 根本没有文件列表，所以本页需要你提供大小，而且只有 <code>hatchzip check</code> 知道 7z 的固实块或压缩 tar 的数据是如何分布的。</li>
+<li>没有密码时，文件名加密的 RAR 中的大小。</li>
+<li>文件系统的确切行为。块大小各不相同；本页像 HatchZip 自己的估算一样，把文件取整到 4 KiB。</li>
+<li>目标位置已有的文件、只解压部分文件（<code>--only</code>），或者中断后继续的解压。<code>hatchzip check</code> 会把这些都考虑进去。</li>
+<li>压缩包是否损坏。本页读取的是文件头，不是数据。</li>
+</ul>
+<p>想知道你的磁盘上的确切数字，请对压缩包运行 <code>hatchzip check</code>。它不会改动任何内容；如果放不下，它以退出码 3 结束。</p>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">相关指南</h2>
+<ul>
+<li><a href="zh-not-enough-space-to-extract.html">磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决方法</a></li>
+<li><a href="zh-winrar-not-enough-space.html">WinRAR 明明有空间却提示磁盘空间不足的原因</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 提示磁盘空间不足的原因</a></li>
+<li><a href="zh.html#download">下载 HatchZip</a>，支持 Windows、macOS 和 Linux</li>
+</ul>
+</section>
+</main>
+
+<footer>
+<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。下载版本使用 UnRAR 解码 RAR，UnRAR 遵循其自身的<a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-UNRAR">许可证</a>（英文）。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>（英文）。<a href="verify.html">校验下载文件</a>（英文）。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>（英文）。</p>
+<p>由 <a href="https://xevrion.dev">Yash Bavadiya</a>（<a href="https://x.com/xevrion_the1">@xevrion_the1</a>）制作。</p>
+<p>HatchZip 与 WinRAR、7-Zip 及其开发者没有任何关联。</p>
+</footer>
+</div>
+</div>
+<script src="space.js?v=2"></script>
+</body>
+</html>
