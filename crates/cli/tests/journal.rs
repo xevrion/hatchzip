@@ -213,7 +213,12 @@ fn a_record_for_one_case_does_not_vouch_for_another_on_a_case_sensitive_folder()
     let before_lower = fs::read(&lower).unwrap();
     let [upper_journal, upper_tail] = side_files(&upper);
     let [lower_journal, lower_tail] = side_files(&lower);
+    let upper_folders = folders_file(&upper);
+    let lower_folders = folders_file(&lower);
     fs::copy(&upper_tail, &lower_tail).unwrap();
+    if upper_folders.exists() {
+        fs::copy(&upper_folders, &lower_folders).unwrap();
+    }
     let mut j: serde_json::Value =
         serde_json::from_slice(&fs::read(&upper_journal).unwrap()).unwrap();
     j["parts"][0][0] = serde_json::json!(lower);
@@ -235,6 +240,7 @@ fn a_record_for_one_case_does_not_vouch_for_another_on_a_case_sensitive_folder()
     fs::remove_file(out_upper.join("one.txt")).unwrap();
     fs::remove_file(&lower_journal).unwrap();
     fs::remove_file(&lower_tail).unwrap();
+    let _ = fs::remove_file(&lower_folders);
     assert!(!extract_here(&lower, &crash()).status.success());
     assert_ok(&extract_here(&upper, &[]));
     assert_ok(&extract_here(&lower, &[]));
