@@ -1367,6 +1367,56 @@ impl OpenFile {
     }
 }
 
+/// Whether two files hold the same bytes, read in chunks so a big target
+/// is not held in memory: the copy fallback for hard links makes a file
+/// that is the run's own without sharing its index.
+fn same_content(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+
+    let (mut fa, mut fb) = match (fs::File::open(a), fs::File::open(b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => return false,
+    };
+    let (la, lb) = match (fa.metadata(), fb.metadata()) {
+        (Ok(a), Ok(b)) => (a.len(), b.len()),
+        _ => return false,
+    };
+    if la != lb {
+        return false;
+    }
+    // A short read is not a difference: both buffers are filled before
+    // they are compared.
+    fn fill(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut done = 0;
+        while done < buf.len() {
+            match f.read(&mut buf[done..]) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(done)
+    }
+    let (mut ba, mut bb) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    loop {
+        let na = match fill(&mut fa, &mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let nb = match fill(&mut fb, &mut bb) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+}
+
 /// The output just before `written`, which a deflate stream may refer back
 /// to. It is on disk, flushed before the point was journaled, so the
 /// journal doesn't have to carry it.
@@ -2903,7 +2953,23 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
     if journal.folders_left {
         return Ok(());
     }
-    make_final_links(&journal.links, out)?;
+    // A file the person chose to keep goes back after the links are made,
+    // and over them. One a crashed run already put back, whose copy in the
+    // folder is gone, is not in the way: its link is left out, or the pass
+    // would ask for the person's own file to be moved.
+    let put_back = |rel: &Path| {
+        journal.replace.as_ref().is_some_and(|r| {
+            (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
+                && !replace::set_aside_holds(out, rel)
+        })
+    };
+    let links: Vec<Link> = journal
+        .links
+        .iter()
+        .filter(|l| !put_back(&l.path))
+        .cloned()
+        .collect();
+    make_final_links(&links, out)?;
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     if let Some(r) = &journal.replace {
@@ -2960,8 +3026,8 @@ fn make_final_links(links: &[Link], out: &Path) -> Result<()> {
 }
 
 /// Makes `links`. Each one is tried, and the error lists every one that
-/// failed and why. Links that were made are made again by the next call,
-/// replacing themselves.
+/// failed and why. A symbolic link that was made is made again by the next
+/// call, replacing itself; a hard link already in place is left as it is.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
@@ -3002,8 +3068,33 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
         );
     }
     let path = out.join(&link.path);
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+    let existing = fs::symlink_metadata(&path);
+    if existing.as_ref().is_ok_and(|m| m.is_dir()) {
         bail!("a folder already exists at this location");
+    }
+    // Whatever is at the path now must be a link this run made on an
+    // earlier attempt. Only a regular file can be a hard link, or the copy
+    // FAT32 and exFAT get instead, and the platform knows what its own
+    // symbolic link looks like: anything else is the person's, whatever it
+    // holds. Opening it could follow a link or wait on a pipe.
+    if let Ok(meta) = &existing {
+        let target = out.join(&link.target);
+        let ours = if link.hard {
+            meta.is_file() && (platform::same_file(&path, &target) || same_content(&path, &target))
+        } else {
+            // A symlink on Unix, a small text file on Windows: the
+            // platform decides, so a run finds its own link again.
+            platform::symlink_is_ours(&path, &link.target)
+        };
+        if !ours {
+            bail!("a file of yours is already there. Move it away, then run again");
+        }
+        // A hard link already in place is the result wanted: re-making it
+        // would change its inode, mode and modified time, and on FAT32 or
+        // exFAT a copy would be repeated in full.
+        if link.hard {
+            return Ok(());
+        }
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -3016,9 +3107,18 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        let _ = fs::remove_file(&path);
-        // FAT32 and exFAT have no hard links; a copy is the next best thing.
-        fs::hard_link(&target, &path).or_else(|_| fs::copy(&target, &path).map(|_| ()))?;
+        if fs::hard_link(&target, &path).is_err() {
+            // FAT32 and exFAT have no hard links; a copy is the next best
+            // thing. It is written under the part name and renamed, so a
+            // crash mid-copy leaves nothing a resume could mistake for the
+            // person's file.
+            let part = part_path(&path);
+            let _ = fs::remove_file(&part);
+            fs::copy(&target, &part)
+                .with_context(|| format!("copying {} to {}", target.display(), part.display()))?;
+            fs::rename(&part, &path)
+                .with_context(|| format!("renaming {} to {}", part.display(), path.display()))?;
+        }
     } else {
         platform::create_symlink(&path, &link.target)?;
     }
@@ -4306,5 +4406,26 @@ mod space_errors {
             assert!(msg.contains("extracting 'game/a'"), "{msg}");
             assert!(!msg.contains("Progress is saved"), "{msg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::same_content;
+
+    /// A hard link's copy fallback (FAT32, exFAT) makes a file whose bytes
+    /// are the target's but whose index is its own: equal bytes count as
+    /// the run's own, so a retry re-makes it instead of refusing.
+    #[test]
+    fn a_copy_of_the_target_counts_as_the_runs_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"same bytes").unwrap();
+        std::fs::write(&b, b"same bytes").unwrap();
+        assert!(same_content(&a, &b));
+        std::fs::write(&b, b"other").unwrap();
+        assert!(!same_content(&a, &b));
+        std::fs::write(&b, b"same bytez").unwrap();
+        assert!(!same_content(&a, &b));
     }
 }

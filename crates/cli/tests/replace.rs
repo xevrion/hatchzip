@@ -540,3 +540,49 @@ fn links_are_moved_not_followed() {
         old()["game/readme.txt"]
     );
 }
+
+/// A run killed right after the files chosen to keep went back, with a link
+/// entry at one of their paths, resumes: the link pass leaves the kept file
+/// alone instead of asking for it to move forever.
+#[cfg(unix)]
+#[test]
+fn a_skipped_file_at_a_link_path_resumes() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let tmp = TempDir::new().unwrap();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default();
+    z.start_file("a.txt", opts).unwrap();
+    z.write_all(b"the archive's a\n").unwrap();
+    z.add_symlink("d", "a.txt", opts).unwrap();
+    let archive = tmp.path().join("linked.zip");
+    fs::write(&archive, z.finish().unwrap().into_inner()).unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("d"), b"the person's d\n").unwrap();
+
+    let crashed = run(
+        &["extract", "--skip-existing", "--keep-free", "0", "--yes"],
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "settle"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_eq!(fs::read(out.join("d")).unwrap(), b"the person's d\n");
+
+    let resumed = run(
+        &["extract", "--skip-existing", "--keep-free", "0", "--yes"],
+        &archive,
+        &out,
+        &[],
+    );
+    let text = stderr(&resumed);
+    assert!(resumed.status.success(), "{text}");
+    assert_eq!(fs::read(out.join("d")).unwrap(), b"the person's d\n");
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"the archive's a\n");
+    assert_consumed(&archive);
+}
