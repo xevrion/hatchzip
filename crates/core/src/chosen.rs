@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
+use crate::platform;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -51,11 +52,7 @@ fn dir() -> Option<PathBuf> {
 /// One file per archive, named after its path. Two paths sharing a name
 /// only cost one of them its record, since each file says whose it is.
 fn hash(archive: &Path) -> u32 {
-    if cfg!(any(windows, target_os = "macos")) {
-        crc32fast::hash(archive.to_string_lossy().to_lowercase().as_bytes())
-    } else {
-        crc32fast::hash(archive.as_os_str().as_encoded_bytes())
-    }
+    crc32fast::hash(&platform::path_key(archive))
 }
 
 fn legacy_hash(archive: &Path) -> u32 {
@@ -138,36 +135,51 @@ pub(crate) fn forget(archive: &Path) {
 mod tests {
     use super::*;
 
-    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn chosen_record_matches_across_path_case_and_legacy_hashes() {
+    fn chosen_record_follows_folder_case_rules() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("MixedCase.zip");
         let output = tmp.path().join("OutDir");
         let alt_archive = tmp.path().join("mixedcase.zip");
         let alt_output = tmp.path().join("outdir");
 
-        remember(&archive, &output).unwrap();
-        assert!(chose(&archive, &output));
-        assert!(chose(&alt_archive, &alt_output));
-        forget(&alt_archive);
-        assert!(!chose(&archive, &output));
+        if platform::ignores_case(tmp.path()) {
+            remember(&archive, &output).unwrap();
+            assert!(chose(&archive, &output));
+            assert!(chose(&alt_archive, &alt_output));
+            forget(&alt_archive);
+            assert!(!chose(&archive, &output));
 
-        // Releases before case-folded hashing wrote the record under the raw
-        // path bytes; keep accepting and cleaning it up on resume or restore.
-        let legacy_file = file_for(legacy_hash(&archive)).unwrap();
-        assert_ne!(legacy_file, file(&archive).unwrap());
-        let parent = legacy_file.parent().unwrap();
-        fs::create_dir_all(parent).unwrap();
-        let bytes = serde_json::to_vec(&Record {
-            archive: archive.clone(),
-            output: output.clone(),
-        })
-        .unwrap();
-        fs::write(&legacy_file, bytes).unwrap();
+            // Legacy 0.1.11/0.1.12 records were hashed from raw path bytes.
+            let legacy_file = file_for(legacy_hash(&archive)).unwrap();
+            assert_ne!(legacy_file, file(&archive).unwrap());
+            let parent = legacy_file.parent().unwrap();
+            fs::create_dir_all(parent).unwrap();
+            let bytes = serde_json::to_vec(&Record {
+                archive: archive.clone(),
+                output: output.clone(),
+            })
+            .unwrap();
+            fs::write(&legacy_file, bytes).unwrap();
 
-        assert!(chose(&archive, &output));
-        forget(&archive);
-        assert!(!legacy_file.exists());
+            assert!(chose(&archive, &output));
+            forget(&archive);
+            assert!(!legacy_file.exists());
+        } else {
+            remember(&archive, &output).unwrap();
+            assert!(chose(&archive, &output));
+            assert!(!chose(&alt_archive, &output));
+            assert!(!chose(&archive, &alt_output));
+
+            remember(&alt_archive, &alt_output).unwrap();
+            assert!(chose(&archive, &output));
+            assert!(chose(&alt_archive, &alt_output));
+
+            forget(&alt_archive);
+            assert!(chose(&archive, &output));
+            assert!(!chose(&alt_archive, &alt_output));
+            forget(&archive);
+            assert!(!chose(&archive, &output));
+        }
     }
 }

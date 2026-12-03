@@ -165,16 +165,16 @@ fn a_journal_in_an_old_format_without_its_record_is_refused() {
 }
 
 /// Where a run notes the folder of the extraction it starts.
-fn record(archive: &Path) -> PathBuf {
-    let hash = if cfg!(any(windows, target_os = "macos")) {
-        crc32fast::hash(archive.to_string_lossy().to_lowercase().as_bytes())
-    } else {
-        crc32fast::hash(archive.as_os_str().as_encoded_bytes())
-    };
-    state_dir().join(format!("{hash:08x}.json"))
+fn records(archive: &Path) -> Vec<PathBuf> {
+    let raw = crc32fast::hash(archive.as_os_str().as_encoded_bytes());
+    let folded = crc32fast::hash(archive.to_string_lossy().to_lowercase().as_bytes());
+    let mut out = vec![state_dir().join(format!("{raw:08x}.json"))];
+    if folded != raw {
+        out.push(state_dir().join(format!("{folded:08x}.json")));
+    }
+    out
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_run_resumes_and_restores_when_archive_path_case_differs() {
     let tmp = TempDir::new().unwrap();
@@ -189,13 +189,62 @@ fn a_run_resumes_and_restores_when_archive_path_case_differs() {
         assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
     }
     assert_consumed(&archive);
-    assert!(!record(&archive).exists());
+    assert!(records(&archive).iter().all(|p| !p.exists()));
 
     let tmp = TempDir::new().unwrap();
     let archive = half_extracted(tmp.path());
     let alt = tmp.path().join("GAME.TAR");
     assert_ok(&restore(&alt, None));
-    assert!(!record(&archive).exists());
+    assert!(records(&archive).iter().all(|p| !p.exists()));
+}
+
+#[test]
+fn a_record_for_one_case_does_not_vouch_for_another_on_a_case_sensitive_folder() {
+    let tmp = TempDir::new().unwrap();
+    let upper = tar_of(tmp.path(), "Game.tar", &files());
+    if tmp.path().join("game.tar").exists() {
+        return;
+    }
+    assert!(!extract_here(&upper, &crash()).status.success());
+    let out_upper = tmp.path().join("Game");
+    assert!(!out_upper.join("one.txt").exists());
+
+    let lower = tar_of(tmp.path(), "game.tar", &files());
+    let before_lower = fs::read(&lower).unwrap();
+    let [upper_journal, upper_tail] = side_files(&upper);
+    let [lower_journal, lower_tail] = side_files(&lower);
+    fs::copy(&upper_tail, &lower_tail).unwrap();
+    let mut j: serde_json::Value =
+        serde_json::from_slice(&fs::read(&upper_journal).unwrap()).unwrap();
+    j["parts"][0][0] = serde_json::json!(lower);
+    fs::write(&lower_journal, serde_json::to_vec(&j).unwrap()).unwrap();
+    fs::write(out_upper.join("one.txt"), b"a file of the person's").unwrap();
+
+    assert_refused(&extract_here(&lower, &[]), "no record of starting it");
+    assert_refused(&restore(&lower, None), "no record of starting it");
+    assert_refused(
+        &extract(&lower, &out_upper, &[]),
+        "no record of starting it",
+    );
+    assert_eq!(
+        fs::read(out_upper.join("one.txt")).unwrap(),
+        b"a file of the person's"
+    );
+    assert_eq!(fs::read(&lower).unwrap(), before_lower);
+
+    fs::remove_file(out_upper.join("one.txt")).unwrap();
+    fs::remove_file(&lower_journal).unwrap();
+    fs::remove_file(&lower_tail).unwrap();
+    assert!(!extract_here(&lower, &crash()).status.success());
+    assert_ok(&extract_here(&upper, &[]));
+    assert_ok(&extract_here(&lower, &[]));
+    assert_consumed(&upper);
+    assert_consumed(&lower);
+    for out in [&out_upper, &tmp.path().join("game")] {
+        for (name, data) in files() {
+            assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+        }
+    }
 }
 
 /// A journal this computer has no record of, such as one that came with
@@ -215,7 +264,7 @@ fn a_journal_for_the_default_folder_without_its_record_is_refused() {
     ]
     .concat();
     assert!(!extract_here(&archive, &env).status.success());
-    assert!(!record(&archive).exists());
+    assert!(records(&archive).iter().all(|p| !p.exists()));
     // Extraction runs from the end, so `one.txt` is not extracted yet.
     let out = tmp.path().join("game");
     assert!(!out.join("one.txt").exists());
@@ -246,9 +295,12 @@ fn a_journal_for_the_default_folder_without_its_record_is_refused() {
 fn restore_removes_the_record() {
     let tmp = TempDir::new().unwrap();
     let archive = half_extracted(tmp.path());
-    assert!(record(&archive).exists());
+    let rec = records(&archive)
+        .into_iter()
+        .find(|p| p.exists())
+        .expect("record should exist");
     assert_ok(&restore(&archive, None));
-    assert!(!record(&archive).exists());
+    assert!(!rec.exists());
 }
 
 /// A run the person started with `-o` resumes without it on the same
@@ -259,8 +311,10 @@ fn a_chosen_output_resumes_without_naming_it() {
     let archive = tar_of(tmp.path(), "game.tar", &files());
     let out = tmp.path().join("chosen");
     assert!(!extract(&archive, &out, &crash()).status.success());
-    let record = record(&archive);
-    assert!(record.exists());
+    let record = records(&archive)
+        .into_iter()
+        .find(|p| p.exists())
+        .expect("record should exist");
 
     assert_ok(&extract_here(&archive, &[]));
     assert_tree_without_dir(&out);
