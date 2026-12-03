@@ -1370,7 +1370,6 @@ mod tests {
     }
 
     /// Through the engine's own password check, with the real code page.
-    #[cfg(windows)]
     #[test]
     fn checking_the_password_settles_the_encoding() {
         let password = "caf\u{e9}";
