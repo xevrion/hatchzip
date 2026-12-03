@@ -311,7 +311,13 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
         "T" | "TB" => 1e12,
         _ => return Err(format!("unknown unit in '{s}'. Use B, KB, MB, GB or TB")),
     };
-    Ok((num * mult) as u64)
+    let bytes = num * mult;
+    // Saturating to u64::MAX would overflow every space check that adds
+    // the value, so a size that does not fit one is refused here.
+    if bytes >= u64::MAX as f64 {
+        return Err(format!("'{s}' is too large a size"));
+    }
+    Ok(bytes as u64)
 }
 
 #[cfg(test)]
@@ -333,5 +339,10 @@ mod tests {
         assert_eq!(parse_size("1.5 TB"), Ok(1_500_000_000_000));
         assert!(parse_size("ten").is_err());
         assert!(parse_size("5PB").is_err());
+        // A value that saturates would overflow every space check that
+        // adds it, so it is refused here instead.
+        for absurd in ["18446744073709551615", "99999999999999999999999", "19EB"] {
+            assert!(parse_size(absurd).is_err(), "{absurd}");
+        }
     }
 }

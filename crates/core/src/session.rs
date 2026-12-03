@@ -782,11 +782,11 @@ pub struct SpacePlan {
 impl SpacePlan {
     /// Whether an extraction that keeps the archive would fit too.
     pub fn normal_fits(&self) -> bool {
-        self.free >= self.normal_needs + self.keep_free
+        self.free >= self.normal_needs.saturating_add(self.keep_free)
     }
 
     pub fn in_place_fits(&self) -> bool {
-        self.free >= self.in_place_needs + self.keep_free
+        self.free >= self.in_place_needs.saturating_add(self.keep_free)
     }
 }
 
@@ -865,7 +865,9 @@ pub fn plan(
     } else {
         (in_place_needs, in_place_end)
     };
-    let fits = free >= needed + keep_free;
+    // Saturating: a reserve of u64::MAX, which a library caller could
+    // still pass, means nothing fits rather than everything.
+    let fits = free >= needed.saturating_add(keep_free);
     Ok(SpacePlan {
         free,
         needed,
