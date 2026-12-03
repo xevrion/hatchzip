@@ -402,6 +402,29 @@ fn restores_a_zip() {
     }
 }
 
+/// A restore given the archive through a link to its folder finds the
+/// journal by the archive it names and puts the archive back, as a run
+/// started through either spelling would.
+#[cfg(unix)]
+#[test]
+fn restores_through_another_spelling_of_the_archive_path() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let archive = build_zip(&real, &files, false);
+    let out = real.join("out");
+    crash_extract(&archive, &out, "after-journal", 12);
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+
+    // The helper names `out` next to the path it is given, which is the
+    // same folder through the link.
+    assert_ok(&restore(&tmp.path().join("via/game.zip"), &[]));
+    assert_side_files_gone(&archive);
+    let listing = read_zip(fs::read(&archive).unwrap());
+    assert_split_between(&out, &listing, &files);
+}
+
 fn has_zip64_end(archive: &Path) -> bool {
     fs::read(archive)
         .unwrap()

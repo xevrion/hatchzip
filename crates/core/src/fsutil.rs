@@ -43,7 +43,10 @@ pub fn fold_name(name: &str) -> String {
     folded.nfd().collect()
 }
 
-/// Whether two absolute paths name the same location.
+/// Whether two absolute paths name the same location. Both are resolved
+/// against the disk with their folder canonicalized and the last name kept
+/// as written, so a link at the last name is never followed and a name that
+/// is not there yet is compared as said.
 pub fn same_path(a: &Path, b: &Path) -> bool {
     platform::path_key(a) == platform::path_key(b)
 }
