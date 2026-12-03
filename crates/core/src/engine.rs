@@ -2128,8 +2128,17 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     if let Some(r) = &journal.replace {
-        replace::settle(out, r)?;
-        replace::remove(out)?;
+        if journal.done {
+            replace::settle(out, r)?;
+            replace::remove(out)?;
+        } else {
+            // The archive went missing with entries left to extract, so the
+            // run can never finish. What it moved aside is the only copy of
+            // files nothing was extracted over: it goes back. A file whose
+            // path was extracted over stays in the folder, since what sits
+            // there is the only copy of that entry. Nothing is deleted.
+            replace::put_back(out, false)?;
+        }
     }
     if journal.folders.is_some() {
         journal.folders_left = true;

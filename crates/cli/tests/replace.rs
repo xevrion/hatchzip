@@ -236,6 +236,36 @@ fn a_crashed_run_resumes() {
     }
 }
 
+/// The archive going missing mid-run, with plain --replace, never costs the
+/// person their existing files. A run that cannot finish puts what it
+/// moved aside back instead of deleting it: nothing was extracted over
+/// them, so nothing of the run's may survive in their place.
+#[test]
+fn a_missing_archive_puts_the_set_aside_files_back() {
+    let (_tmp, archive, out) = setup();
+    let crashed = replace(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "set-aside"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert!(out.join(ASIDE).is_dir(), "nothing was moved aside");
+
+    fs::remove_file(&archive).unwrap();
+    assert_ok(&replace(&archive, &out, &[]));
+    for (name, data) in old() {
+        let got = fs::read(out.join(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got, *data, "{name} was not put back as it was");
+    }
+    assert!(
+        !out.join(ASIDE).exists(),
+        "the aside folder must not be deleted while it still holds files"
+    );
+}
+
 fn restore(archive: &Path, out: &Path) -> Output {
     run(&["restore"], archive, out, &[])
 }
