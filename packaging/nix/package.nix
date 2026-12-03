@@ -64,7 +64,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     license = with lib.licenses;
       AND (
         [(OR [mit asl20])]
-        ++ lib.optionals enableRar [unrar]
+        ++ lib.optionals enableRar [unfreeRedistributable]
       );
     maintainers = [];
     mainProgram = "hatchzip";
