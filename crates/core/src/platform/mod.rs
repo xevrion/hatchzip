@@ -3,6 +3,8 @@
 
 #[cfg(unix)]
 mod unix;
+#[cfg(all(test, unix))]
+pub use unix::link_folder;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -54,17 +56,4 @@ mod tests {
             assert!(super::case_sensitive(&std::env::temp_dir()));
         }
     }
-}
-
-/// Makes a real link at `link` to the folder `target`, for tests.
-/// [`create_symlink`] stores a link as a text file on Windows, where a real
-/// one needs admin rights or developer mode, so this one can fail there.
-#[cfg(all(test, unix))]
-pub fn link_folder(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(all(test, windows))]
-pub fn link_folder(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, link)
 }
