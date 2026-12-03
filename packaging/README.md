@@ -421,7 +421,7 @@ The release workflow builds, on every run:
 
 | Wheel | Built on |
 |---|---|
-| Linux x86_64 and aarch64, manylinux2014 (glibc 2.17 or newer) | The manylinux containers, aarch64 cross compiled |
+| Linux x86_64, manylinux2014 (glibc 2.17 or newer); Linux aarch64, manylinux_2_28 (glibc 2.28 or newer) | The manylinux containers, aarch64 cross compiled (the 2014 ARM cross compiler can't build UnRAR's C++14) |
 | Linux x86_64 and aarch64, musllinux 1.2 (Alpine and others) | The musl cross containers |
 | macOS universal2 (Intel and Apple Silicon in one binary) | macOS 15 |
 | Windows x64 | Windows Server 2025 |
