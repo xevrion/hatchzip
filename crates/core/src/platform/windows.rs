@@ -433,6 +433,72 @@ pub fn case_sensitive(_dir: &Path) -> bool {
     false
 }
 
+/// Whether `dir` is known to ignore case. Unknown filesystems answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FileCaseSensitiveInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+
+    let Ok(f) = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+    else {
+        return false;
+    };
+    if !f.metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+
+    let handle = f.as_raw_handle();
+    let mut fs_name = [0u16; 64];
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
+    let fs = String::from_utf16_lossy(&fs_name[..len]);
+    if fs.eq_ignore_ascii_case("FAT")
+        || fs.eq_ignore_ascii_case("FAT32")
+        || fs.eq_ignore_ascii_case("exFAT")
+    {
+        return true;
+    }
+    if !fs.eq_ignore_ascii_case("NTFS") && !fs.eq_ignore_ascii_case("ReFS") {
+        return false;
+    }
+
+    let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileCaseSensitiveInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    ok != 0 && info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR == 0
+}
+
 /// The moment a wall-clock time names in the local zone, with the offset in
 /// effect at that date rather than today's.
 pub fn local_time(
@@ -680,10 +746,75 @@ impl RarName {
 #[link(name = "advapi32")]
 unsafe extern "C" {}
 
+/// `s` in the ANSI code page, or `None` when that is the same as UTF-8 or
+/// some character has no exact form there (no best-fit substitutes).
+pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+
+    // SAFETY: GetACP takes no arguments and only reads a setting.
+    if s.is_ascii() || unsafe { GetACP() } == CP_UTF8 {
+        return None;
+    }
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let len = i32::try_from(wide.len()).ok()?;
+    let mut lossy = 0;
+    // SAFETY: the buffers and their lengths match; a null output asks for the size.
+    let need = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if need <= 0 || lossy != 0 {
+        return None;
+    }
+    let mut out = vec![0u8; need as usize];
+    // SAFETY: as above, with `out` sized from the first call.
+    let n = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            out.as_mut_ptr(),
+            need,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if n != need || lossy != 0 || out == s.as_bytes() {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File};
     use std::io::Write;
+
+    #[test]
+    fn ansi_bytes_only_differs_from_utf8_outside_ascii() {
+        use windows_sys::Win32::Globalization::GetACP;
+
+        assert_eq!(super::ansi_bytes("plain ascii"), None);
+        let e_acute = super::ansi_bytes("\u{e9}");
+        if let Some(bytes) = &e_acute {
+            assert_ne!(bytes.as_slice(), "\u{e9}".as_bytes());
+        }
+        // SAFETY: GetACP takes no arguments and only reads a setting.
+        if unsafe { GetACP() } == 1252 {
+            assert_eq!(e_acute, Some(vec![0xE9]));
+        }
+    }
 
     /// The ZIP fallback for names zip 9.5 reads as drive prefixes relies on
     /// this list being at least as strict as zip's own Windows check.
@@ -743,6 +874,17 @@ mod tests {
         assert!(
             after >= before + (16 << 20),
             "free space stayed at {before} (now {after}) until the handle closed"
+        );
+    }
+
+    #[test]
+    fn ignores_case_matches_folder_behavior() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Probe.txt");
+        fs::write(&upper, b"x").unwrap();
+        assert_eq!(
+            super::ignores_case(tmp.path()),
+            tmp.path().join("probe.txt").exists()
         );
     }
 }

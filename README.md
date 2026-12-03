@@ -61,11 +61,11 @@ To keep the archive when there is room for both, choose **Extract here (keep arc
 
 Open them with **File > Settings…** (Ctrl+, or Cmd+, on macOS), or the gear at the top right of the window. Every change applies at once and is saved; the main window's own controls and the right-click menu's windows use the same settings.
 
-The app is in English, Spanish, Hindi, Russian, Simplified Chinese and Turkish. It follows the system language until another is chosen under **Language**.
+The app is in English, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish. It follows the system language until another is chosen under **Language**.
 
 | Section | Setting | Default |
 |---|---|---|
-| General | **Language**: the system's, or English, Spanish, Hindi, Russian, Simplified Chinese or Turkish | The system language |
+| General | **Language**: the system's, or English, Spanish, Hindi, Russian, Simplified Chinese, Swedish or Turkish | The system language |
 | General | **Appearance**: System, Light or Dark | System |
 | General | **After extracting**: do nothing, or open the destination folder | Do nothing |
 | General | **Close the progress window when extraction completes**, for the window the right-click menu opens | On |
@@ -178,6 +178,36 @@ cargo install hatchzip
 This builds the command line tool from [crates.io](https://crates.io/crates/hatchzip). The engine is a library too: [`hatchzip-core`](https://crates.io/crates/hatchzip-core). It reads every format but RAR; `cargo install hatchzip --features rar` adds RAR support, which compiles UnRAR's C++ source under its own [license](#license) and needs a C++ compiler.
 
 With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall hatchzip` downloads the release build for your system instead of compiling it, with RAR support, on Linux, macOS and Windows (x64; Arm on Linux and macOS).
+
+### With Nix
+
+Run HatchZip directly:
+
+```sh
+nix run github:xevrion/hatchzip
+```
+
+Or install it into your profile:
+
+```sh
+nix profile install github:xevrion/hatchzip
+```
+
+The default package does not include RAR support. To enable it use the
+`hatchzip-rar` variant, which includes UnRAR under its own [license](./LICENSE-UNRAR).
+
+Run it with:
+
+```sh
+nix run github:xevrion/hatchzip#hatchzip-rar
+```
+
+You can also install it into your profile:
+
+```sh
+nix profile install github:xevrion/hatchzip#hatchzip-rar
+```
+
 
 ### From source
 

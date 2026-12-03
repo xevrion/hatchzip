@@ -43,15 +43,9 @@ pub fn fold_name(name: &str) -> String {
     folded.nfd().collect()
 }
 
-/// Whether two absolute paths name the same location. Windows and macOS
-/// file systems ignore case by default, so a path typed in another case is
-/// still the same one there.
+/// Whether two absolute paths name the same location.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
+    platform::path_key(a) == platform::path_key(b)
 }
 
 /// The output folder may not exist yet, so ask about the nearest parent that

@@ -143,31 +143,41 @@ pub const NORMALIZES_NAMES: bool = false;
 /// such as a ZFS dataset. bcachefs stays out until it has been run: it would
 /// have to report the casefold flag here, and pass it on to new folders.
 pub fn case_sensitive(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(true)
+}
+
+/// Whether `dir` is known to ignore case. Unknown filesystems answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(false)
+}
+
+fn dir_case_sensitive(dir: &Path) -> Option<bool> {
     use std::os::unix::fs::OpenOptionsExt;
 
     const EXT: u32 = 0xEF53;
     const F2FS: u32 = 0xF2F5_2010;
     const TMPFS: u32 = 0x0102_1994;
     const XFS: u32 = 0x5846_5342;
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
 
     // Folders only: opening a FIFO found here would wait for a writer.
-    let Ok(f) = std::fs::OpenOptions::new()
+    let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(dir)
-    else {
-        return false;
-    };
+        .ok()?;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return false;
+        return None;
     }
     // The magic numbers are 32 bits, and `f_type` is signed on some systems.
     match st.f_type as u32 {
-        magic if magic == BTRFS_MAGIC as u32 => true,
-        EXT | F2FS | TMPFS => folder_ignores_case(&f) == Some(false),
-        XFS => xfs_ignores_case(&f) == Some(false),
-        _ => false,
+        magic if magic == BTRFS_MAGIC as u32 => Some(true),
+        EXT | F2FS | TMPFS => folder_ignores_case(&f).map(|ignores| !ignores),
+        XFS => xfs_ignores_case(&f).map(|ignores| !ignores),
+        MSDOS | EXFAT => Some(false),
+        _ => None,
     }
 }
 

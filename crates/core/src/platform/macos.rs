@@ -62,25 +62,41 @@ pub const NORMALIZES_NAMES: bool = true;
 /// APFS and HFS+ are taken at their word: a network or FUSE volume reports
 /// what its server claims.
 pub fn case_sensitive(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(true)
+}
+
+/// Whether `dir` is known to ignore case. Unknown volumes answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(false)
+}
+
+fn dir_case_sensitive(dir: &Path) -> Option<bool> {
     use std::os::unix::fs::OpenOptionsExt;
 
     // Folders only: opening a FIFO found here would wait for a writer.
-    let Ok(f) = std::fs::OpenOptions::new()
+    let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(dir)
-    else {
-        return false;
-    };
+        .ok()?;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return false;
+        return None;
     }
     // SAFETY: the kernel fills `f_fstypename` with a terminated name.
     let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
-    matches!(kind.to_bytes(), b"apfs" | b"hfs")
-        // SAFETY: only reads a limit of the open folder.
-        && unsafe { libc::fpathconf(f.as_raw_fd(), libc::_PC_CASE_SENSITIVE) } == 1
+    match kind.to_bytes() {
+        b"apfs" | b"hfs" => {
+            // SAFETY: only reads a limit of the open folder.
+            match unsafe { libc::fpathconf(f.as_raw_fd(), libc::_PC_CASE_SENSITIVE) } {
+                1 => Some(true),
+                0 => Some(false),
+                _ => None,
+            }
+        }
+        b"msdos" | b"exfat" => Some(false),
+        _ => None,
+    }
 }
 
 fn block_size(file: &File) -> io::Result<u64> {

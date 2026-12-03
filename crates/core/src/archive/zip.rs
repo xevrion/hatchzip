@@ -1,9 +1,9 @@
 //! ZIP compresses every entry on its own, so each entry is a unit.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::zip::extra_fields::ExtraField;
@@ -22,7 +22,10 @@ use crate::fsutil;
 struct Zip {
     storage: Arc<Storage>,
     meta: Arc<ZipArchiveMetadata>,
-    password: Option<String>,
+    /// What the password may be in bytes (see [`zip_password_bytes`]).
+    passwords: Option<Vec<Vec<u8>>>,
+    /// Which of `passwords` is right, once `settle_password` has found out.
+    known: OnceLock<usize>,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -95,7 +98,8 @@ fn listing<R: Read + Seek>(
         format: Box::new(Zip {
             storage: storage.clone(),
             meta: zip.metadata(),
-            password: password.map(str::to_owned),
+            passwords: password.map(zip_password_bytes),
+            known: OnceLock::new(),
         }),
         units,
         tail_start,
@@ -224,10 +228,24 @@ impl Format for Zip {
         let zip = unsafe {
             ZipArchive::unsafe_new_with_metadata(self.storage.reader(None), self.meta.clone())
         };
-        Ok(Box::new(ZipWorker {
-            zip,
-            password: self.password.as_deref(),
-        }))
+        let mut passwords = self.passwords.clone();
+        if let (Some(passwords), Some(&known)) = (&mut passwords, self.known.get()) {
+            passwords.swap(0, known);
+        }
+        Ok(Box::new(ZipWorker { zip, passwords }))
+    }
+
+    fn settle_password(&self, unit: &Unit, limit: u64) {
+        let Some(passwords) = self.passwords.as_ref().filter(|p| p.len() > 1) else {
+            return;
+        };
+        // Safety: as for workers.
+        let mut zip = unsafe {
+            ZipArchive::unsafe_new_with_metadata(self.storage.reader(None), self.meta.clone())
+        };
+        if let Some(right) = right_password(&mut zip, unit.key, passwords, unit.size() <= limit) {
+            let _ = self.known.set(right);
+        }
     }
 
     fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
@@ -262,25 +280,66 @@ impl Format for Zip {
     }
 }
 
-struct ZipWorker<'a> {
-    zip: ZipArchive<Reader>,
-    password: Option<&'a str>,
+/// The bytes a ZIP password may have been encrypted with, UTF-8 first. The
+/// format never said which encoding to use: 7-Zip decrypts with the ANSI
+/// code page on Windows, so `密码` is GBK on Chinese Windows, while others
+/// use UTF-8.
+fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
+    let mut out = vec![password.as_bytes().to_vec()];
+    out.extend(crate::platform::ansi_bytes(password));
+    out
 }
 
-impl Worker for ZipWorker<'_> {
+struct ZipWorker {
+    zip: ZipArchive<Reader>,
+    /// What the password may be in bytes, the one known to be right first.
+    passwords: Option<Vec<Vec<u8>>>,
+}
+
+impl Worker for ZipWorker {
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
         // The zip crate checks the CRC as the stream ends, so corruption
         // surfaces as a read error inside the sink.
-        let opened = match (unit.encrypted, self.password) {
-            (false, _) => self.zip.by_index(unit.key),
-            (true, Some(pw)) => self.zip.by_index_decrypt(unit.key, pw.as_bytes()),
-            (true, None) => return Err(PasswordNeeded.into()),
+        if !unit.encrypted {
+            let mut data = self.zip.by_index(unit.key)?;
+            return sink.item(&unit.items[0], &mut data);
+        }
+        let Some(passwords) = &self.passwords else {
+            return Err(PasswordNeeded.into());
         };
-        let mut data = opened.map_err(|e| match e {
-            ZipError::InvalidPassword => anyhow::Error::new(WrongPassword),
-            e => anyhow::Error::new(e),
-        })?;
-        sink.item(&unit.items[0], &mut data)
+        // The entry's header rules out wrong bytes before anything is read.
+        for bytes in passwords {
+            match self.zip.by_index_decrypt(unit.key, bytes) {
+                Ok(mut data) => return sink.item(&unit.items[0], &mut data),
+                Err(ZipError::InvalidPassword) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(WrongPassword.into())
+    }
+}
+
+/// Which of `candidates` entry `index` was encrypted with, if that can be
+/// told. The entry's header rules out wrong ones, but ZipCrypto's check is a
+/// single byte, so more than one can pass. Then, if `decode` allows it, the
+/// entry is decoded with each, writing nothing, until its checksum shows
+/// which is right.
+fn right_password<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    candidates: &[Vec<u8>],
+    decode: bool,
+) -> Option<usize> {
+    let passed: Vec<usize> = (0..candidates.len())
+        .filter(|&i| zip.by_index_decrypt(index, &candidates[i]).is_ok())
+        .collect();
+    match passed[..] {
+        [only] => Some(only),
+        _ if decode => passed.into_iter().find(|&i| {
+            zip.by_index_decrypt(index, &candidates[i])
+                .is_ok_and(|mut data| io::copy(&mut data, &mut io::sink()).is_ok())
+        }),
+        _ => None,
     }
 }
 
@@ -1204,6 +1263,156 @@ mod tests {
         .unwrap();
         w.write_all(&vec![0xAB; len]).unwrap();
         w.finish().unwrap().into_inner()
+    }
+
+    fn zipcrypto_zip(password: &[u8]) -> Vec<u8> {
+        use ::zip::unstable::write::FileOptionsExt;
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .with_deprecated_encryption(password)
+            .unwrap();
+        w.start_file("secret.txt", opts).unwrap();
+        w.write_all(b"secret").unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    /// `café` in code page 1252 and in UTF-8.
+    fn both_encodings() -> Vec<Vec<u8>> {
+        vec![b"caf\xe9".to_vec(), b"caf\xc3\xa9".to_vec()]
+    }
+
+    fn opens(zip: &[u8], password: &[u8]) -> bool {
+        ZipArchive::new(Cursor::new(zip))
+            .unwrap()
+            .by_index_decrypt(0, password)
+            .is_ok()
+    }
+
+    /// The header of a ZipCrypto entry starts with random bytes, so of
+    /// enough archives one passes or fails the header check as wanted.
+    fn zipcrypto_zip_where(password: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+        (0..100_000)
+            .map(|_| zipcrypto_zip(password))
+            .find(|zip| wanted(zip))
+            .expect("no archive with such a header")
+    }
+
+    /// Opens `bytes` as an archive whose password may be any of `candidates`.
+    fn locked(bytes: &[u8], candidates: Vec<Vec<u8>>) -> (tempfile::TempDir, Zip, Unit) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("locked.zip");
+        std::fs::write(&path, bytes).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let zip = open_archive(|| storage.reader(None)).unwrap();
+        let meta = zip.metadata();
+        let unit = open(&storage, None, None).unwrap().units.remove(0);
+        let format = Zip {
+            storage,
+            meta,
+            passwords: Some(candidates),
+            known: OnceLock::new(),
+        };
+        (tmp, format, unit)
+    }
+
+    struct ReadAll(Vec<u8>);
+
+    impl Sink for ReadAll {
+        fn item(&mut self, _item: &Item, data: &mut dyn Read) -> Result<()> {
+            data.read_to_end(&mut self.0)?;
+            Ok(())
+        }
+    }
+
+    fn contents(format: &Zip, unit: &Unit) -> Result<Vec<u8>> {
+        let mut sink = ReadAll(Vec::new());
+        format.worker(1)?.extract(unit, &mut sink)?;
+        Ok(sink.0)
+    }
+
+    fn ambiguous_zip(password: &[u8]) -> Vec<u8> {
+        zipcrypto_zip_where(password, |z| both_encodings().iter().all(|c| opens(z, c)))
+    }
+
+    #[test]
+    fn a_password_in_either_encoding_opens_the_entry() {
+        for bytes in both_encodings() {
+            // Only the right encoding passes the header check.
+            let zip = zipcrypto_zip_where(&bytes, |z| {
+                both_encodings()
+                    .iter()
+                    .all(|c| opens(z, c) == (*c == bytes))
+            });
+            let (_tmp, format, unit) = locked(&zip, both_encodings());
+            assert_eq!(contents(&format, &unit).unwrap(), b"secret");
+            // Whatever was settled before, as in an archive that mixes them.
+            for known in 0..2 {
+                let (_tmp, format, unit) = locked(&zip, both_encodings());
+                format.known.set(known).unwrap();
+                assert_eq!(contents(&format, &unit).unwrap(), b"secret");
+            }
+        }
+    }
+
+    /// The check in a ZipCrypto header is one byte, so the wrong encoding
+    /// can pass it. The checksum of the data decides then, whichever
+    /// encoding comes first, and every worker made afterwards starts with it.
+    #[test]
+    fn the_checksum_settles_which_encoding_is_right_when_both_pass_the_header() {
+        for bytes in both_encodings() {
+            let zip = ambiguous_zip(&bytes);
+            let mut candidates = both_encodings();
+            for _ in 0..2 {
+                candidates.reverse();
+                let (_tmp, format, unit) = locked(&zip, candidates.clone());
+                assert_eq!(contents(&format, &unit).is_ok(), candidates[0] == bytes);
+                format.settle_password(&unit, unit.size());
+                assert_eq!(candidates[*format.known.get().unwrap()], bytes);
+                assert_eq!(contents(&format, &unit).unwrap(), b"secret");
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_over_the_limit_is_not_decoded_to_settle_the_encoding() {
+        let [_, utf8] = &both_encodings()[..] else {
+            unreachable!()
+        };
+        let zip = ambiguous_zip(utf8);
+        let (_tmp, format, unit) = locked(&zip, vec![utf8.clone(), both_encodings().remove(0)]);
+        format.settle_password(&unit, unit.size() - 1);
+        assert_eq!(format.known.get(), None);
+        assert_eq!(contents(&format, &unit).unwrap(), b"secret");
+    }
+
+    /// Through the engine's own password check, with the real code page.
+    #[test]
+    fn checking_the_password_settles_the_encoding() {
+        let password = "caf\u{e9}";
+        let candidates = zip_password_bytes(password);
+        // On a UTF-8 code page there is only one encoding.
+        let [_, ansi] = &candidates[..] else { return };
+        let zip = zipcrypto_zip_where(ansi, |z| candidates.iter().all(|c| opens(z, c)));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("locked.zip");
+        std::fs::write(&path, zip).unwrap();
+        let open = || crate::engine::Job::open(&path, false, Some(password), Arc::default());
+        assert!(open().unwrap().verify(&|_| {}).is_err());
+        let job = open().unwrap();
+        job.check_password().unwrap();
+        job.verify(&|_| {}).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_password_is_refused_in_every_encoding() {
+        let candidates = both_encodings();
+        let zip = zipcrypto_zip_where(b"right", |z| !candidates.iter().any(|c| opens(z, c)));
+        let (_tmp, format, unit) = locked(&zip, candidates);
+        format.settle_password(&unit, unit.size());
+        assert_eq!(format.known.get(), None);
+        let err = contents(&format, &unit).unwrap_err();
+        assert!(err.is::<WrongPassword>(), "{err:#}");
     }
 
     #[test]
