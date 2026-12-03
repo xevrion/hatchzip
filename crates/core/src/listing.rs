@@ -525,7 +525,7 @@ mod tests {
         let real = dir.path().join("real");
         std::fs::create_dir(&real).unwrap();
         let out = dir.path().join("out");
-        if crate::platform::create_symlink(&out, &real).is_err() {
+        if crate::platform::link_folder(&out, &real).is_err() {
             // Windows without the right to make links.
             return;
         }
