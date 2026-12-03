@@ -407,6 +407,72 @@ pub fn case_sensitive(_dir: &Path) -> bool {
     false
 }
 
+/// Whether `dir` is known to ignore case. Unknown filesystems answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FileCaseSensitiveInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+
+    let Ok(f) = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+    else {
+        return false;
+    };
+    if !f.metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+
+    let handle = f.as_raw_handle();
+    let mut fs_name = [0u16; 64];
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
+    let fs = String::from_utf16_lossy(&fs_name[..len]);
+    if fs.eq_ignore_ascii_case("FAT")
+        || fs.eq_ignore_ascii_case("FAT32")
+        || fs.eq_ignore_ascii_case("exFAT")
+    {
+        return true;
+    }
+    if !fs.eq_ignore_ascii_case("NTFS") && !fs.eq_ignore_ascii_case("ReFS") {
+        return false;
+    }
+
+    let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileCaseSensitiveInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    ok != 0 && info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR == 0
+}
+
 /// The moment a wall-clock time names in the local zone, with the offset in
 /// effect at that date rather than today's.
 pub fn local_time(
@@ -554,6 +620,17 @@ mod tests {
         assert!(
             after >= before + (16 << 20),
             "free space stayed at {before} (now {after}) until the handle closed"
+        );
+    }
+
+    #[test]
+    fn ignores_case_matches_folder_behavior() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Probe.txt");
+        fs::write(&upper, b"x").unwrap();
+        assert_eq!(
+            super::ignores_case(tmp.path()),
+            tmp.path().join("probe.txt").exists()
         );
     }
 }
