@@ -557,10 +557,75 @@ impl RarName {
 #[link(name = "advapi32")]
 unsafe extern "C" {}
 
+/// `s` in the ANSI code page, or `None` when that is the same as UTF-8 or
+/// some character has no exact form there (no best-fit substitutes).
+pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+
+    // SAFETY: GetACP takes no arguments and only reads a setting.
+    if s.is_ascii() || unsafe { GetACP() } == CP_UTF8 {
+        return None;
+    }
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let len = i32::try_from(wide.len()).ok()?;
+    let mut lossy = 0;
+    // SAFETY: the buffers and their lengths match; a null output asks for the size.
+    let need = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if need <= 0 || lossy != 0 {
+        return None;
+    }
+    let mut out = vec![0u8; need as usize];
+    // SAFETY: as above, with `out` sized from the first call.
+    let n = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            out.as_mut_ptr(),
+            need,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if n != need || lossy != 0 || out == s.as_bytes() {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File};
     use std::io::Write;
+
+    #[test]
+    fn ansi_bytes_only_differs_from_utf8_outside_ascii() {
+        use windows_sys::Win32::Globalization::GetACP;
+
+        assert_eq!(super::ansi_bytes("plain ascii"), None);
+        let e_acute = super::ansi_bytes("\u{e9}");
+        if let Some(bytes) = &e_acute {
+            assert_ne!(bytes.as_slice(), "\u{e9}".as_bytes());
+        }
+        // SAFETY: GetACP takes no arguments and only reads a setting.
+        if unsafe { GetACP() } == 1252 {
+            assert_eq!(e_acute, Some(vec![0xE9]));
+        }
+    }
 
     /// The ZIP fallback for names zip 9.5 reads as drive prefixes relies on
     /// this list being at least as strict as zip's own Windows check.
