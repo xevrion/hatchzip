@@ -345,10 +345,10 @@ finish() {
 }
 
 t_start=$(date +%s)
-find_hatchzip
 
 case $mode in
 auto)
+    find_hatchzip
     setup
     build_cmd
     if [ -n "$seed" ]; then RANDOM=$seed; fi
@@ -413,9 +413,12 @@ manual)
     if [ -f "$work/state" ]; then
         check_work_is_ours "$work"
         work=$(cd "$work" && pwd)
+        # The original run may have used a HatchZip executable off PATH.
         load_state
+        find_hatchzip
         printf 'Continuing the run in %s for another cut\n' "$work"
     else
+        find_hatchzip
         setup
     fi
     build_cmd
