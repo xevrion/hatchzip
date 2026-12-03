@@ -68,6 +68,7 @@
 <li>The programs themselves are checked too. Before a release is published, the release workflow checks that the Windows and macOS programs import no networking library and no socket function, and that no Windows networking library is named anywhere in them, so none can be loaded later (<a href="https://github.com/xevrion/hatchzip/blob/main/.github/scripts/no-network.py">no-network.py</a>). In 0.1.8, <code>hatchzip.exe</code> imports 6 Windows system libraries and the desktop app 20, for files, windows, drawing, fonts, text input, accessibility and the registry.</li>
 <li>It has no telemetry and no accounts, and it never checks for updates itself. It collects nothing and sends nothing.</li>
 <li>The Windows setup installs for the current user only, without administrator rights. It adds HatchZip to the right-click menu and to "Open with" for archive files, and puts the <code>hatchzip</code> command on your <code>PATH</code>. The uninstaller removes all of it.</li>
+<li>On macOS nothing is added outside the app until Show in the Finder context menu is turned on in Settings. It then writes one Quick Action workflow per entry into <code>~/Library/Services</code>, and turning it off removes them.</li>
 <li>All of the source is public under the MIT or Apache-2.0 license. The downloads decode RAR archives with UnRAR, whose source is public under its own <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-UNRAR">license</a>.</li>
 </ul>
 </section>

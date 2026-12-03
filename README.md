@@ -164,6 +164,8 @@ Homebrew, Scoop and Chocolatey are live. winget is in review, and the AUR packag
 |---|---|---|
 | Arch Linux (AUR) | Not published yet. Until then, use the AppImage or the install script | App and CLI |
 | Windows (winget) | In review; until it is accepted, use the setup | App and CLI, same as the setup |
+| Linux and macOS (Nix) | `nix run github:xevrion/hatchzip` (add `#hatchzip-rar` for RAR) | CLI |
+| Linux, macOS and Windows (pip) | `pipx install hatchzip` | CLI, with RAR |
 | Windows (Chocolatey) | `choco install hatchzip` | App and CLI, same as the setup |
 | Windows (Scoop) | `scoop bucket add xevrion https://github.com/xevrion/scoop-bucket`, then `scoop install xevrion/hatchzip` | CLI |
 | macOS and Linux (Homebrew) | `brew install xevrion/tap/hatchzip` | CLI |
@@ -179,7 +181,7 @@ This builds the command line tool from [crates.io](https://crates.io/crates/hatc
 
 With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall hatchzip` downloads the release build for your system instead of compiling it, with RAR support, on Linux, macOS and Windows (x64; Arm on Linux and macOS).
 
-### With pip (from 0.1.13)
+### With pip
 
 ```sh
 pipx install hatchzip
