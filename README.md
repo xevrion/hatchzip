@@ -338,6 +338,16 @@ With `--nested`, once the archives given are extracted, HatchZip looks among the
 
 HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app does not have this option.
 
+### From a URL
+
+HatchZip itself never touches the network. To extract an archive straight from a URL, [HatchZip Link](https://github.com/xevrion/hatchzip-link) is a separate tool built on the same engine: it checks whether the archive fits before downloading it, resumes an interrupted download, verifies it, then extracts it in place.
+
+```sh
+cargo install hatchzip-link
+hatchzip-link --check https://example.com/dataset.zip -o data
+hatchzip-link https://example.com/dataset.zip -o data
+```
+
 ### Stop and resume
 
 Press `Ctrl+C` and HatchZip finishes the files it is writing, saves its progress and exits. A second `Ctrl+C` quits immediately, which is also safe. To continue, run the same command again:
