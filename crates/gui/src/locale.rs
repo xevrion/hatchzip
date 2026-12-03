@@ -7,7 +7,7 @@
 
 /// The folders under `translations/`. `every_translation_folder_is_listed`
 /// below checks that they match.
-pub const LANGUAGES: &[&str] = &["es", "hi", "ru", "tr", "zh_CN"];
+pub const LANGUAGES: &[&str] = &["es", "hi", "ru", "sv", "tr", "zh_CN"];
 
 /// Settings > Language lists these, each in its own language and script so
 /// a reader finds theirs whatever the app is showing. `en` is the source
@@ -17,6 +17,7 @@ pub const NAMES: &[(&str, &str)] = &[
     ("es", "Español"),
     ("hi", "हिन्दी"),
     ("ru", "Русский"),
+    ("sv", "Svenska"),
     ("tr", "Türkçe"),
     ("zh_CN", "简体中文"),
 ];
@@ -224,6 +225,8 @@ mod tests {
         assert_eq!(first(&["hi-IN"]), "hi");
         assert_eq!(first(&["es-MX"]), "es");
         assert_eq!(first(&["ru-RU"]), "ru");
+        assert_eq!(first(&["sv-SE"]), "sv");
+        assert_eq!(first(&["sv-FI"]), "sv");
         assert_eq!(first(&["tr-TR"]), "tr");
         assert_eq!(first(&["fr-FR"]), "");
         assert_eq!(first(&[]), "");
