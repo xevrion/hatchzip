@@ -61,11 +61,11 @@ To keep the archive when there is room for both, choose **Extract here (keep arc
 
 Open them with **File > Settings…** (Ctrl+, or Cmd+, on macOS), or the gear at the top right of the window. Every change applies at once and is saved; the main window's own controls and the right-click menu's windows use the same settings.
 
-The app is in English, Spanish, Hindi, Russian, Simplified Chinese and Turkish. It follows the system language until another is chosen under **Language**.
+The app is in English, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish. It follows the system language until another is chosen under **Language**.
 
 | Section | Setting | Default |
 |---|---|---|
-| General | **Language**: the system's, or English, Spanish, Hindi, Russian, Simplified Chinese or Turkish | The system language |
+| General | **Language**: the system's, or English, Spanish, Hindi, Russian, Simplified Chinese, Swedish or Turkish | The system language |
 | General | **Appearance**: System, Light or Dark | System |
 | General | **After extracting**: do nothing, or open the destination folder | Do nothing |
 | General | **Close the progress window when extraction completes**, for the window the right-click menu opens | On |
@@ -186,6 +186,35 @@ pipx install hatchzip
 ```
 
 This installs the command line tool from [PyPI](https://pypi.org/project/hatchzip/), with RAR support, on Linux (x64 and Arm, glibc and musl), macOS and Windows (x64). `uv tool install hatchzip` and `pip install hatchzip` in a virtual environment work too. The package holds the program itself, built from the same source with the same features as the other downloads, and runs no Python code.
+
+### With Nix
+
+Run HatchZip directly:
+
+```sh
+nix run github:xevrion/hatchzip
+```
+
+Or install it into your profile:
+
+```sh
+nix profile install github:xevrion/hatchzip
+```
+
+The default package does not include RAR support. To enable it use the
+`hatchzip-rar` variant, which includes UnRAR under its own [license](./LICENSE-UNRAR).
+
+Run it with:
+
+```sh
+nix run github:xevrion/hatchzip#hatchzip-rar
+```
+
+You can also install it into your profile:
+
+```sh
+nix profile install github:xevrion/hatchzip#hatchzip-rar
+```
 
 ### From source
 

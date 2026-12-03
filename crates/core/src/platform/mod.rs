@@ -1,6 +1,8 @@
 //! Everything that differs between operating systems. Each file provides the
 //! same items; nothing outside this module may use `cfg(target_os)`.
 
+use std::path::Path;
+
 #[cfg(unix)]
 mod unix;
 
@@ -19,8 +21,34 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// `s` in the system's legacy code page (the "ANSI" one on Windows), or
+/// `None` when that is the same as UTF-8 or some character has no exact
+/// form there. 7-Zip on Windows decrypts ZIP entries with a password in it.
+#[cfg(not(windows))]
+pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
+    None
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
+
+/// Path bytes for record hashing and comparison; folds case only when the folder ignores it.
+pub fn path_key(path: &Path) -> Vec<u8> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(crate::fsutil::existing_ancestor)
+        .unwrap_or_else(|| crate::fsutil::existing_ancestor(path));
+    path_key_with(path, ignores_case(&dir))
+}
+
+fn path_key_with(path: &Path, fold: bool) -> Vec<u8> {
+    if fold {
+        path.to_string_lossy().to_lowercase().into_bytes()
+    } else {
+        path.as_os_str().as_encoded_bytes().to_vec()
+    }
+}
 
 /// The overlap is what the next punch steps back to free the block the last
 /// one kept, so it can never exceed the margin the space estimate reserves.
@@ -33,6 +61,13 @@ mod punch_tests {
         let overlap = super::punch_overlap(&dir);
         assert!(overlap > 0, "the overlap is {overlap}");
         assert!(overlap <= margin, "overlap {overlap} > margin {margin}");
+    }
+
+    #[test]
+    fn path_key_folds_only_when_asked() {
+        let p = super::Path::new("/tmp/Game.zip");
+        assert_eq!(super::path_key_with(p, true), b"/tmp/game.zip");
+        assert_eq!(super::path_key_with(p, false), b"/tmp/Game.zip");
     }
 }
 
@@ -52,6 +87,7 @@ mod tests {
     fn ci_temp_dirs_keep_case_apart() {
         if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
             assert!(super::case_sensitive(&std::env::temp_dir()));
+            assert!(!super::ignores_case(&std::env::temp_dir()));
         }
     }
 }

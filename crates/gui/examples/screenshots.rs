@@ -37,9 +37,6 @@ use hatchzip_gui::{
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize, Timer};
 
-/// The bundled languages, by the codes the Settings window saves.
-const LANGUAGES: [&str; 6] = ["en", "es", "hi", "ru", "tr", "zh_CN"];
-
 /// The `min-width` and `min-height` in `ui/main-window.slint` and
 /// `ui/settings-window.slint`.
 const MAIN_MIN: (f32, f32) = (640.0, 440.0);
@@ -90,7 +87,7 @@ fn run(out: PathBuf) -> Result<usize> {
 
 async fn every_scene(out: &Path, drops: &Drops) -> Result<usize> {
     let mut count = 0;
-    for language in LANGUAGES {
+    for &(language, _) in locale::NAMES {
         // Before any window of this pass exists, since the Rust side words
         // some text once, when a window is built or a state is set.
         locale::select(Some(language));
