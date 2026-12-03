@@ -179,6 +179,14 @@ This builds the command line tool from [crates.io](https://crates.io/crates/hatc
 
 With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall hatchzip` downloads the release build for your system instead of compiling it, with RAR support, on Linux, macOS and Windows (x64; Arm on Linux and macOS).
 
+### With pip (from 0.1.13)
+
+```sh
+pipx install hatchzip
+```
+
+This installs the command line tool from [PyPI](https://pypi.org/project/hatchzip/), with RAR support, on Linux (x64 and Arm, glibc and musl), macOS and Windows (x64). `uv tool install hatchzip` and `pip install hatchzip` in a virtual environment work too. The package holds the program itself, built from the same source with the same features as the other downloads, and runs no Python code.
+
 ### With Nix
 
 Run HatchZip directly:
@@ -207,7 +215,6 @@ You can also install it into your profile:
 ```sh
 nix profile install github:xevrion/hatchzip#hatchzip-rar
 ```
-
 
 ### From source
 
