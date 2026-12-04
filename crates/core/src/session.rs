@@ -84,14 +84,6 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             Some(last) if last.exists() => volumes.push(last),
             _ => return false,
         }
-        let beyond_a_gap = written.iter().any(|w| {
-            w.parent() == primary.parent()
-                && !volumes.contains(w)
-                && storage::first_volume(w) == primary
-        });
-        if beyond_a_gap {
-            return false;
-        }
     } else {
         for index in 0.. {
             let Some(volume) = storage::volume_path(primary, index) else {
@@ -102,6 +94,14 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             }
             volumes.push(volume);
         }
+    }
+    let beyond_a_gap = written.iter().any(|w| {
+        w.parent() == primary.parent()
+            && !volumes.contains(w)
+            && storage::first_volume(w) == primary
+    });
+    if beyond_a_gap {
+        return false;
     }
     volumes
         .iter()

@@ -563,21 +563,20 @@ fn bzip2_holds_tar(storage: &Storage) -> Result<bool> {
 /// this crate can open has.
 fn zip_has_an_index(path: &Path) -> bool {
     const MAX: u64 = 22 + 0xFFFF;
-    let Ok(mut file) = fs::File::open(path) else {
+    let Ok(storage) = Storage::open(path, false) else {
         return false;
     };
-    let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return false;
-    };
+    let len = storage.original_len();
     if len < 22 {
         return false;
     }
     let start = len.saturating_sub(MAX);
-    if file.seek(SeekFrom::Start(start)).is_err() {
+    let mut r = storage.reader(None);
+    if r.seek(SeekFrom::Start(start)).is_err() {
         return false;
     }
     let mut tail = Vec::with_capacity((len - start) as usize);
-    if file.take(len - start).read_to_end(&mut tail).is_err() {
+    if r.take(len - start).read_to_end(&mut tail).is_err() {
         return false;
     }
     let has = |magic: &[u8]| tail.windows(magic.len()).any(|w| w == magic);
@@ -641,7 +640,12 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     if storage::is_split_zip(path) {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
     }
-    let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let base = match storage::split_suffix(path) {
+        Some((base, _, 1)) => std::borrow::Cow::Owned(base),
+        Some(_) => return None,
+        None => std::borrow::Cow::Borrowed(path),
+    };
+    let name = base.file_name()?.to_string_lossy().to_ascii_lowercase();
     let expected = if name.ends_with(".zip") {
         "zip"
     } else if name.ends_with(".7z") {
