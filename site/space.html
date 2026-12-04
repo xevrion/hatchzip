@@ -165,7 +165,7 @@
 <tr><th scope="row">ZIP, ZIP64, self-extracting <code>.exe</code>, split <code>.z01</code> to <code>.zip</code> and <code>.zip.001</code></th><td data-label="What it reads">The end record and the central directory</td><td data-label="Size of the contents">Exact</td><td data-label="HatchZip figure">About, same formula as <code>hatchzip check</code></td></tr>
 <tr><th scope="row">RAR 5 and RAR 4, single files and volume sets</th><td data-label="What it reads">Every file header, volume by volume</td><td data-label="Size of the contents">Exact, unless the file names are encrypted</td><td data-label="HatchZip figure">About; a solid RAR is extracted only while keeping the archive</td></tr>
 <tr><th scope="row">Plain tar, and <code>.tar.001</code> sets</th><td data-label="What it reads">Every entry header, skipping the data</td><td data-label="Size of the contents">Exact</td><td data-label="HatchZip figure">About, same formula as <code>hatchzip check</code></td></tr>
-<tr><th scope="row">7z, and <code>.7z.001</code> sets</th><td data-label="What it reads">The start header, to check that every part is there</td><td data-label="Size of the contents">Size estimate from file size, or the size you type</td><td data-label="HatchZip figure">Worst case only: the whole archive as one solid block</td></tr>
+<tr><th scope="row">7z, and <code>.7z.001</code> sets</th><td data-label="What it reads">The start header, to check that every part is there</td><td data-label="Size of the contents">Size estimate from file size, or the size you type</td><td data-label="HatchZip figure">Estimate using one solid block. Use <code>hatchzip check</code> for a fit verdict.</td></tr>
 <tr><th scope="row"><code>.tar.gz</code>, <code>.tgz</code>, <code>.tar.bz2</code>, <code>.tar.xz</code>, <code>.tar.zst</code></th><td data-label="What it reads">The first bytes, to tell the format</td><td data-label="Size of the contents">Unknown without decompressing; type it</td><td data-label="HatchZip figure">Only <code>hatchzip check</code></td></tr>
 </tbody>
 </table>
@@ -181,7 +181,7 @@
 <section aria-labelledby="limits">
 <h2 id="limits">What can't this page know?</h2>
 <ul>
-<li>Your free space. A web page can't see your drives, so the figures only become a yes or no once you type it.</li>
+<li>Your free space. A web page can't see your drives, so enter the free space to compare it with the figures.</li>
 <li>What is inside a 7z or a compressed tar. 7z keeps its file list compressed, and a compressed tar has no list at all, so the page needs the size from you, and only <code>hatchzip check</code> knows how a 7z's solid blocks or a compressed tar's data are laid out.</li>
 <li>The sizes in a RAR with encrypted file names, without the password.</li>
 <li>Your file system's exact behaviour. Block sizes differ; the page rounds files to 4 KiB, as HatchZip's own estimate does.</li>
@@ -209,6 +209,6 @@
 </footer>
 </div>
 </div>
-<script src="space.js?v=2"></script>
+<script src="space.js?v=3"></script>
 </body>
 </html>

@@ -45,7 +45,8 @@
     tooMany: '条目太多，本页无法读完。请使用 hatchzip check。',
     readError: '浏览器无法读取这个文件。',
     encNames: '这个 RAR 的文件名已加密，没有密码就无法读取大小。请输入解压后的大小，或使用 hatchzip check（它会询问密码）。',
-    sevenZ: '7z 把文件列表压缩保存在压缩包里，本页不解压它，所以下面的大小是根据文件大小估算的：解压后的大小至少按压缩包大小计算。因此无法判断是否放得下。如果你知道实际大小（7-Zip 的“属性”中显示），请在下方输入。',
+    sevenZ: '本页只读取 7z 的起始头。你可以输入 7-Zip 的“属性”中显示的解压后大小，让估算更准确，但总大小无法反映每个文件实际占用的磁盘空间。',
+    sevenZVerdict: '这些数字仅供估算。请运行 hatchzip check 确认空间是否足够。',
     compressedTar: '这是压缩的 tar（或其他压缩文件）。不解压就无法知道里面有多少数据。',
     solidRar: '这是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，所以它需要的空间与普通解压相同。',
     linksRar: '这个 RAR 包含链接。HatchZip 会在改动任何内容之前拒绝它。',
@@ -61,14 +62,11 @@
     hz: 'HatchZip 就地解压',
     needs: (x) => `需要 ${x} 可用空间`,
     about: (x) => `约需 ${x} 可用空间`,
-    atMost: (x) => `最多约需 ${x} 可用空间`,
-    atLeast: (x) => `至少约需 ${x} 可用空间`,
-    estimatedVerdict: '请在下方输入解压后的大小，才能判断是否放得下。',
     sparseTar: '这个 tar 包含稀疏文件，HatchZip 不支持稀疏文件。请运行 hatchzip check 查看它的结果。',
     peakNormal: (a, c) => `磁盘峰值占用：压缩包 ${a} + 解压出的文件 ${c}。`,
     peakTemp: (a, c) => `磁盘峰值占用约为：压缩包 ${a} + 两倍的解压内容 ${c}。前提是临时文件夹在同一块磁盘上，并且文件是从那里复制出来的。临时文件夹在其他磁盘上时，那块磁盘也需要放得下解压内容。`,
     peakHz: '磁盘峰值占用约为解压内容加上 HatchZip 一次释放的最大部分，因为它从压缩包末尾开始解压，每完成一部分就把它从压缩包上截掉。',
-    hz7z: '7z 取决于最大的固实块，本页读不到。这里按最坏情况计算：整个压缩包是一个固实块。hatchzip check 会给出实际数字。',
+    hz7z: '本页无法读取固实块的分布，因此按整个压缩包为一个固实块估算。',
     hzCtar: '压缩的 tar 取决于压缩数据的分布，只有 hatchzip check 能算出来。',
     hzCtarFat: '在 FAT32 和 exFAT 上，压缩的 tar 需要同时放下压缩包和文件。',
     hzOther: '压缩包和解压目标不在同一块磁盘上时，就地解压无法节省目标磁盘的空间。',
@@ -97,7 +95,8 @@
     tooMany: 'This archive has too many entries for the page to read. Use hatchzip check.',
     readError: 'The browser could not read this file.',
     encNames: 'This RAR has encrypted file names, so the sizes cannot be read without the password. Type the unpacked size below, or use hatchzip check, which asks for the password.',
-    sevenZ: '7z keeps its file list compressed inside the archive, and the page does not decompress it. The sizes below are a size estimate from file size: the contents are taken to be at least as large as the archive. That is too uncertain for a yes or no. If you know the real size (7-Zip shows it under Properties), type it below.',
+    sevenZ: 'The page reads only the 7z start header. Enter the unpacked size from 7-Zip Properties for a better estimate. The total alone cannot show how much disk space each file uses.',
+    sevenZVerdict: 'These are estimates. Run hatchzip check to find out whether it fits.',
     compressedTar: 'This is a compressed tar (or another compressed file). How much it holds cannot be known without decompressing it.',
     solidRar: 'This is a solid RAR. HatchZip extracts it only while keeping the archive, so it needs as much space as a normal extraction.',
     linksRar: 'This RAR holds links. HatchZip refuses it before changing anything.',
@@ -113,14 +112,11 @@
     hz: 'HatchZip in place',
     needs: (x) => `Needs ${x} free`,
     about: (x) => `Needs about ${x} free`,
-    atMost: (x) => `Needs at most about ${x} free`,
-    atLeast: (x) => `Needs at least about ${x} free`,
-    estimatedVerdict: 'Type the unpacked size below to see whether it fits.',
     sparseTar: 'This tar holds a sparse file, which HatchZip does not support. Run hatchzip check to see what it reports.',
     peakNormal: (a, c) => `At the peak the drive holds the archive (${a}) plus the contents (${c}).`,
     peakTemp: (a, c) => `At the peak the drive holds about the archive (${a}) plus twice the contents (${c}), when the temporary folder is on this drive and the files are copied out of it. When the temporary folder is on another drive, that drive needs room for the contents too.`,
     peakHz: 'At the peak the drive holds about the contents plus the largest part HatchZip frees at once, since it extracts from the end of the archive and cuts each finished part off the archive file.',
-    hz7z: 'For 7z this depends on the largest solid block, which the page cannot read. This is the worst case, the whole archive as one solid block. hatchzip check gives the real figure.',
+    hz7z: 'The page cannot read how the files are grouped into solid blocks, so it estimates using one block for the whole archive.',
     hzCtar: 'For a compressed tar this depends on how the compressed data is laid out, which only hatchzip check works out.',
     hzCtarFat: 'On FAT32 and exFAT a compressed tar needs room for the archive and the files at once.',
     hzOther: 'With the archive on another drive, extracting in place saves nothing on the destination drive.',
@@ -811,6 +807,7 @@
     const notes = [...a.notes];
 
     const known = a.units !== null && a.units !== undefined;
+    const is7z = a.format === '7z';
     sizeRow.hidden = known;
     let contents;
     let estimated = false;
@@ -818,7 +815,7 @@
       contents = a.units.reduce((s, u) => s + u.size, 0);
     } else if (typed !== null) {
       contents = typed;
-    } else if (a.format === '7z') {
+    } else if (is7z) {
       contents = a.top;
       estimated = true;
     } else {
@@ -852,7 +849,6 @@
     const normal = known ? a.units.reduce((s, u) => s + onDisk(u.size), 0) : contents;
     const temp = 2 * normal;
     let hz = null;
-    let hzLabel = estimated ? S.atLeast : S.about;
     const hzNotes = [];
     if (a.refuse === 'links') {
       hzNotes.push(S.linksRar);
@@ -868,9 +864,8 @@
       } else {
         hzNotes.push(S.hzCtar);
       }
-    } else if (a.format === '7z') {
+    } else if (is7z) {
       hz = contents + Math.max(0, a.top - a.tailStart);
-      if (!estimated) hzLabel = S.atMost;
       hzNotes.push(S.hz7z);
     } else if (!known) {
       hzNotes.push(S.exact);
@@ -888,24 +883,24 @@
     hzNotes.push(S.reserve);
 
     const scale = Math.max(normal, temp, hz || 0, free || 0, 1);
-    // With a 7z's size only estimated, every figure is a lower bound, too
-    // loose to say yes or no.
-    const sure = !estimated;
-    const normalBar = bar(S.normal, normal, estimated ? S.atLeast : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', sure);
-    const tempBar = bar(S.temp, temp, estimated ? S.atLeast : S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp', sure);
-    const hzBar = bar(S.hz, hz, hzLabel, hzNotes, free, scale, true, 'hz', sure);
+    // Even an exact 7z total leaves per-file allocation and solid blocks unknown.
+    const showVerdict = !is7z;
+    const normalBar = bar(S.normal, normal, is7z ? S.about : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', showVerdict);
+    const tempBar = bar(S.temp, temp, S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp', showVerdict);
+    const hzBar = bar(S.hz, hz, S.about, hzNotes, free, scale, true, 'hz', showVerdict);
     const bars = el('div', 'space-bars');
     bars.append(normalBar, tempBar, hzBar);
     nodes.push(bars);
-    if (free === null) nodes.push(el('p', '', S.noFree));
-    nodes.push(el('p', '', S.exact));
+    if (showVerdict && free === null) nodes.push(el('p', '', S.noFree));
+    nodes.push(el('p', '', is7z ? S.sevenZVerdict : S.exact));
     nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
     // The live region gets one short line: the summary and HatchZip's figure.
     const hzLine = hzBar.querySelector('.space-need');
-    show(nodes, `${nodes[0].textContent} ${S.hz}${zh ? '：' : ': '}${hzLine ? hzLine.textContent : hzNotes[0]}`);
+    const summary = `${nodes[0].textContent} ${S.hz}${zh ? '：' : ': '}${hzLine ? hzLine.textContent : hzNotes[0]}`;
+    show(nodes, is7z ? `${summary}${zh ? '。' : '. '}${S.sevenZVerdict}` : summary);
   }
 
-  function bar(label, need, phrase, notes, free, scale, isHz, cls, sure) {
+  function bar(label, need, phrase, notes, free, scale, isHz, cls, showVerdict) {
     const box = el('div', `space-bar space-${cls}`);
     box.append(el('h3', '', label));
     if (need !== null) {
@@ -922,9 +917,7 @@
       box.append(track);
       const line = el('p', 'space-need');
       line.append(el('strong', '', phrase(size(need))));
-      if (free !== null && !sure) {
-        line.append(' ', el('span', '', S.estimatedVerdict));
-      } else if (free !== null) {
+      if (free !== null && showVerdict) {
         let verdict;
         if (!isHz) {
           verdict = free >= need ? S.fits(size(free - need)) : S.short(size(need - free));
