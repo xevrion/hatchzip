@@ -1,0 +1,15 @@
+{
+  "name": "hatchzip",
+  "description": "HatchZip's agent skill: extract archives on a nearly full disk safely.",
+  "owner": {
+    "name": "Yash Bavadiya",
+    "url": "https://github.com/xevrion"
+  },
+  "plugins": [
+    {
+      "name": "hatchzip",
+      "source": "./",
+      "description": "Extract ZIP, 7z, RAR and tar archives on a nearly full disk: check the fit first, keep the archive when there is room, and ask before extracting in place."
+    }
+  ]
+}

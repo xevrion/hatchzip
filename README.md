@@ -484,6 +484,23 @@ JSON output is written only to stdout. Progress messages and errors are written 
 
 With several archives, the status is that of the first archive that did not succeed.
 
+### Using HatchZip from AI agents
+
+[skills/hatchzip/SKILL.md](skills/hatchzip/SKILL.md) is an agent skill for Claude Code and other agents that read the Agent Skills format. It tells an agent to reach for HatchZip when an archive won't fit, to run `hatchzip check --json` first, to keep the archive when there is room, and to ask you before extracting in place, since that removes the archive. To install it in Claude Code, as a plugin that updates with HatchZip:
+
+```
+/plugin install hatchzip --marketplace xevrion/hatchzip
+```
+
+On Claude Code before 2.1.275, run `/plugin marketplace add xevrion/hatchzip`, then `/plugin install hatchzip@hatchzip`. To copy the skill by hand instead, or for another agent that reads skills from a folder:
+
+```sh
+mkdir -p ~/.claude/skills/hatchzip
+curl -fsSL https://raw.githubusercontent.com/xevrion/hatchzip/main/skills/hatchzip/SKILL.md -o ~/.claude/skills/hatchzip/SKILL.md
+```
+
+The skill only tells the agent how to use HatchZip; the agent still needs the `hatchzip` command (see [Installation](#installation)) and asks for it if it's missing.
+
 ## Is HatchZip safe
 
 HatchZip destroys the archive as it extracts, so it is built around never losing a file that has not safely landed on disk.
