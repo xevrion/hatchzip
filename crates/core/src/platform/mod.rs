@@ -21,6 +21,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(not(windows))]
+pub use fs4::available_space;
+
 /// `s` in the system's legacy code page (the "ANSI" one on Windows), or
 /// `None` when that is the same as UTF-8 or some character has no exact
 /// form there. 7-Zip on Windows decrypts ZIP entries with a password in it.
