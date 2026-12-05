@@ -669,6 +669,163 @@ fn restore_keeps_a_file_that_changed_and_brings_its_copy_back_beside_it() {
     assert_eq!(now, before);
 }
 
+/// The folder with `changed` holding what the test wrote there, the
+/// archive's copy of each next to it under a numbered name, and everything
+/// else as it was before the pack.
+fn assert_restored_beside(t: &Tree, changed: &[(&str, &str, &[u8])], when: &str) {
+    let mut now = manifest(&t.src);
+    let mut before = manifest(&sample(TempDir::new().unwrap().path()));
+    assert!(before == t.before, "two samples differ");
+    for (name, beside, wrote) in changed {
+        assert_eq!(
+            fs::read(t.src.join(name)).unwrap(),
+            *wrote,
+            "{when}: {name} is not what was put in the folder"
+        );
+        let Held::File(packed) = &t.held[*name] else {
+            panic!("{name} is not a file");
+        };
+        assert_eq!(
+            &fs::read(t.src.join(beside)).unwrap(),
+            packed,
+            "{when}: {beside} is not the archive's copy"
+        );
+        now.remove(*name);
+        before.remove(*name);
+        assert!(now.remove(*beside).is_some());
+    }
+    assert_eq!(now, before, "{when}: the rest of the tree changed");
+    for p in [
+        &t.archive,
+        &t.work,
+        &t.journal,
+        &t.tmp.path().join("site.zip.hatchzip"),
+        &t.src.join(".hatchzip-replaced"),
+    ] {
+        assert!(!p.exists(), "{when}: {} is left", p.display());
+    }
+}
+
+/// A restore that was interrupted goes on in a folder its person may have
+/// used meanwhile. A file they put at the path of an entry not yet back is
+/// theirs: it is never deleted or written over, and the archive's copy
+/// comes back next to it. One that holds the entry's own bytes is no loss
+/// either way and comes back once.
+#[test]
+fn a_resumed_restore_keeps_a_file_put_in_the_folder_meanwhile() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 2);
+    let killed = restore(
+        &t,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!killed.status.success(), "restore should have crashed");
+    // Neither is back yet: the extraction goes from the last entry down.
+    let (mine, same) = ("index.html", "deep/a/b/c/d/e/f/leaf.txt");
+    assert!(!t.src.join(mine).exists() && !t.src.join(same).exists());
+    fs::write(t.src.join(mine), b"written while the restore was stopped").unwrap();
+    fs::create_dir_all(t.src.join(same).parent().unwrap()).unwrap();
+    fs::write(t.src.join(same), b"leaf").unwrap();
+    let out = restore(&t, &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+    assert_ok(&out);
+    assert!(text(&out.stdout).contains("next to it"), "{out:?}");
+    assert!(!t.src.join("deep/a/b/c/d/e/f/leaf (2).txt").exists());
+    assert_restored_beside(
+        &t,
+        &[(
+            mine,
+            "index (2).html",
+            b"written while the restore was stopped",
+        )],
+        "resumed restore",
+    );
+}
+
+/// A file that turns up at an entry's path while the restore is writing
+/// that entry is not written over: the run finds it and keeps both.
+#[test]
+fn a_file_that_appears_while_a_restore_runs_is_kept() {
+    for point in ["pack-after-journal", "pack-after-rename"] {
+        let t = tree();
+        crashed(&t, point, 0);
+        let out = restore(
+            &t,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_APPEAR", "leaf.txt"),
+            ],
+        );
+        assert_ok(&out);
+        assert_restored_beside(
+            &t,
+            &[(
+                "deep/a/b/c/d/e/f/leaf.txt",
+                "deep/a/b/c/d/e/f/leaf (2).txt",
+                b"appeared while the files were put back",
+            )],
+            point,
+        );
+    }
+}
+
+/// The files a restore finds in the way are moved aside and put back at the
+/// end. Killed while it lists them, moves them or puts them back, and with
+/// another file put in the folder before the next run, it loses none.
+#[test]
+fn a_restore_killed_while_it_moves_files_aside_keeps_every_one() {
+    for (point, after) in [
+        ("reconcile-journaled", 0),
+        ("set-aside", 0),
+        ("set-aside", 1),
+        ("settle", 0),
+        ("settle", 1),
+    ] {
+        let t = tree();
+        // The first batch is committed and its three files are still here.
+        crashed(&t, "pack-after-journal", 0);
+        let (a, b, c) = (
+            "empty.txt",
+            "deep/a/b/c/d/e/f/leaf.txt",
+            "emoji 🎉/Ünïcödé ñame.md",
+        );
+        fs::write(t.src.join(a), b"changed after it was packed").unwrap();
+        fs::write(t.src.join(b), b"changed too").unwrap();
+        let killed = restore(
+            &t,
+            &[
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+            ],
+        );
+        assert!(
+            !killed.status.success(),
+            "restore should have crashed at {point}#{after}"
+        );
+        let when = format!("killed at {point}#{after}");
+        let mut changed: Vec<(&str, &str, &[u8])> = vec![
+            (a, "empty (2).txt", b"changed after it was packed"),
+            (b, "deep/a/b/c/d/e/f/leaf (2).txt", b"changed too"),
+        ];
+        // The restore removed this one, which the archive held byte for
+        // byte. Until the end it is not back, and the name is free.
+        if !point.starts_with("settle") {
+            assert!(!t.src.join(c).exists(), "{when}");
+            fs::write(t.src.join(c), b"put there between two runs").unwrap();
+            changed.push((
+                c,
+                "emoji 🎉/Ünïcödé ñame (2).md",
+                b"put there between two runs",
+            ));
+        }
+        assert_ok(&restore(&t, &[]));
+        assert_restored_beside(&t, &changed, &when);
+    }
+}
+
 #[test]
 fn restore_needs_a_pack_to_undo() {
     let t = tree();

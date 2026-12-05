@@ -1400,16 +1400,13 @@ fn pack_restore(archive: &Path, keep_free: u64) -> Result<u8> {
         bar.enable_steady_tick(Duration::from_millis(200));
         bar
     };
-    let b = bar.clone();
-    let result = pack::remove::restore(
-        archive,
-        keep_free,
-        &STOP,
+    let result = pack::remove::restore(archive, keep_free, &STOP, &mut || {
+        let b = bar.clone();
         Progress {
             on_bytes: Box::new(move |n| b.inc(n)),
             on_commit: Box::new(|_| {}),
-        },
-    );
+        }
+    });
     bar.finish_and_clear();
     let restored = match result {
         Ok(pack::remove::RestoreOutcome::Finished(restored)) => restored,
@@ -1441,8 +1438,9 @@ fn pack_restore(archive: &Path, keep_free: u64) -> Result<u8> {
     );
     if restored.both > 0 {
         say!(
-            "{} had changed in the folder after being packed. The folder's own is under its \
-             name, and the archive's copy is next to it with a number added.",
+            "{} had changed in the folder after being packed, or was put there since. The \
+             folder's own is under its name, untouched, and the archive's copy is next to it \
+             with a number added.",
             count(restored.both, "file", "files")
         );
     }

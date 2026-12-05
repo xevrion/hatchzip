@@ -325,6 +325,12 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Makes a symbolic link where nothing is, failing with `AlreadyExists`
+/// where something is.
+pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
 /// A moment as local wall-clock time: year, month, day, hour, minute and
 /// second, as a ZIP entry's MS-DOS time records it.
 // `time_t` is 32 bits on some systems.

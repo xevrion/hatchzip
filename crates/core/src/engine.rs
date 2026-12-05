@@ -131,6 +131,60 @@ pub struct Job {
     case_clashes: Box<CaseClashes>,
     /// The entries chosen, when only some are extracted.
     only: Option<Only>,
+    /// The output folder is one its person goes on using; see
+    /// [`Journal::shared`]. Only the part files are this run's then.
+    shared: bool,
+}
+
+/// A file that was not at an entry's path when the run looked is there now,
+/// in a folder the run shares with its person. It was not written over.
+#[derive(Debug)]
+pub(crate) struct InTheWay(pub PathBuf);
+
+impl std::fmt::Display for InTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} appeared while the files were put back, and it was not written over. Run the \
+             same command again: it is kept, with the archive's copy next to it",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for InTheWay {}
+
+/// Gives a finished file its name. In a shared folder nothing already at
+/// that name is replaced.
+fn place(part: &Path, dest: &Path, shared: bool) -> Result<()> {
+    if !shared {
+        return Ok(fs::rename(part, dest)?);
+    }
+    appear(dest);
+    match platform::rename_no_replace(part, dest) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(anyhow::Error::new(InTheWay(dest.to_path_buf())))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Lets the test suite put a file at an entry's path just before the run
+/// gives its own file that name, as the folder's person might:
+/// `HATCHZIP_APPEAR=<file name>`. Once, and in debug builds only.
+fn appear(dest: &Path) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let named = std::env::var_os("HATCHZIP_APPEAR");
+    if named.is_some()
+        && named.as_deref() == dest.file_name()
+        && !DONE.swap(true, Ordering::Relaxed)
+    {
+        let _ = fs::write(dest, b"appeared while the files were put back");
+    }
 }
 
 /// The entries an extraction is limited to. `units` then holds only units
@@ -679,6 +733,7 @@ impl Job {
             job.restrict(only.clone());
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
+        job.shared = journal.shared;
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
         if let Some(r) = &journal.resume {
@@ -717,7 +772,17 @@ impl Job {
             started: false,
             case_clashes: Box::default(),
             only: None,
+            shared: false,
         })
+    }
+
+    /// Makes this an extraction into a folder its person goes on using.
+    pub(crate) fn share(&mut self) {
+        self.shared = true;
+    }
+
+    pub(crate) fn shared(&self) -> bool {
+        self.shared
     }
 
     /// Limits a fresh job to the entries at `given` and everything inside
@@ -1133,6 +1198,11 @@ impl Job {
     /// so it is the only copy of its first part. For a compressed tar that
     /// is the entry its point is in; the files after the point are still in
     /// the archive.
+    ///
+    /// In a shared folder that premise does not hold, and only the part
+    /// files, which carry the run's own suffix, are listed:
+    /// [`crate::session::reconcile`] compares what is at an entry's path
+    /// with the entry before anything is done about it.
     pub fn uncommitted(&self, out: &Path) -> Vec<(PathBuf, u64)> {
         self.uncommitted_files(out, true)
     }
@@ -1156,7 +1226,10 @@ impl Job {
                     continue;
                 }
                 let dest = out.join(&item.path);
-                for p in [part_path(&dest), dest] {
+                for (p, final_name) in [(part_path(&dest), false), (dest, true)] {
+                    if self.shared && final_name {
+                        continue;
+                    }
                     if let Ok(m) = fs::symlink_metadata(&p)
                         && m.is_file()
                     {
@@ -1166,6 +1239,40 @@ impl Job {
             }
         }
         found
+    }
+
+    /// The entry a resume point is inside of, by its path.
+    pub(crate) fn open_path(&self) -> Option<&Path> {
+        self.open_entry().map(|i| i.path.as_path())
+    }
+
+    /// Decodes the entries at `rels` and compares each with what is at its
+    /// path in `out`, byte for byte, a link by its target. Gives, for every
+    /// one that holds exactly the entry's bytes, what the file was while it
+    /// was compared; every other one differs, or could not be read.
+    pub(crate) fn compare_existing(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+    ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        let mut sink = CompareSink {
+            out,
+            rels,
+            same: HashMap::new(),
+            ours: vec![0; BUF_SIZE],
+            theirs: vec![0; BUF_SIZE],
+        };
+        let mut worker = self
+            .format
+            .worker(1)
+            .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
+        // Lowest first, so the archive is read front to back.
+        for unit in self.units.iter().rev() {
+            if unit.items.iter().any(|i| rels.contains(&i.path)) {
+                worker.extract(self.decodable(unit), &mut sink)?;
+            }
+        }
+        Ok(sink.same)
     }
 
     /// Output a crashed stream wrote past its last resume point. It is cut
@@ -1354,7 +1461,7 @@ impl OpenFile {
     }
 
     /// Gives the finished file its metadata and its real name.
-    fn finish(self) -> Result<()> {
+    fn finish(self, shared: bool) -> Result<()> {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
@@ -1366,8 +1473,7 @@ impl OpenFile {
             self.file.sync_all()?;
         }
         drop(self.file);
-        fs::rename(&self.part, &self.dest)?;
-        Ok(())
+        place(&self.part, &self.dest, shared)
     }
 }
 
@@ -1818,7 +1924,7 @@ impl Run<'_> {
         // From here a crash leaves the finished file under its real name
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
-        fs::rename(part, dest)?;
+        place(part, dest, self.job.shared)?;
         let written = unread.map(|(from, crc)| Written {
             path: item.path.clone(),
             part: false,
@@ -2037,7 +2143,7 @@ impl Run<'_> {
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);
-                    f.finish()
+                    f.finish(self.job.shared)
                         .with_context(|| format!("extracting '{}'", path.display()))?;
                     written.extend(whole);
                     dirs.extend(parent);
@@ -2250,6 +2356,7 @@ impl Run<'_> {
                 links: Vec::new(),
                 written: reads_back.then(Vec::new),
                 only: self.job.selection(),
+                shared: self.job.shared,
             };
             let mut worker = self
                 .job
@@ -2282,6 +2389,7 @@ impl Run<'_> {
                         links: Vec::new(),
                         written: reads_back.then(Vec::new),
                         only: self.job.selection(),
+                        shared: self.job.shared,
                     };
                     (self.job.format.worker(threads), sink)
                 },
@@ -2907,12 +3015,21 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
     if journal.folders_left {
         return Ok(());
     }
-    make_final_links(&journal.links, out)?;
+    if journal.shared {
+        let links = make_way_for_links(journal, paths, out)?;
+        make_final_links(&links, out, true)?;
+    } else {
+        make_final_links(&journal.links, out, false)?;
+    }
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     if let Some(r) = &journal.replace {
-        replace::settle(out, r)?;
-        replace::remove(out)?;
+        replace::settle(out, r, journal.shared)?;
+        if journal.shared {
+            replace::remove_emptied(out)?;
+        } else {
+            replace::remove(out)?;
+        }
     }
     if journal.folders.is_some() {
         journal.folders_left = true;
@@ -2953,8 +3070,12 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// gone: a link that can't be made is all that is left. The journal keeps
 /// the links, so once the cause is fixed a resumed run makes them and
 /// finishes.
-fn make_final_links(links: &[Link], out: &Path) -> Result<()> {
-    make_links(links, out).map_err(|e| {
+fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
+    let made = match shared {
+        true => make_each(links, &|link| make_new_link(link, out)),
+        false => make_links(links, out),
+    };
+    made.map_err(|e| {
         anyhow!(
             "every file is extracted, but {e:#}\nThe links are kept. Resolve the problem shown for \
              each one, for example by moving or renaming a folder that is in the way, then \
@@ -2967,9 +3088,68 @@ fn make_final_links(links: &[Link], out: &Path) -> Result<()> {
 /// failed and why. Links that were made are made again by the next call,
 /// replacing themselves.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
+    make_each(links, &|link| make_link(link, out))
+}
+
+/// In a shared folder, what is at a link's path belongs to the folder's
+/// person unless it is that very link. Whatever else is there is moved
+/// aside to be kept next to the link, journaled before it moves, as
+/// [`crate::session::reconcile`] does for files. Returns the links still to
+/// make: not one a run before this already made and settled.
+fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Result<Vec<Link>> {
+    let aside = replace::folder(out);
+    let mut todo = Vec::new();
+    let mut newcomers = Vec::new();
+    for link in &journal.links {
+        let path = out.join(&link.path);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            todo.push(link.clone());
+            continue;
+        };
+        if !link.hard && fs::read_link(&path).is_ok_and(|t| t == link.target) {
+            continue;
+        }
+        let listed = journal
+            .replace
+            .as_ref()
+            .is_some_and(|r| r.keep.iter().chain(&r.both).any(|p| *p == link.path));
+        // Settled by a run that stopped after it: the person's file is
+        // back at the path and the link next to it.
+        if listed && fs::symlink_metadata(aside.join(&link.path)).is_err() {
+            continue;
+        }
+        if meta.is_dir() {
+            bail!(
+                "every file is extracted, but a folder is at {}, where the archive has a link. \
+                 Move the folder, then run the same command again",
+                path.display()
+            );
+        }
+        newcomers.push(link.path.clone());
+        todo.push(link.clone());
+    }
+    if !newcomers.is_empty() {
+        let r = journal.replace.get_or_insert(crate::journal::Replace {
+            moved: true,
+            keep: Vec::new(),
+            both: Vec::new(),
+        });
+        for rel in &newcomers {
+            r.keep.retain(|p| p != rel);
+            if !r.both.contains(rel) {
+                r.both.push(rel.clone());
+            }
+        }
+        journal.save(paths)?;
+        replace::move_aside(out, &newcomers)?;
+    }
+    Ok(todo)
+}
+
+fn make_each(links: &[Link], make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
-        .filter_map(|link| make_link(link, out).err().map(|e| (link, e)))
+        .filter_map(|link| make(link).err().map(|e| (link, e)))
         .collect();
     if failed.is_empty() {
         return Ok(());
@@ -3029,6 +3209,28 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Makes a symbolic link where nothing is, and replaces nothing: the way a
+/// link is made in a folder the run shares with its person.
+fn make_new_link(link: &Link, out: &Path) -> Result<()> {
+    if link.hard {
+        bail!("a hard link is not made in a folder that is in use");
+    }
+    if let Some(via) = link_on_the_way(out, &link.path) {
+        bail!(
+            "'{}' is a link, and this one would be created through it",
+            via.display()
+        );
+    }
+    let path = out.join(&link.path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match platform::create_symlink_new(&path, &link.target) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(InTheWay(path).into()),
+        done => Ok(done?),
+    }
+}
+
 /// The first folder on the way to `rel` inside `out` that is really a link.
 pub(crate) fn link_on_the_way(out: &Path, rel: &Path) -> Option<PathBuf> {
     let mut ancestors: Vec<&Path> = rel
@@ -3054,6 +3256,8 @@ struct DiskSink<'a> {
     written: Option<Vec<Written>>,
     /// The selection, if only some entries are extracted.
     only: Option<&'a [PathBuf]>,
+    /// See [`Job::shared`].
+    shared: bool,
 }
 
 impl Sink for DiskSink<'_> {
@@ -3124,7 +3328,10 @@ impl DiskSink<'_> {
                 return Err(e);
             }
         };
-        fs::rename(&part, &dest)?;
+        if let Err(e) = place(&part, &dest, self.shared) {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
         if let (Some(written), Some(crc)) = (&mut self.written, crc) {
             written.push(Written {
                 path: item.path.clone(),
@@ -3207,6 +3414,97 @@ impl Sink for ProbeSink {
                 return Err(ProbeDone.into());
             }
         }
+    }
+}
+
+/// Compares entries with what is at their paths; see
+/// [`Job::compare_existing`].
+struct CompareSink<'a> {
+    out: &'a Path,
+    rels: &'a HashSet<PathBuf>,
+    same: HashMap<PathBuf, platform::Identity>,
+    ours: Vec<u8>,
+    theirs: Vec<u8>,
+}
+
+impl CompareSink<'_> {
+    /// Reads the entry to its end, so its decoder checks it, and compares
+    /// it with `file` on the way.
+    fn file(&mut self, data: &mut dyn Read, mut file: Option<File>) -> Result<bool> {
+        let mut equal = file.is_some();
+        loop {
+            let n = fill(data, &mut self.ours)?;
+            if n == 0 {
+                break;
+            }
+            if equal && let Some(f) = file.as_mut() {
+                equal = fill(f, &mut self.theirs[..n]).is_ok_and(|m| m == n)
+                    && self.theirs[..n] == self.ours[..n];
+            }
+        }
+        // The file must end where the entry does.
+        if equal && let Some(f) = file.as_mut() {
+            equal = fill(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
+        }
+        Ok(equal)
+    }
+}
+
+/// Reads until `buf` is full or the reader ends.
+fn fill(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+impl Sink for CompareSink<'_> {
+    fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+        let what = || format!("reading '{}' from the archive", item.path.display());
+        let path = self.out.join(&item.path);
+        if !self.rels.contains(&item.path) {
+            self.file(data, None).with_context(what)?;
+            return Ok(());
+        }
+        match item.kind {
+            Kind::File => {
+                let file = platform::open_source(&path).ok();
+                let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
+                let after = file.as_ref().and_then(|f| f.try_clone().ok());
+                let equal = self.file(data, file).with_context(what)?;
+                let after = after.and_then(|f| platform::file_identity(&f).ok());
+                if equal
+                    && let (Some(before), Some(after)) = (before, after)
+                    && before == after
+                {
+                    self.same.insert(item.path.clone(), before);
+                }
+            }
+            Kind::Symlink => {
+                let mut target = Vec::new();
+                data.take(MAX_SYMLINK)
+                    .read_to_end(&mut target)
+                    .with_context(what)?;
+                let there = fs::read_link(&path)
+                    .ok()
+                    .and_then(|t| platform::zip_link_target(&t));
+                if there.is_some_and(|t| t.as_bytes() == target)
+                    && let Ok(id) = platform::path_identity(&path)
+                {
+                    self.same.insert(item.path.clone(), id);
+                }
+            }
+            _ => {
+                self.file(data, None).with_context(what)?;
+            }
+        }
+        Ok(())
     }
 }
 

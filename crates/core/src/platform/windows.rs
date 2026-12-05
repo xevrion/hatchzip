@@ -687,6 +687,17 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     fs::write(link, target.to_string_lossy().as_bytes())
 }
 
+/// [`create_symlink`] where nothing is, failing with `AlreadyExists` where
+/// something is.
+pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(link)?
+        .write_all(target.to_string_lossy().as_bytes())
+}
+
 /// Makes a real link at `link` to the folder `target`, for tests, which
 /// fails without the rights [`create_symlink`] does without.
 #[cfg(test)]

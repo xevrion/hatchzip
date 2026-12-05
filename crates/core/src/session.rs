@@ -934,10 +934,138 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
+    begin_with(job, paths, output, keep_archive, replace, false)
+}
+
+/// [`begin`] for an extraction into a folder its person goes on using, as a
+/// pack's restore is. Files in the way are no reason to refuse and are
+/// never replaced: [`reconcile`] deals with each one, now and whenever the
+/// run goes on. The job must have been told with [`Job::share`].
+pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<Journal> {
+    if !job.shared() {
+        bail!("this extraction was not opened for a folder that is in use");
+    }
+    begin_with(job, paths, output, false, None, true)
+}
+
+/// Whether nothing is at `path` any more, after removing what is there if it
+/// is still the file `compared` describes.
+fn removed_if_same(path: &Path, compared: &crate::platform::Identity) -> bool {
+    match crate::platform::path_identity(path) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(now) if now != *compared => false,
+        Ok(_) => match fs::remove_file(path) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        },
+    }
+}
+
+/// What a run in a shared folder does about every file it finds at the
+/// path of an entry left to do, before it extracts anything and again each
+/// time it goes on. Such a file may be the run's own, written by a batch
+/// that was never committed, or the person's: one the pack kept, or one
+/// they put there since. Nothing but its bytes can tell, so each is
+/// compared with its entry, decoded from the archive:
+///
+/// - The same bytes, and no other hard link: removed, as pack removes a
+///   source the archive holds byte for byte. The entry brings it back.
+/// - The same bytes and another hard link, or it could not be removed: it
+///   stays as it is, moved aside and put back at the end.
+/// - Anything else: it is the person's. It is moved aside and put back at
+///   the end under its name, with the archive's copy next to it.
+///
+/// The journal lists a file before it is moved, so nothing is ever in the
+/// folder of moved files that the end would not put back. Returns how many
+/// files are kept next to the archive's copy.
+pub(crate) fn reconcile(job: &Job, journal: &mut Journal, paths: &Paths) -> Result<u64> {
+    let out = journal.output.clone();
+    let count = |j: &Journal| j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
+    check_no_links_on_the_way(job, &out)?;
+    let mut found = crate::replace::found(job, &out);
+    let mut differ = Vec::new();
+    // A half-streamed entry cannot be decoded again from its start. Its
+    // finished file under its real name, with no part file left, is what a
+    // run that stopped before its commit leaves, and the run checks that
+    // one against the point's checksum when it takes it back.
+    if let Some(open) = job.open_path()
+        && let Some(i) = found.iter().position(|p| p == open)
+    {
+        let open = found.swap_remove(i);
+        if fs::symlink_metadata(crate::engine::part_path(&out.join(&open))).is_ok() {
+            differ.push(open);
+        }
+    }
+    if found.is_empty() && differ.is_empty() {
+        return Ok(count(journal));
+    }
+    let rels: HashSet<PathBuf> = found.iter().cloned().collect();
+    let same = job.compare_existing(&out, &rels)?;
+    let mut keep = Vec::new();
+    for rel in found {
+        let Some(id) = same.get(&rel) else {
+            differ.push(rel);
+            continue;
+        };
+        let path = out.join(&rel);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        // The very link the archive holds: it is made at the end only where
+        // it is missing.
+        if meta.is_symlink() {
+            continue;
+        }
+        let single = crate::platform::names(&path, &meta).is_ok_and(|n| n <= 1);
+        if single && removed_if_same(&path, id) {
+            crate::engine::crash_point("reconcile-removed");
+            continue;
+        }
+        keep.push(rel);
+    }
+    let aside: Vec<PathBuf> = keep.iter().chain(&differ).cloned().collect();
+    if aside.is_empty() {
+        return Ok(count(journal));
+    }
+    crate::replace::check_with(job, &out, &aside, journal.replace.is_some())?;
+    let r = journal.replace.get_or_insert(crate::journal::Replace {
+        moved: true,
+        keep: Vec::new(),
+        both: Vec::new(),
+    });
+    for rel in &keep {
+        r.both.retain(|p| p != rel);
+        if !r.keep.contains(rel) {
+            r.keep.push(rel.clone());
+        }
+    }
+    for rel in &differ {
+        r.keep.retain(|p| p != rel);
+        if !r.both.contains(rel) {
+            r.both.push(rel.clone());
+        }
+    }
+    journal.save(paths)?;
+    crate::engine::crash_point("reconcile-journaled");
+    crate::replace::move_aside(&out, &aside)?;
+    Ok(count(journal))
+}
+
+fn begin_with(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    keep_archive: bool,
+    replace: Option<&crate::replace::Choices>,
+    shared: bool,
+) -> Result<Journal> {
     // Front ends ask earlier; the folder may have changed since.
     job.check_case(&output)?;
     check_destination(&output, false)?;
-    let found = existing(job, &output)?;
+    let found = match shared {
+        true => Vec::new(),
+        false => existing(job, &output)?,
+    };
     if let Some(first) = found.first()
         && replace.is_none()
     {
@@ -1005,6 +1133,7 @@ pub fn begin(
         case_beyond_ascii: job.case_beyond_ascii(),
         folders,
         only: job.selection().map(<[PathBuf]>::to_vec),
+        shared,
     };
     Journal::create(paths, &job.storage, plan)
 }

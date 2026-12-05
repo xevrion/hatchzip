@@ -1799,6 +1799,21 @@ pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Out
     Ok(Outcome::Finished(report))
 }
 
+/// Whether `path`, canonical when it was recorded, is still reached without
+/// a link: it is a folder, or it is gone and the nearest folder above it
+/// that exists still resolves to itself.
+fn reached_as_before(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.is_dir() => return false,
+        Ok(_) => return fs::canonicalize(path).is_ok_and(|real| fsutil::same_path(&real, path)),
+        Err(_) => {}
+    }
+    path.ancestors()
+        .skip(1)
+        .find(|a| fs::symlink_metadata(a).is_ok())
+        .is_some_and(|a| fs::canonicalize(a).is_ok_and(|real| fsutil::same_path(&real, a)))
+}
+
 /// What [`restore`] did.
 pub struct Restored {
     /// The folder the files are back in.
@@ -1827,7 +1842,7 @@ pub fn restore(
     archive: &Path,
     keep_free: u64,
     stop: &AtomicBool,
-    progress: crate::engine::Progress,
+    progress: &mut dyn FnMut() -> crate::engine::Progress,
 ) -> Result<RestoreOutcome> {
     use crate::session::{self, Output, State};
 
@@ -1855,6 +1870,18 @@ pub fn restore(
         );
     };
     places.source = journal.source.clone();
+    // The files go back into the folder they were in. Whatever is at its
+    // path must be that folder, reached the way it was: through a link the
+    // files would land wherever it points, and the modes and times of the
+    // folders there would be set.
+    if !reached_as_before(&places.source) {
+        bail!(
+            "{} is not the folder that was packed any more: it, or a folder above it, is now a \
+             link or a file. Nothing was put back through it and nothing was modified. Move \
+             what is there away and run this command again; the folder is made again",
+            places.source.display()
+        );
+    }
     if !journal.restoring {
         journal.restoring = true;
         journal.save(&places.journal)?;
@@ -1941,7 +1968,6 @@ pub fn restore(
         }
     } else {
         let reads = Arc::default();
-        let out = Output::Named(places.source.clone());
         let fits = |plan: &session::SpacePlan| -> Result<()> {
             if plan.fits {
                 return Ok(());
@@ -1957,61 +1983,74 @@ pub fn restore(
             ))
             .into())
         };
-        let begun = match session::open(&primary, &paths, out, None, true, None, &reads)? {
-            State::Orphan(mut j) => {
-                warning = crate::engine::finish_orphaned(&mut j, &paths)?;
-                None
-            }
-            State::Resume(job, j) => {
-                fits(&session::plan(&job, &j.output, true, keep_free, false)?)?;
-                session::clear_uncommitted(&job, &j.output)?;
-                both = j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
-                Some((job, j))
-            }
-            State::Fresh(job, out) => {
-                if job.storage.original_len() != len {
-                    bail!(
-                        "{} is not the {len} bytes this pack finished, so nothing was \
-                         extracted from it",
-                        places.archive.display()
-                    );
+        // The folder is the person's, and they may be using it: the
+        // extraction is a shared one, which deletes and replaces nothing it
+        // finds there (see `session::reconcile`). A file that turns up at
+        // an entry's path while its batch is written stops that batch, and
+        // the next round finds it and keeps it.
+        let mut rounds = 0;
+        loop {
+            let out = Output::Named(places.source.clone());
+            let paths = crate::journal::Paths::for_archive(&primary);
+            let opened = session::open(&primary, &paths, out, None, true, None, &reads)?;
+            let (job, mut j, fresh) = match opened {
+                State::Orphan(mut j) => {
+                    both = j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
+                    warning = crate::engine::finish_orphaned(&mut j, &paths)?;
+                    break;
                 }
-                // What is still in the folder at the path of an entry was
-                // kept by the pack. A file that holds the entry's bytes,
-                // such as one with a second hard link, stays as it is. One
-                // that changed after it was packed stays too, with the
-                // archive's copy beside it.
-                let found = session::existing(&job, &out)?;
-                fits(&session::plan(&job, &out, false, keep_free, false)?)?;
-                let same: HashSet<PathBuf> = journal
-                    .kept
-                    .iter()
-                    .filter(|k| k.same)
-                    .map(|k| name_path(&k.name))
-                    .collect();
-                let (keep, changed): (Vec<_>, Vec<_>) =
-                    found.into_iter().partition(|p| same.contains(p));
-                both = changed.len() as u64;
-                let choices = crate::replace::Choices {
-                    keep,
-                    both: changed,
-                };
-                let j = session::begin(&job, &paths, out, false, Some(&choices))?;
-                Some((job, j))
+                State::Resume(job, j) => {
+                    if !j.shared {
+                        bail!(
+                            "{} is being extracted by `hatchzip extract`, not put back by this \
+                             command. Run that extraction again to complete it. Nothing was \
+                             modified",
+                            places.archive.display()
+                        );
+                    }
+                    // Its own part files, before the space is counted.
+                    session::clear_uncommitted(&job, &j.output)?;
+                    (job, j, false)
+                }
+                State::Fresh(mut job, out) => {
+                    if job.storage.original_len() != len {
+                        bail!(
+                            "{} is not the {len} bytes this pack finished, so nothing was \
+                             extracted from it",
+                            places.archive.display()
+                        );
+                    }
+                    job.share();
+                    fits(&session::plan(&job, &out, false, keep_free, false)?)?;
+                    let j = session::begin_shared(&job, &paths, out)?;
+                    crash_point("pack-restore-begun");
+                    (job, j, true)
+                }
+            };
+            // What is in the folder at the path of an entry: a file the
+            // pack kept, or one that was put there since. Each is compared
+            // with the archive, and none is deleted or written over unless
+            // it holds the entry's bytes.
+            both = session::reconcile(&job, &mut j, &paths)?;
+            if !fresh {
+                fits(&session::plan(&job, &j.output, true, keep_free, false)?)?;
             }
-        };
-        if let Some((job, j)) = begun {
             let run = crate::engine::Run {
                 job,
                 journal: j,
                 paths,
                 stop,
-                progress,
+                progress: progress(),
                 keep_free,
             };
-            match run.execute()? {
-                crate::engine::Outcome::Finished(w) => warning = w,
-                crate::engine::Outcome::Paused => return Ok(RestoreOutcome::Paused),
+            match run.execute() {
+                Ok(crate::engine::Outcome::Finished(w)) => {
+                    warning = w;
+                    break;
+                }
+                Ok(crate::engine::Outcome::Paused) => return Ok(RestoreOutcome::Paused),
+                Err(e) if e.is::<crate::engine::InTheWay>() && rounds < 16 => rounds += 1,
+                Err(e) => return Err(e),
             }
         }
     }
