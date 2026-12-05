@@ -1953,6 +1953,62 @@ fn a_streamed_file_replaced_before_its_commit_is_left_alone() {
     }
 }
 
+/// A file saved under a streamed entry's name while the restore reads the
+/// one there, after the read and before the rename that takes it back,
+/// is not the one read: it is put back under its name untouched, neither
+/// cut nor written to, and the run says so.
+#[test]
+fn a_file_saved_while_a_restore_compares_it_is_left_alone() {
+    let tmp = TempDir::new().unwrap();
+    let (src, archive, bytes) = packed_lone_file(tmp.path());
+    let restore = |extra: &[(&str, &str)]| {
+        let mut env = STREAMED.to_vec();
+        env.extend_from_slice(extra);
+        hatchzip(
+            &["pack", "--restore", s(&archive), "--keep-free", "0"],
+            &env,
+        )
+    };
+    let killed = restore(&[
+        ("HATCHZIP_CRASH_AT", "after-extract"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+    ]);
+    assert!(!killed.status.success(), "should have crashed");
+    let (dest, part) = (src.join("big.bin"), src.join("big.bin.hatchzip-part"));
+    assert!(fs::read(&dest).unwrap() == bytes && !part.exists());
+
+    // As long as the restore's own file, so only which file it is tells
+    // them apart.
+    let theirs_bytes = common::noise(bytes.len(), 12);
+    assert_ne!(theirs_bytes, bytes);
+    let theirs = src.join("big.bin.theirs");
+    fs::write(&theirs, &theirs_bytes).unwrap();
+    let before = fs::metadata(&theirs).unwrap();
+    let out = restore(&[("HATCHZIP_SWAP_BEFORE_TAKE", "big.bin")]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("replaced by another file while this restore compared it"),
+        "{err}"
+    );
+    assert!(!theirs.exists(), "the swap did not happen: {err}");
+    assert!(!part.exists(), "{err}");
+    let after = fs::metadata(&dest).unwrap();
+    assert!(after.is_file(), "{err}");
+    assert_eq!(after.len(), before.len(), "{err}");
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            (after.ino(), after.dev()),
+            (before.ino(), before.dev()),
+            "{err}"
+        );
+    }
+    assert!(fs::read(&dest).unwrap() == theirs_bytes, "{err}");
+}
+
 /// A pack killed in the middle of a batch whose folder and archive were
 /// then moved, and whose record is lost: the journal is not older than the
 /// archive, the folder is somewhere else. `--finish` says so instead of

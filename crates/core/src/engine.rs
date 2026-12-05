@@ -1427,8 +1427,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         // The previous run finished the file and renamed it, then stopped
         // before committing. The point it journaled still holds, if what is
         // there now is that file.
+        let mut compared = None;
         if at.shared {
-            finished_here(dest, &meta, at)?;
+            compared = Some(finished_here(dest, &meta, at)?);
             checked = true;
         } else if let Some(head) = at.head {
             check_head(
@@ -1440,7 +1441,11 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
             )?;
             checked = true;
         }
+        swap_before_take(dest);
         fs::rename(dest, part).with_context(|| format!("reopening {}", dest.display()))?;
+        if let Some(compared) = compared {
+            taken_as_compared(dest, part, &compared)?;
+        }
     }
     // A file that was finished, or failed its read back at the commit,
     // already has its mode from the archive, which may not let its owner
@@ -1511,7 +1516,11 @@ fn check_head(path: &Path, file: &mut File, head: u32, at: &Taken, part: bool) -
 /// the entry's size whose bytes match the entry's checksum and the point's.
 /// Anything else is the person's, since they may have put a file there
 /// after the run renamed its own, and it is left exactly as it is.
-fn finished_here(dest: &Path, meta: &fs::Metadata, at: &Taken) -> Result<()> {
+///
+/// Returns the identity of the file that was read, taken before the read,
+/// so that what the rename takes can be compared with it: reading a large
+/// file takes long enough for another one to be saved under its name.
+fn finished_here(dest: &Path, meta: &fs::Metadata, at: &Taken) -> Result<platform::Identity> {
     let refuse = |why: &str| {
         anyhow!(
             "{} is not the file this restore finished there: {why}. It was left as it is. The \
@@ -1535,10 +1544,29 @@ fn finished_here(dest: &Path, meta: &fs::Metadata, at: &Taken) -> Result<()> {
         )));
     }
     let (Some(head), Some(crc)) = (at.head, at.crc) else {
-        return Err(refuse("the archive records no checksum to compare it with"));
+        // Only a tar entry records no checksum, and pack only writes ZIP,
+        // so a shared run never gets here yet. Should one, no file can be
+        // put back that this run could tell from another, so the message
+        // asks for nothing it cannot check.
+        bail!(
+            "{} cannot be taken back: the archive records no checksum, so this restore cannot \
+             tell whether the file there now is the one it finished. It was left as it is, and \
+             the archive data it was extracted from is already released. Keep the file if it \
+             is yours, move it elsewhere, and extract what is left of the archive with \
+             `hatchzip extract`",
+            dest.display()
+        );
     };
+    let before = platform::meta_identity(dest, meta)
+        .with_context(|| format!("reading {}", dest.display()))?;
     let mut file = platform::open_read_no_follow(dest)
         .with_context(|| format!("reading {}", dest.display()))?;
+    // The name may have been given to another file since `meta` was read.
+    let opened =
+        platform::file_identity(&file).with_context(|| format!("reading {}", dest.display()))?;
+    if !same_file(&opened, &before) {
+        return Err(refuse("it was replaced while this restore looked at it"));
+    }
     let mut buf = vec![0; BUF_SIZE];
     let start = crc_of_start(&mut file, at.written, &mut buf, at.stop)?;
     let mut whole = crc32fast::Hasher::new_with_initial(start);
@@ -1556,7 +1584,73 @@ fn finished_here(dest: &Path, meta: &fs::Metadata, at: &Taken) -> Result<()> {
     if start != head || whole.finalize() != crc {
         return Err(refuse("its bytes are not the archive's"));
     }
-    Ok(())
+    Ok(before)
+}
+
+/// Whether two identities are of the same file, unchanged. The change time
+/// is left out: a rename sets it.
+fn same_file(a: &platform::Identity, b: &platform::Identity) -> bool {
+    (a.file, a.volume, a.size, a.mtime) == (b.file, b.volume, b.size, b.mtime)
+}
+
+/// After [`finished_here`] compared the file at `dest` and the run renamed
+/// what was there to `part`: whether that was the file compared. If
+/// another one was saved under the name meanwhile, it goes back under its
+/// name, untouched, and the run stops.
+fn taken_as_compared(dest: &Path, part: &Path, compared: &platform::Identity) -> Result<()> {
+    let taken =
+        platform::path_identity(part).with_context(|| format!("reading {}", part.display()))?;
+    if same_file(&taken, compared) {
+        return Ok(());
+    }
+    match platform::rename_no_replace(part, dest) {
+        Ok(()) => bail!(
+            "{} was replaced by another file while this restore compared it with the archive. \
+             That file was left as it is. The file the restore finished there is no longer \
+             under that name, and the archive data it was extracted from is already released: \
+             put it back under that name as the restore left it, then run the same command \
+             again",
+            dest.display()
+        ),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
+            "{} was replaced by another file while this restore compared it with the archive, \
+             and yet another file appeared under that name before the one that replaced it \
+             could be put back. Both were left as they are, unchanged: the one that replaced it \
+             is now {}. Move {} to a name of your choice before running the same command again, \
+             since the next run takes a file by that name for its own",
+            dest.display(),
+            part.display(),
+            part.display()
+        ),
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "{} was replaced by another file while this restore compared it with the \
+                 archive, and it could not be put back from {}, where it is now unchanged",
+                dest.display(),
+                part.display()
+            )
+        }),
+    }
+}
+
+/// Lets the test suite save another file under a streamed entry's name
+/// after a shared restore compared the one there and before it takes it
+/// back: `HATCHZIP_SWAP_BEFORE_TAKE=<file name>` renames `<file name>.theirs`
+/// from the same folder over it. Once, and in debug builds only.
+fn swap_before_take(dest: &Path) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let named = std::env::var_os("HATCHZIP_SWAP_BEFORE_TAKE");
+    if named.is_some()
+        && named.as_deref() == dest.file_name()
+        && !DONE.swap(true, Ordering::Relaxed)
+    {
+        let mut theirs = dest.as_os_str().to_owned();
+        theirs.push(".theirs");
+        let _ = fs::rename(theirs, dest);
+    }
 }
 
 /// A file of a compressed tar being written to its part file.

@@ -299,11 +299,18 @@ impl Journal {
         if end > self.committed_len {
             return Err("entries past the committed length".into());
         }
-        if let Some(f) = self.folders.iter().find(|f| !inside(&f.name)) {
-            return Err(format!("the folder name '{}'", f.name));
-        }
         if let Some(k) = self.kept.iter().find(|k| !names.contains(k.name.as_str())) {
             return Err(format!("'{}' kept but not packed", k.name));
+        }
+        for f in &self.folders {
+            if !inside(&f.name) {
+                return Err(format!("the folder name '{}'", f.name));
+            }
+            // A file and a folder cannot share a name, and a restore that
+            // read one name twice would put back two things at one path.
+            if !names.insert(f.name.as_str()) {
+                return Err(format!("'{}' listed twice", f.name));
+            }
         }
         if self.extracted && !(self.done && self.restoring) {
             return Err("an extraction back that was never started".into());
@@ -400,6 +407,17 @@ mod tests {
             (
                 "listed twice",
                 Box::new(|j| j.entries[1].name = "a.txt".into()),
+            ),
+            (
+                "listed twice",
+                Box::new(|j| {
+                    let docs = j.folders[0].clone();
+                    j.folders.push(docs);
+                }),
+            ),
+            (
+                "listed twice",
+                Box::new(|j| j.folders[0].name = "a.txt".into()),
             ),
             ("overlaps", Box::new(|j| j.entries[1].offset = 20)),
             ("past the committed", Box::new(|j| j.committed_len = 120)),

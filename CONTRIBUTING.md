@@ -77,6 +77,7 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_CRASH_AT=pack-finish-after-index`, `-after-done` or `-named` | Abort `pack --finish` after that step |
 | `HATCHZIP_CRASH_AT=pack-restore-begun`, `pack-restore-recorded`, `reconcile-removed` or `reconcile-journaled` | Abort `pack --restore` once its extraction has a journal, once a restore without a record has recorded itself, after a file that equals its entry is removed, and once the files in the way are listed |
 | `HATCHZIP_APPEAR=<file name>` | Put a file at that entry's path just before `pack --restore` gives its own file the name |
+| `HATCHZIP_SWAP_BEFORE_TAKE=<file name>` | Rename `<file name>.theirs` from the same folder over that entry's file after `pack --restore` compared it with the archive and before it takes the file back to go on streaming it |
 | `HATCHZIP_ASK_ANYWAY=1` | Let `pack --remove-sources` ask its question without a terminal |
 | `HATCHZIP_PACK_ZIP64=1` | Write every ZIP64 field whether needed or not |
 
