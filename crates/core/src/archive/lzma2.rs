@@ -15,15 +15,15 @@
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
-/// The most chunk headers one [`Budget`] covers. An encoder closes a chunk
-/// at 2 MiB of output or 64 KiB packed, whichever comes sooner, and 7-Zip's
-/// output measured about 47 KiB packed per chunk, so this is on the order of
-/// 190 GiB of packed data. A stream of the smallest chunks the format allows
-/// reaches it in 16 MiB, which is what it is for.
+/// The most chunk headers one [`Budget`] covers. A chunk holds at most 2 MiB
+/// of output and 64 KiB packed, so data that hardly compresses takes a chunk
+/// per 64 KiB and this covers 256 GiB of it. A stream of the smallest chunks
+/// the format allows reaches it in 16 MiB, which is what it is for.
 pub const MAX_CHUNKS: u64 = 1 << 22;
 
-/// The most restart points kept for one stream: 16 MiB of them. 7-Zip puts
-/// them at least 1 MiB of output apart.
+/// The most restart points kept for one stream: 16 MiB of them. Left to
+/// choose the spacing, 7-Zip 26.05 put them 1 MiB of output apart at its
+/// lowest level and 128 MiB apart at its default.
 pub const MAX_POINTS: usize = 1 << 20;
 
 /// How many more chunk headers may be read. One budget is shared by every
