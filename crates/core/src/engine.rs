@@ -145,8 +145,9 @@ impl std::fmt::Display for InTheWay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} appeared while the files were put back, and it was not written over. Run the \
-             same command again: it is kept, with the archive's copy next to it",
+            "{} is in the way of a file that is being put back, and it was not written over. \
+             Run `hatchzip pack --restore` on this archive again: what is there is compared \
+             with the archive and kept, with the archive's copy next to it if they differ",
             self.0.display()
         )
     }

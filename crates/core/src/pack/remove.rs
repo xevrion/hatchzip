@@ -420,7 +420,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     };
     if let Some(what) = unreliable {
         bail!(
-            "{} is on {what}, so HatchZip removes no files there. Pack with --keep-source. \
+            "{} is on {what}. HatchZip removes no files there; pack with --keep-source. \
              {untouched}",
             source.display()
         );
