@@ -116,6 +116,25 @@ impl std::fmt::Display for WrongPassword {
 
 impl std::error::Error for WrongPassword {}
 
+/// A RAR volume is missing from the sequence. Front ends can name the
+/// expected part without parsing the diagnostic.
+#[derive(Debug)]
+pub struct MissingRarVolume {
+    pub expected: PathBuf,
+}
+
+impl std::fmt::Display for MissingRarVolume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is missing. Put every volume in one folder and try again. Nothing was modified",
+            self.expected.display()
+        )
+    }
+}
+
+impl std::error::Error for MissingRarVolume {}
+
 /// The archive is damaged, found while opening it and before anything was
 /// touched. Front ends look for this error to report damage as such.
 #[derive(Debug)]
