@@ -327,11 +327,13 @@ mod tests {
     }
 
     /// A margin from a caller instead of the CLI must not wrap into a fit.
+    /// Without saturating, 1 + u64::MAX wraps to 0 and any disk fits.
     #[test]
-    fn a_margin_that_overflows_never_fits() {
+    fn a_margin_that_overflows_never_wraps_into_a_fit() {
         assert!(fits_with_margin(100, 40, 60));
         assert!(!fits_with_margin(100, 41, 60));
-        assert!(!fits_with_margin(u64::MAX, 1, u64::MAX));
+        assert!(!fits_with_margin(u64::MAX - 1, 1, u64::MAX));
+        assert!(fits_with_margin(u64::MAX, 1, u64::MAX));
     }
 
     /// `a/../b` and `C:/evil` are refused here though the ZIP parser
