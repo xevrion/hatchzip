@@ -90,8 +90,8 @@ fn retry_held<T>(
 }
 
 /// Path bytes for record hashing and comparison; folds case only when the
-/// folder ignores it. The folder is resolved against what is on disk first,
-/// so two spellings of one archive through a linked or shortened folder give
+/// folder ignores it. The folder is resolved against what is on disk before
+/// it is keyed, so two spellings of one archive through a linked or shortened folder give
 /// one key and a run started through one resumes through the other. The last
 /// name stays as written, so a link at the archive itself is a different
 /// file.
