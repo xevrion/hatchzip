@@ -1,0 +1,111 @@
+name: android-probe
+
+# Builds the Android storage probe (android/probe) and runs it on emulators.
+# The probe is a measuring tool for the Android question in #117: what does
+# Android storage let an in-place extractor do without All files access. It
+# is not HatchZip and is never released; android/probe/README.md has the rest.
+#
+# The artifact is what android/probe/run.sh downloads to measure a real
+# phone, so nobody needs an Android SDK on their own machine.
+on:
+  pull_request:
+    paths:
+      - 'android/probe/**'
+      - '.github/workflows/android-probe.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Reading the code is all any job here needs.
+permissions:
+  contents: read
+
+# A new push to the same branch makes the running checks for the old one moot.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Everything Android comes from the runner image: SDK, NDK and JDK.
+      # Printed so a failure after an image update shows what changed.
+      - name: Android tools on this runner
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk"
+          java -version
+      # The probe is its own workspace, so the main ci.yml never sees it.
+      # rustup is on the runner, rust-toolchain.toml picks the version. The
+      # tests run the real checks against the runner's ext4 disk.
+      - name: fmt, clippy, test
+        working-directory: android/probe/native
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Lint the scripts
+        run: shellcheck --severity=warning android/probe/*.sh android/probe/ci/*.sh
+      - name: Build the command and the app
+        run: android/probe/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hatchzip-probe
+          path: android/probe/build/out
+          if-no-files-found: error
+          retention-days: 90
+
+  # The emulator column of the measurements: Android 11, the oldest version
+  # the probe supports and the one whose FUSE daemon has no fallocate, and
+  # Android 16, the version an app would target.
+  emulator:
+    name: emulator (API ${{ matrix.api }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      # One image failing says nothing about the other.
+      fail-fast: false
+      matrix:
+        api: [30, 36]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hatchzip-probe
+          path: android/probe/build/out
+      - name: Check the build is the one the build job made
+        working-directory: android/probe/build/out
+        run: sha256sum -c SHA256SUMS
+      # Without this the emulator runs unaccelerated and takes ten times
+      # longer to boot.
+      - name: Let the runner use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          API: ${{ matrix.api }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          script: bash android/probe/ci/emulator.sh android/probe/build/out "android/probe/build/emulator/emulator-api$API.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: emulator-results-api${{ matrix.api }}
+          path: android/probe/build/emulator
+          if-no-files-found: warn
+          retention-days: 90

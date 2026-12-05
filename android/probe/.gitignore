@@ -1,0 +1,7 @@
+# Cargo's output for the probe, which is its own workspace.
+/native/target/
+# What build.sh makes and what run.sh downloads.
+/build/
+# Measurements from run.sh. They go into the design notes by hand, since a
+# result file names the phone it came from.
+/results/

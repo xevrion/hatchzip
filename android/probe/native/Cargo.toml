@@ -1,0 +1,31 @@
+[package]
+name = "hatchzip-probe"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Measures what Android storage lets an in-place extractor do. Not part of HatchZip's releases."
+publish = false
+
+# One crate, used two ways: `hatchzip-probe` is run over `adb shell`, and
+# `libhatchzip_probe.so` is loaded by the probe app so the same checks run on
+# a Storage Access Framework descriptor inside an app process.
+[lib]
+name = "hatchzip_probe"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "hatchzip-probe"
+path = "src/main.rs"
+
+[dependencies]
+# The only dependency. JSON is written and read by hand (one flat object per
+# line), and the app talks to the library through two descriptors, so there
+# is no JNI crate either.
+libc = "0.2.191"
+
+# Its own workspace, kept out of the main one: it is a throwaway measuring
+# tool, it is never published, and its targets need the Android NDK.
+[workspace]
+
+[profile.release]
+strip = true
