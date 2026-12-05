@@ -18,7 +18,7 @@ pub fn available_space(path: &Path) -> Result<u64> {
         return Ok(free);
     }
     let probe = existing_ancestor(path);
-    fs4::available_space(&probe)
+    platform::available_space(&probe)
         .with_context(|| format!("reading free space of {}", probe.display()))
 }
 

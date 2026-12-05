@@ -194,6 +194,19 @@ pub fn set_len_now(file: &File, len: u64) -> io::Result<()> {
     Ok(())
 }
 
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
+    match fs4::available_space(path) {
+        // GetVolumePathNameW rejects subst drive roots. The resolved directory
+        // gives fs4 the backing volume and preserves its quota-aware result.
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            fs4::available_space(fs::canonicalize(path)?)
+        }
+        result => result,
+    }
+}
+
 /// Compares backing volume GUIDs (DOS share prefixes on network paths).
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
