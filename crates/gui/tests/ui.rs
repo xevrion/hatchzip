@@ -1906,9 +1906,41 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     });
     assert!(ui.get_error_text().contains("set.part2.rar"));
 
+    let second = first_choice.path().join("set.part2.rar");
+    if !encrypted {
+        let first_pick = second.clone();
+        main_window::answer_rar_picker(move |expected| {
+            // The first pick is right. Give the same file for the next slot.
+            assert!(expected.ends_with("set.part2.rar") || expected.ends_with(last_choice));
+            Some(first_pick.clone())
+        });
+        open();
+        let weak = ui.as_weak();
+        wait_until("the wrong volume selection", move || {
+            weak.unwrap().get_screen() == Screen::Error
+        });
+        assert!(ui.get_error_text().contains(last_choice));
+
+        let wrong_folder = tempfile::tempdir().unwrap();
+        let wrong_volume = wrong_folder.path().join(last_choice);
+        std::fs::copy(&archive, &wrong_volume).unwrap();
+        main_window::answer_rar_picker(move |expected| {
+            assert!(expected.ends_with(last_choice), "the earlier pick was lost");
+            Some(wrong_volume.clone())
+        });
+        open();
+        let weak = ui.as_weak();
+        wait_until("the misnumbered volume selection", move || {
+            weak.unwrap().get_screen() == Screen::Error
+        });
+        assert!(
+            ui.get_error_text().contains("found in position 4"),
+            "{}",
+            ui.get_error_text()
+        );
+    }
     let requests = Rc::new(RefCell::new(Vec::new()));
     let asked = requests.clone();
-    let second = first_choice.path().join("set.part2.rar");
     let last = second_choice.path().join(last_choice);
     let selected = [second.clone(), last.clone()];
     main_window::answer_rar_picker(move |expected| {
@@ -1931,7 +1963,12 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         !ui.get_password_shown(),
         "the volume picker should reuse the password"
     );
-    assert_eq!(*requests.borrow(), ["set.part2.rar", last_choice]);
+    let expected_picks = if encrypted {
+        vec!["set.part2.rar", last_choice]
+    } else {
+        vec![last_choice]
+    };
+    assert_eq!(*requests.borrow(), expected_picks);
     assert_eq!(ui.get_mode(), Mode::Fresh);
     assert!(ui.get_kept_only());
     assert!(
@@ -1956,7 +1993,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
     assert_eq!(
         requests.borrow().len(),
-        2,
+        expected_picks.len(),
         "Test should reuse the selected paths"
     );
     assert_eq!(

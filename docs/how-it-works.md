@@ -97,7 +97,9 @@ The journal and the saved tail are plain files next to the archive, so whoever s
 
 Whatever a journal says, it can only name the archive's own volumes, none of them a link, and links inside the output folder.
 
-A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes the selected paths and lengths as well as the destination. Resume uses those volumes after checking the journal against that record. The same kept space plan applies, counting all output and releasing no space from the archive.
+A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes all volume paths and lengths as well as the destination. Older builds refuse version 10 because they cannot recover the selected volume paths. Resume checks the journal against the profile record, then checks that each volume is present at its recorded path and has its original length. If a drive is disconnected or a volume has moved, reconnect the drive or return the volume to its recorded path before resuming. The space plan counts all output and releases no space from the archive.
+
+Start an extraction with selected volumes in the desktop app. With the same user profile, the CLI can continue it with `hatchzip extract --keep-archive <first-volume>` or discard its progress with `hatchzip restore <first-volume>`. For an archive with encrypted file names, complete the extraction with the password. The `restore` command cannot discard its progress because it takes no password.
 
 ## One batch
 

@@ -628,3 +628,6 @@ msgstr "इन्हें देखने के लिए Finder में Qui
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "RAR वॉल्यूम {} चुनें"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "RAR वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"

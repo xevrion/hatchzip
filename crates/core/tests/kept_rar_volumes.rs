@@ -34,7 +34,12 @@ fn archived(root: &Path) -> PathBuf {
     root.join("source/set.part1.rar")
 }
 
-fn run_child(root: &Path, action: &str) -> Output {
+fn run_child(root: &Path, relocated: &Path, action: &str) -> Output {
+    let state_dir = if action == "resume-without-record" {
+        root.join("other-state")
+    } else {
+        root.join("state")
+    };
     let mut run = Command::new(std::env::current_exe().unwrap());
     run.args([
         "--exact",
@@ -43,7 +48,8 @@ fn run_child(root: &Path, action: &str) -> Output {
     ])
     .env(CHILD, action)
     .env("HATCHZIP_KEPT_RAR_ROOT", root)
-    .env("HATCHZIP_STATE_DIR", root.join("state"))
+    .env("HATCHZIP_KEPT_RAR_RELOCATED", relocated)
+    .env("HATCHZIP_STATE_DIR", state_dir)
     .env_remove("HATCHZIP_CRASH_AT")
     .env_remove("HATCHZIP_CRASH_AFTER");
     if action == "start" {
@@ -53,7 +59,7 @@ fn run_child(root: &Path, action: &str) -> Output {
     run.output().unwrap()
 }
 
-fn child_run(root: &Path, action: &str) {
+fn child_run(root: &Path, relocated: &Path, action: &str) {
     let (primary, paths) = session::locate(&archived(root)).unwrap();
     if action == "discard" {
         assert!(
@@ -69,14 +75,15 @@ fn child_run(root: &Path, action: &str) {
         "start" => session::open_kept_rar(
             &paths,
             &[
-                root.join("second/set.part2.rar"),
-                root.join("fourth/set.part4.rar"),
+                relocated.join("second/set.part2.rar"),
+                relocated.join("fourth/set.part4.rar"),
             ],
             destination,
             None,
             None,
             &reads,
         ),
+        "control" => session::open_kept_rar(&paths, &[], destination, None, None, &reads),
         _ => session::open(&primary, &paths, destination, None, true, None, &reads),
     }
     .unwrap();
@@ -91,6 +98,9 @@ fn child_run(root: &Path, action: &str) {
                 assert!(!paths.exists());
             }
             let journal = session::begin(&job, &paths, output, true, None).unwrap();
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(record["version"] == 10, action == "start");
             (job, journal)
         }
         State::Resume(job, journal) => {
@@ -117,18 +127,17 @@ fn child_run(root: &Path, action: &str) {
     assert!(matches!(outcome, Outcome::Finished(_)));
 }
 
-fn fixture(root: &Path, split: bool) -> BTreeMap<PathBuf, Vec<u8>> {
+fn fixture(root: &Path, relocated: Option<&Path>) -> BTreeMap<PathBuf, Vec<u8>> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/rar/rar5");
     let mut before = BTreeMap::new();
     for entry in fs::read_dir(fixtures).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
-        let subdir = match (split, name.to_str().unwrap()) {
-            (true, "set.part2.rar") => "second",
-            (true, "set.part4.rar") => "fourth",
-            _ => "source",
+        let dir = match (relocated, name.to_str().unwrap()) {
+            (Some(dir), "set.part2.rar") => dir.join("second"),
+            (Some(dir), "set.part4.rar") => dir.join("fourth"),
+            _ => root.join("source"),
         };
-        let dir = root.join(subdir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join(name);
         let bytes = fs::read(entry.path()).unwrap();
@@ -152,23 +161,27 @@ fn kept_rar_volumes_resume_after_a_commit() {
     if let Ok(action) = std::env::var(CHILD) {
         child_run(
             &PathBuf::from(std::env::var_os("HATCHZIP_KEPT_RAR_ROOT").unwrap()),
+            &PathBuf::from(std::env::var_os("HATCHZIP_KEPT_RAR_RELOCATED").unwrap()),
             &action,
         );
         return;
     }
 
     let control = tempfile::tempdir().unwrap();
-    fixture(control.path(), false);
-    assert_success(run_child(control.path(), "control"));
+    fixture(control.path(), None);
+    assert_success(run_child(control.path(), control.path(), "control"));
     let expected = files(&control.path().join("output"));
     assert_eq!(expected.len(), 18);
 
     for action in ["resume", "discard"] {
         let run = tempfile::tempdir().unwrap();
         let root = run.path();
-        let before = fixture(root, true);
+        let other = std::env::var_os("HATCHZIP_RAR_TEST_OTHER_FILESYSTEM")
+            .map(|location| tempfile::tempdir_in(location).unwrap());
+        let relocated = other.as_ref().map_or(root, |dir| dir.path());
+        let before = fixture(root, Some(relocated));
         let (_, paths) = session::locate(&archived(root)).unwrap();
-        let interrupted = run_child(root, "start");
+        let interrupted = run_child(root, relocated, "start");
         assert!(!interrupted.status.success());
         assert!(paths.exists());
         let progress: serde_json::Value =
@@ -190,15 +203,27 @@ fn kept_rar_volumes_resume_after_a_commit() {
         }
 
         if action == "resume" {
-            let volume = root.join("second/set.part2.rar");
-            let moved = volume.with_extension("moved");
-            fs::rename(&volume, &moved).unwrap();
-            assert!(!run_child(root, "resume").status.success());
+            let journal = fs::read(&paths.journal).unwrap();
+            let refused = run_child(root, relocated, "resume-without-record");
+            assert!(!refused.status.success());
+            let error = String::from_utf8_lossy(&refused.stderr);
+            assert!(error.contains("does not belong to"), "{error}");
+            assert_eq!(fs::read(&paths.journal).unwrap(), journal);
             assert_eq!(files(&root.join("output")), partial);
-            assert!(paths.exists());
-            fs::rename(moved, volume).unwrap();
         }
-        assert_success(run_child(root, action));
+
+        let folder = relocated.join("second");
+        let moved = relocated.join("temporarily-offline");
+        fs::rename(&folder, &moved).unwrap();
+        let refused = run_child(root, relocated, action);
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains("Reconnect its drive"), "{error}");
+        assert_eq!(files(&root.join("output")), partial);
+        assert!(paths.exists());
+        fs::rename(moved, folder).unwrap();
+
+        assert_success(run_child(root, relocated, action));
         assert_eq!(
             files(&root.join("output")),
             if action == "resume" {

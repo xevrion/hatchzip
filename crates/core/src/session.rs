@@ -396,6 +396,17 @@ fn open_selected_rar(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    if selected.is_empty() {
+        return open(
+            &paths.archive,
+            paths,
+            output,
+            only,
+            writable,
+            password,
+            reads,
+        );
+    }
     if paths.exists() {
         bail!("Open the first RAR volume to continue its existing extraction");
     }

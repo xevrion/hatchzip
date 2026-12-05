@@ -81,6 +81,9 @@ impl Storage {
     ) -> Result<Self> {
         use std::collections::HashMap;
 
+        if selected.is_empty() {
+            return Self::open(primary, writable);
+        }
         let primary = std::path::absolute(primary)?;
         let rar = rar_naming(&primary)
             .filter(|rar| rar.index == 0)
@@ -113,19 +116,30 @@ impl Storage {
         }
 
         let mut paths = vec![primary];
+        let mut picked_dir: Option<PathBuf> = None;
         while let Some(next) = rar.volume(paths.len()) {
-            let chosen = choices.remove(next.file_name().expect("a volume has a name"));
-            match chosen {
-                Some(_) if next.exists() => {
+            let name = next.file_name().expect("a volume has a name");
+            if let Some(path) = choices.remove(name) {
+                if next.exists() {
                     bail!(
                         "{} is already available next to the first volume",
                         next.display()
                     );
                 }
-                Some(path) => paths.push(path),
-                None if next.exists() => paths.push(next),
-                None if choices.is_empty() => break,
-                None => return Err(super::MissingRarVolume { expected: next }.into()),
+                picked_dir = path.parent().map(Path::to_path_buf);
+                paths.push(path);
+            } else if next.exists() {
+                paths.push(next);
+            } else if let Some(path) = picked_dir
+                .as_ref()
+                .map(|dir| dir.join(name))
+                .filter(|path| path.is_file())
+            {
+                paths.push(path);
+            } else if choices.is_empty() {
+                break;
+            } else {
+                return Err(super::MissingRarVolume { expected: next }.into());
             }
         }
         if !choices.is_empty() {

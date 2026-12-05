@@ -411,7 +411,9 @@ impl Journal {
                 || !fsutil::same_path(&paths.archive, storage.primary())
                 || !crate::chosen::chose_rar_parts(&paths.archive, &plan.output, &parts)
             {
-                bail!("HatchZip cannot resume this selection of RAR volumes. Nothing was modified");
+                bail!(
+                    "HatchZip cannot start an extraction with these selected RAR volumes. Nothing was modified"
+                );
             }
             RAR_VOLUMES_VERSION
         } else {

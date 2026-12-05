@@ -1455,6 +1455,7 @@ fn a_missing_volume_is_refused_untouched() {
         assert_eq!(volume.expected, missing);
 
         let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert!(!out.status.success());
         assert!(stderr(&out).contains(&format!("{name} is missing")));
         assert_unchanged(&before);
         refused_untouched(tmp.path(), &out);
@@ -1523,8 +1524,43 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         // After switching directories UnRAR may try a sibling there first.
         // Even an identical copy must not replace the path the parser used.
         fs::copy(&choices[1], alternate.path().join(third)).unwrap();
+        let grouped = session::inspect_rar(&primary, &choices[..1], None, &reads).unwrap();
+        assert_eq!(inventory(&grouped), expected);
+        grouped.verify(&|_| {}).unwrap();
         assert!(session::inspect_rar(&primary, &choices, None, &reads).is_err());
     }
+}
+
+#[test]
+fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
+    use hatchzip_core::session;
+
+    let source = TempDir::new().unwrap();
+    let alternate = TempDir::new().unwrap();
+    let primary = copy_set("rar5", source.path());
+    let original = source.path().join("set.part2.rar");
+    let selected = alternate.path().join("set.part2.rar");
+    fs::rename(&original, &selected).unwrap();
+    let genuine = fs::read(&selected).unwrap();
+    fs::copy(&primary, &selected).unwrap();
+    let before = snapshot_dir(alternate.path());
+
+    let Err(error) = session::inspect_rar(
+        &primary,
+        std::slice::from_ref(&selected),
+        None,
+        &Default::default(),
+    ) else {
+        panic!("the first volume was accepted in position two");
+    };
+    assert!(format!("{error:#}").contains("volume 1 of its set, found in position 2"));
+    assert_unchanged(&before);
+
+    fs::write(&selected, genuine).unwrap();
+    session::inspect_rar(&primary, &[selected], None, &Default::default())
+        .unwrap()
+        .verify(&|_| {})
+        .unwrap();
 }
 
 #[test]

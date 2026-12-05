@@ -659,6 +659,26 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
+        if journal.selected_rar() {
+            for (path, expected_len) in &journal.parts {
+                match fs::metadata(path) {
+                    Ok(metadata) if metadata.is_file() && metadata.len() == *expected_len => {}
+                    Ok(_) => bail!(
+                        "{} has changed. Put the original RAR volume back to continue. Nothing was modified",
+                        path.display()
+                    ),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        bail!(
+                            "{} is missing. Reconnect its drive or return the volume to that location to continue. Nothing was modified",
+                            path.display()
+                        );
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("reading {}", path.display()));
+                    }
+                }
+            }
+        }
         let mut storage = Storage::from_parts(&journal.parts, writable)?;
         if journal.selected_rar() {
             storage = storage.with_rar_selection();

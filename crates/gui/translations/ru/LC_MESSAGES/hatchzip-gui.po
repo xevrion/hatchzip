@@ -640,3 +640,6 @@ msgstr "Чтобы они появились, один раз отметьте �
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "Выберите том RAR {}"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "По-прежнему отсутствует том RAR {}. Откройте архив снова, чтобы повторить попытку."
