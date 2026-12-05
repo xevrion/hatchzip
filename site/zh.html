@@ -181,6 +181,7 @@
 <li>从不覆盖已存在的文件，因此“解压到此处”是安全的。</li>
 <li>可以打开有密码保护的 ZIP、7z 和 RAR 压缩包。它会在删除任何内容之前验证密码，并且从不保存密码。</li>
 <li>适用于任何能够缩短文件的文件系统：ext4、btrfs、XFS、NTFS、APFS，以及 exFAT 和 FAT32 格式的 U 盘。</li>
+<li>也能反过来用：<code>hatchzip pack folder -o folder.zip --keep-source</code> 把一个文件夹打包成新的 ZIP，HatchZip、7-Zip 和 <code>unzip</code> 都能打开，之后也可以用 HatchZip 就地解压。目前会保留原文件夹不变；打包时在每个文件安全写入压缩包后再删除它的功能还在计划中。</li>
 </ul>
 </section>
 

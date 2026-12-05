@@ -180,6 +180,7 @@
 <li>Never overwrites a file that is already there, so "extract here" is safe.</li>
 <li>Opens password-protected ZIP, 7z and RAR archives. It checks the password before anything is deleted, and never saves it.</li>
 <li>Works on any filesystem that can shrink a file: ext4, btrfs, XFS, NTFS, APFS, and exFAT and FAT32 USB drives.</li>
+<li>Also goes the other way: <code>hatchzip pack folder -o folder.zip --keep-source</code> packs a folder into a new ZIP that HatchZip, 7-Zip and <code>unzip</code> open, and that HatchZip later extracts in place. The folder is kept unchanged for now; removing each file once it is safely in the archive is planned.</li>
 </ul>
 </section>
 
