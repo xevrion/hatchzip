@@ -174,10 +174,10 @@ const MAX_CASE_FOLDERS: usize = 1000;
 
 /// The entries of a fresh archive whose paths differ only in case.
 #[derive(Default)]
-struct CaseClashes {
+pub(crate) struct CaseClashes {
     /// One pair for each folder where such names meet, as a path inside the
     /// output folder.
-    met_in: BTreeMap<PathBuf, (PathBuf, PathBuf)>,
+    pub(crate) met_in: BTreeMap<PathBuf, (PathBuf, PathBuf)>,
     /// A pair outside plain ASCII, which a system that normalizes names may
     /// make one file wherever it lands.
     beyond_ascii: Option<(PathBuf, PathBuf)>,
@@ -218,6 +218,43 @@ impl CaseClashes {
             }
         }
         clashes
+    }
+
+    /// Refuses names that differ only in case, unless the folder where they
+    /// meet inside `out` is known to keep them apart: see [`Job::check_case`].
+    pub(crate) fn check(&self, out: &Path) -> Result<()> {
+        check_case_record(out, &self.recorded, self.recorded_beyond_ascii)?;
+        if let Some((a, b)) = self.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
+            bail!(
+                "'{}' and '{}' differ only in case, and with characters outside ASCII this \
+                 system may treat them as one file on any volume; extraction refused. Extract \
+                 this archive with another program",
+                a.display(),
+                b.display()
+            );
+        }
+        let met_in = &self.met_in;
+        if met_in.len() > MAX_CASE_FOLDERS {
+            bail!(
+                "this archive has names that differ only in case in {} folders, more than \
+                 HatchZip can keep track of; extraction refused. Extract this archive with \
+                 another program",
+                met_in.len()
+            );
+        }
+        let folders = met_in.keys().map(PathBuf::as_path);
+        if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
+            let (a, b) = &met_in[met];
+            bail!(
+                "'{}' and '{}' differ only in case, and {} is not known to keep such names \
+                 apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
+                 or with another program",
+                a.display(),
+                b.display(),
+                nearest.display()
+            );
+        }
+        Ok(())
     }
 
     fn add_pair(&mut self, a: &Path, b: &Path) {
@@ -313,6 +350,224 @@ fn first_not_apart<'a>(
     None
 }
 
+/// The tail is read into memory when the extraction begins and stays there
+/// until it ends. An index is nowhere near [`max_tail`], so a fresh
+/// extraction of an archive that holds more after its last unit is refused.
+pub(crate) fn check_tail(len: u64, tail_start: u64) -> Result<()> {
+    if len.saturating_sub(tail_start) > max_tail() {
+        bail!(
+            "this archive holds more than {} after its last entry, which HatchZip would \
+             have to keep in memory for the whole extraction. The archive was not modified",
+            human(max_tail())
+        );
+    }
+    Ok(())
+}
+
+/// What [`Job::open`] refuses in any archive's units, whatever the format:
+/// data past the end of the file, two units at one offset, sizes no disk
+/// holds, names this system can't create and entries listed twice. Drops
+/// the units from `top` up, which an earlier run extracted, and sorts the
+/// rest highest offset first.
+pub(crate) fn check_units(
+    units: &mut Vec<Unit>,
+    len: u64,
+    tail_start: u64,
+    top: u64,
+) -> Result<()> {
+    // Units from `top` up were extracted by an earlier run. Ones that
+    // start at or past the end of the file never existed, and dropping
+    // them quietly would lose their files with the archive.
+    if tail_start > len || units.iter().any(|u| u.start >= len) {
+        return Err(archive::Damaged(anyhow!(
+            "this archive records data past the end of the file, so it is damaged or \
+             incomplete. Nothing was modified"
+        ))
+        .into());
+    }
+    units.retain(|u| u.start < top);
+    units.sort_by_key(|u| std::cmp::Reverse(u.start));
+    // A unit owns its bytes up to the next one's start. Two that start
+    // at the same offset can't both own them: committing one would
+    // truncate the other before it is extracted.
+    if units.windows(2).any(|w| w[0].start == w[1].start) {
+        bail!(
+            "two parts of this archive start at the same offset, so extracting it in place \
+             could destroy data before it is extracted; extraction refused"
+        );
+    }
+    let total = units
+        .iter()
+        .flat_map(|u| &u.items)
+        .try_fold(0u64, |sum, i| sum.checked_add(i.size));
+    if total.is_none_or(|t| t > MAX_TOTAL_SIZE) {
+        return Err(archive::Damaged(anyhow!(
+            "the file sizes recorded in this archive add up to more than any disk can hold, \
+             so the archive is damaged. Nothing was modified"
+        ))
+        .into());
+    }
+
+    let mut seen = HashSet::new();
+    for item in units.iter().flat_map(|u| &u.items) {
+        for part in item.path.iter() {
+            if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
+                bail!(
+                    "'{}' cannot be created at this location: {why}. The archive was not modified",
+                    item.path.display()
+                );
+            }
+        }
+        if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
+            bail!(
+                "'{}' appears more than once in the archive; extraction refused",
+                item.path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The body of [`Job::check_layout`], over any list of units, so a listing
+/// that never opened an archive is checked the same way.
+pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
+    let key = |p: &Path| crate::fsutil::fold_name(&p.to_string_lossy());
+    let items = || units.iter().flat_map(|u| &u.items);
+    // Every file is first written under its name plus the suffix. An
+    // entry named so would share that name with another entry's file,
+    // and which of the two is lost would depend on timing.
+    if let Some(item) = items().find(|i| {
+        i.path
+            .iter()
+            .any(|c| c.to_string_lossy().to_lowercase().ends_with(PART_SUFFIX))
+    }) {
+        bail!(
+            "'{}' uses a name ending in {PART_SUFFIX}, which HatchZip gives a file while it \
+             writes it, so extraction is refused. Extract this archive with another program. \
+             Nothing was modified",
+            item.path.display()
+        );
+    }
+    // HatchZip keeps an extraction's progress in files named after the
+    // archive, and resumes from whatever it finds there. An archive that
+    // brought its own would have them trusted for an archive next to
+    // them, the person's or one it also holds.
+    if let Some((item, suffix)) = items().find_map(|i| {
+        i.path.iter().find_map(|c| {
+            let name = c.to_string_lossy().to_lowercase();
+            PROGRESS_SUFFIXES
+                .into_iter()
+                .find(|s| name.ends_with(*s))
+                .map(|s| (i, s))
+        })
+    }) {
+        bail!(
+            "'{}' uses a name ending in {suffix}, which HatchZip gives the progress files of \
+             an extraction, so extraction is refused. Extract this archive with another \
+             program. Nothing was modified",
+            item.path.display()
+        );
+    }
+    // Every folder the extraction creates, with the first entry inside
+    // that needs it, or `None` if it has an entry of its own.
+    let mut folders: HashMap<&Path, Option<&Path>> = HashMap::new();
+    for item in items() {
+        if item.kind == Kind::Dir {
+            folders.insert(&item.path, None);
+        }
+        for parent in item.path.ancestors().skip(1) {
+            if parent.as_os_str().is_empty() {
+                break;
+            }
+            folders.entry(parent).or_insert(Some(&item.path));
+        }
+    }
+    let files: HashSet<&Path> = items()
+        .filter(|i| i.kind == Kind::File)
+        .map(|i| i.path.as_path())
+        .collect();
+    for item in items() {
+        let what = match &item.kind {
+            Kind::Dir => continue,
+            Kind::File => "a file",
+            Kind::Symlink => "a symbolic link",
+            Kind::HardLink(_) => "a hard link",
+        };
+        match folders.get(item.path.as_path()) {
+            Some(None) => bail!(
+                "'{}' is both {what} and a folder in the archive; extraction refused",
+                item.path.display()
+            ),
+            Some(Some(inside)) => bail!(
+                "'{}' is {what}, but '{}' requires a folder at that location; extraction \
+                 refused",
+                item.path.display(),
+                inside.display()
+            ),
+            None => {}
+        }
+        if let Kind::HardLink(target) = &item.kind
+            && !files.contains(target.as_path())
+        {
+            bail!(
+                "hard link '{}' points to '{}', which is not a file in the archive; \
+                 extraction refused",
+                item.path.display(),
+                target.display()
+            );
+        }
+    }
+    let mut names: Vec<(String, &Path, bool)> = items()
+        .filter(|i| i.kind != Kind::Dir)
+        .map(|i| (key(&i.path), i.path.as_path(), true))
+        .chain(folders.keys().map(|f| (key(f), *f, false)))
+        .collect();
+    names.sort_unstable();
+    Ok(CaseClashes::of(&names))
+}
+
+/// The replay behind [`Job::space_needed`], over `units` highest offset
+/// first, in an archive that ends at `top` with a saved tail of `tail`
+/// bytes. `streamed` gives `(rise, net)` for a unit that frees its own bytes
+/// while it is extracted, from its index and span; every other unit holds
+/// all of its files until it commits.
+pub(crate) fn replay(
+    units: &[Unit],
+    top: u64,
+    tail: u64,
+    fresh: bool,
+    reclaims: bool,
+    streamed: impl Fn(usize, i128) -> Option<(i128, i128)>,
+) -> (u64, i128) {
+    let tail = tail as i128;
+    let mut extra: i128 = if fresh { tail } else { 0 };
+    let mut peak = extra;
+    for (i, u) in units.iter().enumerate() {
+        let end = if i == 0 { top } else { units[i - 1].start };
+        // Freed once the unit commits: everything from its start up to
+        // whatever came after it.
+        let span = (end - u.start) as i128;
+        if let Some((rise, net)) = streamed(i, span) {
+            peak = peak.max(extra + rise);
+            extra += net;
+            continue;
+        }
+        let on_disk = on_disk(u) as i128;
+        peak = peak.max(extra + on_disk);
+        extra += on_disk;
+        if reclaims {
+            extra -= span;
+        }
+    }
+    if reclaims {
+        // Whatever precedes the first unit is deleted at the very end,
+        // along with the saved tail.
+        let stub = units.last().map_or(top, |u| u.start);
+        extra -= stub as i128 + tail;
+    }
+    (peak.max(0) as u64, extra)
+}
+
 /// What freeing an archive's bytes costs around a punched range: `margin` is
 /// the most the filesystem may keep allocated at each end, which the space
 /// estimate reserves; `overlap` is how far before the last punch ended the
@@ -354,16 +609,9 @@ impl Job {
         let storage = Arc::new(storage);
         let opened = archive::open(&storage, None, password)?;
         let top = storage.original_len();
-        // The tail is read into memory when the extraction begins and stays
-        // there until it ends. An index is nowhere near this big. A run
-        // that already began has it loaded, so only a new one is refused.
-        if top.saturating_sub(opened.tail_start) > max_tail() {
-            bail!(
-                "this archive holds more than {} after its last entry, which HatchZip would \
-                 have to keep in memory for the whole extraction. The archive was not modified",
-                human(max_tail())
-            );
-        }
+        // A run that already began has the tail loaded, so only a new one
+        // is refused.
+        check_tail(top, opened.tail_start)?;
         Self::build(storage, opened, top)
     }
 
@@ -439,57 +687,7 @@ impl Job {
 
     fn build(storage: Arc<Storage>, opened: archive::Opened, top: u64) -> Result<Self> {
         let mut units = opened.units;
-        // Units from `top` up were extracted by an earlier run. Ones that
-        // start at or past the end of the file never existed, and dropping
-        // them quietly would lose their files with the archive.
-        let len = storage.original_len();
-        if opened.tail_start > len || units.iter().any(|u| u.start >= len) {
-            return Err(archive::Damaged(anyhow!(
-                "this archive records data past the end of the file, so it is damaged or \
-                 incomplete. Nothing was modified"
-            ))
-            .into());
-        }
-        units.retain(|u| u.start < top);
-        units.sort_by_key(|u| std::cmp::Reverse(u.start));
-        // A unit owns its bytes up to the next one's start. Two that start
-        // at the same offset can't both own them: committing one would
-        // truncate the other before it is extracted.
-        if units.windows(2).any(|w| w[0].start == w[1].start) {
-            bail!(
-                "two parts of this archive start at the same offset, so extracting it in place \
-                 could destroy data before it is extracted; extraction refused"
-            );
-        }
-        let total = units
-            .iter()
-            .flat_map(|u| &u.items)
-            .try_fold(0u64, |sum, i| sum.checked_add(i.size));
-        if total.is_none_or(|t| t > MAX_TOTAL_SIZE) {
-            return Err(archive::Damaged(anyhow!(
-                "the file sizes recorded in this archive add up to more than any disk can hold, \
-                 so the archive is damaged. Nothing was modified"
-            ))
-            .into());
-        }
-
-        let mut seen = HashSet::new();
-        for item in units.iter().flat_map(|u| &u.items) {
-            for part in item.path.iter() {
-                if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
-                    bail!(
-                        "'{}' cannot be created at this location: {why}. The archive was not modified",
-                        item.path.display()
-                    );
-                }
-            }
-            if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
-                bail!(
-                    "'{}' appears more than once in the archive; extraction refused",
-                    item.path.display()
-                );
-            }
-        }
+        check_units(&mut units, storage.original_len(), opened.tail_start, top)?;
         Ok(Self {
             storage,
             format_name: opened.name,
@@ -592,39 +790,7 @@ impl Job {
     /// their names meet is known to keep them apart. Anywhere else they
     /// would be one file, and would race inside a parallel batch.
     pub(crate) fn check_case(&self, out: &Path) -> Result<()> {
-        let clashes = &self.case_clashes;
-        check_case_record(out, &clashes.recorded, clashes.recorded_beyond_ascii)?;
-        if let Some((a, b)) = clashes.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
-            bail!(
-                "'{}' and '{}' differ only in case, and with characters outside ASCII this \
-                 system may treat them as one file on any volume; extraction refused. Extract \
-                 this archive with another program",
-                a.display(),
-                b.display()
-            );
-        }
-        let met_in = &clashes.met_in;
-        if met_in.len() > MAX_CASE_FOLDERS {
-            bail!(
-                "this archive has names that differ only in case in {} folders, more than \
-                 HatchZip can keep track of; extraction refused. Extract this archive with \
-                 another program",
-                met_in.len()
-            );
-        }
-        let folders = met_in.keys().map(PathBuf::as_path);
-        if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
-            let (a, b) = &met_in[met];
-            bail!(
-                "'{}' and '{}' differ only in case, and {} is not known to keep such names \
-                 apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
-                 or with another program",
-                a.display(),
-                b.display(),
-                nearest.display()
-            );
-        }
-        Ok(())
+        self.case_clashes.check(out)
     }
 
     /// What a run has to record: see [`Journal::case_folders`].
@@ -650,99 +816,7 @@ impl Job {
     /// entries it has extracted, and one an older release started on has to
     /// stay resumable and restorable.
     fn check_layout(&self) -> Result<CaseClashes> {
-        let key = |p: &Path| crate::fsutil::fold_name(&p.to_string_lossy());
-        let items = || self.units.iter().flat_map(|u| &u.items);
-        // Every file is first written under its name plus the suffix. An
-        // entry named so would share that name with another entry's file,
-        // and which of the two is lost would depend on timing.
-        if let Some(item) = items().find(|i| {
-            i.path
-                .iter()
-                .any(|c| c.to_string_lossy().to_lowercase().ends_with(PART_SUFFIX))
-        }) {
-            bail!(
-                "'{}' uses a name ending in {PART_SUFFIX}, which HatchZip gives a file while it \
-                 writes it, so extraction is refused. Extract this archive with another program. \
-                 Nothing was modified",
-                item.path.display()
-            );
-        }
-        // HatchZip keeps an extraction's progress in files named after the
-        // archive, and resumes from whatever it finds there. An archive that
-        // brought its own would have them trusted for an archive next to
-        // them, the person's or one it also holds.
-        if let Some((item, suffix)) = items().find_map(|i| {
-            i.path.iter().find_map(|c| {
-                let name = c.to_string_lossy().to_lowercase();
-                PROGRESS_SUFFIXES
-                    .into_iter()
-                    .find(|s| name.ends_with(*s))
-                    .map(|s| (i, s))
-            })
-        }) {
-            bail!(
-                "'{}' uses a name ending in {suffix}, which HatchZip gives the progress files of \
-                 an extraction, so extraction is refused. Extract this archive with another \
-                 program. Nothing was modified",
-                item.path.display()
-            );
-        }
-        // Every folder the extraction creates, with the first entry inside
-        // that needs it, or `None` if it has an entry of its own.
-        let mut folders: HashMap<&Path, Option<&Path>> = HashMap::new();
-        for item in items() {
-            if item.kind == Kind::Dir {
-                folders.insert(&item.path, None);
-            }
-            for parent in item.path.ancestors().skip(1) {
-                if parent.as_os_str().is_empty() {
-                    break;
-                }
-                folders.entry(parent).or_insert(Some(&item.path));
-            }
-        }
-        let files: HashSet<&Path> = items()
-            .filter(|i| i.kind == Kind::File)
-            .map(|i| i.path.as_path())
-            .collect();
-        for item in items() {
-            let what = match &item.kind {
-                Kind::Dir => continue,
-                Kind::File => "a file",
-                Kind::Symlink => "a symbolic link",
-                Kind::HardLink(_) => "a hard link",
-            };
-            match folders.get(item.path.as_path()) {
-                Some(None) => bail!(
-                    "'{}' is both {what} and a folder in the archive; extraction refused",
-                    item.path.display()
-                ),
-                Some(Some(inside)) => bail!(
-                    "'{}' is {what}, but '{}' requires a folder at that location; extraction \
-                     refused",
-                    item.path.display(),
-                    inside.display()
-                ),
-                None => {}
-            }
-            if let Kind::HardLink(target) = &item.kind
-                && !files.contains(target.as_path())
-            {
-                bail!(
-                    "hard link '{}' points to '{}', which is not a file in the archive; \
-                     extraction refused",
-                    item.path.display(),
-                    target.display()
-                );
-            }
-        }
-        let mut names: Vec<(String, &Path, bool)> = items()
-            .filter(|i| i.kind != Kind::Dir)
-            .map(|i| (key(&i.path), i.path.as_path(), true))
-            .chain(folders.keys().map(|f| (key(f), *f, false)))
-            .collect();
-        names.sort_unstable();
-        Ok(CaseClashes::of(&names))
+        check_layout(&self.units)
     }
 
     /// `Some(punch)` if holes punched in the archive give its space back.
@@ -889,54 +963,20 @@ impl Job {
         self.stream_of(i)
     }
 
-    /// Bytes freed once `units[i]` is committed: everything from its start up
-    /// to whatever came after it.
-    fn span(&self, i: usize) -> u64 {
-        let end = if i == 0 {
-            self.top
-        } else {
-            self.units[i - 1].start
-        };
-        end - self.units[i].start
-    }
-
     /// Replays the extraction one unit at a time and returns `(peak, end)`:
     /// the most free space it ever consumes beyond what is free now, and how
     /// much it consumes once finished. `fresh` means the tail hasn't been
     /// saved yet; `reclaims` that freed archive space lands on the output's
     /// disk.
     pub fn space_needed(&self, fresh: bool, reclaims: bool) -> (u64, i128) {
-        let tail = self.storage.original_len().saturating_sub(self.tail_start) as i128;
-        let mut extra: i128 = if fresh { tail } else { 0 };
-        let mut peak = extra;
-        for (i, u) in self.units.iter().enumerate() {
-            let span = self.span(i) as i128;
-            if let Some(solid) = self.format.solid() {
-                let (rise, net) = self.solid_cost(i, solid.profile(), span, reclaims);
-                peak = peak.max(extra + rise);
-                extra += net;
-                continue;
-            }
-            if let Some(s) = self.streams(i, reclaims) {
-                let (rise, net) = self.stream_cost(i, &s, span, reclaims);
-                peak = peak.max(extra + rise);
-                extra += net;
-                continue;
-            }
-            let on_disk = on_disk(u) as i128;
-            peak = peak.max(extra + on_disk);
-            extra += on_disk;
-            if reclaims {
-                extra -= span;
-            }
-        }
-        if reclaims {
-            // Whatever precedes the first unit is deleted at the very end,
-            // along with the saved tail.
-            let stub = self.units.last().map_or(self.top, |u| u.start);
-            extra -= stub as i128 + tail;
-        }
-        (peak.max(0) as u64, extra)
+        let streamed = |i: usize, span: i128| match self.format.solid() {
+            Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims)),
+            None => self
+                .streams(i, reclaims)
+                .map(|s| self.stream_cost(i, &s, span, reclaims)),
+        };
+        let tail = self.storage.original_len().saturating_sub(self.tail_start);
+        replay(&self.units, self.top, tail, fresh, reclaims, streamed)
     }
 
     /// What streaming `units[i]` costs in free space: `(rise, net)`, the most
@@ -2892,6 +2932,57 @@ mod tests {
             40,
         );
         assert_eq!(job.unwrap().units.len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A listing is planned by the same replay as the job it lists, so a
+    /// caller that only read the index gets the numbers `check` prints. The
+    /// hard link is listed at 0, as a tar header stores it, and the tar
+    /// parser hands the job it at its target's size.
+    #[test]
+    fn a_listing_plans_like_the_job_it_lists() {
+        use crate::listing::{Entry, EntryKind, ListedUnit, Listing};
+        let (dir, storage) = storage("listing-plan");
+        let mut link = unit(10, "l", 9000);
+        link.items[0].kind = Kind::HardLink("c".into());
+        let units = vec![
+            unit(0, "a", 5000),
+            link,
+            unit(20, "b", 1),
+            unit(30, "c", 9000),
+        ];
+        let listed = units
+            .iter()
+            .map(|u| ListedUnit {
+                start: u.start,
+                entries: u
+                    .items
+                    .iter()
+                    .map(|i| {
+                        let (size, kind) = match &i.kind {
+                            Kind::HardLink(t) => {
+                                (0, EntryKind::HardLink(t.to_string_lossy().into_owned()))
+                            }
+                            _ => (i.size, EntryKind::File),
+                        };
+                        Entry {
+                            name: i.path.to_string_lossy().into_owned(),
+                            size,
+                            kind,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let listing = Listing::new(64, 40, listed).unwrap();
+        let job = Job::build(storage, opened(units, 40), 64).unwrap();
+        for reclaims in [false, true] {
+            assert_eq!(
+                job.space_needed(true, reclaims),
+                listing.space_needed(reclaims),
+                "reclaims: {reclaims}"
+            );
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

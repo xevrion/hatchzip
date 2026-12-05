@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use crate::archive::Unit;
 use crate::archive::storage::{self, Reads, Storage};
 use crate::engine::Job;
 use crate::fsutil;
@@ -259,7 +260,7 @@ pub fn open(
             output
         }
     };
-    check_path_lengths(&job, &output)?;
+    check_path_lengths(&job.units, &output)?;
     if writable {
         check_no_links_on_the_way(&job, &output)?;
         check_collisions(&job, &output)?;
@@ -363,7 +364,7 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
 /// A link at the default output folder, next to the archive, would send the
 /// extraction wherever it points. A folder the person names is theirs to
 /// choose.
-fn refuse_linked_default(output: &Path) -> Result<()> {
+pub(crate) fn refuse_linked_default(output: &Path) -> Result<()> {
     if fs::symlink_metadata(output).is_ok_and(|m| m.is_symlink()) {
         bail!(
             "{} is a link, so files extracted there would land somewhere else. Remove the link, \
@@ -379,8 +380,12 @@ fn refuse_linked_default(output: &Path) -> Result<()> {
 /// those files was put there by someone else, and following it would leave
 /// the output folder.
 pub(crate) fn check_no_links_on_the_way(job: &Job, out: &Path) -> Result<()> {
+    no_links_on_the_way(&job.units, out)
+}
+
+pub(crate) fn no_links_on_the_way(units: &[Unit], out: &Path) -> Result<()> {
     let mut checked = std::collections::HashSet::new();
-    for item in job.units.iter().flat_map(|u| &u.items) {
+    for item in units.iter().flat_map(|u| &u.items) {
         for parent in item
             .path
             .ancestors()
@@ -404,8 +409,8 @@ pub(crate) fn check_no_links_on_the_way(job: &Job, out: &Path) -> Result<()> {
 
 /// A path the system can't create would only fail halfway through a run,
 /// after part of the archive is gone; macOS stops at 1024 bytes.
-fn check_path_lengths(job: &Job, out: &Path) -> Result<()> {
-    for item in job.units.iter().flat_map(|u| &u.items) {
+pub(crate) fn check_path_lengths(units: &[Unit], out: &Path) -> Result<()> {
+    for item in units.iter().flat_map(|u| &u.items) {
         if crate::platform::path_len(&out.join(&item.path)) > crate::platform::MAX_PATH_LEN {
             bail!(
                 "'{}' cannot be created in {}: the full path would be longer than this system \
@@ -653,7 +658,7 @@ pub fn single_root(job: &Job) -> bool {
 /// checking it as [`open`] checks the one it was given.
 pub fn retarget(job: &Job, out: &Path) -> Result<PathBuf> {
     let out = std::path::absolute(out)?;
-    check_path_lengths(job, &out)?;
+    check_path_lengths(&job.units, &out)?;
     check_no_links_on_the_way(job, &out)?;
     check_collisions(job, &out)?;
     job.check_case(&out)?;
@@ -794,7 +799,7 @@ impl SpacePlan {
 /// link at its path, or where one of its folders would go. Called before
 /// anything is written, so a run cannot leave a journal that only promises a
 /// resume that would fail the same way.
-fn check_destination(out: &Path, resuming: bool) -> Result<()> {
+pub(crate) fn check_destination(out: &Path, resuming: bool) -> Result<()> {
     let untouched = if resuming {
         ""
     } else {
