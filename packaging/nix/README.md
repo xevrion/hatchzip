@@ -3,6 +3,10 @@
 HatchZip provides a Nix flake for building and running the CLI. The flake is the
 canonical packaging definition and the path used to test Nix builds.
 
+The flake pins the Nixpkgs 26.05 Darwin branch for Intel Macs, the last
+Nixpkgs branch to support that target. Linux and Apple Silicon use the
+unstable pin.
+
 `package.nix` is kept as a reusable derivation that takes `src` and `version` as
 arguments. It contains the build and installation logic, including shell
 completions, the `hz` symlink and the man page.

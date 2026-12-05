@@ -16,9 +16,26 @@
         "type": "github"
       }
     },
+    "nixpkgs-darwin-intel": {
+      "locked": {
+        "lastModified": 1796171705,
+        "narHash": "sha256-I9pn9wdXH4dhwQGMhbLLtUeVp1t4Rh1Y9s1PMA6SPaY=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "38ecf12a383071a988ae94e929e06447d74a34e4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-26.05-darwin",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "nixpkgs-darwin-intel": "nixpkgs-darwin-intel"
       }
     }
   },

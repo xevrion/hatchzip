@@ -2,10 +2,12 @@
   description = "Extract huge archives in place, needing free space only for the contents";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs.nixpkgs-darwin-intel.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
 
   outputs = {
     self,
     nixpkgs,
+    nixpkgs-darwin-intel,
   }: let
     systems = [
       "x86_64-linux"
@@ -18,10 +20,14 @@
   in {
     packages = forAllSystems (
       system: let
-        pkgs = nixpkgs.legacyPackages.${system};
-        pkgsUnfree = import nixpkgs {
+        # Nixpkgs 26.11 dropped Intel macOS. Use the last supported branch
+        # for that target alone.
+        nixpkgsForSystem =
+          if system == "x86_64-darwin" then nixpkgs-darwin-intel else nixpkgs;
+        pkgs = nixpkgsForSystem.legacyPackages.${system};
+        pkgsUnfree = import nixpkgsForSystem {
           inherit system;
-          config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "hatchzip";
+          config.allowUnfreePredicate = pkg: pkgs.lib.getName pkg == "hatchzip";
         };
 
         hatchzip = pkgs.callPackage ./packaging/nix/package.nix {
