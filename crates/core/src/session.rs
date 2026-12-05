@@ -1019,17 +1019,22 @@ pub fn plan(
     }
     job.check_case(out)?;
     check_destination(out, resuming)?;
-    let reclaims = !selected_rar && fsutil::same_filesystem(job.storage.primary(), out);
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
     let (normal_needs, normal_end) = job.space_needed(!resuming, false);
-    let (in_place_needs, in_place_end) = if keep_archive && resuming {
-        (normal_needs, normal_end)
+    let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
+        (
+            (normal_needs, normal_end),
+            !selected_rar && fsutil::same_filesystem(job.storage.primary(), out),
+        )
+    } else if selected_rar {
+        job.selected_rar_space(out)
     } else {
-        job.space_needed(!resuming, reclaims)
+        let reclaims = fsutil::same_filesystem(job.storage.primary(), out);
+        (job.space_needed(!resuming, reclaims), reclaims)
     };
     // The saved index is deleted at the end, when the archive is kept too.
     let tail = job.storage.original_len().saturating_sub(job.tail_start) as i128;

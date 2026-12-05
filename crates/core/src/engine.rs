@@ -1019,6 +1019,44 @@ impl Job {
         replay(&self.units, self.top, tail, fresh, reclaims, streamed)
     }
 
+    /// Replays whole RAR units against the destination drive. A unit can
+    /// span several volumes, so the bytes freed at commit may land on more
+    /// than one drive. The offset is in the joined archive.
+    pub(crate) fn selected_rar_space(&self, out: &Path) -> ((u64, i128), bool) {
+        let parts = self.storage.parts();
+        let mut before = Vec::with_capacity(parts.len());
+        let mut total = 0;
+        for part in parts {
+            let local = part.start < self.top && fsutil::same_filesystem(&part.path, out);
+            before.push((total, local));
+            if local {
+                total += part.len;
+            }
+        }
+        let mut last = parts.len() - 1;
+        let mut local_before = |at: u64| {
+            while parts[last].start > at {
+                last -= 1;
+            }
+            let (earlier, local) = before[last];
+            earlier + if local { at - parts[last].start } else { 0 }
+        };
+        let reclaimable = local_before(self.top);
+        let mut previous = reclaimable;
+        let mut extra = 0;
+        let mut peak = 0;
+        for unit in &self.units {
+            extra += i128::from(on_disk(unit));
+            peak = peak.max(extra);
+            let remaining = local_before(unit.start);
+            extra -= i128::from(previous - remaining);
+            previous = remaining;
+        }
+        // The first volume's remaining headers only go at final cleanup.
+        extra -= i128::from(previous);
+        ((peak as u64, extra), reclaimable > 0)
+    }
+
     /// What streaming `units[i]` costs in free space: `(rise, net)`, the most
     /// it consumes at any moment and what it consumes once committed.
     ///

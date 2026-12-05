@@ -85,8 +85,9 @@ fn child_run(root: &Path, action: &str) {
             let plan = session::plan(&job, &output, false, 0, true).unwrap();
             assert!(plan.fits);
             if action == "start" {
-                assert!(!plan.either && !plan.reclaims);
+                assert!(!plan.either);
                 assert_eq!(plan.normal_needs, plan.needed);
+                assert!(plan.reclaims && plan.in_place_needs < plan.normal_needs);
                 assert!(session::begin(&job, &paths, output.clone(), false, None).is_err());
                 assert!(!paths.exists());
             }
