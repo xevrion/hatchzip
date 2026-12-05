@@ -1,7 +1,8 @@
 //! Everything that differs between operating systems. Each file provides the
 //! same items; nothing outside this module may use `cfg(target_os)`.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 mod unix;
@@ -88,14 +89,90 @@ fn retry_held<T>(
     op()
 }
 
-/// Path bytes for record hashing and comparison; folds case only when the folder ignores it.
+/// Path bytes for record hashing and comparison; folds case only when the
+/// folder ignores it. The folder is resolved against what is on disk before
+/// it is keyed, so two spellings of one archive through a linked or shortened folder give
+/// one key and a run started through one resumes through the other. The last
+/// name stays as written, so a link at the archive itself is a different
+/// file.
 pub fn path_key(path: &Path) -> Vec<u8> {
+    let resolved = resolved(path);
+    let dir = resolved
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(crate::fsutil::existing_ancestor)
+        .unwrap_or_else(|| crate::fsutil::existing_ancestor(&resolved));
+    path_key_with(&resolved, ignores_case(&dir))
+}
+
+/// The same without resolving, which is what records written before paths
+/// were resolved are keyed on, so they are still found and removed.
+pub(crate) fn lexical_path_key(path: &Path) -> Vec<u8> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(crate::fsutil::existing_ancestor)
         .unwrap_or_else(|| crate::fsutil::existing_ancestor(path));
     path_key_with(path, ignores_case(&dir))
+}
+
+/// `path` with its folder resolved against what is on disk: the nearest part
+/// that exists is canonicalized and the rest, which may not, is appended as
+/// it is written. The last name stays as written, so a link there is never
+/// followed. What cannot be resolved keeps the plain absolute form.
+fn resolved(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let Ok(plain) = std::path::absolute(path) else {
+        return path.to_path_buf();
+    };
+    // A link at the last name is a different file. Following it would let a
+    // journal planted next to the link take the archive behind it for this
+    // one and cut it away, so only the folder is resolved.
+    let Some(name) = plain.file_name() else {
+        return fs::canonicalize(&plain).unwrap_or(plain);
+    };
+    let parent = plain.parent().unwrap_or(Path::new("/"));
+    // A `..` over a part that is not there cannot be resolved from what
+    // is on disk; comparing the plain form is the honest answer.
+    if parent
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+        && fs::canonicalize(parent).is_err()
+    {
+        return plain;
+    }
+    let mut folder = match fs::canonicalize(parent) {
+        Ok(c) => c,
+        Err(_) => nearest_existing(parent),
+    };
+    folder.push(name);
+    folder
+}
+
+/// The folder `path` names or the nearest folder above it that exists,
+/// canonicalized, with what is missing appended as written.
+fn nearest_existing(path: &Path) -> PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+            break;
+        };
+        if !existing.pop() {
+            break;
+        }
+        missing.push(name);
+    }
+    match fs::canonicalize(&existing) {
+        Ok(mut c) => {
+            for name in missing.iter().rev() {
+                c.push(name);
+            }
+            c
+        }
+        Err(_) => path.to_path_buf(),
+    }
 }
 
 fn path_key_with(path: &Path, fold: bool) -> Vec<u8> {
