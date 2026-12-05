@@ -33,9 +33,9 @@
 mod crypt;
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_int, c_uint};
+use std::ffi::{OsString, c_int, c_uint};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -286,6 +286,7 @@ fn clean_name(name: &str, rar5: bool) -> String {
 struct Rar {
     storage: Arc<Storage>,
     password: Option<String>,
+    volumes: Option<Arc<SelectedVolumes>>,
     files: Vec<File>,
     solid: bool,
     rar4: bool,
@@ -307,6 +308,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                 format: Box::new(Rar {
                     storage: storage.clone(),
                     password: password.map(str::to_string),
+                    volumes: None,
                     files: Vec::new(),
                     solid: false,
                     rar4: false,
@@ -360,7 +362,12 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     refuse_unsupported(&files)?;
     let solid = parsed.solid || files.iter().any(|f| f.solid);
 
-    check_with_unrar(&volumes[0].path, &files, password)?;
+    let selected = storage
+        .selected_rar()
+        .then(|| SelectedVolumes::new(storage.parts()))
+        .transpose()?
+        .map(Arc::new);
+    check_with_unrar(&volumes[0].path, &files, password, selected.as_ref())?;
 
     let mut units = Vec::with_capacity(files.len());
     if solid {
@@ -389,6 +396,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         format: Box::new(Rar {
             storage: storage.clone(),
             password: password.map(str::to_string),
+            volumes: selected,
             files,
             solid,
             rar4: parsed.rar4,
@@ -1518,6 +1526,7 @@ impl RarWorker<'_> {
                 native::RAR_OM_EXTRACT,
                 fmt.password.as_deref(),
                 next,
+                fmt.volumes.as_ref(),
             )?);
         }
         let session = self.session.as_mut().expect("opened above");
@@ -1637,6 +1646,66 @@ struct Shared {
     /// Where file data goes while a file is decoded.
     data: Mutex<Option<SyncSender<Msg>>>,
     password: Option<Vec<native::WCHAR>>,
+    volumes: Option<Arc<SelectedVolumes>>,
+}
+
+struct SelectedVolume {
+    path: PathBuf,
+    wide: Vec<native::WCHAR>,
+}
+
+struct SelectedVolumes(HashMap<OsString, SelectedVolume>);
+
+impl SelectedVolumes {
+    fn new(parts: &[Part]) -> Result<Self> {
+        let mut volumes = HashMap::with_capacity(parts.len());
+        for part in parts {
+            let text = part.path.to_str().with_context(|| {
+                format!("UnRAR could not represent the path {}", part.path.display())
+            })?;
+            let wide = wide(text);
+            if wide.len() >= NAME_ROOM {
+                bail!("{} is too long for UnRAR", part.path.display());
+            }
+            let name = part
+                .path
+                .file_name()
+                .context("RAR volume has no file name")?;
+            volumes.insert(
+                name.to_os_string(),
+                SelectedVolume {
+                    path: part.path.clone(),
+                    wide,
+                },
+            );
+        }
+        Ok(Self(volumes))
+    }
+
+    /// UnRAR reports the full path after opening a volume. In a different
+    /// folder it can find a same-named file before asking for a path.
+    fn change(&self, name: &Path, action: native::LPARAM, dst: *mut native::WCHAR) -> c_int {
+        let Some(volume) = name.file_name().and_then(|f| self.0.get(f)) else {
+            return -1;
+        };
+        if action == native::RAR_VOL_NOTIFY {
+            return if crate::fsutil::same_path(name, &volume.path) {
+                1
+            } else {
+                -1
+            };
+        }
+        if action != native::RAR_VOL_ASK {
+            return -1;
+        }
+        // SAFETY: UnRAR provides a writable NAME_ROOM-wide buffer for ASK.
+        // Every selected path is shorter than that and independent of dst.
+        unsafe {
+            std::ptr::copy_nonoverlapping(volume.wide.as_ptr(), dst, volume.wide.len());
+            *dst.add(volume.wide.len()) = 0;
+        }
+        1
+    }
 }
 
 /// One open UnRAR handle, walking the set forward.
@@ -1663,12 +1732,19 @@ impl Drop for Session {
 }
 
 impl Session {
-    fn open(path: &Path, mode: c_uint, password: Option<&str>, next: usize) -> Result<Self> {
+    fn open(
+        path: &Path,
+        mode: c_uint,
+        password: Option<&str>,
+        next: usize,
+        volumes: Option<&Arc<SelectedVolumes>>,
+    ) -> Result<Self> {
         let turn = Turn::take();
         let name = platform::RarName::new(path).context("the volume's name")?;
         let shared = Box::new(Shared {
             data: Mutex::new(None),
             password: password.map(wide),
+            volumes: volumes.cloned(),
         });
         let mut open = name.open_data(mode);
         open.callback = Some(callback);
@@ -1821,7 +1897,29 @@ extern "C" fn callback(
                 Err(_) => -1,
             }
         }
-        // A volume that is there is reported; one that isn't is a failure.
+        native::UCM_CHANGEVOLUMEW if shared.volumes.is_some() && p1 != 0 => {
+            let dst = p1 as *mut native::WCHAR;
+            let mut len = 0;
+            // SAFETY: Both ASK and NOTIFY provide a terminated wide string.
+            // NOTIFY need not allocate NAME_ROOM, so stop at the terminator.
+            while len < NAME_ROOM && unsafe { *dst.add(len) } != 0 {
+                len += 1;
+            }
+            if len == NAME_ROOM {
+                return -1;
+            }
+            let name = unsafe { std::slice::from_raw_parts(dst, len) };
+            let text = if std::mem::size_of::<native::WCHAR>() == 2 {
+                String::from_utf16(&name.iter().map(|&c| c as u16).collect::<Vec<_>>()).ok()
+            } else {
+                name.iter().map(|&c| char::from_u32(c as u32)).collect()
+            };
+            match (text, shared.volumes.as_ref()) {
+                (Some(text), Some(volumes)) => volumes.change(Path::new(&text), p2, dst),
+                _ => -1,
+            }
+        }
+        // Ordinary sibling discovery has no alternate location to offer.
         native::UCM_CHANGEVOLUME | native::UCM_CHANGEVOLUMEW => {
             if p2 == native::RAR_VOL_NOTIFY {
                 1
@@ -1907,9 +2005,14 @@ fn failure(code: c_int, encrypted: bool) -> anyhow::Error {
 /// UnRAR reports, and frees the archive by HatchZip's reading of the
 /// headers. A file UnRAR reads differently, such as a legacy name in a code
 /// page, would only be noticed halfway through, after volumes are gone.
-fn check_with_unrar(first: &Path, files: &[File], password: Option<&str>) -> Result<()> {
+fn check_with_unrar(
+    first: &Path,
+    files: &[File],
+    password: Option<&str>,
+    volumes: Option<&Arc<SelectedVolumes>>,
+) -> Result<()> {
     // Only encrypted file names need the password here.
-    let mut session = Session::open(first, native::RAR_OM_LIST, password, 0)?;
+    let mut session = Session::open(first, native::RAR_OM_LIST, password, 0, volumes)?;
     for (i, f) in files.iter().enumerate() {
         if i > 0 {
             session.skip().context("UnRAR could not list the set")?;

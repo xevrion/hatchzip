@@ -610,7 +610,27 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        let mut storage = Storage::open(path, writable)?;
+        Self::open_storage(Storage::open(path, writable)?, password, reads)
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn open_selected_rar(
+        primary: &Path,
+        selected: &[PathBuf],
+        password: Option<&str>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        let storage = Storage::open_selected_rar(primary, selected)?;
+        let mut job = Self::open_storage(storage, password, reads)?;
+        job.case_clashes = Box::new(job.check_layout()?);
+        Ok(job)
+    }
+
+    fn open_storage(
+        mut storage: Storage,
+        password: Option<&str>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
         let opened = archive::open(&storage, None, password)?;

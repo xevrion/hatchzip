@@ -304,6 +304,10 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
+    #[cfg(feature = "rar")]
+    if storage.selected_rar() && name != RAR {
+        bail!("{} is not a RAR archive", storage.primary().display());
+    }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password),
         zip::SPLIT => zip::open_split(storage, tail, password),
