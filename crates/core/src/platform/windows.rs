@@ -293,7 +293,7 @@ fn own_permissions(path: &Path) -> io::Result<bool> {
         }
     }
     // SAFETY: allocated by `GetNamedSecurityInfoW`, freed once.
-    unsafe { LocalFree(descriptor.cast()) };
+    unsafe { LocalFree(descriptor) };
     Ok(own)
 }
 

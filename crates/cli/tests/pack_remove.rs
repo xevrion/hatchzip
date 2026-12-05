@@ -1253,7 +1253,12 @@ mod unix {
     fn extended_attributes_are_refused_unless_dropped() {
         let t = tree();
         if !set_xattr(&t.src.join("index.html")) || !set_xattr(&t.src.join("media")) {
-            eprintln!("no tool to set an extended attribute here; skipped");
+            // CI's runners have a tool for it, so there a skip would hide
+            // the refusal going untested.
+            assert!(
+                std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_none(),
+                "no tool set an extended attribute"
+            );
             return;
         }
         let out = pack(&t, &[], &[]);
@@ -1311,6 +1316,10 @@ mod unix {
         // Only where the file system made a hole of it.
         use std::os::unix::fs::MetadataExt;
         if fs::metadata(&hole).unwrap().blocks() * 512 > 1 << 20 {
+            assert!(
+                std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_none(),
+                "ext4 and APFS make a hole of a file that is only given a length"
+            );
             return;
         }
         let out = pack(&t, &[], &[]);
