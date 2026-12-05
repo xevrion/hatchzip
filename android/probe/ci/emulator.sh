@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Runs the probe on the emulator that the android-probe workflow started and
+# writes every result line to one file: the "emulator" column of the
+# measurements.
+#
+#   emulator.sh <folder build.sh wrote> <result file>
+#
+# Three parts. The command over adb shell and the app's folder checks must
+# work, or the job fails. Driving the system file picker and rebooting the
+# emulator are attempted and reported in the result file (suite "ci"), but
+# do not fail the job: a picker that looks different on some system image is
+# not a reason to lose the measurements that did work.
+set -euo pipefail
+
+art=${1:?folder with bin/ and hatchzip-probe.apk}
+results=${2:?result file}
+
+package=dev.hatchzip.probe
+tag=HatchZipProbe
+probe=/data/local/tmp/hatchzip-probe
+shared=/sdcard/Download/hatchzip-probe
+plain=/data/local/tmp/hatchzip-probe-scratch
+pick=hatchzip-probe-pick.bin
+# Small sizes: this checks behavior, and an emulator's speed says little
+# about a phone's.
+large=16
+small=200
+
+mkdir -p "$(dirname "$results")"
+: >"$results"
+
+note() {
+    # A line of our own, in the probe's format.
+    printf '{"v":1,"label":"ci","suite":"ci","check":"%s","ok":%s,"note":"%s"}\n' "$1" "$2" "$3" |
+        tee -a "$results"
+}
+
+prop() {
+    adb shell getprop "$1" | tr -d '\r"\\'
+}
+
+wait_for_storage() {
+    for _ in $(seq 1 60); do
+        if adb shell ls /sdcard/Download >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "Shared storage did not appear." >&2
+    return 1
+}
+
+app_lines() {
+    adb logcat -d -v raw -s "$tag:I" | tr -d '\r' | grep '^{' || true
+}
+
+# Waits until the app has logged a line containing $1, for at most $2 seconds.
+wait_for_line() {
+    local waited=0
+    while [ "$waited" -lt "$2" ]; do
+        if app_lines | grep -q "$1"; then
+            return 0
+        fi
+        sleep 3
+        waited=$((waited + 3))
+    done
+    return 1
+}
+
+run_probe() {
+    adb shell "$probe $*" | tr -d '\r' | tee -a "$results"
+}
+
+adb wait-for-device
+wait_for_storage
+
+abi=$(prop ro.product.cpu.abi)
+printf '{"v":1,"label":"ci","suite":"env","check":"device","ok":true,"model":"%s","release":"%s","sdk":"%s","abi":"%s","fingerprint":"%s"}\n' \
+    "$(prop ro.product.model)" "$(prop ro.build.version.release)" \
+    "$(prop ro.build.version.sdk)" "$abi" "$(prop ro.build.fingerprint)" | tee -a "$results"
+
+# ---- the command, as the shell user ----------------------------------------
+
+adb push "$art/bin/$abi/hatchzip-probe" "$probe" >/dev/null
+adb shell chmod 755 "$probe"
+adb shell rm -f "$probe-before.jsonl" "$probe-after.jsonl"
+
+# Shared storage, which goes through MediaProvider's FUSE daemon.
+run_probe run --dir "$shared" --label adb-shell --large-mb "$large" --small-files "$small" \
+    --out "$probe-before.jsonl"
+# The same checks on the plain filesystem under it, for comparison.
+run_probe run --dir "$plain" --label adb-tmp --large-mb "$large" --small-files "$small" \
+    --out "$probe-before.jsonl"
+
+grep -q '"label":"adb-shell","suite":"dir","check":"cleanup","ok":true' "$results"
+grep -q '"label":"adb-tmp","suite":"dir","check":"cleanup","ok":true' "$results"
+
+# ---- the app, with no taps ---------------------------------------------------
+
+adb install -r "$art/hatchzip-probe.apk"
+adb logcat -c
+adb shell am start -W -n "$package/.MainActivity" --ez auto true \
+    --ei large_mb "$large" --ei small_files "$small"
+if ! wait_for_line '"check":"auto_done"' 600; then
+    echo "The app did not finish its folder checks." >&2
+    app_lines >>"$results"
+    adb logcat -d -t 300 >&2 || true
+    exit 1
+fi
+app_lines | tee -a "$results"
+grep -q '"label":"app-private","suite":"dir","check":"cleanup","ok":true' "$results"
+
+# ---- the picker, driven by taps (attempted) ----------------------------------
+
+# A file the app did not create: the shell makes it.
+adb shell "head -c 1048576 /dev/urandom > /sdcard/Download/$pick"
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
+    -d "file:///storage/emulated/0/Download/$pick" >/dev/null 2>&1 || true
+
+tap_file() {
+    # Finds the file's row in what is on screen and taps its middle.
+    local node x1 y1 x2 y2
+    adb shell uiautomator dump /data/local/tmp/hatchzip-window.xml >/dev/null 2>&1 || return 1
+    adb shell cat /data/local/tmp/hatchzip-window.xml >"$(dirname "$results")/window.xml" 2>/dev/null || return 1
+    node=$(grep -o "text=\"$pick\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" \
+        "$(dirname "$results")/window.xml" | head -n 1) || return 1
+    [ -n "$node" ] || return 1
+    read -r x1 y1 x2 y2 < <(echo "$node" |
+        sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
+    adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+}
+
+picker() {
+    adb shell am force-stop "$package"
+    adb logcat -c
+    adb shell am start -W -n "$package/.MainActivity" --es auto_pick "$pick" \
+        --ez auto_grants true --ei large_mb "$large" >/dev/null
+    local tries=0
+    while [ "$tries" -lt 30 ]; do
+        if app_lines | grep -q '"check":"picked'; then
+            break
+        fi
+        tap_file || true
+        sleep 3
+        tries=$((tries + 1))
+    done
+    wait_for_line '"check":"auto_done"' 300 || return 1
+    app_lines | tee -a "$results"
+    grep -q '"label":"saf","suite":"fd","check":"fstat_end"' "$results"
+}
+
+picked=false
+if picker; then
+    picked=true
+    note picker true "the app got a document from the system picker and ran the descriptor checks on it"
+else
+    app_lines >>"$results"
+    note picker false "the picker could not be driven on this image; no Storage Access Framework results"
+fi
+
+# ---- across a reboot (attempted) ----------------------------------------------
+
+reboot_and_compare() {
+    adb reboot
+    sleep 10
+    timeout 300 adb wait-for-device || return 1
+    local waited=0
+    until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+        sleep 5
+        waited=$((waited + 5))
+        [ "$waited" -lt 300 ] || return 1
+    done
+    wait_for_storage || return 1
+
+    adb shell "$probe run --dir $shared --label adb-shell --large-mb 1 --no-bench --out $probe-after.jsonl" >/dev/null
+    adb shell "$probe run --dir $plain --label adb-tmp --large-mb 1 --no-bench --out $probe-after.jsonl" >/dev/null
+    run_probe compare "$probe-before.jsonl" "$probe-after.jsonl"
+
+    # Did the grant, and the document's identity, survive?
+    if [ "$picked" = true ]; then
+        adb logcat -c
+        adb shell am start -W -n "$package/.MainActivity" --ez auto_grants true \
+            --ez auto_delete true >/dev/null
+        wait_for_line '"check":"auto_done"' 120 || return 1
+        app_lines | sed 's/"label":"saf-reopen"/"label":"saf-reopen-after-reboot"/' | tee -a "$results"
+    fi
+}
+
+if reboot_and_compare; then
+    note reboot true "ran again after a reboot; see the compare lines"
+else
+    note reboot false "the emulator did not come back from a reboot in time"
+fi
+
+adb shell rm -f "/sdcard/Download/$pick" /data/local/tmp/hatchzip-window.xml || true
+echo "Results: $results ($(wc -l <"$results") lines)"

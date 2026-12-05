@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The HatchZip storage probe: a throwaway measuring app, not HatchZip.
+
+  It asks for no permission at all. That is the point: everything it reports
+  is what an app gets from the Storage Access Framework picker, from
+  MediaStore and from its own folders, with no All files access and no
+  network. minSdk and targetSdk are the ones planned for a real app, since
+  storage rules depend on both.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.hatchzip.probe"
+    android:versionCode="1"
+    android:versionName="0">
+
+    <uses-sdk
+        android:minSdkVersion="30"
+        android:targetSdkVersion="36" />
+
+    <!-- The checks run from an extracted libhatchzip_probe.so. -->
+    <application
+        android:allowBackup="false"
+        android:debuggable="true"
+        android:extractNativeLibs="true"
+        android:label="HatchZip probe"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        <!-- A rotation must not restart a run that is halfway through. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

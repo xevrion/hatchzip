@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/core", "crates/cli", "crates/shell", "crates/gui"]
 # The fuzz targets are their own workspace, built with nightly and cargo-fuzz.
-exclude = ["fuzz"]
+# So is the Android storage probe, a measuring tool that needs the NDK.
+exclude = ["fuzz", "android/probe/native"]
 
 [workspace.package]
 version = "0.1.13"

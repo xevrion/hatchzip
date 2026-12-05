@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# Runs the HatchZip storage probe on the one Android phone connected over
+# USB and collects the results into android/probe/results/.
+#
+#   ./run.sh                  first run: command checks, then the app
+#   ./run.sh --after-reboot   run again after restarting the phone, and
+#                             compare with the first run
+#   ./run.sh --clean          remove everything the probe left on the phone
+#
+# Nothing is built here. The probe comes from the latest successful run of
+# the android-probe workflow, a download of a few megabytes through `gh`.
+# Works with the bash that macOS ships.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=${HATCHZIP_REPO:-xevrion/hatchzip}
+package=dev.hatchzip.probe
+tag=HatchZipProbe
+probe=/data/local/tmp/hatchzip-probe
+shared=/sdcard/Download/hatchzip-probe
+plain=/data/local/tmp/hatchzip-probe-scratch
+app_folder=/sdcard/Download/hatchzip-probe-app
+pick=hatchzip-probe-pick.bin
+
+large=64
+small=2000
+mode=first
+download=1
+branch=
+
+usage() {
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    cat <<EOF
+
+Options:
+  --large-mb N      size of the large test file (default $large)
+  --small-files N   number of small files (default $small)
+  --branch NAME     take the build from this branch's latest successful run
+  --no-download     use the build already in android/probe/build/artifact-*
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --after-reboot) mode=after ;;
+        --clean) mode=clean ;;
+        --large-mb) large=${2:?--large-mb needs a number}; shift ;;
+        --small-files) small=${2:?--small-files needs a number}; shift ;;
+        --branch) branch=${2:?--branch needs a name}; shift ;;
+        --no-download) download=0 ;;
+        -h | --help) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+# ---- adb and the phone -------------------------------------------------------
+
+if ! command -v adb >/dev/null 2>&1; then
+    cat >&2 <<'EOF'
+adb is not installed. Install it with:
+
+    brew install --cask android-platform-tools
+
+Then run this again.
+EOF
+    exit 1
+fi
+
+if [ -z "${ANDROID_SERIAL:-}" ]; then
+    devices=$(adb devices | awk 'NR > 1 && $2 == "device" { print $1 }')
+    count=$(printf '%s\n' "$devices" | grep -c . || true)
+    if [ "$count" -eq 0 ]; then
+        cat >&2 <<'EOF'
+No phone found. On the phone:
+  1. Settings, About phone: tap "Build number" seven times.
+  2. Settings, Developer options: turn on "USB debugging".
+  3. Connect the cable and accept the "Allow USB debugging?" prompt.
+EOF
+        adb devices >&2
+        exit 1
+    fi
+    if [ "$count" -gt 1 ]; then
+        echo "More than one device is connected. Pick one with ANDROID_SERIAL=<serial>:" >&2
+        adb devices >&2
+        exit 1
+    fi
+    export ANDROID_SERIAL=$devices
+fi
+
+prop() {
+    adb shell getprop "$1" | tr -d '\r"\\'
+}
+
+if [ "$mode" = clean ]; then
+    if adb shell "[ -x $probe ]"; then
+        adb shell "$probe clean --dir $shared; $probe clean --dir $plain; $probe clean --dir $app_folder" || true
+    fi
+    adb shell "rm -f /sdcard/Download/$pick $probe $probe-before.jsonl $probe-after.jsonl" || true
+    adb uninstall "$package" >/dev/null 2>&1 || true
+    echo "Removed the probe, its app and its scratch folders from the phone."
+    exit 0
+fi
+
+# ---- the build from CI ---------------------------------------------------------
+
+art=
+if [ "$download" = 1 ]; then
+    if ! command -v gh >/dev/null 2>&1; then
+        echo "gh is not installed (brew install gh). It downloads the build from GitHub Actions." >&2
+        exit 1
+    fi
+    run_id=$(gh run list -R "$repo" --workflow android-probe.yml --status success --limit 1 \
+        ${branch:+--branch "$branch"} --json databaseId --jq '.[0].databaseId // empty')
+    if [ -z "$run_id" ]; then
+        echo "No successful android-probe run found in $repo${branch:+ on $branch}." >&2
+        echo "Start one with: gh workflow run android-probe.yml -R $repo" >&2
+        exit 1
+    fi
+    art="$here/build/artifact-$run_id"
+    if [ ! -f "$art/SHA256SUMS" ]; then
+        mkdir -p "$art"
+        echo "Downloading the build from run $run_id ..."
+        gh run download "$run_id" -R "$repo" -n hatchzip-probe -D "$art"
+    fi
+else
+    art=$(ls -d "$here"/build/artifact-* 2>/dev/null | tail -n 1 || true)
+    if [ -z "$art" ]; then
+        echo "No downloaded build in $here/build. Run without --no-download." >&2
+        exit 1
+    fi
+fi
+(cd "$art" && shasum -a 256 -c SHA256SUMS >/dev/null) || {
+    echo "The downloaded build does not match its checksums: $art" >&2
+    exit 1
+}
+
+# ---- where the results go --------------------------------------------------------
+
+model=$(prop ro.product.model)
+release=$(prop ro.build.version.release)
+name=$(printf '%s-%s' "$model" "$release" | tr ' /' '--' | tr -cd 'A-Za-z0-9._-')
+mkdir -p "$here/results"
+first="$here/results/$name.jsonl"
+if [ "$mode" = after ]; then
+    results="$here/results/$name-after-reboot.jsonl"
+    if [ ! -f "$first" ]; then
+        echo "No first run for this phone ($first). Run without --after-reboot first." >&2
+        exit 1
+    fi
+else
+    results=$first
+fi
+# An earlier result is kept under its date, not overwritten.
+if [ -f "$results" ]; then
+    mv "$results" "${results%.jsonl}.replaced-$(date +%Y%m%d-%H%M%S).jsonl"
+fi
+
+abi=
+for candidate in $(prop ro.product.cpu.abilist | tr ',' ' '); do
+    if [ -f "$art/bin/$candidate/hatchzip-probe" ]; then
+        abi=$candidate
+        break
+    fi
+done
+if [ -z "$abi" ]; then
+    echo "No probe build for this phone's ABIs: $(prop ro.product.cpu.abilist)" >&2
+    exit 1
+fi
+
+printf '{"v":1,"label":"host","suite":"env","check":"device","ok":true,"manufacturer":"%s","model":"%s","release":"%s","sdk":"%s","abi":"%s","security_patch":"%s","run":"%s"}\n' \
+    "$(prop ro.product.manufacturer)" "$model" "$release" "$(prop ro.build.version.sdk)" \
+    "$abi" "$(prop ro.build.version.security_patch)" "$mode" | tee "$results"
+
+# ---- the command, as the shell user ------------------------------------------------
+
+echo
+echo "== Command checks over adb shell ($model, Android $release, $abi) =="
+adb push "$art/bin/$abi/hatchzip-probe" "$probe" >/dev/null
+adb shell chmod 755 "$probe"
+
+run_probe() {
+    adb shell "$probe $*" | tr -d '\r' | tee -a "$results"
+}
+
+# Shared storage goes through Android's FUSE layer; /data/local/tmp is the
+# plain filesystem under it, as a baseline.
+run_probe run --dir "$shared" --label adb-shell --large-mb "$large" --small-files "$small"
+run_probe run --dir "$plain" --label adb-tmp --large-mb "$large" --small-files "$small"
+
+# ---- the app ------------------------------------------------------------------------
+
+echo
+echo "== The probe app =="
+if [ "$mode" = first ]; then
+    # Builds are signed with a key of their own, so an older copy has to go.
+    adb uninstall "$package" >/dev/null 2>&1 || true
+    adb install "$art/hatchzip-probe.apk" >/dev/null
+    # A throwaway file for step 2 that the app did not create.
+    adb shell "head -c 1048576 /dev/urandom > /sdcard/Download/$pick"
+fi
+since="$(adb shell date +%s | tr -d '\r').000"
+adb shell am start -n "$package/.MainActivity" --ei large_mb "$large" --ei small_files "$small" >/dev/null
+
+if [ "$mode" = first ]; then
+    cat <<EOF
+
+The app "HatchZip probe" is open on the phone. Tap, in order, and wait for
+each to finish (the buttons turn grey while a step runs):
+
+  1. "1. Folder checks"            about a minute; ends with folder_checks_done
+  2. "2. Pick a throwaway file"    choose $pick in Downloads,
+                                    then "Overwrite it". It is emptied.
+  3. "3. Check grants"
+
+Leave "4. Delete the picked file" for the run after the reboot.
+"5. Grant limit" is optional; it explains itself.
+
+EOF
+else
+    cat <<EOF
+
+The app "HatchZip probe" is open on the phone. Tap, in order, and wait for
+each to finish:
+
+  1. "1. Folder checks"             the same folders as before the reboot
+  2. "3. Check grants"              does the grant from before the reboot hold?
+  3. "4. Delete the picked file"
+
+EOF
+fi
+printf 'Press Enter here when the phone is done. '
+read -r _ || true
+
+adb logcat -d -v raw -s "$tag:I" -T "$since" | tr -d '\r' | grep '^{' >>"$results" || true
+if ! grep -q '"label":"app"' "$results"; then
+    echo "No lines from the app were found in logcat. Use \"Share log\" in the app to send them." >&2
+fi
+
+# ---- compare with the run before the reboot ------------------------------------------
+
+if [ "$mode" = after ]; then
+    echo
+    echo "== Compared with the run before the reboot =="
+    adb push "$first" "$probe-before.jsonl" >/dev/null
+    adb push "$results" "$probe-after.jsonl" >/dev/null
+    adb shell "$probe compare $probe-before.jsonl $probe-after.jsonl" | tr -d '\r' |
+        tee "$here/results/$name-compare.jsonl"
+    adb shell "rm -f $probe-before.jsonl $probe-after.jsonl"
+fi
+
+# ---- summary ------------------------------------------------------------------------
+
+echo
+echo "== Summary =="
+echo "$(grep -c '"ok":true' "$results" || true) checks ok, $(grep -c '"skipped":true' "$results" || true) skipped."
+echo "Not ok:"
+grep '"ok":false' "$results" | grep -v '"skipped":true' |
+    sed -E 's/.*"label":"([^"]*)","suite":"([^"]*)","check":"([^"]*)".*("errno_name":"[^"]*"|"err":"[^"]*").*/  \1 \2.\3  \4/' || echo "  none"
+echo
+echo "Results: $results"
+if [ "$mode" = first ]; then
+    echo "Next: restart the phone, unlock it, then run: $0 --after-reboot"
+else
+    echo "Done. To remove the probe from the phone: $0 --clean"
+fi
