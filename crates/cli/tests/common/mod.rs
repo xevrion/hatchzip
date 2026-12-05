@@ -68,6 +68,119 @@ pub fn dangling_link(target: &Path, path: &Path) -> bool {
     return false;
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Node {
+    Dir {
+        mode: Option<u32>,
+    },
+    File {
+        sha256: Vec<u8>,
+        mode: Option<u32>,
+        mtime: u64,
+    },
+    Link(PathBuf),
+    Other,
+}
+
+/// Every item under `root` by relative path: each file's SHA-256, mode and
+/// modification time in whole seconds (what ZIP keeps), each folder's mode
+/// and each link's target.
+pub fn manifest(root: &Path) -> BTreeMap<String, Node> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Node>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let m = fs::symlink_metadata(&p).unwrap();
+            let node = if m.is_symlink() {
+                Node::Link(fs::read_link(&p).unwrap())
+            } else if m.is_dir() {
+                walk(root, &p, out);
+                Node::Dir { mode: mode(&m) }
+            } else if !m.is_file() {
+                // A pipe: reading it would wait for a writer.
+                Node::Other
+            } else {
+                Node::File {
+                    sha256: {
+                        use sha2::Digest;
+                        sha2::Sha256::digest(fs::read(&p).unwrap()).to_vec()
+                    },
+                    mode: mode(&m),
+                    mtime: m
+                        .modified()
+                        .unwrap()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs(),
+                }
+            };
+            out.insert(rel, node);
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[cfg(unix)]
+pub fn mode(m: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(m.permissions().mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+pub fn mode(_m: &fs::Metadata) -> Option<u32> {
+    None
+}
+
+pub fn set_mtime(path: &Path, secs: u64) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// A folder with compressible and incompressible files, an empty file,
+/// empty folders, deep paths, names outside ASCII, odd modes and old times.
+pub fn sample(root: &Path) -> PathBuf {
+    let src = root.join("site");
+    let files: [(&str, Vec<u8>); 8] = [
+        ("index.html", b"<p>hello</p>\n".repeat(20_000)),
+        ("media/noise.bin", noise(1_500_000, 7)),
+        ("media/small.bin", noise(3_000, 8)),
+        ("empty.txt", Vec::new()),
+        ("naïve résumé/日本語.txt", "unicode names survive\n".into()),
+        ("emoji 🎉/Ünïcödé ñame.md", b"# title\n".to_vec()),
+        ("deep/a/b/c/d/e/f/leaf.txt", b"leaf".to_vec()),
+        ("scripts/run.sh", b"#!/bin/sh\necho hi\n".to_vec()),
+    ];
+    for (i, (name, data)) in files.iter().enumerate() {
+        let p = src.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, data).unwrap();
+        set_mtime(&p, 1_000_000_000 + i as u64 * 86_400 * 31);
+    }
+    fs::create_dir_all(src.join("empty folder")).unwrap();
+    fs::create_dir_all(src.join("deep/also empty/inner")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let set = |p: &str, m| fs::set_permissions(src.join(p), fs::Permissions::from_mode(m));
+        set("scripts/run.sh", 0o755).unwrap();
+        set("media/small.bin", 0o600).unwrap();
+        set("empty folder", 0o700).unwrap();
+        std::os::unix::fs::symlink("../index.html", src.join("scripts/index-link")).unwrap();
+        std::os::unix::fs::symlink("deep/a", src.join("folder-link")).unwrap();
+    }
+    src
+}
+
 pub fn hatchzip(args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
     cmd.args(args);

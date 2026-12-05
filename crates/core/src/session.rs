@@ -17,6 +17,18 @@ use crate::journal::{Journal, Paths, Plan};
 /// The first volume of the archive and where its journal lives. Paths are
 /// made absolute so a resume works from any directory.
 pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
+    // A pack that removes its sources writes the archive under this name
+    // until it is complete. It has no index yet, and whatever a reader made
+    // of it would not be the folder that was packed.
+    let name = archive.to_string_lossy().to_lowercase();
+    if let Some(stem) = name.strip_suffix(crate::pack::remove::WORK_SUFFIX) {
+        let stem = &archive.to_string_lossy()[..stem.len()];
+        bail!(
+            "{} is an archive `hatchzip pack` has not finished. Run that pack command again to \
+             finish it, or `hatchzip pack --restore {stem}` to put its files back",
+            archive.display()
+        );
+    }
     let primary = std::path::absolute(storage::first_volume(archive))
         .with_context(|| format!("resolving {}", archive.display()))?;
     let paths = Paths::for_archive(&primary);

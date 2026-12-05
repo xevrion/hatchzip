@@ -442,10 +442,14 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
     if let Some((item, suffix)) = items().find_map(|i| {
         i.path.iter().find_map(|c| {
             let name = c.to_string_lossy().to_lowercase();
-            [PART_SUFFIX, crate::pack::TEMP_SUFFIX]
-                .into_iter()
-                .find(|s| name.ends_with(*s))
-                .map(|s| (i, s))
+            [
+                PART_SUFFIX,
+                crate::pack::TEMP_SUFFIX,
+                crate::pack::remove::WORK_SUFFIX,
+            ]
+            .into_iter()
+            .find(|s| name.ends_with(*s))
+            .map(|s| (i, s))
         })
     }) {
         bail!(

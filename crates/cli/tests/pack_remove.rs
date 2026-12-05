@@ -1,0 +1,1512 @@
+//! `hatchzip pack --remove-sources`: a folder packed while its files are
+//! removed, killed at every step and resumed or restored, with every file
+//! accounted for after each kill.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::OnceLock;
+
+use tempfile::TempDir;
+
+use common::{Node, assert_ok, extract, hatchzip, manifest, sample, state_dir};
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+/// What a file or link in the folder held before anything ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    File(Vec<u8>),
+    Link(PathBuf),
+}
+
+/// A sample folder next to a file that is none of pack's business.
+struct Tree {
+    tmp: TempDir,
+    src: PathBuf,
+    archive: PathBuf,
+    work: PathBuf,
+    journal: PathBuf,
+    before: BTreeMap<String, Node>,
+    held: BTreeMap<String, Held>,
+}
+
+const BYSTANDER: &[u8] = b"not in the folder being packed";
+
+fn holdings(root: &Path) -> BTreeMap<String, Held> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Held>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let m = fs::symlink_metadata(&p).unwrap();
+            if m.is_symlink() {
+                out.insert(rel, Held::Link(fs::read_link(&p).unwrap()));
+            } else if m.is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.insert(rel, Held::File(fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn tree() -> Tree {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    fs::write(tmp.path().join("bystander.txt"), BYSTANDER).unwrap();
+    let archive = tmp.path().join("site.zip");
+    Tree {
+        work: tmp.path().join("site.zip.hatchzip-packing"),
+        journal: tmp.path().join("site.zip.hatchzip-pack"),
+        before: manifest(&src),
+        held: holdings(&src),
+        archive,
+        src,
+        tmp,
+    }
+}
+
+/// `pack --remove-sources --yes`, with nothing kept free so the size of the
+/// disk the tests run on does not matter.
+fn pack(t: &Tree, extra: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut args = vec![
+        "pack",
+        s(&t.src),
+        "-o",
+        s(&t.archive),
+        "--remove-sources",
+        "--yes",
+        "--keep-free",
+        "0",
+    ];
+    args.extend_from_slice(extra);
+    hatchzip(&args, env)
+}
+
+fn restore(t: &Tree, env: &[(&str, &str)]) -> Output {
+    hatchzip(
+        &["pack", "--restore", s(&t.archive), "--keep-free", "0"],
+        env,
+    )
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// One entry's data, decoded from the bytes of an archive that may have no
+/// index yet, the way the journal describes it.
+fn decode(archive: &[u8], e: &serde_json::Value) -> Option<Vec<u8>> {
+    let at = e["offset"].as_u64()? as usize;
+    let header = archive.get(at..at + 30)?;
+    if header[..4] != [0x50, 0x4b, 0x03, 0x04] {
+        return None;
+    }
+    let len = |i: usize| usize::from(u16::from_le_bytes([header[i], header[i + 1]]));
+    let name = archive.get(at + 30..at + 30 + len(26))?;
+    if name != e["name"].as_str()?.as_bytes() {
+        return None;
+    }
+    let start = at + 30 + len(26) + len(28);
+    let data = archive.get(start..start + e["compressed"].as_u64()? as usize)?;
+    let mut out = Vec::new();
+    match e["method"].as_u64()? {
+        0 => out.extend_from_slice(data),
+        8 => {
+            flate2::read::DeflateDecoder::new(data)
+                .read_to_end(&mut out)
+                .ok()?;
+        }
+        _ => return None,
+    }
+    (out.len() as u64 == e["size"].as_u64()? && u64::from(crc32fast::hash(&out)) == e["crc"])
+        .then_some(out)
+}
+
+/// The rule, checked after every kill: each file the folder held is still
+/// there unchanged, or its exact bytes are in the archive below the length
+/// the journal committed. Never neither. And nothing outside the folder,
+/// the archive and the journal changed.
+fn assert_nothing_lost(t: &Tree, when: &str) {
+    let journal: Option<serde_json::Value> = fs::read(&t.journal)
+        .ok()
+        .map(|b| serde_json::from_slice(&b).expect("the journal is whole"));
+    let archive = fs::read(&t.work)
+        .or_else(|_| fs::read(&t.archive))
+        .unwrap_or_default();
+    let mut committed = BTreeMap::new();
+    if let Some(j) = &journal {
+        let len = j["committed_len"].as_u64().unwrap();
+        assert!(
+            archive.len() as u64 >= len,
+            "{when}: the archive is {} bytes, the journal committed {len}",
+            archive.len()
+        );
+        for e in j["entries"].as_array().unwrap() {
+            let end = e["offset"].as_u64().unwrap() + e["compressed"].as_u64().unwrap();
+            assert!(end <= len, "{when}: an entry reaches past the commit");
+            committed.insert(e["name"].as_str().unwrap().to_owned(), e.clone());
+        }
+    }
+    for (name, held) in &t.held {
+        let path = t.src.join(name);
+        let there = fs::symlink_metadata(&path).is_ok();
+        let unchanged = match held {
+            Held::File(bytes) => {
+                fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                    && fs::read(&path).is_ok_and(|b| b == *bytes)
+            }
+            Held::Link(target) => fs::read_link(&path).is_ok_and(|l| l == *target),
+        };
+        assert!(
+            !there || unchanged,
+            "{when}: {name} is in the folder but changed"
+        );
+        let want = match held {
+            Held::File(bytes) => bytes.clone(),
+            Held::Link(target) => target.to_string_lossy().replace('\\', "/").into_bytes(),
+        };
+        let packed = committed
+            .get(name)
+            .is_some_and(|e| decode(&archive, e).is_some_and(|got| got == want));
+        assert!(
+            unchanged || packed,
+            "{when}: {name} is neither in the folder nor in the archive"
+        );
+    }
+    assert_eq!(
+        fs::read(t.tmp.path().join("bystander.txt")).unwrap(),
+        BYSTANDER,
+        "{when}"
+    );
+    for e in fs::read_dir(t.tmp.path()).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            [
+                "site",
+                "bystander.txt",
+                "site.zip",
+                "site.zip.hatchzip-pack",
+                "site.zip.hatchzip-packing",
+            ]
+            .contains(&name.as_str()),
+            "{when}: {name} appeared next to the folder"
+        );
+    }
+}
+
+/// What makes two archives the same entry for entry: every entry's name,
+/// kind, method, sizes, checksum, mode and place in the file, and a file's
+/// time. Folders and links keep the times of the tree they came from.
+type Entries = Vec<(
+    String,
+    u32,
+    u64,
+    u64,
+    String,
+    u64,
+    Option<u32>,
+    Option<String>,
+)>;
+
+fn entries_of(archive: &Path) -> Entries {
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let e = zip.by_index_raw(i).unwrap();
+            let time = (!e.is_dir() && !e.is_symlink())
+                .then(|| e.last_modified().map(|t| t.to_string()).unwrap_or_default());
+            (
+                e.name().unwrap().into_owned(),
+                e.crc32(),
+                e.size(),
+                e.compressed_size(),
+                format!("{:?}", e.compression()),
+                e.header_start(),
+                e.unix_mode(),
+                time,
+            )
+        })
+        .collect()
+}
+
+/// The archive an uninterrupted run makes of the sample.
+fn reference() -> &'static Entries {
+    static WHOLE: OnceLock<Entries> = OnceLock::new();
+    WHOLE.get_or_init(|| {
+        let t = tree();
+        assert_ok(&pack(&t, &[], &[]));
+        entries_of(&t.archive)
+    })
+}
+
+/// No record of a pack into `archive` is left in the profile.
+fn assert_forgotten(archive: &Path) {
+    let Ok(records) = fs::read_dir(state_dir().join("packs")) else {
+        return;
+    };
+    let archive = fs::canonicalize(archive.parent().unwrap())
+        .unwrap()
+        .join(archive.file_name().unwrap());
+    for r in records {
+        let path = r.unwrap().path();
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        assert!(
+            v["archive"].as_str() != archive.to_str(),
+            "{} still records this pack",
+            path.display()
+        );
+    }
+}
+
+/// Info-ZIP reads the archive, where it is installed.
+fn unzip_tests(archive: &Path) {
+    if let Ok(out) = std::process::Command::new("unzip")
+        .arg("-tq")
+        .arg(archive)
+        .output()
+    {
+        assert!(
+            out.status.success(),
+            "unzip -t failed:\n{}\n{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+    }
+}
+
+/// A finished pack: the folder gone, the archive under its name and nothing
+/// else, the same archive an uninterrupted run makes, and the folder back
+/// byte for byte once it is extracted in place.
+fn assert_packed(t: &Tree, when: &str) {
+    assert!(!t.src.exists(), "{when}: the folder is still there");
+    assert!(t.archive.is_file(), "{when}: no archive");
+    assert!(!t.work.exists() && !t.journal.exists(), "{when}: leftovers");
+    assert_forgotten(&t.archive);
+    assert_eq!(&entries_of(&t.archive), reference(), "{when}");
+    unzip_tests(&t.archive);
+    assert_ok(&extract(&t.archive, &t.src, &[]));
+    assert!(!t.archive.exists(), "{when}");
+    assert_eq!(
+        manifest(&t.src),
+        t.before,
+        "{when}: the tree came back changed"
+    );
+}
+
+/// The folder as it was, with nothing of the pack left.
+fn assert_restored(t: &Tree, when: &str) {
+    assert_eq!(
+        manifest(&t.src),
+        t.before,
+        "{when}: the tree came back changed"
+    );
+    for p in [
+        &t.archive,
+        &t.work,
+        &t.journal,
+        &t.tmp.path().join("site.zip.hatchzip"),
+        &t.tmp.path().join("site.zip.hatchzip-tail"),
+        &t.tmp.path().join("site.zip.hatchzip-folders"),
+        &t.src.join(".hatchzip-replaced"),
+    ] {
+        assert!(!p.exists(), "{when}: {} is left", p.display());
+    }
+    assert_forgotten(&t.archive);
+    assert_eq!(
+        fs::read(t.tmp.path().join("bystander.txt")).unwrap(),
+        BYSTANDER
+    );
+}
+
+fn crashed(t: &Tree, point: &str, after: u32) {
+    let out = pack(
+        t,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "3"),
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+        ],
+    );
+    assert!(
+        !out.status.success(),
+        "{point}#{after} should have crashed\n{}",
+        text(&out.stdout)
+    );
+    assert_nothing_lost(t, &format!("{point}#{after}"));
+}
+
+/// Kills a run at `point` after it passed that point `after` times, checks
+/// that no file is lost, runs the same command again and checks the result.
+fn crash_and_resume(point: &str, afters: &[u32]) {
+    for &after in afters {
+        let t = tree();
+        crashed(&t, point, after);
+        assert_ok(&pack(&t, &[], &[]));
+        assert_packed(&t, &format!("{point}#{after}"));
+    }
+}
+
+/// How many folders the sample holds, which is how often a run removes one
+/// before it removes the folder itself.
+fn folders(t: &Tree) -> u32 {
+    t.before
+        .values()
+        .filter(|n| matches!(n, Node::Dir { .. }))
+        .count() as u32
+}
+
+fn files_and_links(t: &Tree) -> u32 {
+    t.held.len() as u32
+}
+
+#[test]
+fn an_uninterrupted_pack_removes_the_folder_and_round_trips() {
+    for extra in [&[][..], &["--store"][..], &["--level", "9"][..]] {
+        let t = tree();
+        let out = pack(&t, extra, &[]);
+        assert_ok(&out);
+        assert!(text(&out.stdout).contains("was removed"), "{out:?}");
+        assert!(!t.src.exists());
+        assert!(!t.work.exists() && !t.journal.exists());
+        unzip_tests(&t.archive);
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        for (name, held) in &t.held {
+            let mut data = Vec::new();
+            zip.by_name(name).unwrap().read_to_end(&mut data).unwrap();
+            match held {
+                Held::File(bytes) => assert!(data == *bytes, "{name} differs"),
+                Held::Link(target) => assert_eq!(text(&data), target.to_string_lossy()),
+            }
+        }
+        drop(zip);
+        assert_ok(&extract(&t.archive, &t.src, &[]));
+        assert_eq!(manifest(&t.src), t.before);
+    }
+}
+
+/// Batches of one, of three and of everything write the same archive.
+#[test]
+fn the_batch_size_does_not_change_the_archive() {
+    for batch in ["1", "3", "1000"] {
+        let t = tree();
+        assert_ok(&pack(&t, &[], &[("HATCHZIP_BATCH_ENTRIES", batch)]));
+        assert_packed(&t, &format!("batches of {batch}"));
+    }
+}
+
+/// ZIP64 records and fields on every entry, forced by the debug knob, and
+/// kept across a crash by the journal.
+#[test]
+fn forced_zip64_survives_a_crash() {
+    let t = tree();
+    let zip64 = ("HATCHZIP_PACK_ZIP64", "1");
+    let out = pack(
+        &t,
+        &[],
+        &[
+            zip64,
+            ("HATCHZIP_BATCH_ENTRIES", "3"),
+            ("HATCHZIP_CRASH_AT", "pack-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!out.status.success());
+    assert_nothing_lost(&t, "zip64");
+    // Without the knob: the journal says how the archive was begun.
+    assert_ok(&pack(&t, &[], &[]));
+    let bytes = fs::read(&t.archive).unwrap();
+    assert!(bytes.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]));
+    assert!(bytes.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x07]));
+    unzip_tests(&t.archive);
+    assert_ok(&extract(&t.archive, &t.src, &[]));
+    assert_eq!(manifest(&t.src), t.before);
+}
+
+/// Folders come back with the times they had before anything was removed
+/// from them, though removing a file changes its folder's time.
+#[test]
+fn folder_times_come_back() {
+    let t = tree();
+    let times = |root: &Path| -> BTreeMap<String, u64> {
+        t.before
+            .iter()
+            .filter(|(_, n)| matches!(n, Node::Dir { .. }))
+            .map(|(name, _)| {
+                let m = fs::metadata(root.join(name)).unwrap().modified().unwrap();
+                let secs = m.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                (name.clone(), secs)
+            })
+            .collect()
+    };
+    // Old enough that a folder touched now would show.
+    for name in t.before.keys().rev() {
+        if matches!(t.before[name], Node::Dir { .. }) {
+            set_folder_time(&t.src.join(name), 1_500_000_000);
+        }
+    }
+    let before = times(&t.src);
+    assert_ok(&pack(&t, &[], &[("HATCHZIP_BATCH_ENTRIES", "2")]));
+    assert_ok(&extract(&t.archive, &t.src, &[]));
+    assert_eq!(times(&t.src), before);
+}
+
+#[cfg(unix)]
+fn set_folder_time(dir: &Path, secs: u64) {
+    fs::File::open(dir)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// Windows opens a folder only with backup semantics, which `File` does
+/// not ask for; the folders keep the time they were made at.
+#[cfg(not(unix))]
+fn set_folder_time(_dir: &Path, _secs: u64) {}
+
+#[test]
+fn killed_before_the_journal_exists() {
+    for point in ["pack-after-record", "pack-after-create", "pack-after-start"] {
+        crash_and_resume(point, &[0]);
+    }
+}
+
+#[test]
+fn killed_after_an_entry_is_compressed() {
+    let last = files_and_links(&tree()) - 1;
+    crash_and_resume("pack-after-entry", &[0, 3, last]);
+}
+
+#[test]
+fn killed_after_a_batch_is_compressed() {
+    crash_and_resume("pack-after-compress", &[0, 2]);
+}
+
+#[test]
+fn killed_after_the_archive_is_flushed() {
+    crash_and_resume("pack-after-flush", &[0, 2]);
+}
+
+#[test]
+fn killed_after_a_batch_is_verified() {
+    crash_and_resume("pack-after-verify", &[0, 2]);
+}
+
+#[test]
+fn killed_after_the_journal_commits_a_batch() {
+    crash_and_resume("pack-after-journal", &[0, 1, 2]);
+}
+
+#[test]
+fn killed_after_each_source_is_removed() {
+    let last = files_and_links(&tree()) - 1;
+    crash_and_resume("pack-after-remove", &[0, 1, 4, last]);
+}
+
+#[test]
+fn killed_after_the_folders_are_flushed() {
+    crash_and_resume("pack-after-folder-flush", &[0, 2]);
+}
+
+#[test]
+fn killed_around_the_index() {
+    for point in ["pack-after-index", "pack-after-done", "pack-after-rename"] {
+        crash_and_resume(point, &[0]);
+    }
+}
+
+/// The last folder a run removes is the folder that was packed, so the
+/// resume after that kill is given a folder that no longer exists.
+#[test]
+fn killed_after_each_folder_is_removed() {
+    let all = folders(&tree());
+    crash_and_resume("pack-after-rmdir", &[0, 3, all - 1, all]);
+}
+
+/// Killed again and again, at the removal of every second file, until a
+/// run gets through.
+#[test]
+fn survives_being_killed_over_and_over() {
+    let t = tree();
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "3"),
+        ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ];
+    let mut kills = 0;
+    while !pack(&t, &[], &env).status.success() {
+        kills += 1;
+        assert_nothing_lost(&t, &format!("kill {kills}"));
+        assert!(kills < 50, "the pack never finished");
+    }
+    assert!(kills >= 2, "only {kills} kills");
+    assert_packed(&t, "killed repeatedly");
+}
+
+/// `--restore` after a kill at any point puts every file back.
+#[test]
+fn restore_after_a_kill_returns_the_folder() {
+    let t = tree();
+    let all = folders(&t);
+    for (point, after) in [
+        ("pack-after-start", 0),
+        ("pack-after-compress", 0),
+        ("pack-after-journal", 0),
+        ("pack-after-journal", 2),
+        ("pack-after-remove", 3),
+        ("pack-after-index", 0),
+        ("pack-after-done", 0),
+        ("pack-after-rename", 0),
+        ("pack-after-rmdir", 2),
+        ("pack-after-rmdir", all),
+    ] {
+        let t = tree();
+        crashed(&t, point, after);
+        let out = restore(&t, &[]);
+        assert_ok(&out);
+        assert_restored(&t, &format!("restore after {point}#{after}"));
+    }
+}
+
+/// `--restore` itself killed at each of its steps, and at both commit
+/// points of the extraction it runs, then run again.
+#[test]
+fn restore_killed_at_every_step_completes_on_the_next_run() {
+    for (point, after) in [
+        ("pack-restore-marked", 0),
+        ("pack-after-remove", 0),
+        ("pack-restore-settled", 0),
+        ("pack-restore-after-index", 0),
+        ("pack-restore-after-done", 0),
+        ("pack-restore-named", 0),
+        ("after-extract", 0),
+        ("after-extract", 2),
+        ("after-journal", 0),
+        ("after-journal", 3),
+        ("pack-restore-extracted", 0),
+    ] {
+        let t = tree();
+        // Two batches committed, the second one's sources not yet removed.
+        crashed(&t, "pack-after-journal", 1);
+        let killed = restore(
+            &t,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+            ],
+        );
+        assert!(
+            !killed.status.success(),
+            "restore should have crashed at {point}#{after}"
+        );
+        // A pack can no longer go on once its restore began.
+        let again = pack(&t, &[], &[]);
+        assert!(!again.status.success(), "{point}#{after}");
+        assert_ok(&restore(&t, &[]));
+        assert_restored(&t, &format!("restore killed at {point}#{after}"));
+    }
+}
+
+/// The file that is there while a pack runs is named after the archive, so
+/// a restore takes that name and the journal's too.
+#[test]
+fn restore_takes_the_archive_by_any_of_its_names() {
+    for name in ["site.zip.hatchzip-packing", "site.zip.hatchzip-pack"] {
+        let t = tree();
+        crashed(&t, "pack-after-journal", 0);
+        let given = t.tmp.path().join(name);
+        assert_ok(&hatchzip(
+            &["pack", "--restore", s(&given), "--keep-free", "0"],
+            &[],
+        ));
+        assert_restored(&t, name);
+    }
+}
+
+/// A file that changed in the folder after its batch was committed is not
+/// removed by the restore, and the archive's copy comes back beside it.
+#[test]
+fn restore_keeps_a_file_that_changed_and_brings_its_copy_back_beside_it() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 0);
+    // Committed in the first batch and not yet removed.
+    let name = "empty.txt";
+    assert!(t.src.join(name).is_file());
+    fs::write(t.src.join(name), b"written after it was packed").unwrap();
+    let out = restore(&t, &[]);
+    assert_ok(&out);
+    assert!(text(&out.stdout).contains("had changed"), "{out:?}");
+    assert_eq!(
+        fs::read(t.src.join(name)).unwrap(),
+        b"written after it was packed"
+    );
+    assert_eq!(fs::read(t.src.join("empty (2).txt")).unwrap(), b"");
+    let mut now = manifest(&t.src);
+    now.remove("empty (2).txt");
+    now.remove(name);
+    let mut before = manifest_without(&t, name);
+    before.remove("empty (2).txt");
+    assert_eq!(now, before);
+}
+
+#[test]
+fn restore_needs_a_pack_to_undo() {
+    let t = tree();
+    let before = manifest(t.tmp.path());
+    let out = restore(&t, &[]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("nothing to put back"), "{out:?}");
+    assert_eq!(manifest(t.tmp.path()), before);
+}
+
+/// The folder as it was before anything ran, without one of its files.
+fn manifest_without(t: &Tree, name: &str) -> BTreeMap<String, Node> {
+    // `Node` is not `Clone`; a second sample tree gives the same manifest.
+    let again = TempDir::new().unwrap();
+    let mut m = manifest(&sample(again.path()));
+    assert!(m == t.before, "two samples differ");
+    m.remove(name);
+    m
+}
+
+/// What the test's change left in the file it touched.
+fn touched(how: &str, was: &[u8]) -> Option<Vec<u8>> {
+    match how {
+        "grow" => Some([was, b"grown while packing"].concat()),
+        "shrink" => Some(was[..1].to_vec()),
+        "replace" => Some(vec![b'r'; was.len()]),
+        _ => None,
+    }
+}
+
+/// A file changed by another program at `moment`, in each way: nothing of
+/// what it holds now is removed, every other file is packed and removed,
+/// and the run says which file it left.
+fn source_changes_at(moment: &str, packed: bool) {
+    // The first file of the first batch.
+    let name = "deep/a/b/c/d/e/f/leaf.txt";
+    for how in ["grow", "shrink", "replace", "delete"] {
+        let when = format!("{how} at {moment}");
+        let t = tree();
+        let Held::File(was) = t.held[name].clone() else {
+            panic!("{name} is a file");
+        };
+        let spec = format!("{moment}:{how}:{name}");
+        let out = pack(
+            &t,
+            &[],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "3"),
+                ("HATCHZIP_PACK_TOUCH", &spec),
+            ],
+        );
+        let now = touched(how, &was);
+        match &now {
+            Some(now) => {
+                assert_eq!(
+                    fs::read(t.src.join(name)).unwrap(),
+                    *now,
+                    "{when}: the changed file was not left as it is"
+                );
+                assert_eq!(out.status.code(), Some(1), "{when}: {out:?}");
+                assert!(text(&out.stderr).contains(name), "{when}: {out:?}");
+                assert_eq!(holdings(&t.src).len(), 1, "{when}: other files were left");
+            }
+            // Deleted by someone else: nothing is left to keep or to say,
+            // unless the file never reached the archive.
+            None => {
+                assert!(!t.src.join(name).exists(), "{when}");
+                assert_eq!(
+                    out.status.code(),
+                    Some(i32::from(!packed)),
+                    "{when}: {out:?}"
+                );
+            }
+        }
+        assert!(!t.work.exists() && !t.journal.exists(), "{when}");
+        unzip_tests(&t.archive);
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        for (other, held) in &t.held {
+            let Held::File(bytes) = held else {
+                continue;
+            };
+            if other == name && !packed {
+                assert!(zip.by_name(other).is_err(), "{when}: {other} was packed");
+                continue;
+            }
+            // Packed as it was read, which is before it changed.
+            let mut data = Vec::new();
+            zip.by_name(other).unwrap().read_to_end(&mut data).unwrap();
+            assert!(data == *bytes, "{when}: {other} differs in the archive");
+            assert!(
+                other == name || !t.src.join(other).exists(),
+                "{when}: {other} was not removed"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_source_changed_before_it_is_opened_is_left_out() {
+    source_changes_at("listed", false);
+}
+
+/// Windows keeps other programs from writing to a file pack has open, so
+/// there is nothing to notice there.
+#[cfg(unix)]
+#[test]
+fn a_source_changed_while_it_is_read_is_left_out() {
+    source_changes_at("reading", false);
+}
+
+#[test]
+fn a_source_changed_before_it_is_compared_is_kept() {
+    source_changes_at("flushed", true);
+}
+
+#[test]
+fn a_source_changed_after_it_is_compared_is_kept() {
+    source_changes_at("verified", true);
+}
+
+#[test]
+fn a_source_changed_after_the_commit_is_kept() {
+    source_changes_at("committed", true);
+}
+
+/// Every refusal leaves the folder and everything next to it as it was.
+fn assert_refused(t: &Tree, out: &Output, says: &str) {
+    let err = text(&out.stderr) + &text(&out.stdout);
+    assert!(!out.status.success(), "should be refused:\n{err}");
+    assert!(err.contains(says), "expected '{says}' in:\n{err}");
+    assert_eq!(manifest(&t.src), t.before, "a refusal changed the folder");
+    assert_eq!(holdings(&t.src), t.held);
+    let left: Vec<String> = fs::read_dir(t.tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "site" && n != "bystander.txt")
+        .collect();
+    assert!(left.is_empty(), "a refusal left {left:?}");
+}
+
+#[test]
+fn check_writes_nothing_and_says_what_it_needs() {
+    let t = tree();
+    let out = pack(&t, &["--check"], &[]);
+    assert_ok(&out);
+    let said = text(&out.stdout);
+    for part in [
+        "required",
+        "keeping the folder needs",
+        "Nothing was modified",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert_refused(
+        &t,
+        &pack(&t, &["--check"], &[("HATCHZIP_FREE", "1000")]),
+        "Not enough free space",
+    );
+    assert_eq!(
+        pack(&t, &["--check"], &[("HATCHZIP_FREE", "1000")])
+            .status
+            .code(),
+        Some(3)
+    );
+}
+
+#[test]
+fn too_little_space_for_the_largest_file_is_refused() {
+    let t = tree();
+    let out = pack(&t, &[], &[("HATCHZIP_FREE", "200000")]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_refused(&t, &out, "Not enough free space");
+}
+
+/// With room for the largest file and little more, the folder is packed in
+/// several batches, each sized to what is free.
+#[test]
+fn a_disk_with_room_for_one_file_at_a_time_is_enough() {
+    let t = tree();
+    let whole: usize = t
+        .held
+        .values()
+        .map(|h| match h {
+            Held::File(b) => b.len(),
+            Held::Link(_) => 0,
+        })
+        .sum();
+    // The largest file is 1.5 MB; all of them would not fit.
+    let free = "1700000";
+    assert!(whole > 1_700_000);
+    assert_ok(&pack(&t, &["--store"], &[("HATCHZIP_FREE", free)]));
+    assert!(!t.src.exists());
+    assert_ok(&extract(&t.archive, &t.src, &[]));
+    assert_eq!(manifest(&t.src), t.before);
+}
+
+#[test]
+fn outside_a_terminal_it_asks_for_yes() {
+    let t = tree();
+    let out = hatchzip(
+        &["pack", s(&t.src), "-o", s(&t.archive), "--remove-sources"],
+        &[],
+    );
+    assert_refused(&t, &out, "--yes");
+}
+
+#[test]
+fn an_existing_archive_or_a_stray_file_is_never_written_over() {
+    let t = tree();
+    fs::write(&t.archive, b"someone's file").unwrap();
+    let out = pack(&t, &[], &[]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("already exists"));
+    assert_eq!(fs::read(&t.archive).unwrap(), b"someone's file");
+    assert_eq!(manifest(&t.src), t.before);
+    fs::remove_file(&t.archive).unwrap();
+
+    fs::write(&t.work, b"someone's notes").unwrap();
+    let out = pack(&t, &[], &[]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("has no journal"), "{out:?}");
+    assert_eq!(fs::read(&t.work).unwrap(), b"someone's notes");
+    assert_eq!(manifest(&t.src), t.before);
+}
+
+/// A journal next to the archive proves nothing: only a pack this computer
+/// recorded starting is resumed or restored.
+#[test]
+fn a_journal_this_computer_did_not_write_is_refused() {
+    // A real journal and archive, moved next to another folder.
+    let made = tree();
+    crashed(&made, "pack-after-journal", 1);
+    let t = tree();
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&made.journal).unwrap()).unwrap();
+    journal["source"] = s(&fs::canonicalize(&t.src).unwrap()).into();
+    journal["archive"] = s(&fs::canonicalize(t.tmp.path()).unwrap().join("site.zip")).into();
+    fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
+    fs::copy(&made.work, &t.work).unwrap();
+    let planted = (fs::read(&t.journal).unwrap(), fs::read(&t.work).unwrap());
+    for out in [pack(&t, &[], &[]), restore(&t, &[])] {
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("no record"), "{out:?}");
+        assert_eq!(manifest(&t.src), t.before);
+        assert_eq!(fs::read(&t.journal).unwrap(), planted.0);
+        assert_eq!(fs::read(&t.work).unwrap(), planted.1);
+    }
+}
+
+/// A journal that claims what the archive does not hold removes nothing.
+#[test]
+fn a_journal_that_does_not_match_the_archive_removes_nothing() {
+    type Edit = fn(&mut serde_json::Value);
+    let edits: [(&str, Edit); 4] = [
+        // An entry the archive does not hold as described.
+        ("checksum", |j| j["entries"][0]["crc"] = 12345.into()),
+        // Another file's bytes under an entry's path.
+        ("name", |j| {
+            let other = j["entries"][1]["name"].clone();
+            let first = j["entries"][0]["name"].clone();
+            j["entries"][0]["name"] = other;
+            j["entries"][1]["name"] = first;
+        }),
+        ("no entry starts there", |j| {
+            let at = j["entries"][0]["offset"].as_u64().unwrap();
+            j["entries"][0]["offset"] = (at + 1).into();
+            let size = j["entries"][0]["compressed"].as_u64().unwrap();
+            j["entries"][0]["compressed"] = (size - 1).into();
+        }),
+        ("does not describe an archive", |j| {
+            j["entries"][0]["name"] = "../bystander.txt".into();
+        }),
+    ];
+    for (says, edit) in edits {
+        let t = tree();
+        // One batch committed, none of its sources removed yet.
+        crashed(&t, "pack-after-journal", 0);
+        let folder = manifest(&t.src);
+        let mut journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+        edit(&mut journal);
+        fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
+        let out = pack(&t, &[], &[]);
+        assert!(!out.status.success(), "{says}");
+        assert!(text(&out.stderr).contains(says), "{says}: {out:?}");
+        assert_eq!(manifest(&t.src), folder, "{says}: something was removed");
+        assert_eq!(
+            fs::read(t.tmp.path().join("bystander.txt")).unwrap(),
+            BYSTANDER
+        );
+    }
+}
+
+/// An archive shorter than the journal committed is not the one this pack
+/// wrote.
+#[test]
+fn an_archive_cut_short_removes_nothing() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 0);
+    let folder = manifest(&t.src);
+    let len = fs::metadata(&t.work).unwrap().len();
+    fs::File::options()
+        .write(true)
+        .open(&t.work)
+        .unwrap()
+        .set_len(len / 2)
+        .unwrap();
+    let out = pack(&t, &[], &[]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("shorter than"), "{out:?}");
+    assert_eq!(manifest(&t.src), folder);
+}
+
+/// While a pack is interrupted, nothing else takes its archive: not a pack
+/// that keeps the folder, not a pack of another folder, not an extraction
+/// of the unfinished file.
+#[test]
+fn an_interrupted_pack_is_not_mistaken_for_anything_else() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let folder = manifest(&t.src);
+    let state = (fs::read(&t.journal).unwrap(), fs::read(&t.work).unwrap());
+
+    let keep = hatchzip(
+        &["pack", s(&t.src), "-o", s(&t.archive), "--keep-source"],
+        &[],
+    );
+    assert!(!keep.status.success());
+    assert!(text(&keep.stderr).contains("--restore"), "{keep:?}");
+
+    // The same folder into another archive, as a resume without `-o` or
+    // with another one would be.
+    let second = t.tmp.path().join("bystander.zip");
+    let split = hatchzip(
+        &[
+            "pack",
+            s(&t.src),
+            "-o",
+            s(&second),
+            "--remove-sources",
+            "--yes",
+        ],
+        &[],
+    );
+    assert!(!split.status.success());
+    assert!(
+        text(&split.stderr).contains("already being packed into"),
+        "{split:?}"
+    );
+    assert!(!second.exists());
+
+    let other = t.tmp.path().join("bystander-folder");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("x.txt"), b"x").unwrap();
+    let elsewhere = hatchzip(
+        &[
+            "pack",
+            s(&other),
+            "-o",
+            s(&t.archive),
+            "--remove-sources",
+            "--yes",
+        ],
+        &[],
+    );
+    assert!(!elsewhere.status.success());
+    assert!(
+        text(&elsewhere.stderr).contains("already being packed"),
+        "{elsewhere:?}"
+    );
+    assert!(other.join("x.txt").is_file());
+    fs::remove_dir_all(&other).unwrap();
+
+    for command in ["extract", "list", "test", "check"] {
+        let out = hatchzip(&[command, s(&t.work), "--yes"], &[]);
+        let out = if out.status.code() == Some(2) {
+            hatchzip(&[command, s(&t.work)], &[])
+        } else {
+            out
+        };
+        assert!(!out.status.success(), "{command}");
+        assert!(text(&out.stderr).contains("has not finished"), "{out:?}");
+    }
+
+    assert_eq!(manifest(&t.src), folder);
+    assert_eq!(fs::read(&t.journal).unwrap(), state.0);
+    assert_eq!(fs::read(&t.work).unwrap(), state.1);
+    assert_ok(&pack(&t, &[], &[]));
+    assert_packed(&t, "after the refusals");
+}
+
+#[test]
+fn a_file_with_another_hard_link_is_refused_or_kept() {
+    let t = tree();
+    let twin = t.tmp.path().join("twin.html");
+    fs::hard_link(t.src.join("index.html"), &twin).unwrap();
+    let out = pack(&t, &[], &[]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("hard links"), "{out:?}");
+    assert!(text(&out.stderr).contains("index.html"), "{out:?}");
+    assert_eq!(manifest(&t.src), t.before);
+    assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+
+    // Packed and kept: both names still hold the file, also when the run
+    // is killed between the commit and the removals and resumed.
+    let killed = pack(
+        &t,
+        &["--keep-hard-links"],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+            ("HATCHZIP_CRASH_AT", "pack-after-journal"),
+        ],
+    );
+    assert!(!killed.status.success());
+    let out = pack(&t, &["--keep-hard-links"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(text(&out.stderr).contains("another hard link"), "{out:?}");
+    let Held::File(bytes) = &t.held["index.html"] else {
+        panic!()
+    };
+    assert_eq!(fs::read(t.src.join("index.html")).unwrap(), *bytes);
+    assert_eq!(fs::read(&twin).unwrap(), *bytes);
+    assert_eq!(holdings(&t.src).len(), 1);
+    let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+    let mut data = Vec::new();
+    zip.by_name("index.html")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert!(data == *bytes);
+}
+
+/// A restore leaves a file with another hard link as it is: still the same
+/// file under both names, with no second copy next to it.
+#[test]
+fn restore_leaves_a_kept_hard_link_as_it_is() {
+    let t = tree();
+    let twin = t.tmp.path().join("twin.html");
+    fs::hard_link(t.src.join("index.html"), &twin).unwrap();
+    let before = manifest(&t.src);
+    let killed = pack(
+        &t,
+        &["--keep-hard-links"],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ("HATCHZIP_CRASH_AFTER", "5"),
+        ],
+    );
+    assert!(!killed.status.success());
+    let out = restore(&t, &[]);
+    assert_ok(&out);
+    assert!(!text(&out.stdout).contains("had changed"), "{out:?}");
+    assert_eq!(manifest(&t.src), before);
+    // One file under two names: what is written through one is read
+    // through the other.
+    fs::write(&twin, b"still one file").unwrap();
+    assert_eq!(
+        fs::read(t.src.join("index.html")).unwrap(),
+        b"still one file"
+    );
+    assert!(!t.archive.exists() && !t.work.exists() && !t.journal.exists());
+}
+
+/// A network or FUSE mount is refused; the knob stands in for one.
+#[test]
+fn file_systems_whose_flush_cannot_be_relied_on_are_refused() {
+    for (kind, says) in [("network", "network file system"), ("fuse", "FUSE")] {
+        let t = tree();
+        let out = pack(&t, &[], &[("HATCHZIP_PACK_FS", kind)]);
+        assert_refused(&t, &out, says);
+    }
+}
+
+/// The archive may only go on the folder's own drive. `/dev/shm` is a drive
+/// of its own on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_archive_on_another_drive_is_refused() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tree();
+    let shm = Path::new("/dev/shm");
+    let other = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+    if other(shm).is_none() || other(shm) == other(t.tmp.path()) {
+        return;
+    }
+    let archive = shm.join(format!("hatchzip-test-{}.zip", std::process::id()));
+    let out = hatchzip(
+        &[
+            "pack",
+            s(&t.src),
+            "-o",
+            s(&archive),
+            "--remove-sources",
+            "--yes",
+        ],
+        &[],
+    );
+    assert_refused(&t, &out, "another drive");
+    assert!(!archive.exists());
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+
+    /// A link is packed as a link and only the link is removed, never what
+    /// it points to, in the folder or outside it.
+    #[test]
+    fn what_a_link_points_to_is_never_removed() {
+        let t = tree();
+        let outside = t.tmp.path().join("bystander-folder");
+        fs::create_dir_all(outside.join("inner")).unwrap();
+        fs::write(outside.join("inner/kept.txt"), b"outside the folder").unwrap();
+        std::os::unix::fs::symlink(&outside, t.src.join("out-folder")).unwrap();
+        std::os::unix::fs::symlink(outside.join("inner/kept.txt"), t.src.join("deep/out-file"))
+            .unwrap();
+        let before = manifest(&t.src);
+        let out = pack(&t, &[], &[]);
+        assert_ok(&out);
+        assert!(text(&out.stderr).contains("outside the folder"), "{out:?}");
+        assert!(!t.src.exists());
+        assert_eq!(
+            fs::read(outside.join("inner/kept.txt")).unwrap(),
+            b"outside the folder"
+        );
+        assert_ok(&extract(&t.archive, &t.src, &[]));
+        assert_eq!(manifest(&t.src), before);
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A folder swapped for a link to a copy of itself between two runs:
+    /// nothing is removed through the link.
+    #[test]
+    fn nothing_is_removed_through_a_folder_that_became_a_link() {
+        let t = tree();
+        crashed(&t, "pack-after-journal", 0);
+        // Committed and still in the folder.
+        let name = "emoji 🎉/Ünïcödé ñame.md";
+        assert!(t.src.join(name).is_file());
+        let moved = t.tmp.path().join("bystander-folder");
+        fs::rename(t.src.join("emoji 🎉"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, t.src.join("emoji 🎉")).unwrap();
+        let out = pack(&t, &[], &[]);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("was a folder"), "{out:?}");
+        assert!(moved.join("Ünïcödé ñame.md").is_file());
+        // The restore does not go through it either.
+        let _ = restore(&t, &[]);
+        assert!(moved.join("Ünïcödé ñame.md").is_file());
+    }
+
+    fn set_xattr(path: &Path) -> bool {
+        let mac = std::process::Command::new("xattr")
+            .args(["-w", "user.hatchzip.test", "kept"])
+            .arg(path)
+            .status();
+        if mac.is_ok_and(|s| s.success()) {
+            return true;
+        }
+        let linux = std::process::Command::new("setfattr")
+            .args(["-n", "user.hatchzip.test", "-v", "kept"])
+            .arg(path)
+            .status();
+        if linux.is_ok_and(|s| s.success()) {
+            return true;
+        }
+        // Neither tool is installed everywhere; Python's call is Linux only.
+        std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import os, sys; os.setxattr(sys.argv[1], 'user.hatchzip.test', b'kept')",
+            ])
+            .arg(path)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Extended attributes are not in a ZIP, so a file that has one is
+    /// refused, unless losing them is asked for.
+    #[test]
+    fn extended_attributes_are_refused_unless_dropped() {
+        let t = tree();
+        if !set_xattr(&t.src.join("index.html")) || !set_xattr(&t.src.join("media")) {
+            eprintln!("no tool to set an extended attribute here; skipped");
+            return;
+        }
+        let out = pack(&t, &[], &[]);
+        assert!(!out.status.success());
+        let err = text(&out.stderr);
+        assert!(err.contains("extended attributes"), "{err}");
+        assert!(err.contains("user.hatchzip.test"), "{err}");
+        assert!(
+            err.contains("index.html") && err.contains("media:"),
+            "{err}"
+        );
+        assert_eq!(manifest(&t.src), t.before);
+        assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+
+        assert_ok(&pack(&t, &["--drop-metadata"], &[]));
+        assert!(!t.src.exists());
+        assert_ok(&extract(&t.archive, &t.src, &[]));
+        assert_eq!(manifest(&t.src), t.before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn access_control_lists_and_flags_are_refused() {
+        let t = tree();
+        let acl = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone deny delete"])
+            .arg(t.src.join("index.html"))
+            .status();
+        assert!(acl.is_ok_and(|s| s.success()));
+        let out = pack(&t, &[], &[]);
+        assert!(text(&out.stderr).contains("access control list"), "{out:?}");
+        let cleared = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(t.src.join("index.html"))
+            .status();
+        assert!(cleared.is_ok_and(|s| s.success()));
+        assert_refused(&t, &out, "index.html");
+
+        let hidden = std::process::Command::new("/usr/bin/chflags")
+            .arg("hidden")
+            .arg(t.src.join("empty.txt"))
+            .status();
+        assert!(hidden.is_ok_and(|s| s.success()));
+        let out = pack(&t, &[], &[]);
+        assert_refused(&t, &out, "file flags");
+    }
+
+    /// A file that takes far less room than it holds extracts back in
+    /// full, so the way back may not fit.
+    #[test]
+    fn sparse_files_are_refused_unless_allowed() {
+        let t = tree();
+        let hole = t.src.join("media/disk.img");
+        fs::File::create(&hole).unwrap().set_len(8 << 20).unwrap();
+        // Only where the file system made a hole of it.
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(&hole).unwrap().blocks() * 512 > 1 << 20 {
+            return;
+        }
+        let out = pack(&t, &[], &[]);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("--allow-sparse"), "{out:?}");
+        assert!(hole.is_file());
+        assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+        let before = manifest(&t.src);
+
+        assert_ok(&pack(&t, &["--allow-sparse"], &[]));
+        assert_ok(&extract(&t.archive, &t.src, &[]));
+        assert_eq!(manifest(&t.src), before);
+    }
+
+    /// FAT holds no file over 4 GiB, so an archive that could pass that is
+    /// refused there. The knob stands in for the file system, and a file
+    /// that is all hole for the 5 GiB.
+    #[test]
+    fn an_archive_too_large_for_the_file_system_is_refused() {
+        let t = tree();
+        let big = t.src.join("media/big.img");
+        fs::File::create(&big).unwrap().set_len(5 << 30).unwrap();
+        let out = pack(&t, &["--allow-sparse"], &[("HATCHZIP_PACK_FS", "fat")]);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("holds no file over"), "{out:?}");
+        assert!(big.is_file());
+        assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+    }
+
+    /// Names that differ only in case come back as one file where names are
+    /// folded, and extraction refuses them unless the folder is known to
+    /// keep them apart, so a pack that could not be undone here is refused.
+    #[test]
+    fn names_that_differ_only_in_case_are_refused_where_they_would_not_come_back() {
+        let t = tree();
+        fs::write(t.src.join("deep/Readme.txt"), b"one").unwrap();
+        fs::write(t.src.join("deep/README.TXT"), b"two").unwrap();
+        // One file on a file system that ignores case: nothing to test.
+        if fs::read(t.src.join("deep/Readme.txt")).unwrap() != b"one" {
+            return;
+        }
+        let out = pack(&t, &[], &[("HATCHZIP_IGNORE_CASE", "1")]);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("only in case"), "{out:?}");
+        assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+        assert_eq!(fs::read(t.src.join("deep/README.TXT")).unwrap(), b"two");
+    }
+
+    /// A folder iCloud Drive or a File Provider keeps in sync is refused,
+    /// since removing a file there removes it everywhere.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_cloud_synced_folder_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let cloud = home.join("Library/CloudStorage/Drive");
+        fs::create_dir_all(&cloud).unwrap();
+        let src = sample(&cloud);
+        let before = manifest(&src);
+        let archive = cloud.join("site.zip");
+        let out = hatchzip(
+            &[
+                "pack",
+                s(&src),
+                "-o",
+                s(&archive),
+                "--remove-sources",
+                "--yes",
+            ],
+            &[("HOME", s(&home))],
+        );
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
+        assert_eq!(manifest(&src), before);
+        assert!(!archive.exists());
+    }
+
+    /// A real file past 4 GiB, all hole: about 4.3 GB is written when it
+    /// is extracted back, so run it by hand with `--ignored`.
+    #[test]
+    #[ignore]
+    fn a_file_over_4_gib_is_packed_removed_and_comes_back() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("big");
+        fs::create_dir_all(&src).unwrap();
+        fs::File::create(src.join("zeros.bin"))
+            .unwrap()
+            .set_len((4u64 << 30) + 12_345)
+            .unwrap();
+        fs::write(src.join("small.txt"), b"next to it").unwrap();
+        let before = manifest(&src);
+        let archive = tmp.path().join("big.zip");
+        let out = hatchzip(
+            &[
+                "pack",
+                s(&src),
+                "-o",
+                s(&archive),
+                "--remove-sources",
+                "--yes",
+                "--allow-sparse",
+                "--level",
+                "1",
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        );
+        assert_ok(&out);
+        assert!(!src.exists());
+        assert_ok(&extract(&archive, &src, &[]));
+        assert_eq!(manifest(&src), before);
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    fn refused_for(change: impl Fn(&Tree), says: &str) {
+        let t = tree();
+        change(&t);
+        let out = pack(&t, &[], &[]);
+        let err = text(&out.stderr);
+        assert!(!out.status.success(), "should be refused: {says}");
+        assert!(err.contains(says), "expected '{says}' in:\n{err}");
+        assert!(err.contains("index.html"), "{err}");
+        assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+        assert_eq!(holdings(&t.src).len(), t.held.len());
+    }
+
+    /// The mark of a downloaded file is an alternate data stream, which a
+    /// ZIP does not hold.
+    #[test]
+    fn alternate_data_streams_are_refused() {
+        refused_for(
+            |t| {
+                let stream = format!("{}:Zone.Identifier", s(&t.src.join("index.html")));
+                fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+            },
+            "alternate data stream",
+        );
+    }
+
+    #[test]
+    fn hidden_and_read_only_files_are_refused() {
+        for (flag, says) in [("+h", "hidden"), ("+r", "read-only")] {
+            refused_for(
+                |t| {
+                    let set = std::process::Command::new("attrib")
+                        .arg(flag)
+                        .arg(t.src.join("index.html"))
+                        .status();
+                    assert!(set.is_ok_and(|s| s.success()));
+                },
+                says,
+            );
+        }
+    }
+
+    #[test]
+    fn permissions_of_a_files_own_are_refused() {
+        refused_for(
+            |t| {
+                let set = std::process::Command::new("icacls")
+                    .arg(t.src.join("index.html"))
+                    .args(["/grant", "Everyone:R"])
+                    .output();
+                assert!(set.is_ok_and(|o| o.status.success()));
+            },
+            "permissions of its own",
+        );
+    }
+
+    /// Extraction writes a link back as a text file here, so a link would
+    /// not survive the round trip.
+    #[test]
+    fn symbolic_links_are_refused() {
+        let t = tree();
+        let link = t.src.join("link.html");
+        // Needs Developer Mode or an elevated prompt.
+        if std::os::windows::fs::symlink_file(t.src.join("index.html"), &link).is_err() {
+            return;
+        }
+        let out = pack(&t, &[], &[]);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("symbolic link"), "{out:?}");
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+    }
+
+    /// A folder OneDrive keeps in sync is refused.
+    #[test]
+    fn a_onedrive_folder_is_refused() {
+        let t = tree();
+        let out = pack(&t, &[], &[("OneDrive", s(t.tmp.path()))]);
+        assert_refused(&t, &out, "cloud service");
+    }
+}

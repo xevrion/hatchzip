@@ -255,13 +255,24 @@ fn run(command: Command) -> Result<u8> {
             store,
             check,
             keep_source,
+            remove_sources,
+            yes,
+            keep_free,
+            keep_hard_links,
+            drop_metadata,
+            allow_sparse,
+            restore,
         } => {
-            if !keep_source {
+            if restore {
+                return pack_restore(&folder, keep_free);
+            }
+            if !keep_source && !remove_sources {
                 bail!(
-                    "pack needs --keep-source in this release. Removing the folder's files as \
-                     they go into the archive is not available yet, and plain `pack` is kept \
-                     free for it. Run `hatchzip pack {} --keep-source` to make an archive and \
-                     keep the folder",
+                    "pack needs --keep-source or --remove-sources. --keep-source writes a normal \
+                     archive and leaves the folder as it is: `hatchzip pack {} --keep-source`. \
+                     --remove-sources removes each file from the folder once it is safely in the \
+                     archive, for a folder there is no room to copy; add --check to see what it \
+                     would do. Nothing was written",
                     folder.display()
                 );
             }
@@ -270,7 +281,18 @@ fn run(command: Command) -> Result<u8> {
             } else {
                 pack::Method::Deflate(level.unwrap_or(6))
             };
-            pack_folder(&folder, output, method, check)
+            if remove_sources {
+                let opts = pack::remove::Options {
+                    method,
+                    keep_free,
+                    keep_hard_links,
+                    drop_metadata,
+                    allow_sparse,
+                };
+                pack_remove(&folder, output, &opts, check, yes)
+            } else {
+                pack_folder(&folder, output, method, check)
+            }
         }
         Command::Completions { shell } => {
             // Named after however we were called, so `hz completions bash`
@@ -1072,23 +1094,7 @@ fn pack_folder(
             plan.temp.display()
         );
     }
-    if !plan.outside.is_empty() {
-        eprintln!(
-            "{DIM}note:{DIM:#} {} outside the folder. Stored as links, never followed; the \
-             archive does not hold what they point to:",
-            if plan.outside.len() == 1 {
-                "1 symbolic link points".to_string()
-            } else {
-                format!("{} symbolic links point", plan.outside.len())
-            }
-        );
-        for s in plan.outside.iter().take(10) {
-            eprintln!("  {} -> {}", s.name, s.target.display());
-        }
-        if plan.outside.len() > 10 {
-            eprintln!("  and {} more", plan.outside.len() - 10);
-        }
-    }
+    note_outside(&plan.outside);
     if check {
         if plan.fits() {
             say!("Nothing was written.");
@@ -1149,6 +1155,297 @@ fn pack_folder(
         plan.archive.display(),
         human(size),
     );
+    Ok(0)
+}
+
+/// Links stored whose targets the archive does not hold.
+fn note_outside(outside: &[pack::Outside]) {
+    if outside.is_empty() {
+        return;
+    }
+    eprintln!(
+        "{DIM}note:{DIM:#} {} outside the folder. Stored as links, never followed; the \
+         archive does not hold what they point to:",
+        if outside.len() == 1 {
+            "1 symbolic link points".to_string()
+        } else {
+            format!("{} symbolic links point", outside.len())
+        }
+    );
+    for s in outside.iter().take(10) {
+        eprintln!("  {} -> {}", s.name, s.target.display());
+    }
+    if outside.len() > 10 {
+        eprintln!("  and {} more", outside.len() - 10);
+    }
+}
+
+/// Up to ten of `items`, each with why, under a heading that counts them.
+fn list_files(heading: &str, items: &[(String, String)]) {
+    if items.is_empty() {
+        return;
+    }
+    eprintln!(
+        "{ERROR}warning:{ERROR:#} {} {heading}:",
+        count(items.len() as u64, "file", "files")
+    );
+    for (name, why) in items.iter().take(10) {
+        eprintln!("  {name}: {why}");
+    }
+    if items.len() > 10 {
+        eprintln!("  and {} more", items.len() - 10);
+    }
+}
+
+fn confirm_pack(plan: &pack::remove::Plan) -> Result<()> {
+    if !io::stdin().is_terminal() {
+        bail!(
+            "pack --remove-sources removes the folder's files as they go into the archive; \
+             pass --yes to confirm, or --keep-source to keep them"
+        );
+    }
+    print!(
+        "\nPack into {} and remove each file from {BOLD}{}{BOLD:#} once it is safely in the \
+         archive? [y/N] ",
+        plan.archive.display(),
+        plan.source.display()
+    );
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        bail!("pack cancelled. Nothing was modified");
+    }
+    Ok(())
+}
+
+/// `pack --remove-sources`: the plan, the question, the run and what it
+/// left behind.
+fn pack_remove(
+    folder: &Path,
+    output: Option<PathBuf>,
+    opts: &pack::remove::Options,
+    check: bool,
+    yes: bool,
+) -> Result<u8> {
+    let archive = output.unwrap_or_else(|| default_pack_output(folder));
+    let plan = pack::remove::plan(folder, &archive, opts)?;
+    say!(
+        "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
+        plan.source.display(),
+        human(plan.bytes),
+        count(plan.files, "file", "files"),
+        count(plan.folders_listed, "folder", "folders"),
+        count(plan.links, "link", "links"),
+    );
+    if plan.resuming() {
+        say!(
+            "  resuming: {} already in the archive, the rest listed above",
+            count(plan.packed, "entry", "entries")
+        );
+    }
+    say!("  archive                      {}", plan.archive.display());
+    match plan.method {
+        pack::Method::Store => say!("  method                       stored"),
+        pack::Method::Deflate(level) => {
+            say!("  method                       deflate, level {level}")
+        }
+    }
+    say!("  available                    {}", human(plan.available));
+    say!(
+        "  keeping the folder needs     {} at most",
+        human(plan.whole)
+    );
+    say!(
+        "  required                     {BOLD}{}{BOLD:#} {DIM}(+{} reserved){DIM:#}",
+        human(plan.needed),
+        human(plan.keep_free)
+    );
+    say!(
+        "  {DIM}note: each file is removed from the folder once it is safely in the archive; \
+         space is required for the largest file ({}), and for the index and the journal \
+         ({}){DIM:#}",
+        human(plan.largest),
+        human(plan.reserve)
+    );
+    for note in &plan.notes {
+        say!("  {DIM}note: {note}{DIM:#}");
+    }
+    note_outside(&plan.outside);
+    let short = human(
+        plan.needed
+            .saturating_add(plan.keep_free)
+            .saturating_sub(plan.available),
+    );
+    if check {
+        if plan.fits() {
+            say!("Nothing was modified.");
+            return Ok(0);
+        }
+        println!(
+            "{ERROR}Not enough free space:{ERROR:#} {short} more is required. Nothing was \
+             modified."
+        );
+        return Ok(EXIT_NO_SPACE);
+    }
+    if !plan.fits() {
+        let untouched = if plan.resuming() {
+            "What is packed so far is kept; free up space and run the same command again."
+        } else {
+            "Nothing was modified."
+        };
+        println!("{ERROR}Not enough free space:{ERROR:#} {short} more is required. {untouched}");
+        return Ok(EXIT_NO_SPACE);
+    }
+    // A resume goes on with a pack the person already confirmed.
+    if !yes && !plan.resuming() {
+        confirm_pack(&plan)?;
+    }
+
+    ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::Relaxed) {
+            std::process::exit(EXIT_PAUSED.into());
+        }
+        eprintln!(
+            "\nStopping. The batch being packed is dropped and its files stay in the folder; \
+             what is packed so far is kept. Press Ctrl+C again to exit immediately."
+        );
+    })
+    .context("installing Ctrl+C handler")?;
+    let bar = progress_bar(plan.bytes, "Packing");
+    let (b1, b2) = (bar.clone(), bar.clone());
+    let result = pack::remove::run(
+        plan,
+        &STOP,
+        &mut pack::remove::Progress {
+            read: &mut |n| b1.inc(n),
+            committed: &mut |len| b2.set_message(format!("archive: {}", human(len))),
+        },
+    );
+    bar.finish_and_clear();
+    let report = match result {
+        Ok(pack::remove::Outcome::Finished(report)) => report,
+        Ok(pack::remove::Outcome::Paused) => {
+            eprintln!("Pack paused. Run the same command to go on.");
+            return Ok(EXIT_PAUSED);
+        }
+        Err(e) if e.is::<pack::NoSpace>() => {
+            eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+            return Ok(EXIT_NO_SPACE);
+        }
+        Err(e) => return Err(e),
+    };
+    say!(
+        "{GOOD}Packed{GOOD:#} {} into {} ({}). Free space went from {} to {}.",
+        count(report.packed, "file or link", "files and links"),
+        report.archive.display(),
+        human(report.size),
+        human(report.free_before),
+        human(report.free_after),
+    );
+    list_files(
+        "are in the archive and were also left in the folder",
+        &report.kept,
+    );
+    list_files("were not packed and are still in the folder", &report.left);
+    if report.others_count > 0 {
+        eprintln!(
+            "{ERROR}warning:{ERROR:#} {} in the folder now that appeared while it was packed, \
+             and not in the archive:",
+            if report.others_count == 1 {
+                "1 item is".to_string()
+            } else {
+                format!("{} items are", report.others_count)
+            }
+        );
+        for name in report.others.iter().take(10) {
+            eprintln!("  {name}");
+        }
+        if report.others_count > 10 {
+            eprintln!("  and {} more", report.others_count - 10);
+        }
+    }
+    if report.folder_removed {
+        say!("The folder was left empty and was removed.");
+    } else {
+        say!("The folder still holds what is listed above, so it was kept.");
+    }
+    // Anything listed means the folder was not packed whole.
+    let whole = report.kept.is_empty() && report.left.is_empty() && report.others_count == 0;
+    Ok(if whole { 0 } else { EXIT_FAILURE })
+}
+
+/// `pack --restore`: complete the archive as it is and extract it back.
+fn pack_restore(archive: &Path, keep_free: u64) -> Result<u8> {
+    ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::Relaxed) {
+            std::process::exit(EXIT_PAUSED.into());
+        }
+        eprintln!(
+            "\nPausing after the current batch. Run the same command to go on. Press Ctrl+C \
+             again to exit immediately."
+        );
+    })
+    .context("installing Ctrl+C handler")?;
+    let bar = if QUIET.load(Ordering::Relaxed) {
+        ProgressBar::hidden()
+    } else {
+        // How much comes back is only known once the archive is complete.
+        let bar = ProgressBar::new_spinner();
+        bar.set_style(
+            ProgressStyle::with_template("{prefix} {binary_bytes}  {binary_bytes_per_sec}")
+                .expect("valid template"),
+        );
+        bar.set_prefix("Putting files back");
+        bar.enable_steady_tick(Duration::from_millis(200));
+        bar
+    };
+    let b = bar.clone();
+    let result = pack::remove::restore(
+        archive,
+        keep_free,
+        &STOP,
+        Progress {
+            on_bytes: Box::new(move |n| b.inc(n)),
+            on_commit: Box::new(|_| {}),
+        },
+    );
+    bar.finish_and_clear();
+    let restored = match result {
+        Ok(pack::remove::RestoreOutcome::Finished(restored)) => restored,
+        Ok(pack::remove::RestoreOutcome::Paused) => {
+            eprintln!("Paused. Run the same command to go on putting the files back.");
+            return Ok(EXIT_PAUSED);
+        }
+        Err(e) if e.is::<pack::NoSpace>() => {
+            eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+            return Ok(EXIT_NO_SPACE);
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(warning) = &restored.warning {
+        eprintln!("warning: {warning}");
+    }
+    if restored.entries == 0 {
+        say!(
+            "{GOOD}Pack discarded.{GOOD:#} Nothing had been packed, and {} was not changed.",
+            restored.source.display()
+        );
+        return Ok(0);
+    }
+    say!(
+        "{GOOD}Files put back:{GOOD:#} the {} that were packed are in {} again, and the \
+         archive was removed.",
+        count(restored.entries, "file or link", "files and links"),
+        restored.source.display()
+    );
+    if restored.both > 0 {
+        say!(
+            "{} had changed in the folder after being packed. The folder's own is under its \
+             name, and the archive's copy is next to it with a number added.",
+            count(restored.both, "file", "files")
+        );
+    }
     Ok(0)
 }
 
