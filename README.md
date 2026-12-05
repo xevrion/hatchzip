@@ -258,7 +258,7 @@ game.zip  180.2 MB zip, 200.0 MB uncompressed in 22 entries
   available after              30.6 MB
 ```
 
-`check` reads the archive's index and the disk's free space and changes nothing. "Standard extraction needs" is what extracting while keeping the archive requires; when that fits too, `check` says so. `hatchzip check game.zip --keep-archive` shows the plan for keeping it.
+`check` reads the archive's index and the disk's free space and changes nothing. "Standard extraction needs" is what extracting while keeping the archive requires; when that fits too, `check` says so. `hatchzip check game.zip --keep-archive` shows the plan for keeping it. For a 7z archive with a solid block of 512 MiB of output or more, `check` adds a note on whether the block holds restart points, places where decoding could begin with nothing saved. The block is released only after it is fully extracted either way. Finding them means reading the block, so `check` spends at most one second per archive on it and, when that is not enough for the whole block, says how far it searched and reports what it found as "at least". With `--keep-archive` the blocks are not searched and there is no note.
 
 ### Extract
 
@@ -494,6 +494,21 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
 
 When in-place extraction is refused, `check --json` exits with code `1`, sets `in_place_refusal_reason`, and leaves the archive result's `error` field as `null`. The archive can still be extracted with `--keep-archive` when that mode is supported.
+
+`check --json` also has a `solid_blocks` list, with one object for every 7z solid block of 512 MiB of output or more, in archive order. It is empty for every other archive. It is `null` whenever `space_plan` is `null`, and with `--keep-archive` (or when resuming a run that keeps the archive), where the blocks are not searched: a kept archive is never released, so the list has no bearing on it. It describes the archive only: a solid block is released once it is fully extracted, whatever the list says.
+
+Searching a block means reading its packed data from the start, so `check` spends at most one second per archive on it. A block it could not finish in that time is reported as searched in part: `restart_points_complete` is `false`, and `restart_points` counts only the part that was searched. Whether the search finishes depends on the block's size and on how fast the disk reads it, so the same archive can give a complete answer on one run and a partial one on another.
+
+| Field | Meaning |
+|---|---|
+| `packed_size_bytes` | The block's size in the archive |
+| `uncompressed_size_bytes` | The size of the files the block holds |
+| `method` | The block's compression methods, such as `LZMA2` or `BCJ_X86 LZMA2` |
+| `restart_points` | Places inside the block where decoding could begin with nothing saved: LZMA2 chunks that reset the dictionary. `null` when the block was not searched. When `restart_points_complete` is `true`, all the block has (`0` when it has none). When it is `false`, the ones in the part that was searched: the block has at least that many |
+| `restart_points_complete` | `true` when the search reached the block's end, `false` when it stopped at the time limit, `null` when the block was not searched |
+| `searched_uncompressed_size_bytes` | How much of the block's output the search covered, counted from the block's start: `uncompressed_size_bytes` when the search is complete, less (down to `0`) when it is not, `null` when the block was not searched |
+| `max_restart_spacing_bytes` | The most output between two neighbouring restart points, counting the block's start and end. `null` when there are no restart points, and whenever `restart_points_complete` is not `true`: the widest gap may lie in the part that was not searched |
+| `no_restart_points_reason` | `null` when restart points were found. Otherwise `no_dictionary_resets` (LZMA2 written in one piece), `lzma`, `filter`, `bcj2`, `encrypted`, `other_method`, `invalid_chunks`, `too_many_chunks`, `read_error` or `time_limit` (the search stopped at the time limit before it found one, which does not mean the block has none); see the [format notes](docs/formats.md#7z-solid-blocks) |
 
 Each archive result has an `error` field containing an error message or `null`. If one archive in a multi-archive command cannot be read, the other results are still emitted. The command continues through the inputs and exits with the status of the first archive that did not succeed.
 

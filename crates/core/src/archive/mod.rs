@@ -2,6 +2,7 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+pub mod lzma2;
 #[cfg(feature = "rar")]
 mod rar;
 pub mod resumable;
@@ -219,6 +220,15 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// For a unit that is a solid block: whether its compressed data has
+    /// places decoding could restart at, for `check` to report. Read only,
+    /// and nothing the extraction depends on: a block is still freed only
+    /// once all of it is out. Finding them reads the block's packed data
+    /// from its start, so the budget is what keeps this short.
+    fn restarts(&self, _unit: &Unit, _budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
+        None
+    }
+
     fn password_check(&self) -> PasswordCheck {
         PasswordCheck::Sample
     }
@@ -233,6 +243,64 @@ pub trait Format: Send + Sync {
     fn prove_password(&self) -> Result<()> {
         Ok(())
     }
+}
+
+/// What `check` reports about one solid block: see [`Format::restarts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockRestarts {
+    /// The bytes the block takes in the archive.
+    pub packed: u64,
+    /// The size of the files it holds.
+    pub unpacked: u64,
+    /// Its coders in the order 7-Zip lists them, such as `BCJ_X86 LZMA2`.
+    pub method: String,
+    pub restarts: Restarts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restarts {
+    /// The block is one LZMA2 stream and its chunk headers were followed.
+    Mapped {
+        /// Chunks after the block's start that reset the dictionary, so a
+        /// fresh decoder could start at them. Zero when the stream was
+        /// written as one piece.
+        points: u64,
+        /// The most output between two neighbouring places decoding can
+        /// start at, the block's start and end included.
+        widest: u64,
+    },
+    /// The walk was ended before the block's end ([`lzma2::Budget::until`]),
+    /// so only the block's beginning is known. No spacing is given: the
+    /// widest gap may lie in the part that was not seen.
+    Partial {
+        /// Restart points among the chunks that were followed. The block
+        /// has these and may have more.
+        points: u64,
+        /// How much of the block's output those chunks hold, counted from
+        /// its start. Zero when the walk was ended before it read anything.
+        output: u64,
+    },
+    Unmapped(Unmapped),
+}
+
+/// Why a block's restart points were not looked for, or could not be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmapped {
+    /// LZMA, the method before LZMA2, has no chunks: it restarts nowhere.
+    Lzma,
+    /// A filter (BCJ, ARM64, Delta) sits in front of the LZMA2 data.
+    Filter,
+    /// BCJ2 reads four packed streams at once.
+    Bcj2,
+    Encrypted,
+    /// Any other method, such as PPMd or Bzip2.
+    OtherMethod,
+    /// The chunk headers do not form the stream the block declares.
+    Invalid,
+    /// The archive could not be read where the block lies.
+    Unreadable,
+    /// More chunks or points than [`lzma2::Budget`] allows.
+    TooLong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

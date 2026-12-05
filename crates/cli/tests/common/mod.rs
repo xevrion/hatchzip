@@ -72,6 +72,10 @@ pub fn hatchzip(args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
     cmd.args(args);
     cmd.env("HATCHZIP_STATE_DIR", state_dir());
+    // `check` searches a large 7z block for one second at most. No test may
+    // depend on a clock, so here the search ends after a number of reads
+    // instead: more than any fixture takes, unless a test sets its own.
+    cmd.env("HATCHZIP_RESTART_READS", "4000000000");
     for (k, v) in env {
         cmd.env(k, v);
     }
