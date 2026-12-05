@@ -2,7 +2,7 @@
 
 > HatchZip is a free, open-source archive extractor for Windows, macOS and Linux that extracts ZIP, 7z, RAR, tar and split archives in place, so it needs free space for the extracted files only, not for the files and the archive together.
 
-Site: https://hatchzip.dev. Source: https://github.com/xevrion/hatchzip (MIT OR Apache-2.0). Current version 0.1.13. A desktop app and a command line tool, `hatchzip` (short name `hz`).
+Site: https://hatchzip.dev. Source: https://github.com/xevrion/hatchzip (MIT OR Apache-2.0). Current version 0.1.14. A desktop app and a command line tool, `hatchzip` (short name `hz`).
 
 How it works: it extracts from the end of the archive and cuts each finished part off the archive file (a compressed tar from the front, freeing the compressed bytes already used). When the run finishes, only the extracted files are left. It checks that the extraction fits before it changes anything, and an interrupted run resumes when it is started again.
 
@@ -16,7 +16,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - Chocolatey: `choco install hatchzip` (the app and the CLI, through the same setup as the download)
 - Cargo: `cargo binstall hatchzip` downloads the release build (with RAR); `cargo install hatchzip` builds from source (without RAR; `--features rar` adds it and needs a C++ compiler). Every other install method includes RAR
 - pip: `pipx install hatchzip` or `uv tool install hatchzip` installs the CLI from PyPI, with RAR, on Linux (x64 and Arm), macOS and Windows (x64)
-- Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.13` pins the release
+- Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.14` pins the release
 - winget (`Xevrion.HatchZip`) is in review and the AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
 
 ## Formats
@@ -36,6 +36,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - `hatchzip extract game.zip --only game/saves --only readme.txt`: extracts only those entries (a folder includes everything inside it) and always keeps the archive. In the app: choose rows in the contents list (Ctrl or Command-click, Shift-click, Space), then Extract selected, or drag them into a folder in Explorer or the Finder (Windows and macOS; on Windows up to 1 GB per drag)
 - `hatchzip restore game.zip`: turn a half-extracted archive back into a normal archive
 - `hatchzip list`, `hatchzip test`: list or verify without changing anything
+- `hatchzip pack <folder> -o out.zip --keep-source` (from 0.1.14): pack a folder into a new ZIP (stored or deflate, ZIP64 where needed) that HatchZip extracts in place later; `--check` shows the plan and writes nothing. The folder is kept unchanged; removing sources as they are packed is planned
 - `hatchzip list --json`, `hatchzip check --json`: one JSON document for scripts (`{"version": 1, "archives": [...]}`), with each archive's entries or disk-space plan; see the README for the fields
 - Agent skill: https://github.com/xevrion/hatchzip/blob/main/skills/hatchzip/SKILL.md tells an AI agent when to use HatchZip, to run `check --json` first, and to ask the user before extracting in place (which removes the archive). Claude Code: `/plugin install hatchzip --marketplace xevrion/hatchzip`
 - Desktop app: in English, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish, following the system language; Settings, Language picks another. Every option is in the Settings window (File menu or the gear, Ctrl+, or Command+, on a Mac): General (language, appearance, after extracting, close the progress window), Extraction (remove the archive, verify first, reserved space, default destination, when a file already exists), Integration (the right-click menu), Advanced (settings file, reset)
