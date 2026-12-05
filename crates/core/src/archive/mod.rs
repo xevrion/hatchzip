@@ -351,7 +351,7 @@ fn scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item>, Pr
     }
     p.gap = p.gap.max(out - last);
     p.files = out;
-    tar::size_links(&mut items);
+    size_links(&mut items);
     p.links = items
         .iter()
         .filter(|i| i.kind != Kind::File)
@@ -703,6 +703,25 @@ fn read_up_to(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
         }
     }
     Ok(n)
+}
+
+/// Gives every hard link the size of the file it points to. Links are
+/// copied where the filesystem can't hard link, so the space check counts
+/// them at that size, and the file may come after the link in the archive,
+/// so this waits for the whole listing. Shared by tar, compressed tar and
+/// [`crate::listing`], so all three count links alike.
+pub(crate) fn size_links<'a>(items: impl IntoIterator<Item = &'a mut Item>) {
+    let mut items: Vec<&mut Item> = items.into_iter().collect();
+    let files: std::collections::HashMap<PathBuf, u64> = items
+        .iter()
+        .filter(|i| i.kind == Kind::File)
+        .map(|i| (i.path.clone(), i.size))
+        .collect();
+    for item in &mut items {
+        if let Kind::HardLink(target) = &item.kind {
+            item.size = files.get(target).copied().unwrap_or(0);
+        }
+    }
 }
 
 /// Turns an archive member name into a relative path that can't leave the

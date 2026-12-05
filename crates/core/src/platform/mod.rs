@@ -5,6 +5,8 @@ use std::path::Path;
 
 #[cfg(unix)]
 mod unix;
+#[cfg(all(test, unix))]
+pub use unix::link_folder;
 
 #[cfg(target_os = "linux")]
 mod linux;

@@ -351,6 +351,17 @@ These are refused while the archive is still untouched:
 
 `crates/cli/tests/pack.rs` packs a sample tree (unicode names, empty files and folders, odd modes, links, times before 1980) stored, at levels 6 and 9, and with every ZIP64 field forced by the debug knob `HATCHZIP_PACK_ZIP64`, extracts each archive in place and compares SHA-256, mode and time of every file, every folder and every link. It packs 65,536 entries to check ZIP64 by count, kills a run with `HATCHZIP_PACK_CRASH_AFTER` and checks no archive has the final name, and checks each refusal writes nothing. A file over 4 GiB is covered by an ignored test run by hand.
 
+## Checking a listing
+
+`hatchzip_core::listing` runs the checks above that depend only on the entries, for a caller that has read an archive's index itself and has not got the archive on disk, such as a tool that fetches a ZIP central directory over the network. Nothing in it opens, creates or writes a file.
+
+- `Listing::new(len, tail_start, units)` takes each unit's offset and its entries' stored names, sizes and kinds. The units go through the same checks as `Job::open`, with the same messages: names outside the output folder, names this system can't create, entries listed twice, files or links where a folder is needed, hard links to anything but a file, sparse files, devices and other entries that can't be created, `.hatchzip-part`, `.hatchzip-pack-part` and progress file names, data past the end, two units at one offset, sizes no disk holds and more than 1 GB after the last unit. A hard link counts at its target's size, as in a tar, and a symlink's size is the length of its target.
+- Names go through `safe_path`, as for tar and 7z, whatever the format. That is stricter than the ZIP and tar parsers in a few cases: a ZIP name such as `a/../b` or `C:/x`, which the ZIP parser resolves to `b` and `x`, is refused, and so is a tar folder entry such as `../x/`, which the tar parser skips. A listing never accepts a name that opening the archive refuses.
+- `Listing::check_destination(out)` adds what depends on the output folder: names that differ only in case, path lengths, links on the way, and a destination that can't become a folder. A relative `out` is resolved first, as an extraction resolves it. Files already at the entries' paths are not looked at. `Listing::check_default_destination(out)` also refuses a link at `out`, for a folder the caller worked out rather than one the person named, as HatchZip refuses one at the folder it names after the archive.
+- `Listing::plan(out, archive_dir, keep_free, keep_archive)` returns a `SpacePlan` from the same replay as [the space check](#the-space-check). A listing has no data offsets, so a large entry that could stream is counted whole: the plan never asks for less than `hatchzip check`, and can ask for more for one large stored or deflated entry on a filesystem that punches holes. The archive is assumed to be in `archive_dir` already.
+
+What only the archive's bytes show (overlapping ZIP entries, damage, a wrong password, each format's own refusals) is still checked when the archive is opened.
+
 ## Operating systems
 
 Everything that differs between systems lives in `crates/core/src/platform/`, one file per system:

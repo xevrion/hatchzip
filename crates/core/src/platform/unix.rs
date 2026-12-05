@@ -262,6 +262,12 @@ pub fn home_folders(extra: &[&str]) -> Vec<std::path::PathBuf> {
     all
 }
 
+/// Makes a real link at `link` to the folder `target`, for tests.
+#[cfg(test)]
+pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

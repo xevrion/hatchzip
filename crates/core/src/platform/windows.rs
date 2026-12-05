@@ -290,6 +290,13 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     fs::write(link, target.to_string_lossy().as_bytes())
 }
 
+/// Makes a real link at `link` to the folder `target`, for tests, which
+/// fails without the rights [`create_symlink`] does without.
+#[cfg(test)]
+pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
 const ERROR_INVALID_FUNCTION: i32 = 1;
 const ERROR_NOT_SUPPORTED: i32 = 50;
 
