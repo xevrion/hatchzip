@@ -2,6 +2,7 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+pub(crate) mod bound_volume;
 pub mod lzma2;
 #[cfg(feature = "rar")]
 mod rar;
@@ -134,6 +135,24 @@ impl std::fmt::Display for MissingRarVolume {
 }
 
 impl std::error::Error for MissingRarVolume {}
+
+/// A paused RAR extraction needs a volume at a new location.
+#[derive(Debug)]
+pub struct MovedRarVolume {
+    pub expected: PathBuf,
+}
+
+impl std::fmt::Display for MovedRarVolume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is missing and still holds remaining RAR data. Reconnect the drive or return the original volume to continue",
+            self.expected.display()
+        )
+    }
+}
+
+impl std::error::Error for MovedRarVolume {}
 
 /// The archive is damaged, found while opening it and before anything was
 /// touched. Front ends look for this error to report damage as such.

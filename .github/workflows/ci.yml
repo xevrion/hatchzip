@@ -119,7 +119,7 @@ jobs:
           HATCHZIP_EXPECT_PUNCH: '1'
           FEATURES: ${{ matrix.features }}
       - if: runner.os == 'Linux' && matrix.features == 'rar'
-        name: Resume kept RAR volumes across filesystems
+        name: Recover selected RAR volumes across filesystems
         run: |
           test "$(stat -c %d "${TMPDIR:-/tmp}")" != "$(stat -c %d "$HATCHZIP_RAR_TEST_OTHER_FILESYSTEM")"
           cargo test -p hatchzip-core --locked --features rar --test kept_rar_volumes

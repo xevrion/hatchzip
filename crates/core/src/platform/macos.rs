@@ -5,6 +5,9 @@ use std::path::Path;
 
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::decode_rar_path;
+#[cfg(feature = "rar")]
+pub(crate) use super::unix::file_id;
+pub(crate) use super::unix::{file_link_count, legacy_file_id};
 
 pub use super::unix::{
     allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,

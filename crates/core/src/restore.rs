@@ -259,7 +259,7 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         }
         engine::crash_point("restore-written");
 
-        let found = reopen(&primary);
+        let found = reopen(&primary, &job, keep);
         if !matches!(&found, Ok(f) if *f == expected) {
             drop(job);
             recover(&mut journal, &paths)?;
@@ -358,8 +358,12 @@ fn names_encrypted(e: anyhow::Error, primary: &Path, what: &str) -> anyhow::Erro
 
 /// Opens the archive as a fresh one, the way a later extraction would, and
 /// lists what is in it.
-fn reopen(primary: &Path) -> Result<Vec<(PathBuf, Kind, u64)>> {
-    let job = Job::open_as_is(primary, false, None, Default::default())?;
+fn reopen(primary: &Path, original: &Job, keep: u64) -> Result<Vec<(PathBuf, Kind, u64)>> {
+    let job = if original.storage.selected_rar() {
+        original.reopen_rar_prefix(keep)?
+    } else {
+        Job::open_as_is(primary, false, None, Default::default())?
+    };
     let mut found: Vec<_> = job
         .units
         .iter()
@@ -379,7 +383,10 @@ pub(crate) fn recover(journal: &mut Journal, paths: &Paths) -> Result<()> {
     let Some(undo) = journal.restoring.take() else {
         return Ok(());
     };
-    let storage = Storage::from_parts(&journal.parts, true)?;
+    let mut storage = Storage::from_parts(journal.active_parts(), true)?;
+    if let Some(ids) = journal.rar_bindings()? {
+        storage = storage.with_rar_bindings(ids);
+    }
     storage
         .cut_to(journal.committed_len)
         .context("undoing an interrupted restore")?;

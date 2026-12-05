@@ -97,9 +97,11 @@ The journal and the saved tail are plain files next to the archive, so whoever s
 
 Whatever a journal says, it can only name the archive's own volumes, none of them a link, and links inside the output folder.
 
-A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes all volume paths and lengths as well as the destination. Older builds refuse version 10 because they cannot recover the selected volume paths. Resume checks the journal against the profile record, then checks that each volume is present at its recorded path and has its original length. If a drive is disconnected or a volume has moved, reconnect the drive or return the volume to its recorded path before resuming. The space plan counts all output and releases no space from the archive.
+A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes all volume paths and lengths as well as the destination. Older builds refuse version 10 because they cannot recover the selected volume paths. Resume checks the journal against the profile record, then checks that each volume is present at its recorded path and has its original length. If a drive is disconnected, reconnect it before resuming. When a volume has moved, reopen the first volume in the desktop app and pick the new location. To verify moved volumes, the profile records a fingerprint of both ends of each kept volume. Runs started before this fingerprint was recorded still need the original paths. The space plan counts all output and releases no space from the archive.
 
 Start an extraction with selected volumes in the desktop app. With the same user profile, the CLI can continue it with `hatchzip extract --keep-archive <first-volume>` or discard its progress with `hatchzip restore <first-volume>`. For an archive with encrypted file names, complete the extraction with the password. The `restore` command cannot discard its progress because it takes no password.
+
+An in-place RAR extraction with explicitly selected volumes uses version 11. Its profile record stores each volume's file identity, prefix bytes and fingerprints of up to the first 64 KiB. On recovery HatchZip checks the longest recorded fingerprint that fits the surviving bytes, or compares the prefix bytes directly for a very short volume. It can recognize a volume that was copied back to the recorded path with a new filesystem identity. Older builds refuse version 11 because they cannot check the selected volumes before resuming an in-place run. Each batch commits before any volume is shortened or removed. Cleanup leaves a different file at the recorded path of a volume that is already extracted. If a volume folder is unavailable, reconnect its drive before resuming, restoring or finishing cleanup. When a needed volume has moved, reopen the first volume in the desktop app and pick the new location. HatchZip verifies the surviving data before recording the new paths in the profile. The journal still refers to the original set. The CLI continues an in-place extraction with `hatchzip extract <first-volume>` and restores it with `hatchzip restore <first-volume>`. Restore verifies the rebuilt archive using the remaining volumes in their recorded locations.
 
 ## One batch
 
@@ -356,6 +358,8 @@ A unit that can be streamed counts at most one step of output (256 MiB) plus a 1
 The real run never needs more than the check promised: it uses larger batches only when there is room for them, since each batch is sized against the free space measured at that moment. If something else on the machine fills the disk during the run, HatchZip stops before the next unit, saves its progress, and says how much space to free.
 
 When the output folder is on a different disk from the archive, freeing the archive does not help the output disk, and the check says so.
+
+For a RAR set with explicitly selected volumes, the in-place plan only credits bytes freed on the output filesystem. This mode frees space once a whole batch commits.
 
 ## Rejected before starting
 

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::bound_volume::VolumeBinding;
 use crate::archive::storage::{self, Storage, Tail};
 pub use crate::archive::targz::{StreamPoint, TarAt};
 use crate::fsutil;
@@ -53,7 +54,19 @@ const FOLDERS_VERSION: u32 = 8;
 const SELECT_VERSION: u32 = 9;
 /// A kept RAR extraction with volumes selected in separate locations.
 const RAR_VOLUMES_VERSION: u32 = 10;
-const READABLE: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, RAR_VOLUMES_VERSION];
+const RAR_IN_PLACE_VERSION: u32 = 11;
+const READABLE: [u32; 10] = [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    RAR_VOLUMES_VERSION,
+    RAR_IN_PLACE_VERSION,
+];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
 /// ZIP that is one file and look for its journal there, so they find this
@@ -100,6 +113,9 @@ pub struct Journal {
     pub format: String,
     /// Every part of the archive with its original length.
     pub parts: Vec<(PathBuf, u64)>,
+    /// Current paths confirmed by the profile, with the original lengths.
+    #[serde(skip)]
+    pub(crate) rar_locations: Vec<(PathBuf, u64)>,
     pub tail_start: u64,
     pub tail_crc: u32,
     pub output: PathBuf,
@@ -398,24 +414,100 @@ fn version_for(
 
 impl Journal {
     pub(crate) fn selected_rar(&self) -> bool {
-        self.version == RAR_VOLUMES_VERSION
+        matches!(self.version, RAR_VOLUMES_VERSION | RAR_IN_PLACE_VERSION)
+    }
+
+    pub(crate) fn rar_bindings(&self) -> Result<Option<Vec<VolumeBinding>>> {
+        if self.version != RAR_IN_PLACE_VERSION {
+            return Ok(None);
+        }
+        crate::chosen::rar_bindings(&self.parts[0].0, &self.output, &self.parts)
+            .map(Some)
+            .context("HatchZip could not confirm the original selected RAR volumes")
+    }
+
+    pub(crate) fn active_parts(&self) -> &[(PathBuf, u64)] {
+        if self.rar_locations.is_empty() {
+            &self.parts
+        } else {
+            &self.rar_locations
+        }
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn kept_rar_samples(&self) -> Option<Vec<[u8; 32]>> {
+        if self.version != RAR_VOLUMES_VERSION {
+            return None;
+        }
+        crate::chosen::kept_rar_samples(&self.parts[0].0, &self.output, &self.parts)
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn can_locate_rar_volumes(&self) -> bool {
+        self.selected_rar()
+            && !self.done
+            && self.restoring.is_none()
+            && (!self.keep || self.kept_rar_samples().is_some())
+    }
+
+    fn read_rar_locations(&mut self) -> Result<()> {
+        if !self.selected_rar() {
+            return Ok(());
+        }
+        let replacements =
+            crate::chosen::rar_replacements(&self.parts[0].0, &self.output, &self.parts)
+                .context("HatchZip could not confirm the selected RAR volume locations")?;
+        if !replacements.is_empty() {
+            let mut parts = self.parts.clone();
+            for (index, path) in replacements {
+                let (old, _) = parts
+                    .get_mut(index)
+                    .filter(|_| index > 0)
+                    .context("A saved RAR volume location is out of range")?;
+                if !path.is_absolute() || path.file_name() != old.file_name() {
+                    bail!("A saved RAR volume location has the wrong name");
+                }
+                *old = path;
+            }
+            self.rar_locations = parts;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn chosen_rar(&self, archive: &Path) -> bool {
+        if self.keep {
+            crate::chosen::chose_rar_parts(archive, &self.output, &self.parts)
+        } else {
+            crate::chosen::rar_bindings(archive, &self.output, &self.parts).is_some()
+        }
     }
 
     pub fn create(paths: &Paths, storage: &Storage, plan: Plan) -> Result<Self> {
         let parts = storage.record();
         let version = if storage.selected_rar() {
-            if !plan.keep
-                || plan.format != crate::archive::RAR
+            let chosen = if plan.keep {
+                crate::chosen::chose_rar_parts(&paths.archive, &plan.output, &parts)
+            } else {
+                storage.rar_bindings().is_some_and(|ids| {
+                    crate::chosen::rar_bindings(&paths.archive, &plan.output, &parts).as_deref()
+                        == Some(ids)
+                })
+            };
+            if plan.format != crate::archive::RAR
                 || plan.tail_start != storage.original_len()
                 || !paths.beside_archive()
                 || !fsutil::same_path(&paths.archive, storage.primary())
-                || !crate::chosen::chose_rar_parts(&paths.archive, &plan.output, &parts)
+                || !chosen
             {
                 bail!(
                     "HatchZip cannot start an extraction with these selected RAR volumes. Nothing was modified"
                 );
             }
-            RAR_VOLUMES_VERSION
+            if plan.keep {
+                RAR_VOLUMES_VERSION
+            } else {
+                RAR_IN_PLACE_VERSION
+            }
         } else {
             version_for(
                 plan.keep,
@@ -440,6 +532,7 @@ impl Journal {
             version,
             format: plan.format.to_string(),
             parts,
+            rar_locations: Vec::new(),
             tail_start: plan.tail_start,
             tail_crc: crc32fast::hash(&tail),
             output: plan.output,
@@ -517,13 +610,14 @@ impl Journal {
         let case = version == CASE_VERSION;
         let folders = version == FOLDERS_VERSION;
         let selects = version == SELECT_VERSION;
-        let selected_rar = version == RAR_VOLUMES_VERSION;
+        let selected_rar = journal.selected_rar();
         let later = folders || selects || selected_rar;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
         if (!selects && !selected_rar && journal.folders.is_some() != folders)
             || (journal.folders_left && journal.folders.is_none())
             || (!selected_rar && journal.only.is_some() != selects)
-            || ((selects || selected_rar) && !journal.keep)
+            || ((selects || version == RAR_VOLUMES_VERSION) && !journal.keep)
+            || (version == RAR_IN_PLACE_VERSION && (journal.keep || journal.only.is_some()))
             || journal.only.as_ref().is_some_and(|o| {
                 o.is_empty()
                     || !o.iter().all(|p| {
@@ -569,6 +663,7 @@ impl Journal {
             );
         }
         journal.check_bound(paths)?;
+        journal.read_rar_locations()?;
         let tail =
             fs::read(&paths.tail).with_context(|| format!("reading {}", paths.tail.display()))?;
         let len: u64 = journal.parts.iter().map(|(_, l)| l).sum();
@@ -629,13 +724,13 @@ impl Journal {
         }
         if self.selected_rar() {
             if self.format != crate::archive::RAR
-                || !self.keep
                 || self.resume.is_some()
-                || self.restoring.is_some()
+                || (self.keep && self.restoring.is_some())
+                || self.restoring.as_ref().is_some_and(|undo| !undo.is_empty())
                 || !self.links.is_empty()
                 || !paths.beside_archive()
                 || !fsutil::same_path(&paths.archive, &self.parts[0].0)
-                || !crate::chosen::chose_rar_parts(&paths.archive, &self.output, &self.parts)
+                || !self.chosen_rar(&paths.archive)
             {
                 return Err(foreign());
             }
@@ -651,7 +746,7 @@ impl Journal {
         }
         // Restore only ever saves bytes it overwrites inside the archive.
         let len: u64 = self.parts.iter().map(|(_, l)| l).sum();
-        if self.selected_rar() && self.tail_start != len {
+        if self.selected_rar() && (self.tail_start != len || self.committed_len > len) {
             return Err(foreign());
         }
         let within = |(at, bytes): &(u64, Vec<u8>)| {
@@ -951,7 +1046,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, RAR_VOLUMES_VERSION + 1))
+        let err = Journal::load(&write(&dir, RAR_IN_PLACE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

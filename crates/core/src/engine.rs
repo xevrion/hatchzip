@@ -625,13 +625,35 @@ impl Job {
         primary: &Path,
         selected: &[PathBuf],
         writable: bool,
+        keep: bool,
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        let storage = Storage::open_selected_rar(primary, selected, writable)?;
+        let mut storage = Storage::open_selected_rar(primary, selected, writable)?;
+        if !keep {
+            let identified = storage.identify_rar();
+            if writable {
+                identified?;
+            }
+        }
+        if keep || !writable {
+            storage.protect();
+        }
         let mut job = Self::open_storage(storage, password, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
+    }
+
+    pub(crate) fn reopen_rar_prefix(&self, committed: u64) -> Result<Self> {
+        let paths = self
+            .storage
+            .parts()
+            .iter()
+            .take_while(|part| part.start < committed)
+            .map(|part| part.path.clone())
+            .collect();
+        let storage = Storage::open_paths(paths, false)?.with_rar_selection();
+        Self::open_storage(storage, None, Default::default())
     }
 
     fn open_storage(
@@ -659,8 +681,10 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        if journal.selected_rar() {
-            for (path, expected_len) in &journal.parts {
+        if journal.selected_rar() && journal.keep {
+            #[cfg(feature = "rar")]
+            let samples = journal.kept_rar_samples();
+            for (i, (path, expected_len)) in journal.active_parts().iter().enumerate() {
                 match fs::metadata(path) {
                     Ok(metadata) if metadata.is_file() && metadata.len() == *expected_len => {}
                     Ok(_) => bail!(
@@ -668,6 +692,13 @@ impl Job {
                         path.display()
                     ),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        #[cfg(feature = "rar")]
+                        if i > 0 && samples.is_some() {
+                            return Err(crate::archive::MovedRarVolume {
+                                expected: path.clone(),
+                            }
+                            .into());
+                        }
                         bail!(
                             "{} is missing. Reconnect its drive or return the volume to that location to continue. Nothing was modified",
                             path.display()
@@ -677,11 +708,33 @@ impl Job {
                         return Err(error).with_context(|| format!("reading {}", path.display()));
                     }
                 }
+                #[cfg(feature = "rar")]
+                if let Some(samples) = &samples {
+                    let sample = fs::File::open(path)
+                        .and_then(|file| {
+                            crate::archive::bound_volume::kept_sample(&file, *expected_len)
+                        })
+                        .with_context(|| {
+                            format!("checking the kept RAR volume {}", path.display())
+                        })?;
+                    if sample != samples[i] {
+                        bail!(
+                            "{} is no longer the original RAR volume. Put the original volume back to continue. Nothing was modified",
+                            path.display()
+                        );
+                    }
+                }
+                #[cfg(not(feature = "rar"))]
+                let _ = i;
             }
         }
-        let mut storage = Storage::from_parts(&journal.parts, writable)?;
+        let mut storage = Storage::from_parts(journal.active_parts(), writable)?;
         if journal.selected_rar() {
             storage = storage.with_rar_selection();
+        }
+        if let Some(ids) = journal.rar_bindings()? {
+            storage = storage.with_rar_bindings(ids);
+            storage.check_rar_prefix(journal.committed_len)?;
         }
         storage.count_reads(reads);
         let storage = Arc::new(storage);
@@ -705,7 +758,7 @@ impl Job {
             );
         }
         let point = journal.resume.as_ref();
-        let opened = if journal.selected_rar() {
+        let opened = if journal.selected_rar() && journal.keep {
             // Every original volume is present when a kept set resumes.
             archive::open(&storage, None, password)?
         } else {
@@ -741,7 +794,10 @@ impl Job {
         // The last run committed a batch but stopped before truncating. Cut
         // only once everything above agrees with the journal: one that does
         // not belong to this archive must leave it as it was.
-        if current > journal.committed_len && writable && !journal.keep {
+        if writable
+            && !journal.keep
+            && (current > journal.committed_len || job.storage.rar_bindings().is_some())
+        {
             job.storage.set_len(journal.committed_len)?;
         }
         Ok(job)
@@ -970,7 +1026,7 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
-        if self.storage.selected_rar() {
+        if self.selected_rar_requires_keep() {
             return Some(
                 "RAR volumes selected in separate locations are kept during extraction".into(),
             );
@@ -1019,6 +1075,12 @@ impl Job {
     /// single file is streamed.
     pub fn large_block_restarts(&self, stop: &dyn Fn() -> bool) -> Vec<BlockRestarts> {
         self.block_restarts(stream_threshold(), stop)
+    }
+
+    /// A selected set needs stable identities for every volume before its
+    /// files can be reclaimed in place.
+    pub fn selected_rar_requires_keep(&self) -> bool {
+        self.storage.selected_rar() && self.storage.rar_bindings().is_none()
     }
 
     pub fn item_count(&self) -> usize {
@@ -1080,6 +1142,44 @@ impl Job {
         };
         let tail = self.storage.original_len().saturating_sub(self.tail_start);
         replay(&self.units, self.top, tail, fresh, reclaims, streamed)
+    }
+
+    /// Replays whole RAR units against the destination drive. A unit can
+    /// span several volumes, so the bytes freed at commit may land on more
+    /// than one drive. The offset is in the joined archive.
+    pub(crate) fn selected_rar_space(&self, out: &Path) -> ((u64, i128), bool) {
+        let parts = self.storage.parts();
+        let mut before = Vec::with_capacity(parts.len());
+        let mut total = 0;
+        for part in parts {
+            let local = part.start < self.top && fsutil::same_filesystem(&part.path, out);
+            before.push((total, local));
+            if local {
+                total += part.len;
+            }
+        }
+        let mut last = parts.len() - 1;
+        let mut local_before = |at: u64| {
+            while parts[last].start > at {
+                last -= 1;
+            }
+            let (earlier, local) = before[last];
+            earlier + if local { at - parts[last].start } else { 0 }
+        };
+        let reclaimable = local_before(self.top);
+        let mut previous = reclaimable;
+        let mut extra = 0;
+        let mut peak = 0;
+        for unit in &self.units {
+            extra += i128::from(on_disk(unit));
+            peak = peak.max(extra);
+            let remaining = local_before(unit.start);
+            extra -= i128::from(previous - remaining);
+            previous = remaining;
+        }
+        // The first volume's remaining headers only go at final cleanup.
+        extra -= i128::from(previous);
+        ((peak as u64, extra), reclaimable > 0)
     }
 
     /// What streaming `units[i]` costs in free space: `(rise, net)`, the most
@@ -1457,7 +1557,8 @@ pub struct Run<'a> {
 impl Run<'_> {
     pub fn execute(mut self) -> Result<Outcome> {
         if self.job.storage.selected_rar() != self.journal.selected_rar()
-            || (self.journal.selected_rar() && !self.journal.keep)
+            || (!self.journal.keep
+                && self.job.storage.rar_bindings() != self.journal.rar_bindings()?.as_deref())
         {
             bail!("The selected RAR set does not match this extraction. Nothing was modified");
         }
@@ -1473,8 +1574,11 @@ impl Run<'_> {
                  kept. Nothing was modified"
             );
         }
-        let reclaims =
-            !self.journal.keep && fsutil::same_filesystem(self.job.storage.primary(), &out);
+        // A selected set commits whole units across drives. The first
+        // volume's punching support says nothing about the others.
+        let reclaims = !self.journal.keep
+            && !self.job.storage.selected_rar()
+            && fsutil::same_filesystem(self.job.storage.primary(), &out);
         if self.journal.keep {
             self.job.storage.protect();
         }
@@ -2935,18 +3039,26 @@ fn meddle(out: &Path, on_disk: &Path) {
 /// one over only once every entry is journaled as extracted. Returns a
 /// warning for the person if the folders could not be set.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Option<String>> {
+    let rar_bindings = journal.rar_bindings()?;
+    if rar_bindings.is_some() {
+        crate::archive::storage::check_rar_volume_folders(journal.active_parts())?;
+    }
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep {
-        for (part, _) in &journal.parts {
-            match fs::remove_file(part) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("deleting {}", part.display()));
+        if let Some(ids) = rar_bindings {
+            crate::archive::storage::remove_bound_rar(journal.active_parts(), &ids)?;
+        } else {
+            for (part, _) in &journal.parts {
+                match fs::remove_file(part) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        return Err(e).with_context(|| format!("deleting {}", part.display()));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }

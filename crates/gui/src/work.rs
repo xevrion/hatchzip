@@ -229,7 +229,7 @@ pub fn run(
                 keep_free: *keep_free,
                 verify_first: *verify_first,
                 // The entries left out stay in the archive.
-                keep_archive: *keep_archive || only.is_some() || !selected_rar.is_empty(),
+                keep_archive: *keep_archive || only.is_some(),
                 here: *here,
                 existing: *existing,
                 only: only.clone(),
@@ -400,12 +400,17 @@ fn extract(
         {
             let mut password = secret.password;
             let given = password.clone();
-            let opened = session::open_kept_rar_encrypted(
+            let mode = if keep_archive {
+                session::RarOpenMode::Keep
+            } else {
+                session::RarOpenMode::InPlace
+            };
+            let opened = session::open_selected_rar_encrypted(
                 &paths,
                 selected_rar,
                 output,
                 only.as_deref(),
-                true,
+                mode,
                 &mut password,
                 &counters.reading,
                 secret.ask,

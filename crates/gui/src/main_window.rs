@@ -84,20 +84,29 @@ struct RarSelection {
 impl RarSelection {
     fn load(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
         let (primary, paths) = session::locate(&self.archive)?;
-        if paths.exists() {
-            return load(&self.archive, &mut self.password, reads);
-        }
         let name = primary
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let state = session::open_kept_rar_encrypted(
+        if paths.exists() {
+            if let Some(state) = session::preview_relocated_rar(
+                &paths,
+                &self.selected,
+                &mut self.password,
+                reads,
+                |wrong| crate::password::ask(&name, wrong),
+            )? {
+                return Ok(loaded_state(state, name, self.password.clone()));
+            }
+            return load(&self.archive, &mut self.password, reads);
+        }
+        let state = session::open_selected_rar_encrypted(
             &paths,
             &self.selected,
             Output::Default,
             None,
-            false,
+            session::RarOpenMode::Preview,
             &mut self.password,
             reads,
             |wrong| crate::password::ask(&name, wrong),
@@ -694,11 +703,19 @@ impl App {
         }
         match result {
             Err(error) => {
-                if let Some(missing) =
-                    error.downcast_ref::<hatchzip_core::archive::MissingRarVolume>()
-                {
+                use hatchzip_core::archive::{MissingRarVolume, MovedRarVolume};
+
+                let expected = error
+                    .downcast_ref::<MissingRarVolume>()
+                    .map(|missing| &missing.expected)
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<MovedRarVolume>()
+                            .map(|moved| &moved.expected)
+                    });
+                if let Some(expected) = expected {
                     self.loading_timer.stop();
-                    self.pick_rar_volume(generation, selection, missing.expected.clone());
+                    self.pick_rar_volume(generation, selection, expected.clone());
                 } else {
                     self.loaded(generation, Err(error));
                 }
@@ -774,6 +791,9 @@ impl App {
             ui.set_screen(Screen::Error);
             return;
         };
+        selection
+            .selected
+            .retain(|p| p.file_name() != path.file_name());
         selection.selected.push(path);
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
@@ -815,7 +835,14 @@ impl App {
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
-        ui.set_kept_only(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_relocated_rar(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_kept_only(
+            loaded.mode == Mode::Fresh
+                && loaded
+                    .job
+                    .as_ref()
+                    .is_some_and(Job::selected_rar_requires_keep),
+        );
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
         self.selected_run.set(loaded.selected);
@@ -1485,7 +1512,8 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_kept_only() {
+        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_relocated_rar()
+        {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {

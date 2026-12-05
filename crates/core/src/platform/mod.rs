@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+pub(crate) type FileId = [u64; 2];
+
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]
