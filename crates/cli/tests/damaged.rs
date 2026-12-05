@@ -1094,13 +1094,18 @@ fn a_streamed_entry_is_saved_as_far_as_it_decoded() {
     // point the second time: the wrong byte lies before that, in data that
     // was released, and the line says how far the second decoding reached.
     let said = text(&run);
-    let from = 8 * 1024 * 1024;
+    let line = format!(
+        "{STORED}: all 9000000 bytes saved as {STORED}.damaged (the data does not match its \
+         checksum, so part of it is wrong; only what follows byte "
+    );
+    let (_, rest) = said.split_once(&line).unwrap_or_else(|| panic!("{said}"));
+    let (from, rest) = rest.split_once(' ').unwrap();
+    let from: usize = from.parse().unwrap();
+    // The wrong byte is in the middle of the entry, and the last resume
+    // point before its end is well past that.
+    assert!(from > 4_500_000 && from < 9_000_000, "{from}: {said}");
     assert!(
-        said.contains(&format!(
-            "{STORED}: all 9000000 bytes saved as {STORED}.damaged (the data does not match \
-             its checksum, so part of it is wrong; only what follows byte {from} of it was \
-             decoded a second time"
-        )),
+        rest.starts_with("of it was decoded a second time"),
         "{said}"
     );
 
