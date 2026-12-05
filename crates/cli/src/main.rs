@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anstream::{eprintln, print, println};
 use anstyle::{AnsiColor, Style};
@@ -489,8 +489,8 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                 match session::plan(&job, &out, false, space.keep_free, keep) {
                     Ok(plan) => {
                         // Only once there is a plan to report with it: the
-                        // walk reads a header per chunk of every large block.
-                        let blocks = solid_blocks(&job);
+                        // search reads the large blocks' packed data.
+                        let blocks = solid_blocks(&job, keep);
                         let code = match in_place_possible(&job, keep) {
                             Err(error) => fail(&error),
                             Ok(()) if plan.fits => 0,
@@ -512,7 +512,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                     fits_with_archive_kept: Some(plan.normal_fits()),
                                     in_place_refusal_reason: refusal,
                                 }),
-                                solid_blocks: Some(blocks),
+                                solid_blocks: blocks,
                                 error: None,
                             },
                             code,
@@ -541,7 +541,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                         match session::plan(&job, &journal.output, true, space.keep_free, keep) {
                             Ok(plan) => {
                                 let code = if plan.fits { 0 } else { EXIT_NO_SPACE };
-                                let blocks = solid_blocks(&job);
+                                let blocks = solid_blocks(&job, keep);
 
                                 (
                                     json::CheckArchive {
@@ -562,7 +562,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                             },
                                             in_place_refusal_reason: refusal,
                                         }),
-                                        solid_blocks: Some(blocks),
+                                        solid_blocks: blocks,
                                         error: None,
                                     },
                                     code,
@@ -621,14 +621,36 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
     Ok(first_code)
 }
 
-fn solid_blocks(job: &Job) -> Vec<json::CheckSolidBlock> {
-    job.large_block_restarts().iter().map(Into::into).collect()
+/// How long `check` searches one archive's large solid blocks for restart
+/// points. The search reads the blocks' packed data from the start, and for
+/// a block that is not in the page cache that takes as long as reading the
+/// block does (docs/formats.md has what was measured). So it ends here, and
+/// what it found until then is reported as a part. A second is short enough
+/// to need no progress line.
+const RESTART_SEARCH: Duration = Duration::from_secs(1);
+
+/// What the large solid blocks of a 7z archive hold in the way of restart
+/// points, searched for [`RESTART_SEARCH`] at most. Only `check` asks, in
+/// its text and its JSON alike: an extraction has no use for the answer.
+/// `None` for an archive that is kept, whose blocks are not searched: it is
+/// never released at all, so there is nothing for the answer to bear on.
+fn large_blocks(job: &Job, keep: bool) -> Option<Vec<BlockRestarts>> {
+    if keep {
+        return None;
+    }
+    let limit = Instant::now() + RESTART_SEARCH;
+    Some(job.large_block_restarts(&|| Instant::now() >= limit))
+}
+
+fn solid_blocks(job: &Job, keep: bool) -> Option<Vec<json::CheckSolidBlock>> {
+    Some(large_blocks(job, keep)?.iter().map(Into::into).collect())
 }
 
 /// One line on what the large solid blocks of a 7z archive hold in the way
 /// of restart points. It reports what the archive is like and nothing more:
 /// no block is freed before it is fully extracted, so it must not read as
-/// if one were.
+/// if one were. A block whose search stopped at the time limit is reported
+/// as searched in part: its count is of that part and no spacing is given.
 fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
     let spacing = |b: &BlockRestarts| match b.restarts {
         Restarts::Mapped {
@@ -650,18 +672,45 @@ fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
                     count(points, "restart point", "restart points"),
                     apart(widest)
                 ),
+                Restarts::Partial {
+                    points: points @ 1..,
+                    output,
+                } => format!(
+                    "has at least {}: the search stopped at its time limit, {} of output into \
+                     the block",
+                    count(points, "restart point", "restart points"),
+                    human(output)
+                ),
                 _ => no_restart_points(block),
             };
             format!("one solid block holds {} and {has}", human(block.unpacked))
         }
         _ => {
-            let found = blocks.iter().filter_map(spacing);
-            let widest = found.clone().max().map(apart);
-            format!(
-                "restart points were found in {} of {} large solid blocks{}",
-                found.count(),
-                blocks.len(),
+            let partial = |b: &&BlockRestarts| matches!(b.restarts, Restarts::Partial { .. });
+            let partial = blocks.iter().filter(partial).count() as u64;
+            let found = |b: &&BlockRestarts| {
+                let (Restarts::Mapped { points, .. } | Restarts::Partial { points, .. }) =
+                    b.restarts
+                else {
+                    return false;
+                };
+                points > 0
+            };
+            // A spacing is the widest only if every block was searched to
+            // its end.
+            let rest = if partial == 0 {
+                let widest = blocks.iter().filter_map(spacing).max().map(apart);
                 widest.map_or(String::new(), |w| format!(", {w}"))
+            } else {
+                format!(
+                    "; the search stopped at its time limit before the end of {}",
+                    count(partial, "block", "blocks")
+                )
+            };
+            format!(
+                "restart points were found in {} of {} large solid blocks{rest}",
+                blocks.iter().filter(found).count(),
+                blocks.len(),
             )
         }
     };
@@ -680,9 +729,22 @@ fn no_restart_points(block: &BlockRestarts) -> String {
         Some(Why::Bcj2) => unsearched("it uses BCJ2"),
         Some(Why::Encrypted) => unsearched("it is encrypted"),
         Some(Why::OtherMethod) => unsearched(&format!("it uses {}", block.method)),
-        Some(Why::InvalidChunks) => {
-            "could not be searched for restart points: its LZMA2 chunk headers are not valid".into()
-        }
+        // All that is known: the bytes did not read as the header says they
+        // should. Which of the two is wrong, nothing here can tell.
+        Some(Why::InvalidChunks) => "could not be searched for restart points: its data does not \
+                                     read as the LZMA2 stream the archive's header describes"
+            .into(),
+        Some(Why::TimeLimit) => match block.restarts {
+            Restarts::Partial {
+                output: output @ 1..,
+                ..
+            } => format!(
+                "has no restart points in the {} of output searched from its start, where the \
+                 search stopped at its time limit",
+                human(output)
+            ),
+            _ => unsearched("the search had reached its time limit"),
+        },
         Some(Why::TooManyChunks) => {
             "was not searched to its end for restart points: it has more LZMA2 chunks than are \
              followed"
@@ -760,15 +822,15 @@ fn check(
     Ok(if fits { 0 } else { EXIT_NO_SPACE })
 }
 
-/// Says what [`restart_note`] has to say. Only `check` does: reading the
-/// chunk headers of a large block takes a read per chunk, which an
-/// extraction has no use for. A kept archive is never released at all, so
-/// the note would say nothing about it.
+/// Says what [`restart_note`] has to say about the blocks [`large_blocks`]
+/// searched. It comes after the plan, which is on screen by then.
 fn say_restarts(job: &Job, keep: bool) {
-    if keep || QUIET.load(Ordering::Relaxed) {
+    if QUIET.load(Ordering::Relaxed) {
         return;
     }
-    if let Some(note) = restart_note(&job.large_block_restarts()) {
+    if let Some(blocks) = large_blocks(job, keep)
+        && let Some(note) = restart_note(&blocks)
+    {
         say!("  {DIM}note: {note}{DIM:#}");
     }
 }
@@ -1702,4 +1764,109 @@ fn progress_bar(total: u64, prefix: &'static str) -> ProgressBar {
     bar.set_prefix(prefix);
     bar.enable_steady_tick(Duration::from_millis(200));
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use hatchzip_core::archive::Unmapped;
+
+    use super::*;
+
+    fn block(restarts: Restarts) -> BlockRestarts {
+        BlockRestarts {
+            packed: 2_000_000_000,
+            unpacked: 5_000_000_000,
+            method: "LZMA2".into(),
+            restarts,
+        }
+    }
+
+    fn note(restarts: &[Restarts]) -> String {
+        let blocks: Vec<BlockRestarts> = restarts.iter().map(|r| block(*r)).collect();
+        restart_note(&blocks).unwrap()
+    }
+
+    /// A search that stopped at its time limit is never worded as if it had
+    /// seen the whole block: no "at most", no "has no restart points" for
+    /// the block, and how far it got is said.
+    #[test]
+    fn the_note_claims_only_what_the_search_saw() {
+        let end = ". A solid block is released only after it is fully extracted.";
+        let whole = Restarts::Mapped {
+            points: 37,
+            widest: 134_217_728,
+        };
+        let part = |points, output| Restarts::Partial { points, output };
+        assert!(restart_note(&[]).is_none());
+        assert_eq!(
+            note(&[whole]),
+            format!(
+                "one solid block holds 5.0 GB and has 37 restart points, at most 134.2 MB of \
+                 output apart{end}"
+            )
+        );
+        assert_eq!(
+            note(&[part(22, 3_000_000_000)]),
+            format!(
+                "one solid block holds 5.0 GB and has at least 22 restart points: the search \
+                 stopped at its time limit, 3.0 GB of output into the block{end}"
+            )
+        );
+        assert_eq!(
+            note(&[part(1, 3_000_000_000)]),
+            format!(
+                "one solid block holds 5.0 GB and has at least 1 restart point: the search \
+                 stopped at its time limit, 3.0 GB of output into the block{end}"
+            )
+        );
+        assert_eq!(
+            note(&[part(0, 3_000_000_000)]),
+            format!(
+                "one solid block holds 5.0 GB and has no restart points in the 3.0 GB of output \
+                 searched from its start, where the search stopped at its time limit{end}"
+            )
+        );
+        assert_eq!(
+            note(&[part(0, 0)]),
+            format!(
+                "one solid block holds 5.0 GB and was not searched for restart points: the \
+                 search had reached its time limit{end}"
+            )
+        );
+        assert_eq!(
+            note(&[Restarts::Unmapped(Unmapped::Invalid)]),
+            format!(
+                "one solid block holds 5.0 GB and could not be searched for restart points: its \
+                 data does not read as the LZMA2 stream the archive's header describes{end}"
+            )
+        );
+
+        // Several blocks: a spacing only when every block was searched to
+        // its end.
+        let none = Restarts::Mapped {
+            points: 0,
+            widest: 5_000_000_000,
+        };
+        assert_eq!(
+            note(&[whole, none, Restarts::Unmapped(Unmapped::Filter)]),
+            format!(
+                "restart points were found in 1 of 3 large solid blocks, at most 134.2 MB of \
+                 output apart{end}"
+            )
+        );
+        assert_eq!(
+            note(&[whole, part(4, 1_000_000_000), part(0, 0)]),
+            format!(
+                "restart points were found in 2 of 3 large solid blocks; the search stopped at \
+                 its time limit before the end of 2 blocks{end}"
+            )
+        );
+        assert_eq!(
+            note(&[whole, part(0, 1_000_000_000)]),
+            format!(
+                "restart points were found in 1 of 2 large solid blocks; the search stopped at \
+                 its time limit before the end of 1 block{end}"
+            )
+        );
+    }
 }

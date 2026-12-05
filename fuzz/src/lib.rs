@@ -73,7 +73,7 @@ pub fn check(name: &str, data: &[u8]) {
     }
     // The LZMA2 chunk headers `check` follows in a large 7z block, here in
     // a block of any size, since no input is large.
-    let _ = job.block_restarts(0);
+    let _ = job.block_restarts(0, &|| false);
     if job.remaining_size() <= MAX_DECODED {
         let _ = job.verify(&|_: u64| {});
     }

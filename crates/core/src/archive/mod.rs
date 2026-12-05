@@ -223,7 +223,8 @@ pub trait Format: Send + Sync {
     /// For a unit that is a solid block: whether its compressed data has
     /// places decoding could restart at, for `check` to report. Read only,
     /// and nothing the extraction depends on: a block is still freed only
-    /// once all of it is out.
+    /// once all of it is out. Finding them reads the block's packed data
+    /// from its start, so the budget is what keeps this short.
     fn restarts(&self, _unit: &Unit, _budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
         None
     }
@@ -267,6 +268,17 @@ pub enum Restarts {
         /// The most output between two neighbouring places decoding can
         /// start at, the block's start and end included.
         widest: u64,
+    },
+    /// The walk was ended before the block's end ([`lzma2::Budget::until`]),
+    /// so only the block's beginning is known. No spacing is given: the
+    /// widest gap may lie in the part that was not seen.
+    Partial {
+        /// Restart points among the chunks that were followed. The block
+        /// has these and may have more.
+        points: u64,
+        /// How much of the block's output those chunks hold, counted from
+        /// its start. Zero when the walk was ended before it read anything.
+        output: u64,
     },
     Unmapped(Unmapped),
 }

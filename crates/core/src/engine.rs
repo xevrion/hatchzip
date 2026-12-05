@@ -928,8 +928,20 @@ impl Job {
     /// What the solid blocks of at least `min` bytes of output say about
     /// decoding them from the middle, in archive order. Only reads, and
     /// changes nothing about how they are extracted.
-    pub fn block_restarts(&self, min: u64) -> Vec<BlockRestarts> {
-        let mut budget = lzma2::Budget::default();
+    ///
+    /// It reads the packed data of every LZMA2 block it reports on, which
+    /// for a large block takes as long as reading the block does. `stop` is
+    /// what bounds that: it is asked before every read (256 KiB at most),
+    /// and once it answers yes the block being read is reported as
+    /// [`Restarts::Partial`], as is every LZMA2 block after it. A caller
+    /// passes a time limit, a flag another thread sets, or both.
+    pub fn block_restarts(&self, min: u64, stop: &dyn Fn() -> bool) -> Vec<BlockRestarts> {
+        // The test suite ends the walk after a number of reads, which a
+        // time limit cannot do the same way twice.
+        let reads_allowed = test_knob("HATCHZIP_RESTART_READS");
+        let reads = std::cell::Cell::new(0);
+        let stop = || reads_allowed.is_some_and(|n| reads.replace(reads.get() + 1) >= n) || stop();
+        let mut budget = lzma2::Budget::default().until(&stop);
         self.units
             .iter()
             .rev()
@@ -941,8 +953,8 @@ impl Job {
     /// [`block_restarts`](Self::block_restarts) for the blocks large enough
     /// that freeing space inside them could matter: the size from which a
     /// single file is streamed.
-    pub fn large_block_restarts(&self) -> Vec<BlockRestarts> {
-        self.block_restarts(stream_threshold())
+    pub fn large_block_restarts(&self, stop: &dyn Fn() -> bool) -> Vec<BlockRestarts> {
+        self.block_restarts(stream_threshold(), stop)
     }
 
     pub fn item_count(&self) -> usize {

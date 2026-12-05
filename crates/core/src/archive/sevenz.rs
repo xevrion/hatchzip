@@ -508,9 +508,13 @@ impl Format for SevenZ {
                 s.output,
                 budget,
             ) {
-                Ok(map) => Restarts::Mapped {
+                Ok(map) if map.complete => Restarts::Mapped {
                     points: map.points.len() as u64,
                     widest: map.widest(),
+                },
+                Ok(map) => Restarts::Partial {
+                    points: map.points.len() as u64,
+                    output: map.output_seen,
                 },
                 Err(lzma2::Error::TooLong) => Restarts::Unmapped(Unmapped::TooLong),
                 Err(lzma2::Error::Invalid(_)) => Restarts::Unmapped(Unmapped::Invalid),
@@ -951,13 +955,58 @@ mod tests {
             panic!("a fresh archive");
         };
         assert!(job.units.len() > 1);
-        let all = job.block_restarts(0);
+        let all = job.block_restarts(0, &|| false);
         assert_eq!(all.len(), 1);
         assert!(matches!(
             all[0].restarts,
             Restarts::Mapped { points: 2, widest } if widest == 1 << 20
         ));
-        assert!(job.large_block_restarts().is_empty());
+        assert!(job.large_block_restarts(&|| false).is_empty());
+
+        // A caller that ends the walk gets the part that was read, marked
+        // as a part: the block is 275,717 bytes, a little more than a read.
+        let stopped = |after: u32| {
+            let asked = std::cell::Cell::new(0);
+            let all = job.block_restarts(0, &|| asked.replace(asked.get() + 1) >= after);
+            assert_eq!((all.len(), &all[0].method[..]), (1, "LZMA2"));
+            assert_eq!(all[0].unpacked, 2_240_025);
+            all[0].restarts
+        };
+        let none = Restarts::Partial {
+            points: 0,
+            output: 0,
+        };
+        assert_eq!(stopped(0), none);
+        let Restarts::Partial { points, output } = stopped(1) else {
+            panic!("one read does not reach the block's end");
+        };
+        assert!(points <= 2 && output > 0 && output < 2_240_025);
+        assert!(output > points << 20, "{points} points in {output} bytes");
+        assert!(matches!(stopped(2), Restarts::Mapped { points: 2, .. }));
+    }
+
+    /// A walk ended part way never passes for the whole: the count is of
+    /// the part, no spacing is given, and the block is not called free of
+    /// restart points because none was reached.
+    #[test]
+    fn a_stopped_walk_is_reported_as_partial() {
+        let stop = || true;
+        for name in ["resets", "dense", "one-piece"] {
+            let mut budget = lzma2::Budget::default().until(&stop);
+            let report = report(fixture(name), &mut budget);
+            let none = Restarts::Partial {
+                points: 0,
+                output: 0,
+            };
+            assert_eq!(report.restarts, none, "{name}");
+            assert!(report.packed > 0 && report.unpacked > report.packed);
+        }
+        // What is not searched says why, read or not.
+        let mut budget = lzma2::Budget::default().until(&stop);
+        assert_eq!(
+            report(fixture("filter"), &mut budget).restarts,
+            Restarts::Unmapped(Unmapped::Filter)
+        );
     }
 
     #[test]

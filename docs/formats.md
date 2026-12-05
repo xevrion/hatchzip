@@ -47,9 +47,21 @@ An LZMA2 stream is a list of chunks and a zero byte. Each chunk's header gives i
 | `0xC0` to `0xDF` | LZMA | State and properties |
 | `0xE0` to `0xFF` | LZMA | State, properties and dictionary |
 
-A chunk that resets the dictionary borrows nothing from the output before it, so a fresh decoder started there needs no saved state. Those chunks are the restart points. `crates/core/src/archive/lzma2.rs` follows the chunk headers of a block, one small read per chunk and nothing decoded, and returns them. A stream is accepted only if a decoder could accept it: it begins with a dictionary reset, every reset is followed by new properties before LZMA data, every chunk lies inside the block's packed bytes, the end marker is the block's last byte, and the chunks add up to exactly the output the header declares. The bytes are untrusted, so sizes are added with checks, and the walk stops after 4,194,304 chunk headers per archive or 1,048,576 restart points per block and reports the block as not mapped.
+A chunk that resets the dictionary borrows nothing from the output before it, so a fresh decoder started there needs no saved state. Those chunks are the restart points. `crates/core/src/archive/lzma2.rs` follows the chunk headers of a block, decoding nothing, and returns them. A stream is accepted only if a decoder could accept it: it begins with a dictionary reset, every reset is followed by new properties before LZMA data, every chunk lies inside the block's packed bytes, the end marker is the block's last byte, and the chunks add up to exactly the output the header declares. The bytes are untrusted, so sizes are added with checks, and the walk stops after 4,194,304 chunk headers per archive or 1,048,576 restart points per block and reports the block as not mapped.
 
-`check` reports this for every 7z block of 512 MiB of output or more, the size from which a single file is streamed: one note in its text, and a `solid_blocks` list in `--json` with the number of restart points and the most output between two of them. Only a block that is LZMA2 and nothing else is searched. For the others the report says why not:
+The headers lie a chunk apart, and a chunk is 64 KiB of packed data at most, so reaching them all costs about as much as reading the block, however it is read. The walk reads the block once from its start, in order, 256 KiB at a time, and picks the headers out of what it read. Seeking to each header and reading only that was measured to be about 10 times slower on a block that is not in the page cache ([the figures](#what-the-search-costs)). The caller can end the walk before any read; the walk then returns the restart points of the part it covered, marked as a part.
+
+`check` reports this for every 7z block of 512 MiB of output or more, the size from which a single file is streamed: one note in its text, and a `solid_blocks` list in `--json` with the number of restart points and the most output between two of them. `extract` never searches. Neither does `check --keep-archive`, in text or in JSON, where `solid_blocks` is then `null`: a kept archive is never released, so restart points have no bearing on it.
+
+`check` gives the search one second per archive, shared by the archive's large blocks. The limit is on time because what a block costs depends on the disk and the cache more than on the archive: in the runs below the same pass took 10 times as long per GiB from a disk image with an empty cache as from the page cache, on one SSD, and slower disks were not measured. No number of chunks is both worth having on a fast disk and safe on a slow one. The limit is asked before every read of 256 KiB, so the search overruns it by one read at most. A block the search did not finish is reported as searched in part and never as if it were whole:
+
+- The text says "has at least N restart points: the search stopped at its time limit, X of output into the block", and gives no spacing.
+- In JSON, `restart_points_complete` is `false`, `restart_points` counts the part that was searched, `searched_uncompressed_size_bytes` says how much output that part holds, and `max_restart_spacing_bytes` is `null`, since the widest gap may lie in the part that was not searched.
+- When the part searched holds no restart point, the reason is `time_limit`, not `no_dictionary_resets`.
+
+In its text `check` prints the plan before the search starts and the note follows at most a second later, so the search has no progress line of its own. `check --json` writes nothing but its one document, which the search delays by at most a second per archive.
+
+Only a block that is LZMA2 and nothing else is searched. For the others the report says why not:
 
 | Block | Reported as |
 |---|---|
@@ -59,9 +71,10 @@ A chunk that resets the dictionary borrows nothing from the output before it, so
 | BCJ2, which reads four packed streams at once | `bcj2` |
 | Encrypted | `encrypted` |
 | PPMd, Bzip2, Deflate and any other method | `other_method` |
-| Chunk headers that do not form the stream the header declares | `invalid_chunks` |
+| Data that does not read as the LZMA2 stream the archive's header describes: a chunk header that no decoder accepts, chunks that do not add up to the declared sizes, or a dictionary size the format does not define. Whether the data or the header is at fault is not known | `invalid_chunks` |
 | More chunks or points than the limits above | `too_many_chunks` |
 | The archive could not be read where the block lies | `read_error` |
+| The search stopped at its time limit before it found a restart point | `time_limit`: zero restart points so far, with `restart_points_complete` `false` |
 
 Whether a block has restart points depends on how it was written. Measured with 7-Zip 26.05 on an Apple M6 with 12 threads (macOS 27.0, APFS):
 
@@ -73,9 +86,40 @@ Whether a block has restart points depends on how it was written. Measured with 
 | `-m0=lzma2:d=64k:c=128k -mmt=4` on 540 KB | One LZMA2 block | 4, 128 KiB of output apart |
 | `-m0=lzma2:d=64k -mmt=1` on 450 KB | One LZMA2 block | None |
 
-`check` took 0.02 s on each of the two archives of 771.5 MB of output, with the archive in the page cache and a debug build. The last three rows are fixtures in `crates/core/src/archive/fixtures/7z`, which also holds one small archive each for LZMA, PPMd, a filter in front of LZMA2, BCJ2 and an encrypted block. The tests decode each LZMA2 fixture the ordinary way, with every file's CRC-32 checked, then again from every restart point with a fresh `Lzma2Reader` that is given only the bytes from that point on, and compare the two. They also cut a stream at every byte and damage it at random, and check that the walk answers without a panic. The `sevenz` fuzz target runs the walk on blocks of any size.
+The last three rows are fixtures in `crates/core/src/archive/fixtures/7z`, which also holds one small archive each for LZMA, PPMd, a filter in front of LZMA2, BCJ2 and an encrypted block. The tests decode each LZMA2 fixture the ordinary way, with every file's CRC-32 checked, then again from every restart point with a fresh `Lzma2Reader` that is given only the bytes from that point on, and compare the two. They also cut a stream at every byte and damage it at random, and check that the walk answers without a panic, and they end the walk after every possible number of reads and check that what comes back is the beginning of the whole map and says it is a part. The `sevenz` fuzz target runs the walk on blocks of any size.
 
-Not measured: other 7-Zip versions and thread counts, other programs that write 7z, and how long the walk takes on a large block that is not in the page cache, where it costs one read per chunk.
+### What the search costs
+
+Measured on the same machine (Mac18,1, 32 GiB of memory, internal SSD) with two archives of data that does not compress, which gives the most chunks per byte: `head -c N /dev/urandom | 7zz a -sidata.bin -mx=1 -mf=off`. 7-Zip stored the data in chunks of 47.7 KB on average, with a dictionary reset every 1 MiB of output.
+
+| Archive | Where | Chunks | Restart points |
+|---|---|---|---|
+| A, 1 GiB | The internal SSD (APFS) | 22,528 | 1,023 |
+| B, 5 GiB | A sparse APFS disk image, stored on the same SSD | 112,640 | 5,119 |
+
+The whole block, read both ways by a test program that does the walker's reads and nothing else:
+
+| Archive | Page cache | A seek and a 4 KiB read per chunk | One pass in 256 KiB reads |
+|---|---|---|---|
+| A | Holds the archive | 22,529 reads, 92.3 MB: 0.02 s | 4,097 reads, 1.07 GB: 0.04 s |
+| A | Emptied of it | 1.61 s to 1.76 s (3 runs) | 0.16 s (2 runs) |
+| B | Holds the archive | 112,641 reads, 461.4 MB: 0.10 s to 0.13 s (3 runs) | 20,482 reads, 5.37 GB: 0.18 s (2 runs) |
+| B | Emptied of it | 21.0 s and 21.3 s | 1.76 s and 1.79 s |
+
+With the cache emptied, a pass in 1 MiB reads took as long as one in 256 KiB reads (0.16 s on A, 1.75 s on B), and one in 4 MiB reads took longer (0.24 s on A).
+
+`hatchzip check --json`, the whole command, release builds with the search written both ways:
+
+| Archive | Page cache | A seek and a read per chunk, no time limit | One pass, one second (what `check` does) |
+|---|---|---|---|
+| A | Holds the archive | not measured | 0.04 s, complete (3 runs) |
+| A | Emptied of it | 1.64 s, complete | 0.17 s, complete (3 runs) |
+| B | Holds the archive | 0.16 s to 0.18 s, complete (3 runs) | 0.19 s to 0.22 s in 8 runs and 0.62 s in one, all complete |
+| B | Emptied of it | 13.4 s and 16.0 s, complete | 1.02 s (3 runs), stopped at the limit: 2,822 to 2,908 restart points in 2.96 GB to 3.05 GB of the 5.37 GB of output |
+
+The cache was emptied without root. For B the disk image was detached and attached again before each run. For A the archive was mapped and `msync(MS_INVALIDATE)` called on the mapping. Before each run `mincore` reported none of the archive's pages in memory (0 of 65,541 and 0 of 327,701 pages of 16 KiB). The image file had none of its own pages in memory either, each of the three times that was checked. `purge` needs root and was not used.
+
+Not measured: a hard disk, a USB drive, a network share, or any disk other than this SSD. There a pass takes as long as reading the block from that disk does, and the search covers less of the block before its limit. A single read that stalls is not interrupted: the limit is asked between reads. Also not measured: Linux and Windows, other 7-Zip versions and thread counts, and other programs that write 7z.
 
 ## `.tar.bz2`
 

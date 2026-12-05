@@ -1,15 +1,20 @@
 //! LZMA2 chunk headers, followed without decoding anything.
 //!
 //! An LZMA2 stream is a list of chunks and a zero byte. Every chunk's header
-//! gives its packed and unpacked length, so the list can be followed with one
-//! small read per chunk. A chunk that resets the dictionary borrows nothing
-//! from the output before it: a fresh decoder started there gives the bytes
-//! one that came from the stream's start would give. Those chunks are the
-//! only places inside a 7z solid block where decoding can restart with
-//! nothing saved, and [`map`] finds them. It only reads.
+//! gives its packed and unpacked length, so the list can be followed without
+//! decoding. A chunk that resets the dictionary borrows nothing from the
+//! output before it: a fresh decoder started there gives the bytes one that
+//! came from the stream's start would give. Those chunks are the only places
+//! inside a 7z solid block where decoding can restart with nothing saved,
+//! and [`map`] finds them. It only reads.
+//!
+//! The headers lie a chunk apart, 64 KiB of packed data at most, so reaching
+//! them all means reading about as much as the stream holds, whichever way
+//! it is read. [`map`] reads the stream once, front to back, and a
+//! [`Budget`] can end the walk early; the [`Map`] then says how far it got.
 //!
 //! The bytes come from an archive nobody vouches for. Sizes are added with
-//! checks, a [`Budget`] caps how many headers are followed, and the points
+//! checks, the [`Budget`] caps how many headers are followed, and the points
 //! kept in memory are capped as well.
 
 use std::fmt;
@@ -27,26 +32,40 @@ pub const MAX_CHUNKS: u64 = 1 << 22;
 /// lowest level and 128 MiB apart at its default.
 pub const MAX_POINTS: usize = 1 << 20;
 
-/// How many more chunk headers may be read. One budget is shared by every
-/// stream of an archive, so many blocks cannot multiply the work.
-#[derive(Debug)]
-pub struct Budget(u64);
+/// How much work a walk may do: how many more chunk headers may be read,
+/// and a question asked before every read of the archive that ends the walk
+/// when the answer is yes. One budget is shared by every stream of an
+/// archive, so many blocks cannot multiply the work.
+pub struct Budget<'a> {
+    chunks: u64,
+    stop: &'a dyn Fn() -> bool,
+}
 
-impl Default for Budget {
+impl Default for Budget<'_> {
     fn default() -> Self {
-        Self(MAX_CHUNKS)
+        Self::of(MAX_CHUNKS)
     }
 }
 
-impl Budget {
+impl<'a> Budget<'a> {
     pub fn of(chunks: u64) -> Self {
-        Self(chunks)
+        Self {
+            chunks,
+            stop: &|| false,
+        }
+    }
+
+    /// Ends the walk once `stop` answers yes: a time limit, or a caller that
+    /// no longer wants the answer. It is asked before each read, of
+    /// [`WINDOW`] bytes at most, and a read under way is not interrupted.
+    pub fn until(self, stop: &'a dyn Fn() -> bool) -> Self {
+        Self { stop, ..self }
     }
 
     fn take(&mut self) -> bool {
-        match self.0.checked_sub(1) {
+        match self.chunks.checked_sub(1) {
             Some(left) => {
-                self.0 = left;
+                self.chunks = left;
                 true
             }
             None => false,
@@ -72,12 +91,21 @@ pub struct Map {
     pub chunks: u64,
     pub packed_len: u64,
     pub output_len: u64,
+    /// The output of the chunks that were followed, counted from the
+    /// stream's start: `output_len` for a complete map.
+    pub output_seen: u64,
+    /// Whether the walk reached the stream's end. If the [`Budget`] ended
+    /// it before that, `points` and `chunks` cover `output_seen` bytes of
+    /// output and nothing is known about the rest, not even that it is a
+    /// valid stream.
+    pub complete: bool,
 }
 
 impl Map {
     /// The longest stretch of output that must be decoded in one go: between
     /// two neighbouring points, before the earliest one, or after the last
-    /// one.
+    /// one. For a map that is not complete this covers only what was seen,
+    /// so the stream's longest stretch is this or longer.
     pub fn widest(&self) -> u64 {
         let mut from = 0;
         let mut widest = 0;
@@ -85,7 +113,7 @@ impl Map {
             .points
             .iter()
             .map(|p| p.output)
-            .chain([self.output_len])
+            .chain([self.output_seen])
         {
             widest = widest.max(end.saturating_sub(from));
             from = end;
@@ -139,42 +167,54 @@ fn props_valid(props: u8) -> bool {
 /// The longest chunk header: control, two sizes, properties.
 const HEADER: usize = 6;
 
-/// How much is read at once. Real chunks lie tens of KiB apart, so each
-/// costs one read whatever this is; it only matters for a stream of tiny
-/// chunks, which is then read in pieces of this size instead of a few bytes
-/// at a time.
-const WINDOW: usize = 4096;
+/// How much is read at once. The stream is read whole, in order, in pieces
+/// of this size, and the headers are picked out of them. Reading only the
+/// headers, with a seek to each, was measured to take about 10 times as long
+/// on a block that is not in the page cache (docs/formats.md): every header
+/// is then a read of its own from the disk, a chunk after the last. It is
+/// also the most that is read between two questions to the [`Budget`].
+pub const WINDOW: usize = 256 * 1024;
 
-/// The stream's bytes around the last header read.
+/// The stream's bytes around the last header read. It only moves forward.
 struct Window {
-    buf: [u8; WINDOW],
+    buf: Vec<u8>,
     /// Offset in the stream of `buf[0]`.
     at: u64,
     have: usize,
 }
 
 impl Window {
-    /// The `want` bytes at `pos`. The caller has checked that they lie
-    /// inside the stream, which is `len` bytes from `start` in `reader`.
-    fn bytes<R: Read + Seek>(
+    /// Reads on until the `want` bytes at `pos` are held, and says whether
+    /// they are: `false` when the budget ended the walk before a read. The
+    /// caller has checked that the bytes lie inside the stream, which is
+    /// `len` bytes from `start` in `reader`, and never asks for a `pos`
+    /// before one it asked for earlier.
+    fn reach<R: Read + Seek>(
         &mut self,
         reader: &mut R,
-        start: u64,
-        len: u64,
-        pos: u64,
-        want: usize,
-    ) -> Result<&[u8], Error> {
-        let held = pos
-            .checked_sub(self.at)
-            .filter(|skip| skip.saturating_add(want as u64) <= self.have as u64);
-        if held.is_none() {
-            let fill = (len - pos).min(WINDOW as u64) as usize;
+        (start, len): (u64, u64),
+        (pos, want): (u64, usize),
+        budget: &Budget,
+    ) -> Result<bool, Error> {
+        loop {
+            let end = self.at + self.have as u64;
+            if pos.saturating_add(want as u64) <= end {
+                return Ok(true);
+            }
+            if (budget.stop)() {
+                return Ok(false);
+            }
+            // A header that lies across the end of what is held keeps its
+            // bytes; anything else held is chunk data and is dropped.
+            let keep = end.saturating_sub(pos).min(self.have as u64) as usize;
+            self.buf.copy_within(self.have - keep..self.have, 0);
+            self.at = end - keep as u64;
+            self.have = keep;
+            let fill = (len - end).min((WINDOW - keep) as u64) as usize + keep;
             let from = start
-                .checked_add(pos)
+                .checked_add(end)
                 .ok_or(Error::Invalid("it lies past the end of any file"))?;
             reader.seek(SeekFrom::Start(from)).map_err(Error::Read)?;
-            self.have = 0;
-            self.at = pos;
             while self.have < fill {
                 match reader.read(&mut self.buf[self.have..fill]) {
                     Ok(0) => break,
@@ -183,12 +223,16 @@ impl Window {
                     Err(e) => return Err(Error::Read(e)),
                 }
             }
-            if self.have < want {
+            if self.have == keep {
                 return Err(Error::Invalid("the archive ends before it does"));
             }
         }
+    }
+
+    /// The `want` bytes at `pos`, which [`reach`](Self::reach) said are held.
+    fn bytes(&self, pos: u64, want: usize) -> &[u8] {
         let skip = (pos - self.at) as usize;
-        Ok(&self.buf[skip..skip + want])
+        &self.buf[skip..skip + want]
     }
 }
 
@@ -199,6 +243,10 @@ impl Window {
 /// with a dictionary reset, every reset is followed by new properties before
 /// LZMA data, every chunk lies inside the stream, the end marker is its last
 /// byte, and the chunks' output adds up to exactly `output`.
+///
+/// If the budget ends the walk before the stream's end, the map covers the
+/// chunks followed until then and says so ([`Map::complete`]). Running out
+/// of chunk headers or points is [`Error::TooLong`] and gives no map.
 pub fn map<R: Read + Seek>(
     reader: &mut R,
     start: u64,
@@ -215,7 +263,7 @@ pub fn map<R: Read + Seek>(
     }
 
     let mut window = Window {
-        buf: [0; WINDOW],
+        buf: vec![0; WINDOW.min(usize::try_from(len).unwrap_or(WINDOW))],
         at: 0,
         have: 0,
     };
@@ -231,8 +279,18 @@ pub fn map<R: Read + Seek>(
             .filter(|left| *left > 0)
             .ok_or(Error::Invalid("it has no end marker"))?;
         let want = left.min(HEADER as u64) as usize;
+        if !window.reach(reader, (start, len), (pos, want), budget)? {
+            return Ok(Map {
+                points,
+                chunks,
+                packed_len: len,
+                output_len: output,
+                output_seen: out,
+                complete: false,
+            });
+        }
         let mut header = [0u8; HEADER];
-        header[..want].copy_from_slice(window.bytes(reader, start, len, pos, want)?);
+        header[..want].copy_from_slice(window.bytes(pos, want));
         let control = header[0];
         if control == 0x00 {
             if left != 1 {
@@ -303,6 +361,8 @@ pub fn map<R: Read + Seek>(
         chunks,
         packed_len: len,
         output_len: output,
+        output_seen: out,
+        complete: true,
     })
 }
 
@@ -550,12 +610,20 @@ mod tests {
             }
         }
 
-        for lead in WINDOW - 12..WINDOW + 4 {
+        // `edge` is where the header under test begins: from 9 bytes before
+        // the end of a read to 7 past it. A stored chunk holds 64 KiB at
+        // most, so what lies in front of it is five of them.
+        let filler = noise(WINDOW, 3);
+        for edge in WINDOW - 9..WINDOW + 7 {
+            let lead = edge - 3 * 5;
             // 100 bytes of something else in front: the stream need not
             // start where the file does.
             let mut file = vec![0xAA; 100];
-            file.extend(stored(true, &noise(lead, 3)));
+            for (i, piece) in filler[..lead].chunks(60_000).enumerate() {
+                file.extend(stored(i == 0, piece));
+            }
             let point = (file.len() - 100) as u64;
+            assert_eq!(point, edge as u64);
             file.extend(lzma(0xE0, 77, 30));
             file.extend(stored(false, &[9; 5]));
             file.push(0x00);
@@ -599,6 +667,85 @@ mod tests {
         assert!(map(&mut Cursor::new(&stream), 0, 4001, 1000, &mut shared).is_ok());
         assert!(matches!(
             map(&mut Cursor::new(&stream), 0, 4001, 1000, &mut shared),
+            Err(Error::TooLong)
+        ));
+    }
+
+    /// A budget that ends the walk part way gives a map of the part: its
+    /// points are the ones the whole map begins with, and it says how much
+    /// output they cover instead of passing for the whole.
+    #[test]
+    fn a_stopped_walk_reports_what_it_saw() {
+        /// A stop that lets `allowed` reads through.
+        fn after(allowed: usize) -> impl Fn() -> bool {
+            let asked = std::cell::Cell::new(0);
+            move || asked.replace(asked.get() + 1) >= allowed
+        }
+
+        // Chunks of 50,000 bytes, a dictionary reset at every fourth: a
+        // read holds five and a part of the sixth.
+        let data = noise(50_000, 5);
+        let mut stream = Vec::new();
+        for i in 0..40 {
+            stream.extend(stored(i % 4 == 0, &data));
+        }
+        stream.push(0x00);
+        let (len, output) = (stream.len() as u64, 40 * 50_000);
+        let whole = walk(&stream, output).unwrap();
+        assert!(whole.complete);
+        assert_eq!((whole.points.len(), whole.chunks), (9, 40));
+        assert_eq!(whole.output_seen, output);
+
+        let reads_needed = stream.len().div_ceil(WINDOW);
+        let mut seen = 0;
+        for allowed in 0..reads_needed + 2 {
+            let stop = after(allowed);
+            let mut budget = Budget::default().until(&stop);
+            let map = map(&mut Cursor::new(&stream), 0, len, output, &mut budget).unwrap();
+            assert_eq!(map.complete, allowed >= reads_needed, "{allowed} reads");
+            assert_eq!((map.packed_len, map.output_len), (len, output));
+            // Whole chunks only, never fewer than with one read less.
+            assert_eq!(map.output_seen, map.chunks * 50_000);
+            assert!(map.output_seen >= seen && map.output_seen <= output);
+            seen = map.output_seen;
+            assert_eq!(map.points, whole.points[..map.points.len()]);
+            assert!(map.points.iter().all(|p| p.output < map.output_seen));
+            // What was seen bounds the stretch from below, not from above.
+            assert!(map.widest() <= whole.widest());
+            if map.complete {
+                assert_eq!(map, whole);
+            } else {
+                assert!(map.output_seen < output);
+                // Every chunk whose header was read is counted.
+                let held = (allowed * WINDOW) as u64;
+                assert_eq!(map.chunks, held.div_ceil(50_003).min(40), "{allowed} reads");
+            }
+        }
+        assert_eq!(seen, output);
+
+        // Nothing read at all: an empty map that says so.
+        let mut none = Budget::default().until(&|| true);
+        let empty = map(&mut Cursor::new(&stream), 0, len, output, &mut none).unwrap();
+        assert_eq!(
+            (empty.chunks, empty.output_seen, empty.complete),
+            (0, 0, false)
+        );
+        assert!(empty.points.is_empty());
+        assert_eq!(empty.widest(), 0);
+
+        // A stream that would be refused further on is still only partly
+        // seen, and the chunk cap still counts: neither passes for a map.
+        let mut damaged = stream.clone();
+        damaged[30 * 50_003] = 0x03;
+        let stop = after(1);
+        let mut budget = Budget::default().until(&stop);
+        let part = map(&mut Cursor::new(&damaged), 0, len, output, &mut budget).unwrap();
+        assert!(!part.complete && part.chunks == 6);
+        assert!(walk(&damaged, output).is_err());
+        let stop = after(1);
+        let mut capped = Budget::of(3).until(&stop);
+        assert!(matches!(
+            map(&mut Cursor::new(&stream), 0, len, output, &mut capped),
             Err(Error::TooLong)
         ));
     }
