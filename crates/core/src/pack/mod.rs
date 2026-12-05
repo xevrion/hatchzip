@@ -93,6 +93,9 @@ struct Notes {
     hard_links: u64,
     /// Names that differ only in case, in a folder that keeps them apart.
     case: u64,
+    /// With `--drop-metadata`: how many items carry each kind of thing a
+    /// ZIP made by pack does not bring back.
+    lost: std::collections::BTreeMap<&'static str, u64>,
 }
 
 /// A symbolic link whose target is outside the folder. It is stored as is
@@ -367,6 +370,50 @@ impl Walk {
         }
     }
 
+    /// Looks at what an item carries that the archive will not: a reason to
+    /// refuse it, or with `--drop-metadata` something to count, so the
+    /// person is told what goes before it is gone.
+    fn check_lost(&mut self, path: &Path, meta: &fs::Metadata, drop: bool) -> Result<(), String> {
+        match platform::lost_metadata(path, meta) {
+            Ok(lost) if lost.is_empty() => Ok(()),
+            Ok(lost) if drop => {
+                for l in lost {
+                    *self.notes.lost.entry(l.kind).or_default() += 1;
+                }
+                Ok(())
+            }
+            Ok(lost) => {
+                let what: Vec<String> = lost.into_iter().map(|l| l.detail).collect();
+                Err(format!(
+                    "it has {}, which a ZIP made by pack does not hold; --drop-metadata packs \
+                     it without",
+                    what.join(", ")
+                ))
+            }
+            Err(_) if drop => {
+                *self
+                    .notes
+                    .lost
+                    .entry("attributes that could not be read")
+                    .or_default() += 1;
+                Ok(())
+            }
+            Err(e) => Err(format!("its attributes cannot be read: {e}")),
+        }
+    }
+
+    /// The folder being packed carries things of its own, and no entry of
+    /// the archive stands for it: the same check as for what is inside it.
+    fn own(&mut self, source: &Path, meta: &fs::Metadata) {
+        let Some(checks) = &self.checks else {
+            return;
+        };
+        let drop = checks.drop_metadata;
+        if let Err(why) = self.check_lost(source, meta, drop) {
+            self.refused.push(format!("the folder itself: {why}"));
+        }
+    }
+
     /// What only a pack that removes its sources refuses or notes about an
     /// item. Returns why the item is packed but kept, if it is.
     fn check_removable(
@@ -384,18 +431,12 @@ impl Walk {
         if platform::path_len(path) > platform::MAX_PATH_LEN {
             return Err("the path is longer than extraction can write back on this system".into());
         }
-        if !checks.drop_metadata {
-            match platform::lost_metadata(path, meta) {
-                Ok(None) => {}
-                Ok(Some(what)) => {
-                    return Err(format!(
-                        "it has {what}, which a ZIP made by pack does not hold; \
-                         --drop-metadata packs it without"
-                    ));
-                }
-                Err(e) => return Err(format!("its attributes cannot be read: {e}")),
-            }
-        }
+        let (drop_metadata, allow_sparse, keep_hard_links) = (
+            checks.drop_metadata,
+            checks.allow_sparse,
+            checks.keep_hard_links,
+        );
+        self.check_lost(path, meta, drop_metadata)?;
         let ft = meta.file_type();
         if ft.is_symlink() && !platform::LINKS_COME_BACK {
             return Err(
@@ -416,7 +457,7 @@ impl Walk {
         let size = meta.len();
         // Anything smaller than a megabyte can't make the way back not fit.
         if size >= 1 << 20
-            && !checks.allow_sparse
+            && !allow_sparse
             && let Ok(on_disk) = platform::allocated_bytes(path)
             && size.saturating_sub(on_disk) > (size / 4).max(1 << 20)
         {
@@ -429,7 +470,7 @@ impl Walk {
         }
         match platform::names(path, meta) {
             Ok(n) if n <= 1 => Ok(None),
-            Ok(_) if checks.keep_hard_links => {
+            Ok(_) if keep_hard_links => {
                 self.notes.hard_links += 1;
                 Ok(Some("it has another hard link"))
             }

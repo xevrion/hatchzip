@@ -948,16 +948,16 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
     begin_with(job, paths, output, false, None, true)
 }
 
-/// Whether nothing is at `path` any more, after removing what is there if it
-/// is still the file `compared` describes.
-fn removed_if_same(path: &Path, compared: &crate::platform::Identity) -> bool {
-    match crate::platform::path_identity(path) {
+/// Whether nothing is at `rel` in `out` any more, after removing what is
+/// there if it is still the file `compared` describes.
+fn removed_if_same(out: &Path, rel: &Path, compared: &crate::platform::Identity) -> bool {
+    let name: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    match crate::platform::remove_same(out, &name.join("/"), compared) {
+        Ok(removed) => removed,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        Ok(now) if now != *compared => false,
-        Ok(_) => match fs::remove_file(path) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        },
     }
 }
 
@@ -1017,7 +1017,7 @@ pub(crate) fn reconcile(job: &Job, journal: &mut Journal, paths: &Paths) -> Resu
             continue;
         }
         let single = crate::platform::names(&path, &meta).is_ok_and(|n| n <= 1);
-        if single && removed_if_same(&path, id) {
+        if single && removed_if_same(&out, &rel, id) {
             crate::engine::crash_point("reconcile-removed");
             continue;
         }

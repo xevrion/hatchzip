@@ -74,6 +74,7 @@ Examples:
                                        Pack a folder there is no room to copy: each file is
                                        removed once it is safely in the archive
   hatchzip pack --restore old-site.zip Stop such a pack and put the files back
+  hatchzip pack --finish old-site.zip  Stop such a pack where it is; nothing more is removed
 
 To resume an interrupted extraction, run the same command again. Progress is \
 stored in files next to the archive (<archive>.hatchzip, <archive>.hatchzip-tail \
@@ -91,7 +92,10 @@ Exit status:
   0    success
   1    failure (progress, if any, is saved)
   2    invalid command line
-  3    insufficient disk space; the archive was not modified
+  3    insufficient disk space; the archive was not modified. With pack
+       --remove-sources, a disk that fills during the run leaves the batches before it
+       packed and their files removed from the folder: that progress is saved, and the
+       same command goes on once space is free
   4    the archive is damaged; no files were removed
   5    the archive is password protected and no correct password was provided
   130  paused with Ctrl+C; run the same command to resume
@@ -238,8 +242,8 @@ pub enum Command {
             whole archive. With --remove-sources each file is removed from the folder once it \
             is safely in the archive, so a folder larger than the free space can be packed: \
             free space is required for the largest file, the archive's index and the journal. \
-            Either way, one archive on the same disk as its files is one copy of them, not \
-            two.\n\n\
+            Neither is a backup: one archive on the same disk as its files is one copy of \
+            them, and with --remove-sources it is the only copy.\n\n\
             Every file, folder and symbolic link inside the folder becomes an entry, with its \
             path relative to the folder, its modification time and its Unix permissions. Files \
             are compressed with deflate, or stored with --store; a file deflate would make \
@@ -261,11 +265,25 @@ pub enum Command {
             empty are removed. After Ctrl+C, a crash or a full disk, run the same command \
             again: it resumes from the journal, and compares each file a batch had not yet \
             removed with the archive before removing it. A file that changes while it is \
-            packed, cannot be read, or is in use is left in the folder and listed at the end; \
-            the exit status is then 1.\n\n\
+            packed, cannot be read, or that another program holds open on Windows is left in \
+            the folder and listed at the end. The exit status is then 1, as it is for a file \
+            --keep-hard-links kept: 0 only says the folder went into the archive whole. \
+            Outside a terminal --yes is required; in one, the folder's name is typed to \
+            confirm.\n\n\
             --restore stops such a pack for good: the archive is completed with the files \
             packed so far and extracted in place back into the folder. Give it the archive's \
-            name. If it is interrupted, run it again.\n\n\
+            name. If it is interrupted, run it again. A file that is in the folder where the \
+            archive has one is never deleted or written over: if it is not byte for byte the \
+            archive's, it keeps its name and the archive's copy is put next to it with a \
+            number added.\n\n\
+            --finish stops such a pack where it is and removes nothing more: the archive \
+            becomes a normal ZIP of the files packed so far, and whatever is still in the \
+            folder stays there.\n\n\
+            A resume removes files, so it only follows a journal that this computer recorded \
+            starting, in the profile of whoever started it. When that record is gone (the \
+            drive moved to another computer, another user, a profile that was reset), \
+            --finish still works, and so does --restore with --into <folder>, which names the \
+            folder to put the files back into. Neither removes a file from a folder.\n\n\
             Refused before anything is written: an archive inside the folder, a drive's root, \
             a mount point, system folders and the home folder taken whole, or a folder holding \
             one of them, another drive mounted inside the folder, devices, pipes and sockets, \
@@ -275,15 +293,20 @@ pub enum Command {
             never followed; links whose targets are outside the folder are stored too and \
             listed. With --keep-source, hard links are packed as separate files.\n\n\
             --remove-sources also refuses, before anything is touched: an archive on another \
-            drive than the folder, a folder on a network or FUSE file system or inside a \
-            cloud-synced folder, files with other hard links (--keep-hard-links packs them and \
-            keeps them), files, folders and links with extended attributes, access control \
-            lists, file flags or alternate data streams, which a ZIP does not hold \
-            (--drop-metadata packs them without), files that take much less room on disk than \
-            they hold (--allow-sparse), names in one folder that differ only in case where \
-            extraction would refuse them, and too little free space for the largest file. \
-            Creation times and owners are not kept, and setuid, setgid and sticky bits are \
-            not set again.\n\n\
+            drive than the folder, a folder on a network or FUSE file system, on FAT or exFAT, \
+            on Windows on anything but NTFS and ReFS, or inside a cloud-synced folder it can \
+            tell, files with other hard links (--keep-hard-links packs them and keeps them), \
+            files, folders and links, the folder itself included, with extended attributes \
+            (resource forks, Finder tags and comments, the mark of a downloaded file), access \
+            control lists, file flags, Windows attributes or alternate data streams, which a \
+            ZIP does not hold (--drop-metadata packs them without, and says how many items \
+            lose what), files that take much less room on disk than they hold \
+            (--allow-sparse), names in one folder that differ only in case where extraction \
+            would refuse them, and too little free space for the largest file. Never kept, \
+            for any file: creation and access times, the fraction of a second of a \
+            modification time, and owners and groups; setuid, setgid and sticky bits are not \
+            set again. The folder's own permissions and time come back with --restore, not \
+            with a later extraction, which makes the folder anew.\n\n\
             Not guaranteed: on Linux and macOS another program can write to a file while it \
             is packed; a change that alters the file's size or times is noticed and the file \
             kept, a change that alters neither is not. A flush is as good as the drive's own \
@@ -291,7 +314,8 @@ pub enum Command {
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
-        /// The folder to pack. With --restore, the archive of the pack to undo
+        /// The folder to pack. With --restore or --finish, the archive of
+        /// the pack to stop
         #[arg(value_name = "FOLDER")]
         folder: PathBuf,
         /// The archive to create [default: the folder's name plus .zip, next to it]
@@ -312,8 +336,8 @@ pub enum Command {
         /// Remove each file from the folder once it is safely in the archive
         #[arg(long)]
         remove_sources: bool,
-        /// Skip the confirmation prompt (required outside a terminal with
-        /// --remove-sources)
+        /// With --remove-sources: do not ask. Without it the folder's name
+        /// has to be typed to confirm, which needs a terminal
         #[arg(short, long)]
         yes: bool,
         /// Disk space left free while packing with --remove-sources, and
@@ -326,7 +350,8 @@ pub enum Command {
         keep_hard_links: bool,
         /// With --remove-sources: pack items whose extended attributes,
         /// access control lists, flags or alternate data streams a ZIP
-        /// does not hold, losing those
+        /// does not hold, losing those. What is lost is counted by kind
+        /// before anything is removed
         #[arg(long, requires = "remove_sources")]
         drop_metadata: bool,
         /// With --remove-sources: pack files that take much less room on
@@ -340,6 +365,18 @@ pub enum Command {
             conflicts_with_all = ["keep_source", "remove_sources", "check", "store", "level", "output"]
         )]
         restore: bool,
+        /// With --restore, for a pack this computer has no record of
+        /// starting: the folder to put the files back into
+        #[arg(long, value_name = "FOLDER", requires = "restore")]
+        into: Option<PathBuf>,
+        /// Stop a pack that removes its sources where it is: the archive
+        /// becomes a normal ZIP of the files packed so far, and nothing
+        /// more is removed. Takes the archive's name
+        #[arg(
+            long,
+            conflicts_with_all = ["keep_source", "remove_sources", "check", "store", "level", "output", "restore"]
+        )]
+        finish: bool,
     },
     /// Print a shell completion script
     #[command(long_about = "Print a shell completion script.\n\n\

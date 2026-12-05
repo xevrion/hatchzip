@@ -262,9 +262,14 @@ fn run(command: Command) -> Result<u8> {
             drop_metadata,
             allow_sparse,
             restore,
+            into,
+            finish,
         } => {
             if restore {
-                return pack_restore(&folder, keep_free);
+                return pack_restore(&folder, into.as_deref(), keep_free);
+            }
+            if finish {
+                return pack_finish(&folder);
             }
             if !keep_source && !remove_sources {
                 bail!(
@@ -1197,24 +1202,41 @@ fn list_files(heading: &str, items: &[(String, String)]) {
     }
 }
 
+/// Whether what was typed is the folder's name, which is what confirms a
+/// pack that removes it. A `y` is not enough: the answer has to show that
+/// the person read which folder goes.
+fn names_folder(answer: &str, source: &Path) -> bool {
+    let name = source.file_name().map(|n| n.to_string_lossy());
+    name.is_some_and(|name| answer.trim_end_matches(['\r', '\n']) == name)
+}
+
 fn confirm_pack(plan: &pack::remove::Plan) -> Result<()> {
-    if !io::stdin().is_terminal() {
+    // Debug builds let the tests answer without a terminal.
+    let asked = io::stdin().is_terminal()
+        || (cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ASK_ANYWAY").is_some());
+    if !asked {
         bail!(
             "pack --remove-sources removes the folder's files as they go into the archive; \
              pass --yes to confirm, or --keep-source to keep them"
         );
     }
+    let name = plan
+        .source
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     print!(
-        "\nPack into {} and remove each file from {BOLD}{}{BOLD:#} once it is safely in the \
-         archive? [y/N] ",
+        "\n{BOLD}This is not a backup.{BOLD:#} Each file is permanently removed from {} as it \
+         is packed, not moved to the trash, and {} becomes the only copy.\nTo go ahead, type \
+         the folder's name ({BOLD}{name}{BOLD:#}): ",
+        plan.source.display(),
         plan.archive.display(),
-        plan.source.display()
     );
     io::stdout().flush()?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
-    if !matches!(answer.trim(), "y" | "Y" | "yes") {
-        bail!("pack cancelled. Nothing was modified");
+    if !names_folder(&answer, &plan.source) {
+        bail!("that is not the folder's name, so the pack was cancelled. Nothing was modified");
     }
     Ok(())
 }
@@ -1270,6 +1292,22 @@ fn pack_remove(
     );
     for note in &plan.notes {
         say!("  {DIM}note: {note}{DIM:#}");
+    }
+    say!(
+        "  {DIM}note: not kept for any file: {}. The folder's own permissions and time come \
+         back with `pack --restore`, not with a later extraction{DIM:#}",
+        pack::remove::NEVER_KEPT
+    );
+    // With --drop-metadata, said before anything is removed: this is what
+    // the archive will not hold, and after the run nothing else holds it.
+    if !plan.lost.is_empty() {
+        eprintln!(
+            "{ERROR}warning:{ERROR:#} --drop-metadata packs these without what a ZIP does not \
+             hold, which is then gone for good:"
+        );
+        for (kind, items) in &plan.lost {
+            eprintln!("  {}: {kind}", count(*items, "item", "items"));
+        }
     }
     note_outside(&plan.outside);
     let short = human(
@@ -1375,8 +1413,33 @@ fn pack_remove(
     Ok(if whole { 0 } else { EXIT_FAILURE })
 }
 
+/// `pack --finish`: complete the archive as it is and remove nothing more.
+fn pack_finish(archive: &Path) -> Result<u8> {
+    let done = pack::remove::finish(archive, &STOP)?;
+    if done.packed == 0 {
+        say!(
+            "{GOOD}Pack discarded.{GOOD:#} Nothing had been packed, and {} was not changed.",
+            done.source.display()
+        );
+        return Ok(0);
+    }
+    say!(
+        "{GOOD}Finished{GOOD:#} {} as it was: a normal ZIP of the {} packed so far ({}). \
+         Nothing more was removed.",
+        done.archive.display(),
+        count(done.packed, "file or link", "files and links"),
+        human(done.size),
+    );
+    say!(
+        "{} was not touched: what was not packed yet is still there, and so is any file of \
+         the last batch that had not been removed, which is then in both places.",
+        done.source.display()
+    );
+    Ok(0)
+}
+
 /// `pack --restore`: complete the archive as it is and extract it back.
-fn pack_restore(archive: &Path, keep_free: u64) -> Result<u8> {
+fn pack_restore(archive: &Path, into: Option<&Path>, keep_free: u64) -> Result<u8> {
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::Relaxed) {
             std::process::exit(EXIT_PAUSED.into());
@@ -1400,7 +1463,7 @@ fn pack_restore(archive: &Path, keep_free: u64) -> Result<u8> {
         bar.enable_steady_tick(Duration::from_millis(200));
         bar
     };
-    let result = pack::remove::restore(archive, keep_free, &STOP, &mut || {
+    let result = pack::remove::restore(archive, into, keep_free, &STOP, &mut || {
         let b = bar.clone();
         Progress {
             on_bytes: Box::new(move |n| b.inc(n)),

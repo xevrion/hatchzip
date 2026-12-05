@@ -5,11 +5,11 @@ use std::path::Path;
 
 pub use super::unix::{
     LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, file_identity, foreign_owner, is_locked, link_count, local_parts,
-    local_time, meta_identity, mode_hides, name_problem, names, open_exclusive,
+    create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked, link_count,
+    local_parts, local_time, meta_identity, mode_hides, name_problem, names, open_exclusive,
     open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
-    path_identity, path_len, read_back_open, read_back_read, same_filesystem, set_len_now,
-    sync_dir, unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
+    path_identity, path_len, read_back_open, read_back_read, remove_same, same_filesystem,
+    set_len_now, sync_dir, unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -102,7 +102,7 @@ fn has_acl(path: &Path) -> io::Result<bool> {
 /// back: extended attributes (a resource fork, Finder tags and the
 /// quarantine mark are stored as such), an access control list, and file
 /// flags. `meta` is the item's own, not followed.
-pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String>> {
+pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Vec<super::Lost>> {
     use std::os::macos::fs::MetadataExt;
 
     fn list(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
@@ -111,22 +111,50 @@ pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option
     }
     let mut names = super::unix::xattr_names(path, list)?;
     names.retain(|n| !SYSTEM_XATTRS.contains(&n.as_str()));
-    let mut lost = Vec::new();
-    if !names.is_empty() {
-        lost.push(super::unix::describe_xattrs(&names));
+    let mut lost: Vec<super::Lost> = Vec::new();
+    let mut other = Vec::new();
+    for name in names {
+        match xattr_kind(&name) {
+            Some(kind) if lost.iter().any(|l| l.kind == kind) => {}
+            Some(kind) => lost.push(super::Lost::of(kind)),
+            None => other.push(name),
+        }
+    }
+    if !other.is_empty() {
+        lost.push(super::Lost {
+            kind: "other extended attributes",
+            detail: super::unix::describe_xattrs(&other),
+        });
     }
     if has_acl(path)? {
-        lost.push("an access control list".into());
+        lost.push(super::Lost::of("an access control list"));
     }
     if meta.st_flags() & LOST_FLAGS != 0 {
-        lost.push("file flags, such as hidden or locked".into());
+        lost.push(super::Lost {
+            kind: "file flags",
+            detail: "file flags, such as hidden or locked".into(),
+        });
     }
-    Ok((!lost.is_empty()).then(|| lost.join(", ")))
+    Ok(lost)
 }
 
-/// Why pack does not remove files from the file system `dir` is on: one
-/// whose flush it cannot rely on, a network or FUSE mount.
-pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+/// What the Finder and the system keep in an extended attribute of this
+/// name, for the ones they are known to write.
+fn xattr_kind(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "com.apple.ResourceFork" => "a resource fork",
+        "com.apple.FinderInfo" => "Finder information (a label, a custom icon or a type)",
+        "com.apple.metadata:_kMDItemUserTags" => "Finder tags",
+        "com.apple.metadata:kMDItemFinderComment" => "a Finder comment",
+        "com.apple.quarantine" => "the quarantine mark of a downloaded file",
+        "com.apple.metadata:kMDItemWhereFroms" => "where it was downloaded from",
+        n if n.starts_with("com.apple.cs.") => "a code signature kept in attributes",
+        _ => return None,
+    })
+}
+
+/// The name of the file system `dir` is on, and whether it is local.
+fn file_system(dir: &Path) -> Option<(String, bool)> {
     let f = File::open(dir).ok()?;
     // SAFETY: all zeros is a valid `statfs`, which the call fills.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
@@ -135,25 +163,29 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     }
     // SAFETY: the kernel fills `f_fstypename` with a terminated name.
     let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
-    let kind = kind.to_string_lossy();
-    if kind.contains("fuse") {
-        return Some("a FUSE file system");
+    Some((
+        kind.to_string_lossy().into_owned(),
+        st.f_flags & libc::MNT_LOCAL as u32 != 0,
+    ))
+}
+
+/// Why pack does not remove files from the file system `dir` is on: one
+/// whose flush it cannot rely on, a network or FUSE mount, or one that
+/// cannot tell a changed file from an unchanged one, FAT and exFAT.
+pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+    let (kind, local) = file_system(dir)?;
+    match kind.as_str() {
+        k if k.contains("fuse") => Some(super::FUSE),
+        "msdos" => Some(super::FAT),
+        "exfat" => Some(super::EXFAT),
+        _ => (!local).then_some(super::NETWORK),
     }
-    (st.f_flags & libc::MNT_LOCAL as u32 == 0).then_some("a network file system")
 }
 
 /// The largest file `dir`'s file system holds, when that is less than any
 /// archive may need: 4 GiB less one byte on FAT.
 pub fn max_file_size(dir: &Path) -> Option<u64> {
-    let f = File::open(dir).ok()?;
-    // SAFETY: as above.
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return None;
-    }
-    // SAFETY: as above.
-    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
-    (kind.to_bytes() == b"msdos").then_some(u32::MAX as u64)
+    (file_system(dir)?.0 == "msdos").then_some(u32::MAX as u64)
 }
 
 /// The folder of a cloud sync client that `path` is inside, if one can be

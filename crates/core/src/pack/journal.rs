@@ -73,12 +73,30 @@ pub(super) struct Kept {
     pub same: bool,
 }
 
+/// The packed folder's own permissions and time, which no entry of the
+/// archive can hold: its entries are named from inside that folder.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Own {
+    pub mode: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Journal {
     kind: String,
     version: u32,
+    /// Made up when the pack began and kept in this computer's record of it
+    /// too, so the record vouches for this journal and for no other one
+    /// that names the same archive and folder.
+    #[serde(default)]
+    pub id: String,
     /// The folder being packed, canonical.
     pub source: PathBuf,
+    /// The folder itself as it was before anything was removed from it,
+    /// for a restore to give back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Own>,
     /// The archive's name once it is complete.
     pub archive: PathBuf,
     method: String,
@@ -114,6 +132,37 @@ pub(super) fn time(secs: Option<i64>) -> Option<SystemTime> {
     secs.and_then(fsutil::from_epoch_secs)
 }
 
+/// Lets the test suite have a save fail once the new journal is in place,
+/// as it does when the flush of its folder fails after the rename:
+/// `HATCHZIP_PACK_FAIL_SAVE=<n>` fails the save after `n` others. Debug
+/// builds only.
+fn fail_after_save(path: &Path) -> Result<()> {
+    static SAVES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let Some(nth) = super::knob("HATCHZIP_PACK_FAIL_SAVE").and_then(|n| n.parse::<u32>().ok())
+    else {
+        return Ok(());
+    };
+    if SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == nth {
+        bail!(
+            "saving {}: the test asked for this save to fail after it was written",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// A new id for a pack: 128 bits from the system's random source, by way of
+/// the keys the standard library seeds its hashers with.
+pub(super) fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let part = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    format!("{:016x}{:016x}", part(), part())
+}
+
 /// Whether `name` is a path a journal may name: components below the source
 /// folder and nothing else, as the walk writes them.
 fn inside(name: &str) -> bool {
@@ -126,11 +175,13 @@ fn inside(name: &str) -> bool {
 
 impl Journal {
     pub fn new(
+        id: String,
         source: &Path,
         archive: &Path,
         method: Method,
         zip64: bool,
         folders: Vec<Folder>,
+        own: Option<Own>,
     ) -> Self {
         let (method, level) = match method {
             Method::Store => ("store", 0),
@@ -139,6 +190,8 @@ impl Journal {
         Self {
             kind: KIND.into(),
             version: VERSION,
+            id,
+            own,
             source: source.to_path_buf(),
             archive: archive.to_path_buf(),
             method: method.into(),
@@ -164,7 +217,8 @@ impl Journal {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec(self)?;
-        fsutil::write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))
+        fsutil::write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))?;
+        fail_after_save(path)
     }
 
     /// Reads a journal, never through a link, and refuses one that does not
@@ -272,6 +326,7 @@ mod tests {
 
     fn journal() -> Journal {
         let mut j = Journal::new(
+            new_id(),
             Path::new("/data/site"),
             Path::new("/data/site.zip"),
             Method::Deflate(6),
@@ -281,6 +336,10 @@ mod tests {
                 mode: 0o40755,
                 mtime: None,
             }],
+            Some(Own {
+                mode: 0o40700,
+                mtime: Some(1_000_000_000),
+            }),
         );
         j.entries.push(entry("a.txt", 0, 10));
         j.entries.push(entry("docs/b.txt", 100, 20));
@@ -299,6 +358,12 @@ mod tests {
         assert_eq!(back.committed_len, 200);
         assert_eq!(back.method(), Method::Deflate(6));
         assert_eq!(back.folders, j.folders);
+        // The folder's own permissions and time, and the id its record
+        // holds too.
+        assert_eq!(back.own, j.own);
+        assert_eq!(back.id.len(), 32);
+        assert_eq!(back.id, j.id);
+        assert_ne!(new_id(), new_id());
     }
 
     /// A journal can only name paths below the folder, entries that do not

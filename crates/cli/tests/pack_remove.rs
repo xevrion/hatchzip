@@ -478,10 +478,74 @@ fn set_folder_time(dir: &Path, secs: u64) {
         .unwrap();
 }
 
-/// Windows opens a folder only with backup semantics, which `File` does
-/// not ask for; the folders keep the time they were made at.
-#[cfg(not(unix))]
-fn set_folder_time(_dir: &Path, _secs: u64) {}
+/// Windows opens a folder only with backup semantics, and setting a time
+/// needs the right to write attributes.
+#[cfg(windows)]
+fn set_folder_time(dir: &Path, secs: u64) {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+fn folder_time(dir: &Path) -> u64 {
+    let m = fs::metadata(dir).unwrap().modified().unwrap();
+    m.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// CI sets this for every test run, on all three systems.
+fn on_ci() -> bool {
+    std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some()
+}
+
+/// Says in the test run's own output that a test did not run here, and
+/// fails where it has to: a skip that nobody sees is a test that passes
+/// without testing. Written to the stream itself, which the test harness
+/// does not capture.
+fn skipped(test: &str, why: &str, must_run: bool) {
+    use std::io::Write;
+    assert!(!must_run, "{test} has to run here, but: {why}");
+    let _ = writeln!(std::io::stderr(), "SKIPPED {test}: {why}");
+}
+
+/// The folder that was packed has no entry in the archive, so its own
+/// permissions and time are in the journal, and a restore gives them back:
+/// whether the pack only took files out of it or removed it altogether.
+#[test]
+fn the_folders_own_permissions_and_time_come_back_with_a_restore() {
+    let all = folders(&tree());
+    for (point, after) in [("pack-after-folder-flush", 0), ("pack-after-rmdir", all)] {
+        let t = tree();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&t.src, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        set_folder_time(&t.src, 1_400_000_000);
+        assert_eq!(folder_time(&t.src), 1_400_000_000);
+        crashed(&t, point, after);
+        if after == all {
+            assert!(!t.src.exists(), "the folder itself was to be removed");
+        } else {
+            assert_ne!(folder_time(&t.src), 1_400_000_000, "removing changes it");
+        }
+        assert_ok(&restore(&t, &[]));
+        assert_restored(&t, point);
+        assert_eq!(folder_time(&t.src), 1_400_000_000, "{point}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&t.src).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, 0o700, "{point}");
+        }
+    }
+}
 
 #[test]
 fn killed_before_the_journal_exists() {
@@ -928,12 +992,58 @@ fn a_source_changed_before_it_is_opened_is_left_out() {
     source_changes_at("listed", false);
 }
 
-/// Windows keeps other programs from writing to a file pack has open, so
-/// there is nothing to notice there.
+/// On Linux and macOS nothing keeps another program from changing a file
+/// pack is reading, so the change has to be noticed.
 #[cfg(unix)]
 #[test]
 fn a_source_changed_while_it_is_read_is_left_out() {
     source_changes_at("reading", false);
+}
+
+/// Windows keeps other programs from writing to, replacing or deleting a
+/// file pack has open, so there the same attempts are refused by the
+/// system, and the file goes into the archive as it was.
+#[cfg(windows)]
+#[test]
+fn a_source_cannot_be_changed_while_it_is_read() {
+    let name = "deep/a/b/c/d/e/f/leaf.txt";
+    for how in ["grow", "shrink", "delete", "replace"] {
+        let t = tree();
+        let spec = format!("reading:{how}:{name}");
+        let out = pack(
+            &t,
+            &[],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "3"),
+                ("HATCHZIP_PACK_TOUCH", &spec),
+            ],
+        );
+        // The attempt was made, and it failed.
+        let err = text(&out.stderr);
+        assert!(
+            err.contains("touching") && err.contains("failed"),
+            "{how}: {err}"
+        );
+        if how != "replace" {
+            assert_ok(&out);
+            assert_packed(&t, how);
+            continue;
+        }
+        // The file that was to take its place could not, and is still next
+        // to where it was: something that appeared while the folder was
+        // packed, which is left and listed.
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(err.contains("appeared while it was packed"), "{err}");
+        let swap = t.src.join(format!("{name}.swap"));
+        assert!(swap.is_file() && !t.src.join(name).exists());
+        let Held::File(bytes) = &t.held[name] else {
+            panic!("{name} is a file");
+        };
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        let mut data = Vec::new();
+        zip.by_name(name).unwrap().read_to_end(&mut data).unwrap();
+        assert!(data == *bytes, "{name} differs in the archive");
+    }
 }
 
 #[test]
@@ -1072,6 +1182,322 @@ fn a_journal_this_computer_did_not_write_is_refused() {
         assert_eq!(manifest(&t.src), t.before);
         assert_eq!(fs::read(&t.journal).unwrap(), planted.0);
         assert_eq!(fs::read(&t.work).unwrap(), planted.1);
+    }
+}
+
+/// Removes this computer's record of the pack into `archive`, as moving the
+/// drive to another computer, another user or a reset profile would.
+fn lose_record(archive: &Path) {
+    let archive = fs::canonicalize(archive.parent().unwrap())
+        .unwrap()
+        .join(archive.file_name().unwrap());
+    let mut lost = 0;
+    for r in fs::read_dir(state_dir().join("packs")).unwrap() {
+        let path = r.unwrap().path();
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        if v["archive"].as_str() == archive.to_str() {
+            fs::remove_file(&path).unwrap();
+            lost += 1;
+        }
+    }
+    assert_eq!(lost, 1, "this pack has one record");
+}
+
+fn finish(t: &Tree) -> Output {
+    hatchzip(&["pack", "--finish", s(&t.archive)], &[])
+}
+
+/// A pack whose record is lost cannot go on: a resume removes files, and
+/// the journal alone proves nothing. `--finish` is the way on that needs no
+/// record. It makes the archive a normal ZIP of what was packed and touches
+/// nothing in the folder.
+#[test]
+fn a_pack_whose_record_is_lost_can_be_finished_as_it_is() {
+    for (point, after) in [
+        ("pack-after-journal", 1),
+        ("pack-after-remove", 4),
+        ("pack-after-compress", 1),
+        ("pack-after-index", 0),
+        ("pack-after-done", 0),
+    ] {
+        let when = format!("{point}#{after}");
+        let t = tree();
+        crashed(&t, point, after);
+        let journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+        let committed: Vec<String> = journal["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!committed.is_empty(), "{when}");
+        lose_record(&t.archive);
+        let folder = (manifest(&t.src), holdings(&t.src));
+
+        // Neither the same command nor a restore follows the journal now.
+        for out in [pack(&t, &[], &[]), restore(&t, &[])] {
+            assert!(!out.status.success(), "{when}");
+            let err = text(&out.stderr);
+            assert!(err.contains("no record"), "{when}: {err}");
+            assert!(err.contains("--finish") && err.contains("--into"), "{err}");
+            assert_eq!((manifest(&t.src), holdings(&t.src)), folder, "{when}");
+        }
+
+        let out = finish(&t);
+        assert_ok(&out);
+        assert!(text(&out.stdout).contains("Nothing more was removed"));
+        assert_eq!(
+            (manifest(&t.src), holdings(&t.src)),
+            folder,
+            "{when}: --finish changed the folder"
+        );
+        assert!(!t.work.exists() && !t.journal.exists(), "{when}: leftovers");
+        unzip_tests(&t.archive);
+        // Every file is in the folder or in the archive, as it was.
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        for (name, held) in &t.held {
+            let packed = committed.contains(name);
+            assert!(
+                packed || t.src.join(name).symlink_metadata().is_ok(),
+                "{when}: {name} is nowhere"
+            );
+            let Held::File(bytes) = held else {
+                continue;
+            };
+            if packed {
+                let mut data = Vec::new();
+                zip.by_name(name).unwrap().read_to_end(&mut data).unwrap();
+                assert!(data == *bytes, "{when}: {name} differs in the archive");
+            } else {
+                assert!(
+                    zip.by_name(name).is_err(),
+                    "{when}: {name} was not committed"
+                );
+            }
+        }
+        // And nothing is left that a later run would take for a pack.
+        let again = finish(&t);
+        assert!(!again.status.success());
+        assert!(text(&again.stderr).contains("nothing to finish"));
+    }
+}
+
+/// `--restore` without a record only goes ahead into a folder the person
+/// names. It removes nothing there: what the pack had not removed yet is
+/// found by the extraction, compared, and kept.
+#[test]
+fn a_pack_whose_record_is_lost_is_put_back_into_a_folder_that_is_named() {
+    for (point, after) in [("pack-after-journal", 1), ("pack-after-remove", 4)] {
+        let when = format!("{point}#{after}");
+        let t = tree();
+        crashed(&t, point, after);
+        lose_record(&t.archive);
+        // A file that changed since it was packed is the person's. In the
+        // second batch, so one of the two kills leaves it in the folder.
+        let changed = "index.html";
+        let still_there = t.src.join(changed).exists();
+        if still_there {
+            fs::write(t.src.join(changed), b"changed, and the record is lost").unwrap();
+        }
+        let refused = restore(&t, &[]);
+        assert!(!refused.status.success(), "{when}");
+        assert!(text(&refused.stderr).contains("--into"), "{refused:?}");
+
+        let out = hatchzip(
+            &[
+                "pack",
+                "--restore",
+                s(&t.archive),
+                "--into",
+                s(&t.src),
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        );
+        assert_ok(&out);
+        if still_there {
+            assert_restored_beside(
+                &t,
+                &[(
+                    changed,
+                    "index (2).html",
+                    b"changed, and the record is lost",
+                )],
+                &when,
+            );
+        } else {
+            assert_restored(&t, &when);
+        }
+        assert_forgotten(&t.archive);
+    }
+}
+
+/// The same after the drive was moved: the archive and the folder are at
+/// other paths than the journal names, and the person names both.
+#[test]
+fn a_pack_moved_elsewhere_is_put_back_where_the_person_says() {
+    let t = tree();
+    crashed(&t, "pack-after-remove", 4);
+    lose_record(&t.archive);
+    let moved = TempDir::new().unwrap();
+    for name in [
+        "site",
+        "site.zip.hatchzip-pack",
+        "site.zip.hatchzip-packing",
+    ] {
+        fs::rename(t.tmp.path().join(name), moved.path().join(name)).unwrap();
+    }
+    let (archive, src) = (moved.path().join("site.zip"), moved.path().join("site"));
+    let refused = hatchzip(&["pack", "--restore", s(&archive), "--keep-free", "0"], &[]);
+    assert!(!refused.status.success());
+    let out = hatchzip(
+        &[
+            "pack",
+            "--restore",
+            s(&archive),
+            "--into",
+            s(&src),
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    );
+    assert_ok(&out);
+    assert_eq!(manifest(&src), t.before, "the tree came back changed");
+    let left: Vec<_> = fs::read_dir(moved.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "site")
+        .collect();
+    assert!(left.is_empty(), "left next to the folder: {left:?}");
+    assert_forgotten(&archive);
+}
+
+/// A journal that is older than the archive, as a drive that did not keep
+/// its writes in order can leave after a power cut: the archive holds
+/// files past what the journal records, and they are gone from the folder.
+/// Cutting the archive back to the journal would lose them, so nothing is
+/// cut and nothing removed, by a resume, a restore or `--finish`.
+#[test]
+fn a_journal_older_than_the_archive_cuts_nothing() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 0);
+    let old = fs::read(&t.journal).unwrap();
+    // The second batch is committed and its files are removed.
+    let out = pack(
+        &t,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "3"),
+            ("HATCHZIP_CRASH_AT", "pack-after-folder-flush"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!out.status.success());
+    let new = fs::read(&t.journal).unwrap();
+    assert_ne!(old, new);
+    fs::write(&t.journal, &old).unwrap();
+    let before = (fs::read(&t.work).unwrap(), manifest(&t.src));
+    for out in [pack(&t, &[], &[]), restore(&t, &[]), finish(&t)] {
+        assert!(!out.status.success(), "{out:?}");
+        let err = text(&out.stderr);
+        assert!(err.contains("older than the archive"), "{err}");
+        assert!(err.contains("nothing was cut"), "{err}");
+        assert!(
+            fs::read(&t.work).unwrap() == before.0,
+            "the archive changed"
+        );
+        assert_eq!(manifest(&t.src), before.1, "the folder changed");
+    }
+    assert!(fs::read(&t.journal).unwrap() == old, "the journal changed");
+    // With the journal that belongs to it, the pack goes on and loses
+    // nothing.
+    fs::write(&t.journal, &new).unwrap();
+    assert_nothing_lost(&t, "after the journal was put back");
+    assert_ok(&pack(&t, &[], &[]));
+    assert_packed(&t, "after the journal was put back");
+}
+
+/// A save of the journal can fail after the new journal is in place. The
+/// run cannot know which one is on disk, so it cuts nothing, and the next
+/// run goes by the journal it finds: at every save a pack makes, no file
+/// is lost and the same command completes it.
+#[test]
+fn a_journal_save_that_fails_once_written_loses_nothing() {
+    let mut failed = 0;
+    for nth in 0..40 {
+        let t = tree();
+        let out = pack(
+            &t,
+            &[],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "3"),
+                ("HATCHZIP_PACK_FAIL_SAVE", &nth.to_string()),
+            ],
+        );
+        if out.status.success() {
+            // Fewer saves than that: every one of them was failed above.
+            assert_packed(&t, "no save failed");
+            break;
+        }
+        failed += 1;
+        let when = format!("save {nth} failed");
+        assert!(
+            text(&out.stderr).contains("asked for this save to fail"),
+            "{when}: {out:?}"
+        );
+        assert_nothing_lost(&t, &when);
+        assert_ok(&pack(&t, &[], &[]));
+        assert_packed(&t, &when);
+    }
+    assert!(failed >= 4, "only {failed} saves were failed");
+}
+
+/// Outside `--yes`, the folder's name has to be typed: an answer that does
+/// not name it changes nothing.
+#[test]
+fn the_folders_name_confirms_a_pack_and_nothing_else_does() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let answering = |t: &Tree, answer: &str| -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+            .args(["pack", s(&t.src), "-o", s(&t.archive), "--remove-sources"])
+            .args(["--keep-free", "0"])
+            .env("HATCHZIP_STATE_DIR", state_dir())
+            .env("HATCHZIP_ASK_ANYWAY", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for answer in ["y\n", "yes\n", "\n", "Site\n", "site.zip\n", " site\n", ""] {
+        let t = tree();
+        let out = answering(&t, answer);
+        assert_refused(&t, &out, "not the folder's name");
+        let asked = text(&out.stdout);
+        assert!(asked.contains("This is not a backup"), "{asked}");
+        assert!(asked.contains("permanently removed"), "{asked}");
+        assert!(asked.contains("the only copy"), "{asked}");
+    }
+    for answer in ["site\n", "site\r\n", "site"] {
+        let t = tree();
+        assert_ok(&answering(&t, answer));
+        assert_packed(&t, "confirmed by name");
     }
 }
 
@@ -1290,10 +1716,15 @@ fn restore_leaves_a_kept_hard_link_as_it_is() {
     assert!(!t.archive.exists() && !t.work.exists() && !t.journal.exists());
 }
 
-/// A network or FUSE mount is refused; the knob stands in for one.
+/// A network or FUSE mount is refused, and so is exFAT, which cannot tell a
+/// changed file from an unchanged one; the knob stands in for each.
 #[test]
 fn file_systems_whose_flush_cannot_be_relied_on_are_refused() {
-    for (kind, says) in [("network", "network file system"), ("fuse", "FUSE")] {
+    for (kind, says) in [
+        ("network", "network file system"),
+        ("fuse", "FUSE"),
+        ("exfat", "exFAT"),
+    ] {
         let t = tree();
         let out = pack(&t, &[], &[("HATCHZIP_PACK_FS", kind)]);
         assert_refused(&t, &out, says);
@@ -1310,6 +1741,12 @@ fn an_archive_on_another_drive_is_refused() {
     let shm = Path::new("/dev/shm");
     let other = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
     if other(shm).is_none() || other(shm) == other(t.tmp.path()) {
+        // CI's runner has it as a drive of its own.
+        skipped(
+            "an_archive_on_another_drive_is_refused",
+            "/dev/shm is missing or on the drive the tests run on",
+            on_ci(),
+        );
         return;
     }
     let archive = shm.join(format!("hatchzip-test-{}.zip", std::process::id()));
@@ -1430,10 +1867,78 @@ mod unix {
         assert_eq!(manifest(&t.src), t.before);
         assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
 
-        assert_ok(&pack(&t, &["--drop-metadata"], &[]));
+        // Losing them is said before anything goes, by kind and by count,
+        // in the check and in the run.
+        for extra in [&["--drop-metadata", "--check"][..], &["--drop-metadata"]] {
+            let out = pack(&t, extra, &[]);
+            assert_ok(&out);
+            let err = text(&out.stderr);
+            assert!(err.contains("gone for good"), "{err}");
+            assert!(err.contains("2 items: other extended attributes"), "{err}");
+        }
         assert!(!t.src.exists());
         assert_ok(&extract(&t.archive, &t.src, &[]));
         assert_eq!(manifest(&t.src), t.before);
+    }
+
+    /// The folder that is packed is removed too, and no entry of the
+    /// archive stands for it, so what it carries itself is looked at like
+    /// what is inside it.
+    #[test]
+    fn what_the_folder_itself_carries_is_refused_unless_dropped() {
+        let t = tree();
+        if !set_xattr(&t.src) {
+            skipped(
+                "what_the_folder_itself_carries_is_refused_unless_dropped",
+                "no tool set an extended attribute",
+                on_ci(),
+            );
+            return;
+        }
+        let out = pack(&t, &[], &[]);
+        assert_refused(&t, &out, "the folder itself");
+        assert!(text(&out.stderr).contains("user.hatchzip.test"), "{out:?}");
+        let out = pack(&t, &["--drop-metadata"], &[]);
+        assert_ok(&out);
+        assert!(
+            text(&out.stderr).contains("1 item: other extended attributes"),
+            "{out:?}"
+        );
+        assert_packed(&t, "the folder's own attribute dropped");
+    }
+
+    /// The files go back into the folder they were in. A link put where
+    /// that folder was is not it: nothing is written through it, and no
+    /// folder behind it has its permissions or time set.
+    #[test]
+    fn a_restore_does_not_go_through_a_link_at_the_folders_path() {
+        use std::os::unix::fs::PermissionsExt;
+        for point in ["pack-after-journal", "pack-after-rename"] {
+            let t = tree();
+            crashed(&t, point, 0);
+            let moved = t.tmp.path().join("bystander-folder");
+            fs::rename(&t.src, &moved).unwrap();
+            let elsewhere = t.tmp.path().join("elsewhere");
+            fs::create_dir_all(elsewhere.join("media")).unwrap();
+            fs::set_permissions(elsewhere.join("media"), fs::Permissions::from_mode(0o700))
+                .unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &t.src).unwrap();
+            let before = (manifest(&elsewhere), fs::read(&t.journal).unwrap());
+
+            let out = restore(&t, &[]);
+            assert!(!out.status.success(), "{point}: {out:?}");
+            let err = text(&out.stderr);
+            assert!(err.contains("not the folder that was packed"), "{err}");
+            assert_eq!(manifest(&elsewhere), before.0, "{point}: written through");
+            assert!(fs::read(&t.journal).unwrap() == before.1, "{point}");
+
+            // With the folder back in its place, the restore completes.
+            fs::remove_file(&t.src).unwrap();
+            fs::rename(&moved, &t.src).unwrap();
+            fs::remove_dir_all(&elsewhere).unwrap();
+            assert_ok(&restore(&t, &[]));
+            assert_restored(&t, point);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1657,8 +2162,13 @@ mod windows {
     fn symbolic_links_are_refused() {
         let t = tree();
         let link = t.src.join("link.html");
-        // Needs Developer Mode or an elevated prompt.
-        if std::os::windows::fs::symlink_file(t.src.join("index.html"), &link).is_err() {
+        // Needs Developer Mode or an elevated prompt, which CI's runner is.
+        if let Err(e) = std::os::windows::fs::symlink_file(t.src.join("index.html"), &link) {
+            skipped(
+                "symbolic_links_are_refused",
+                &format!("no link could be made ({e})"),
+                on_ci(),
+            );
             return;
         }
         let out = pack(&t, &[], &[]);
@@ -1666,6 +2176,142 @@ mod windows {
         assert!(text(&out.stderr).contains("symbolic link"), "{out:?}");
         assert!(fs::symlink_metadata(&link).is_ok());
         assert!(!t.work.exists() && !t.journal.exists() && !t.archive.exists());
+    }
+
+    /// The folder that is packed is removed too, so what it carries itself
+    /// is looked at like what is inside it.
+    #[test]
+    fn what_the_folder_itself_carries_is_refused_unless_dropped() {
+        let t = tree();
+        let set = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(&t.src)
+            .status();
+        assert!(set.is_ok_and(|s| s.success()));
+        let out = pack(&t, &[], &[]);
+        assert_refused(&t, &out, "the folder itself");
+        assert!(text(&out.stderr).contains("hidden"), "{out:?}");
+        let out = pack(&t, &["--drop-metadata"], &[]);
+        assert_ok(&out);
+        let err = text(&out.stderr);
+        assert!(err.contains("gone for good"), "{err}");
+        assert!(err.contains("1 item: the read-only, hidden"), "{err}");
+        assert_packed(&t, "the folder's own attribute dropped");
+    }
+
+    /// Opens `path` in another process and keeps it open, sharing it with
+    /// other programs as `share` says (`None`, `Read`), until the process
+    /// is killed.
+    fn hold_open(path: &Path, share: &str) -> std::process::Child {
+        use std::io::BufRead;
+        let script = format!(
+            "$f = [System.IO.File]::Open('{}', 'Open', 'Read', '{share}'); \
+             [Console]::Out.WriteLine('held'); Start-Sleep -Seconds 300",
+            path.display()
+        );
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("powershell runs");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(
+            line.trim(),
+            "held",
+            "the other process did not open the file"
+        );
+        child
+    }
+
+    /// A file another program holds open does not stop the plan. One that
+    /// is not shared at all cannot be read, so it is not packed. One that
+    /// may be read is packed and compared, and cannot be removed. Either
+    /// way it stays in the folder as it is and is listed.
+    #[test]
+    fn a_file_another_program_holds_open_is_left_and_listed() {
+        let name = "index.html";
+        for (share, packed, says) in [
+            ("None", false, "not packed and are still in the folder"),
+            (
+                "Read",
+                true,
+                "in the archive and were also left in the folder",
+            ),
+        ] {
+            let t = tree();
+            let Held::File(bytes) = t.held[name].clone() else {
+                panic!("{name} is a file");
+            };
+            let mut holder = hold_open(&t.src.join(name), share);
+            // While it is held, another open that would write is refused,
+            // so the test is holding what it says it holds.
+            assert!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(t.src.join(name))
+                    .is_err(),
+                "{share}: the file is not held"
+            );
+            let out = pack(&t, &[], &[]);
+            holder.kill().unwrap();
+            holder.wait().unwrap();
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{share}: {out:?}");
+            assert!(!err.contains("cannot be counted"), "{share}: {err}");
+            assert!(err.contains(says) && err.contains(name), "{share}: {err}");
+            assert_eq!(fs::read(t.src.join(name)).unwrap(), bytes, "{share}");
+            assert_eq!(holdings(&t.src).len(), 1, "{share}: other files were left");
+            assert!(!t.work.exists() && !t.journal.exists(), "{share}");
+            let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+            if packed {
+                let mut data = Vec::new();
+                zip.by_name(name).unwrap().read_to_end(&mut data).unwrap();
+                assert!(data == bytes, "{share}: {name} differs in the archive");
+            } else {
+                assert!(zip.by_name(name).is_err(), "{share}: {name} was packed");
+            }
+        }
+    }
+
+    /// The files go back into the folder they were in, never through a
+    /// link put where it was.
+    #[test]
+    fn a_restore_does_not_go_through_a_link_at_the_folders_path() {
+        let t = tree();
+        crashed(&t, "pack-after-journal", 0);
+        let moved = t.tmp.path().join("bystander-folder");
+        fs::rename(&t.src, &moved).unwrap();
+        let elsewhere = t.tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        if let Err(e) = std::os::windows::fs::symlink_dir(&elsewhere, &t.src) {
+            fs::rename(&moved, &t.src).unwrap();
+            skipped(
+                "a_restore_does_not_go_through_a_link_at_the_folders_path",
+                &format!("no link could be made ({e})"),
+                on_ci(),
+            );
+            return;
+        }
+        let journal = fs::read(&t.journal).unwrap();
+        let out = restore(&t, &[]);
+        assert!(!out.status.success(), "{out:?}");
+        let err = text(&out.stderr);
+        assert!(err.contains("not the folder that was packed"), "{err}");
+        assert_eq!(
+            fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "written through"
+        );
+        assert!(fs::read(&t.journal).unwrap() == journal);
+
+        fs::remove_dir(&t.src).unwrap();
+        fs::rename(&moved, &t.src).unwrap();
+        fs::remove_dir_all(&elsewhere).unwrap();
+        assert_ok(&restore(&t, &[]));
+        assert_restored(&t, "the folder back in its place");
     }
 
     /// A folder OneDrive keeps in sync is refused.

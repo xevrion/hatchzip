@@ -54,6 +54,40 @@ pub struct Identity {
     pub volume: u64,
 }
 
+/// Why pack removes no files on a network file system, in the words each
+/// system's `unreliable_filesystem` gives.
+pub const NETWORK: &str =
+    "a network file system, where HatchZip cannot rely on a flush having reached the disk";
+pub const FUSE: &str =
+    "a FUSE file system, where HatchZip cannot rely on a flush having reached the disk";
+/// And on FAT and exFAT: a file's time is kept to two seconds there and no
+/// time of change at all, so a file another program wrote to cannot be told
+/// from one nobody touched, and neither keeps a log that holds a rename and
+/// the removals after it in order across a power cut.
+pub const FAT: &str = "a FAT file system, which keeps a file's time to two seconds and no time \
+                       of change, so a file that changed cannot be told from one that did not";
+pub const EXFAT: &str = "an exFAT file system, which keeps no time of change for a file and no \
+                         log of its own, so a file that changed cannot be told from one that \
+                         did not";
+
+/// One thing an item carries that a ZIP made by pack does not bring back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost {
+    /// What kind of thing, for a count over many items: `Finder tags`.
+    pub kind: &'static str,
+    /// The same for one item, for a refusal: `Finder tags (Red, Work)`.
+    pub detail: String,
+}
+
+impl Lost {
+    pub fn of(kind: &'static str) -> Self {
+        Self {
+            kind,
+            detail: kind.to_owned(),
+        }
+    }
+}
+
 /// An absolute environment variable as a path. Relative values are ignored,
 /// so a crafted variable cannot send profile state into the archive's folder.
 pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {

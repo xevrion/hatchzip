@@ -244,9 +244,95 @@ pub fn meta_identity(path: &Path, _meta: &fs::Metadata) -> io::Result<super::Ide
     path_identity(path)
 }
 
-/// How many names a regular file has.
+/// How many names a regular file has. Only attributes are asked for, as in
+/// [`path_identity`], so a file another program holds open without sharing
+/// it is counted like any other.
 pub fn names(path: &Path, _meta: &fs::Metadata) -> io::Result<u64> {
-    link_count(path)
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: all zeros is a valid value, and the call fills it.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks.into())
+}
+
+/// Removes the file or link `name` (components joined by `/`) below `root`
+/// if it is still what `compared` describes. The handle whose identity is
+/// checked is the one the removal goes through, so nothing put at the path
+/// in between is removed in its place, and a file another program holds
+/// open without sharing its deletion fails here and stays.
+pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_WRITE, FileDispositionInfo,
+        FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+    // FILE_DISPOSITION_FLAG_DELETE, _POSIX_SEMANTICS and
+    // _IGNORE_READONLY_ATTRIBUTE: what `fs::remove_file` asks for, so a
+    // read-only file goes as it does there.
+    const DELETE_AS_REMOVE_FILE: u32 = 0x1 | 0x2 | 0x10;
+
+    let path = root.join(name.split('/').collect::<std::path::PathBuf>());
+    let file = fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    if file_identity(&file)? != *compared {
+        return Ok(false);
+    }
+    let handle = file.as_raw_handle();
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: DELETE_AS_REMOVE_FILE,
+    };
+    // SAFETY: `ex` is a local of the size passed, and the handle is open.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfoEx,
+            (&raw const ex).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok != 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    // A system or file system from before the extended call.
+    if !matches!(
+        e.raw_os_error(),
+        Some(
+            ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | 87 /* ERROR_INVALID_PARAMETER */
+        )
+    ) {
+        return Err(e);
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: as above.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 /// Windows files have owners, but extraction gives every file to whoever
@@ -330,9 +416,8 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
 fn own_permissions(path: &Path) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::{ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce};
+    use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
 
-    const INHERITED_ACE: u8 = 0x10;
     let name = wide(path);
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
@@ -353,35 +438,81 @@ fn own_permissions(path: &Path) -> io::Result<bool> {
     if status != 0 {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
-    let mut own = false;
-    if !dacl.is_null() {
-        // SAFETY: `dacl` points into the descriptor, which is still alive.
-        let count = unsafe { (*dacl).AceCount };
-        for i in 0..u32::from(count) {
-            let mut ace = std::ptr::null_mut();
-            // SAFETY: `i` is below the count the list itself gives, and
-            // every entry starts with an `ACE_HEADER`.
-            if unsafe { GetAce(dacl, i, &mut ace) } != 0
-                && unsafe { (*ace.cast::<ACE_HEADER>()).AceFlags } & INHERITED_ACE == 0
-            {
-                own = true;
-                break;
-            }
+    // The list is inside the descriptor, which stays allocated until every
+    // way out of `own_entry` has been taken.
+    let own = own_entry(std::ptr::NonNull::new(dacl));
+    // SAFETY: allocated by `GetNamedSecurityInfoW`, freed once, and nothing
+    // that points into it is used after this.
+    unsafe { LocalFree(descriptor) };
+    own
+}
+
+/// Whether the access control list at `dacl` has an entry that is not
+/// inherited. An item can have no list at all, which gives everyone access
+/// and holds no entry: the system then hands back a null pointer, which is
+/// `None` here.
+///
+/// The list comes from the system, but nothing is read from it on trust:
+/// the system is asked whether it is a well-formed list, and each entry's
+/// header must lie inside the list's own length, at an address a header can
+/// be at, before it is looked at. The caller keeps the memory alive.
+fn own_entry(
+    dacl: Option<std::ptr::NonNull<windows_sys::Win32::Security::ACL>>,
+) -> io::Result<bool> {
+    use std::ptr::NonNull;
+    use windows_sys::Win32::Security::{ACE_HEADER, GetAce, IsValidAcl};
+
+    const INHERITED_ACE: u8 = 0x10;
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "a malformed permission list");
+    let Some(dacl) = dacl else {
+        return Ok(false);
+    };
+    // SAFETY: `dacl` is not null and is the list a successful
+    // `GetNamedSecurityInfoW` returned, whose descriptor the caller has not
+    // freed. The call only reads it.
+    if unsafe { IsValidAcl(dacl.as_ptr()) } == 0 {
+        return Err(malformed());
+    }
+    // SAFETY: as above, and the system has just vouched for its header.
+    let (count, len) = {
+        let list = unsafe { dacl.as_ref() };
+        (u32::from(list.AceCount), usize::from(list.AclSize))
+    };
+    let start = dacl.as_ptr() as usize;
+    let end = start.checked_add(len).ok_or_else(malformed)?;
+    for i in 0..count {
+        let mut ace = std::ptr::null_mut();
+        // SAFETY: `i` is below the count the valid list gives, and `ace` is
+        // a local the call fills.
+        if unsafe { GetAce(dacl.as_ptr(), i, &mut ace) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let header = NonNull::new(ace.cast::<ACE_HEADER>()).ok_or_else(malformed)?;
+        let at = header.as_ptr() as usize;
+        let inside = at >= start
+            && at
+                .checked_add(size_of::<ACE_HEADER>())
+                .is_some_and(|after| after <= end);
+        if !inside || !at.is_multiple_of(align_of::<ACE_HEADER>()) {
+            return Err(malformed());
+        }
+        // SAFETY: not null, aligned, and wholly inside the list, which is
+        // alive and which nothing writes to.
+        if unsafe { header.as_ref() }.AceFlags & INHERITED_ACE == 0 {
+            return Ok(true);
         }
     }
-    // SAFETY: allocated by `GetNamedSecurityInfoW`, freed once.
-    unsafe { LocalFree(descriptor) };
-    Ok(own)
+    Ok(false)
 }
 
 /// What the item at `path` carries that a ZIP made by pack does not bring
 /// back on Windows: the read-only, hidden, system and encrypted attributes,
 /// alternate data streams (the mark of a downloaded file is one), and
 /// permissions of its own. `meta` is the item's own, not followed.
-pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Option<String>> {
+pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::Lost>> {
     use std::os::windows::fs::MetadataExt;
 
-    let mut lost: Vec<String> = Vec::new();
+    let mut lost = Vec::new();
     let attrs = meta.file_attributes();
     let named: Vec<&str> = [
         (FILE_ATTRIBUTE_READONLY, "read-only"),
@@ -394,15 +525,26 @@ pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Option<Stri
     .map(|(_, name)| name)
     .collect();
     if !named.is_empty() {
-        lost.push(format!("the {} attribute", named.join(", ")));
+        lost.push(super::Lost {
+            kind: "the read-only, hidden, system or encrypted attribute",
+            detail: format!("the {} attribute", named.join(", ")),
+        });
     }
     if let Some(stream) = alternate_stream(path)? {
-        lost.push(format!("an alternate data stream ({stream})"));
+        // What a browser leaves on a file it downloaded.
+        let kind = match stream.as_str() {
+            ":Zone.Identifier:$DATA" => "the mark of a downloaded file (an alternate data stream)",
+            _ => "an alternate data stream",
+        };
+        lost.push(super::Lost {
+            kind,
+            detail: format!("an alternate data stream ({stream})"),
+        });
     }
     if own_permissions(path)? {
-        lost.push("permissions of its own".into());
+        lost.push(super::Lost::of("permissions of its own"));
     }
-    Ok((!lost.is_empty()).then(|| lost.join(", ")))
+    Ok(lost)
 }
 
 /// The name of the file system `dir` is on, such as `NTFS` or `FAT32`.
@@ -439,19 +581,34 @@ fn file_system_name(dir: &Path) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..len]))
 }
 
-/// Why pack does not remove files from the file system `dir` is on: a
-/// network share, mapped to a drive letter or not, whose flush it cannot
-/// rely on. Windows has no common mark for a user-space file system.
+/// Why pack does not remove files from the file system `dir` is on. A
+/// network share, mapped to a drive letter or not, is one whose flush it
+/// cannot rely on. And only NTFS and ReFS are taken: nothing here can flush
+/// a folder, so a journal's rename is only as durable as the file system
+/// makes it, and those two log a rename before any removal that follows
+/// it. FAT and exFAT keep no log, so a power cut can keep the removals and
+/// lose the journal that covers them; they also keep a file's time to two
+/// seconds and no time of change. Windows has no common mark for a
+/// user-space file system, so one that calls itself anything else is
+/// refused with the rest.
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     use std::path::Prefix;
     let real = fs::canonicalize(dir).ok()?;
-    match real.components().next() {
-        Some(Component::Prefix(p))
-            if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
-        {
-            Some("a network file system")
+    if let Some(Component::Prefix(p)) = real.components().next()
+        && matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    {
+        return Some(super::NETWORK);
+    }
+    match file_system_name(dir) {
+        Some(name) if name.eq_ignore_ascii_case("NTFS") || name.eq_ignore_ascii_case("ReFS") => {
+            None
         }
-        _ => None,
+        Some(name) if name.to_ascii_uppercase().starts_with("FAT") => Some(super::FAT),
+        Some(name) if name.eq_ignore_ascii_case("exFAT") => Some(super::EXFAT),
+        _ => Some(
+            "a file system other than NTFS and ReFS, the two on which HatchZip knows a \
+             journal's rename to be kept ahead of the removals that follow it",
+        ),
     }
 }
 
@@ -590,6 +747,13 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
 /// Directory handles can't be flushed here; NTFS journals renames itself.
 pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Flushes a file that was just renamed into place. A folder cannot be
+/// flushed here, but flushing a file makes NTFS write its log, which holds
+/// the rename, to the drive.
+pub fn flush_renamed(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
 /// Truncates through `SetEndOfFile`, which makes NTFS free the clusters at

@@ -124,6 +124,10 @@ pub(crate) fn forget(archive: &Path) {
 struct PackRecord {
     archive: PathBuf,
     source: PathBuf,
+    /// The id the pack's journal holds too, so this vouches for that
+    /// journal and for no other that names the same two paths.
+    #[serde(default)]
+    id: String,
 }
 
 fn pack_file(archive: &Path) -> Option<PathBuf> {
@@ -136,8 +140,9 @@ fn pack_file(archive: &Path) -> Option<PathBuf> {
 
 /// Notes that the person started packing `source` into `archive` and
 /// removing its files. A resume removes files, so one that can't be noted
-/// is not started.
-pub(crate) fn remember_pack(archive: &Path, source: &Path) -> Result<()> {
+/// is not started. The record is on disk when this returns, wherever the
+/// system has a way to say so: the first file is removed only after it.
+pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<()> {
     let file = pack_file(archive).ok_or_else(|| {
         anyhow!(
             "HatchZip cannot find your profile folder to record this pack in, which it needs \
@@ -147,12 +152,14 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path) -> Result<()> {
     let record = PackRecord {
         archive: archive.to_path_buf(),
         source: source.to_path_buf(),
+        id: id.to_owned(),
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(anyhow::Error::from)
         .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| Ok(platform::flush_renamed(&file)?))
         .with_context(|| {
             format!(
                 "recording this pack in {}, which HatchZip needs to resume it. Nothing was \
@@ -162,15 +169,27 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path) -> Result<()> {
         })
 }
 
-/// Whether this computer recorded starting a pack of `source` into
-/// `archive`.
-pub(crate) fn packing(archive: &Path, source: &Path) -> bool {
+/// Whether this computer recorded starting the pack of `source` into
+/// `archive` whose journal holds `id`.
+pub(crate) fn packing(archive: &Path, source: &Path, id: &str) -> bool {
     pack_file(archive)
         .and_then(|f| fs::read(f).ok())
         .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
         .is_some_and(|r| {
-            fsutil::same_path(&r.archive, archive) && fsutil::same_path(&r.source, source)
+            fsutil::same_path(&r.archive, archive)
+                && fsutil::same_path(&r.source, source)
+                && r.id == id
         })
+}
+
+/// The id of the pack into `archive` that this computer recorded starting
+/// from `source`, if it recorded one.
+pub(crate) fn pack_id(archive: &Path, source: &Path) -> Option<String> {
+    pack_file(archive)
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
+        .filter(|r| fsutil::same_path(&r.archive, archive) && fsutil::same_path(&r.source, source))
+        .map(|r| r.id)
 }
 
 /// The archives this computer recorded starting to pack `source` into.
@@ -207,18 +226,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("site.zip");
         let source = tmp.path().join("site");
-        remember_pack(&archive, &source).unwrap();
-        assert!(packing(&archive, &source));
+        remember_pack(&archive, &source, "one").unwrap();
+        assert!(packing(&archive, &source, "one"));
         assert_eq!(packing_into(&source), std::slice::from_ref(&archive));
-        assert!(!packing(&archive, &tmp.path().join("other")));
-        assert!(!packing(&tmp.path().join("other.zip"), &source));
+        assert!(!packing(&archive, &tmp.path().join("other"), "one"));
+        assert!(!packing(&tmp.path().join("other.zip"), &source, "one"));
+        // Nor for another pack of the same folder into the same archive.
+        assert!(!packing(&archive, &source, "two"));
+        assert!(!packing(&archive, &source, ""));
+        assert_eq!(pack_id(&archive, &source).as_deref(), Some("one"));
         // The folder being packed is no output of an extraction.
         assert!(!chose(&archive, &source));
         remember(&archive, &source).unwrap();
         forget(&archive);
-        assert!(packing(&archive, &source));
+        assert!(packing(&archive, &source, "one"));
         forget_pack(&archive);
-        assert!(!packing(&archive, &source));
+        assert!(!packing(&archive, &source, "one"));
     }
 
     #[test]

@@ -325,6 +325,82 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Removes the file or link `name` (components joined by `/`) below `root`
+/// if it is still what `compared` describes. Every folder on the way is
+/// opened in turn without following a link, and the check and the removal
+/// both go through the last one's handle, so a link put in a folder's
+/// place meanwhile leads nowhere else. Between the check and the removal
+/// nothing holds the name: a file put there in that instant would go.
+pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (dirs, last) = match name.rsplit_once('/') {
+        Some((dirs, last)) => (dirs, last),
+        None => ("", name),
+    };
+    let mut dir: OwnedFd = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(root)?
+        .into();
+    for part in dirs.split('/').filter(|p| !p.is_empty()) {
+        let part = std::ffi::CString::new(part).map_err(|_| io::ErrorKind::InvalidInput)?;
+        // SAFETY: `dir` is open and the name is terminated.
+        let next = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                part.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if next < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a descriptor just opened, owned by nothing else.
+        dir = unsafe { OwnedFd::from_raw_fd(next) };
+    }
+    let last = std::ffi::CString::new(last).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // SAFETY: all zeros is a valid `stat`, which the call fills.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is open, the name is terminated and `st` is a local.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            last.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // Every field is an integer of some width, which differs by system.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    let now = super::Identity {
+        size: st.st_size as u64,
+        mtime: (st.st_mtime as i64, st.st_mtime_nsec as u32),
+        ctime: (st.st_ctime as i64, st.st_ctime_nsec as u32),
+        file: st.st_ino as u64,
+        volume: st.st_dev as u64,
+    };
+    if now != *compared {
+        return Ok(false);
+    }
+    // SAFETY: as above. Without `AT_REMOVEDIR` a folder is never removed.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), last.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Flushes a file that was just renamed into place. The flush of its
+/// folder, which [`crate::fsutil::write_atomic`] does, is what makes a
+/// rename durable here, so there is nothing more to do.
+pub fn flush_renamed(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Makes a symbolic link where nothing is, failing with `AlreadyExists`
 /// where something is.
 pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
