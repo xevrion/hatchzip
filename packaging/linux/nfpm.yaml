@@ -1,19 +1,22 @@
-# hatchzip_amd64.deb and hatchzip-x86_64.rpm, built by nfpm from a staging
-# folder the release workflow fills (see packaging/README.md):
+# hatchzip_amd64.deb, hatchzip_arm64.deb and hatchzip-x86_64.rpm, built by
+# nfpm from a staging folder the release workflow fills (see
+# packaging/README.md):
 #
 #   dist/pkg/hatchzip          the static CLI from the release tarball
 #   dist/pkg/hatchzip-gui      the desktop app
 #   dist/pkg/hatchzip.1.gz     `hatchzip man | gzip -9n`
-#   dist/pkg/completions/      `hatchzip completions bash|zsh|fish`
+#   dist/pkg/completions/      bash, zsh and fish completions for hatchzip and hz
 #
 # Then, from the repository root:
 #
-#   HATCHZIP_VERSION=0.1.0 nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_amd64.deb
-#   HATCHZIP_VERSION=0.1.0 nfpm package -f packaging/linux/nfpm.yaml -p rpm -t dist/hatchzip-x86_64.rpm
+#   HATCHZIP_VERSION=0.1.0 HATCHZIP_ARCH=amd64 nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_amd64.deb
+#   HATCHZIP_VERSION=0.1.0 HATCHZIP_ARCH=arm64 nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_arm64.deb
+#   HATCHZIP_VERSION=0.1.0 HATCHZIP_ARCH=amd64 nfpm package -f packaging/linux/nfpm.yaml -p rpm -t dist/hatchzip-x86_64.rpm
 name: hatchzip
 version: ${HATCHZIP_VERSION}
-# Go's name for it; nfpm writes amd64 into the .deb and x86_64 into the .rpm.
-arch: amd64
+# Go's name for it (amd64 or arm64); nfpm writes amd64/arm64 into the .deb
+# and x86_64 into the .rpm.
+arch: ${HATCHZIP_ARCH}
 platform: linux
 section: utils
 priority: optional
@@ -24,11 +27,11 @@ description: |-
   HatchZip extracts an archive from the end and cuts each finished part off
   the archive file as it goes, so it needs free space only for the files
   inside, not for the files and the archive. It checks that the extraction
-  fits before changing anything and resumes after a crash. ZIP, 7z, tar,
-  tar.gz, tar.bz2, tar.xz, RAR and split archives. Includes the hatchzip command (also as hz) and the
-  HatchZip desktop app.
+  fits before changing anything and resumes after a crash. Reads ZIP, 7z,
+  tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR and split archives. Includes
+  the hatchzip command (also as hz) and the HatchZip desktop app.
 vendor: HatchZip
-homepage: https://github.com/xevrion/hatchzip
+homepage: https://hatchzip.dev
 license: MIT OR Apache-2.0
 
 contents:
@@ -57,8 +60,16 @@ contents:
     dst: /usr/share/bash-completion/completions/hatchzip
     file_info:
       mode: 0644
+  - src: dist/pkg/completions/hz.bash
+    dst: /usr/share/bash-completion/completions/hz
+    file_info:
+      mode: 0644
   - src: dist/pkg/completions/hatchzip.fish
     dst: /usr/share/fish/vendor_completions.d/hatchzip.fish
+    file_info:
+      mode: 0644
+  - src: dist/pkg/completions/hz.fish
+    dst: /usr/share/fish/vendor_completions.d/hz.fish
     file_info:
       mode: 0644
   # zsh looks in a different folder on each family.
@@ -67,8 +78,18 @@ contents:
     packager: deb
     file_info:
       mode: 0644
+  - src: dist/pkg/completions/_hz
+    dst: /usr/share/zsh/vendor-completions/_hz
+    packager: deb
+    file_info:
+      mode: 0644
   - src: dist/pkg/completions/_hatchzip
     dst: /usr/share/zsh/site-functions/_hatchzip
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: dist/pkg/completions/_hz
+    dst: /usr/share/zsh/site-functions/_hz
     packager: rpm
     file_info:
       mode: 0644
