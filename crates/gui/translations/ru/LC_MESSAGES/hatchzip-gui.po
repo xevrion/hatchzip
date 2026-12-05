@@ -636,3 +636,7 @@ msgstr "macOS добавляет их выключенными. Включите
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "Чтобы они появились, один раз отметьте их в Finder: «Быстрые действия», «Настроить…»."
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "Выберите том RAR {}"

@@ -71,9 +71,17 @@ pub enum Request {
         /// again before it starts. Its output is not scanned again, one
         /// level only.
         nested: Option<Written>,
+        /// Missing RAR volumes explicitly located in the main window.
+        selected_rar: Vec<PathBuf>,
     },
     Test {
         archive: PathBuf,
+        password: Option<String>,
+    },
+    #[cfg(feature = "rar")]
+    TestRar {
+        archive: PathBuf,
+        selected: Vec<PathBuf>,
         password: Option<String>,
     },
     /// Stops for good: turns a half-extracted archive back into a normal one.
@@ -86,12 +94,16 @@ impl Request {
             Self::Extract { archive, .. }
             | Self::Test { archive, .. }
             | Self::Restore { archive } => archive,
+            #[cfg(feature = "rar")]
+            Self::TestRar { archive, .. } => archive,
         }
     }
 
     pub fn password(&self) -> Option<&str> {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => password.as_deref(),
+            #[cfg(feature = "rar")]
+            Self::TestRar { password, .. } => password.as_deref(),
             Self::Restore { .. } => None,
         }
     }
@@ -113,6 +125,8 @@ impl Request {
     pub fn set_password(&mut self, p: String) {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => *password = Some(p),
+            #[cfg(feature = "rar")]
+            Self::TestRar { password, .. } => *password = Some(p),
             Self::Restore { .. } => {}
         }
     }
@@ -207,6 +221,7 @@ pub fn run(
             existing,
             only,
             nested,
+            selected_rar,
         } => extract(
             archive,
             output.clone(),
@@ -219,6 +234,7 @@ pub fn run(
                 existing: *existing,
                 only: only.clone(),
                 nested: nested.clone(),
+                selected_rar,
             },
             Secret {
                 password: password.clone(),
@@ -237,6 +253,12 @@ pub fn run(
             counters,
             send,
         ),
+        #[cfg(feature = "rar")]
+        Request::TestRar {
+            archive,
+            selected,
+            password,
+        } => test_rar(archive, selected, password.clone(), ask, counters, send),
         Request::Restore { archive } => restore(archive, send),
     };
     if let Err(e) = result {
@@ -300,7 +322,7 @@ fn open(
 }
 
 /// What the person chose for an extraction, besides where it goes.
-struct Choices {
+struct Choices<'a> {
     keep_free: u64,
     verify_first: bool,
     keep_archive: bool,
@@ -308,12 +330,13 @@ struct Choices {
     existing: Existing,
     only: Option<Vec<PathBuf>>,
     nested: Option<Written>,
+    selected_rar: &'a [PathBuf],
 }
 
 fn extract(
     archive: &Path,
     output: Output,
-    choices: Choices,
+    choices: Choices<'_>,
     secret: Secret,
     replace: Confirm,
     counters: &Arc<Counters>,
@@ -327,6 +350,7 @@ fn extract(
         existing,
         only,
         nested: nested_run,
+        selected_rar,
     } = choices;
     // The file was an archive the run wrote whole when the offer was made.
     // It may have been replaced since, or a part the person had may have
@@ -360,16 +384,49 @@ fn extract(
     let output = if here { Output::Default } else { output };
     let kept: Vec<PathBuf>;
     let mut resumed = false;
-    let opened = open(
-        &primary,
-        &paths,
-        output,
-        only.as_deref(),
-        true,
-        secret,
-        counters,
-        send,
-    )?;
+    let opened = if selected_rar.is_empty() || paths.exists() {
+        open(
+            &primary,
+            &paths,
+            output,
+            only.as_deref(),
+            true,
+            secret,
+            counters,
+            send,
+        )
+    } else {
+        #[cfg(feature = "rar")]
+        {
+            let mut password = secret.password;
+            let given = password.clone();
+            let mode = if keep_archive {
+                session::RarOpenMode::Keep
+            } else {
+                session::RarOpenMode::InPlace
+            };
+            let opened = session::open_selected_rar_encrypted(
+                &paths,
+                selected_rar,
+                output,
+                only.as_deref(),
+                mode,
+                &mut password,
+                &counters.reading,
+                secret.ask,
+            );
+            counters.reading.reset();
+            if opened.is_ok()
+                && let Some(password) = password
+                && Some(&password) != given.as_ref()
+            {
+                send(Update::Unlocked(password));
+            }
+            opened
+        }
+        #[cfg(not(feature = "rar"))]
+        bail!("This build does not support RAR archives");
+    }?;
     let (job, journal) = match opened {
         State::Orphan(mut journal) => {
             let warning = engine::finish_orphaned(&mut journal, &paths)?;
@@ -589,6 +646,45 @@ fn test(
     Ok(())
 }
 
+#[cfg(feature = "rar")]
+fn test_rar(
+    archive: &Path,
+    selected: &[PathBuf],
+    mut password: Option<String>,
+    ask: Ask,
+    counters: &Arc<Counters>,
+    send: &dyn Fn(Update),
+) -> Result<()> {
+    send(Update::Checking);
+    let (primary, _) = session::locate(archive)?;
+    let initial = password.clone();
+    let inspection =
+        session::inspect_rar_encrypted(&primary, selected, &mut password, &counters.reading, ask)?;
+    if password != initial
+        && let Some(used) = password
+    {
+        send(Update::Unlocked(used));
+    }
+    let sfv = inspection.check_sfv(&|| counters.stop.load(Ordering::Relaxed));
+    if sfv.is_err() && counters.stop.load(Ordering::Relaxed) {
+        send(Update::Paused);
+        return Ok(());
+    }
+    sfv?;
+    counters
+        .total
+        .store(inspection.output_size(), Ordering::Relaxed);
+    counters.done.store(0, Ordering::Relaxed);
+    send(Update::Verifying);
+    inspection
+        .verify(&|n| {
+            counters.done.fetch_add(n, Ordering::Relaxed);
+        })
+        .context("the archive is damaged")?;
+    send(Update::Tested(inspection.entries().count()));
+    Ok(())
+}
+
 fn restore(archive: &Path, send: &dyn Fn(Update)) -> Result<()> {
     send(Update::Checking);
     let r = hatchzip_core::restore::restore(archive, None)?;
@@ -646,6 +742,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         };
         assert!(extract.set_keep_free(500_000_000));
         match extract {
@@ -1381,6 +1478,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         }
     }
 
@@ -1396,6 +1494,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         }
     }
 
@@ -1650,6 +1749,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         };
         assert_eq!(collect(&request, &counters), ["checking", "no space"]);
         assert!(!session::locate(&archive).unwrap().1.exists());

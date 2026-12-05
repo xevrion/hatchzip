@@ -2,6 +2,7 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+pub(crate) mod bound_volume;
 #[cfg(feature = "rar")]
 mod rar;
 pub mod resumable;
@@ -114,6 +115,25 @@ impl std::fmt::Display for WrongPassword {
 }
 
 impl std::error::Error for WrongPassword {}
+
+/// A RAR volume is missing from the sequence. Front ends can name the
+/// expected part without parsing the diagnostic.
+#[derive(Debug)]
+pub struct MissingRarVolume {
+    pub expected: PathBuf,
+}
+
+impl std::fmt::Display for MissingRarVolume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is missing. Put every volume in one folder and try again. Nothing was modified",
+            self.expected.display()
+        )
+    }
+}
+
+impl std::error::Error for MissingRarVolume {}
 
 /// The archive is damaged, found while opening it and before anything was
 /// touched. Front ends look for this error to report damage as such.
@@ -285,6 +305,10 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
+    #[cfg(feature = "rar")]
+    if storage.selected_rar() && name != RAR {
+        bail!("{} is not a RAR archive", storage.primary().display());
+    }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password),
         zip::SPLIT => zip::open_split(storage, tail, password),

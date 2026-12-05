@@ -73,25 +73,66 @@ struct Loaded {
     password: Option<String>,
 }
 
+#[cfg(feature = "rar")]
+struct RarSelection {
+    archive: PathBuf,
+    selected: Vec<PathBuf>,
+    password: Option<String>,
+}
+
+#[cfg(feature = "rar")]
+impl RarSelection {
+    fn load(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
+        let (primary, paths) = session::locate(&self.archive)?;
+        if paths.exists() {
+            return load(&self.archive, &mut self.password, reads);
+        }
+        let name = primary
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let state = session::open_selected_rar_encrypted(
+            &paths,
+            &self.selected,
+            Output::Default,
+            None,
+            session::RarOpenMode::Preview,
+            &mut self.password,
+            reads,
+            |wrong| crate::password::ask(&name, wrong),
+        )?;
+        Ok(loaded_state(state, name, self.password.clone()))
+    }
+}
+
 /// Runs on a worker thread; an encrypted archive asks for its password
 /// through the window.
-fn load(archive: &Path, password: Option<String>, reads: &Arc<Reads>) -> Result<Loaded> {
+fn load(archive: &Path, password: &mut Option<String>, reads: &Arc<Reads>) -> Result<Loaded> {
     let (primary, paths) = session::locate(archive)?;
     let file_name = primary
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let (state, password) = session::open_encrypted(
+    let (state, used_password) = session::open_encrypted(
         &primary,
         &paths,
         Output::Default,
         None,
         false,
-        password,
+        password.clone(),
         reads,
-        |wrong| crate::password::ask(&file_name, wrong),
+        |wrong| {
+            let entered = crate::password::ask(&file_name, wrong);
+            *password = entered.clone();
+            entered
+        },
     )?;
+    Ok(loaded_state(state, file_name, used_password))
+}
+
+fn loaded_state(state: State, file_name: String, password: Option<String>) -> Loaded {
     let mut kept = false;
     let mut selected = false;
     let (job, mode, output, total, left) = match state {
@@ -117,7 +158,7 @@ fn load(archive: &Path, password: Option<String>, reads: &Arc<Reads>) -> Result<
         Some(j) => display_name(j),
         None => file_name,
     };
-    Ok(Loaded {
+    Loaded {
         name,
         total,
         left,
@@ -128,7 +169,7 @@ fn load(archive: &Path, password: Option<String>, reads: &Arc<Reads>) -> Result<
         output,
         job,
         password,
-    })
+    }
 }
 
 /// Plan threads lock it while they work; the UI thread only swaps in a new
@@ -182,6 +223,8 @@ struct App {
     settings_window: RefCell<Option<SettingsWindow>>,
     /// The password that opened the current archive, for this process only.
     password: RefCell<Option<String>>,
+    #[cfg(feature = "rar")]
+    rar_volumes: RefCell<Vec<PathBuf>>,
     settings: RefCell<Settings>,
     /// Where settings are saved; `None` keeps them in memory, for tests.
     settings_file: Option<PathBuf>,
@@ -204,6 +247,8 @@ struct App {
 
 /// Answers the folder picker of "Extract selected…" in tests.
 type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
+#[cfg(feature = "rar")]
+type RarAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
 
@@ -211,6 +256,8 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
     /// Answers the folder picker of "Extract selected…" instead of a dialog.
     static PICKED: RefCell<Option<FolderAnswer>> = const { RefCell::new(None) };
+    #[cfg(feature = "rar")]
+    static PICKED_RAR: RefCell<Option<RarAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
 }
@@ -221,6 +268,11 @@ pub fn answer_folder_picker(answer: impl Fn() -> Option<PathBuf> + 'static) {
     PICKED.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 
+/// Answers the missing RAR volume picker in a test without a native dialog.
+#[cfg(feature = "rar")]
+pub fn answer_rar_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
+    PICKED_RAR.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
+}
 /// Hands the paths of every drag out of the tree to `watch` instead of
 /// starting one with the system, which a test without a display can't
 /// drop anywhere.
@@ -338,6 +390,8 @@ pub fn build(
         about: RefCell::new(None),
         settings_window: RefCell::new(None),
         password: RefCell::new(None),
+        #[cfg(feature = "rar")]
+        rar_volumes: RefCell::default(),
         settings: RefCell::new(settings),
         settings_file,
         notice_timer: Timer::default(),
@@ -602,9 +656,120 @@ impl App {
         *self.job.borrow_mut() = SharedJob::default();
         self.output_chosen.set(false);
 
+        #[cfg(feature = "rar")]
+        let selected = {
+            let previous = self.rar_volumes.take();
+            if same { previous } else { Vec::new() }
+        };
         std::thread::spawn(move || {
-            let result = load(&path, password, &reads);
-            post(move |app| app.loaded(generation, result));
+            #[cfg(not(feature = "rar"))]
+            let mut password = password;
+            #[cfg(not(feature = "rar"))]
+            let result = load(&path, &mut password, &reads);
+            #[cfg(feature = "rar")]
+            let mut selection = RarSelection {
+                archive: path,
+                selected,
+                password,
+            };
+            #[cfg(feature = "rar")]
+            let result = if selection.selected.is_empty() {
+                load(&selection.archive, &mut selection.password, &reads)
+            } else {
+                selection.load(&reads)
+            };
+            post(move |app| {
+                #[cfg(feature = "rar")]
+                app.rar_loaded(generation, selection, result);
+                #[cfg(not(feature = "rar"))]
+                app.loaded(generation, result);
+            });
+        });
+    }
+
+    #[cfg(feature = "rar")]
+    fn rar_loaded(&self, generation: u64, selection: RarSelection, result: Result<Loaded>) {
+        if generation != self.generation.get() {
+            return;
+        }
+        match result {
+            Err(error) => {
+                if let Some(missing) =
+                    error.downcast_ref::<hatchzip_core::archive::MissingRarVolume>()
+                {
+                    self.loading_timer.stop();
+                    self.pick_rar_volume(generation, selection, missing.expected.clone(), error);
+                } else {
+                    self.loaded(generation, Err(error));
+                }
+            }
+            Ok(loaded) => {
+                *self.rar_volumes.borrow_mut() = selection.selected;
+                self.loaded(generation, Ok(loaded));
+            }
+        }
+    }
+
+    #[cfg(feature = "rar")]
+    fn pick_rar_volume(
+        &self,
+        generation: u64,
+        selection: RarSelection,
+        expected: PathBuf,
+        error: anyhow::Error,
+    ) {
+        let answer = PICKED_RAR.with(|p| p.borrow().as_ref().map(|answer| answer(&expected)));
+        if let Some(answer) = answer {
+            self.rar_picked(generation, selection, answer, error);
+            return;
+        }
+        let ui = self.ui();
+        let name = expected.file_name().unwrap_or_default().to_string_lossy();
+        let title = ui
+            .global::<Messages>()
+            .invoke_select_rar_volume(name.as_ref().into());
+        ui.set_loading_detail(title.clone());
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(title.as_str())
+            .set_file_name(name.as_ref())
+            .set_parent(&ui.window().window_handle());
+        if let Some(dir) = expected.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let _ = slint::spawn_local(async move {
+            let answer = dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf());
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                app.rar_picked(generation, selection, answer, error);
+            }
+        });
+    }
+
+    #[cfg(feature = "rar")]
+    fn rar_picked(
+        &self,
+        generation: u64,
+        mut selection: RarSelection,
+        answer: Option<PathBuf>,
+        error: anyhow::Error,
+    ) {
+        if generation != self.generation.get() {
+            return;
+        }
+        let Some(path) = answer else {
+            self.loaded(generation, Err(error));
+            return;
+        };
+        selection
+            .selected
+            .retain(|p| p.file_name() != path.file_name());
+        selection.selected.push(path);
+        self.ui().set_loading_detail("".into());
+        std::thread::spawn(move || {
+            let result = selection.load(&Default::default());
+            post(move |app| app.rar_loaded(generation, selection, result));
         });
     }
 
@@ -624,14 +789,15 @@ impl App {
             }
         };
         ui.set_archive_name(loaded.name.as_str().into());
+        let archive = loaded.job.as_ref().map(|job| {
+            (
+                job.format_name.to_uppercase(),
+                job.item_count(),
+                job.storage.original_len(),
+            )
+        });
         *self.summary.borrow_mut() = Some(Summary {
-            archive: loaded.job.as_ref().map(|job| {
-                (
-                    job.format_name.to_uppercase(),
-                    job.item_count(),
-                    job.storage.original_len(),
-                )
-            }),
+            archive,
             left: loaded.left,
             total: loaded.total,
         });
@@ -640,6 +806,14 @@ impl App {
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
+        ui.set_relocated_rar(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_kept_only(
+            loaded.mode == Mode::Fresh
+                && loaded
+                    .job
+                    .as_ref()
+                    .is_some_and(Job::selected_rar_requires_keep),
+        );
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
         self.selected_run.set(loaded.selected);
@@ -784,7 +958,10 @@ impl App {
     /// way it started.
     fn keeps_archive(&self) -> bool {
         match self.mode.get() {
-            Mode::Fresh => !self.ui().get_remove_archive(),
+            Mode::Fresh => {
+                let ui = self.ui();
+                ui.get_kept_only() || !ui.get_remove_archive()
+            }
             _ => self.kept_run.get(),
         }
     }
@@ -1197,6 +1374,7 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: None,
             nested: None,
+            selected_rar: self.selected_rar(),
         };
         let mut task = Task::extract(&self.name.borrow(), Some(&output), keep);
         if self.mode.get() == Mode::Resume && self.selected_run.get() {
@@ -1281,6 +1459,7 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: Some(only),
             nested: None,
+            selected_rar: self.selected_rar(),
         };
         let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
         self.start_extraction(task, request);
@@ -1304,7 +1483,8 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        if self.runner.running() || self.mode.get() != Mode::Fresh {
+        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_relocated_rar()
+        {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {
@@ -1443,11 +1623,28 @@ impl App {
             return;
         };
         self.runner.clear_queue();
+        #[cfg(feature = "rar")]
+        if !self.rar_volumes.borrow().is_empty() {
+            let request = Request::TestRar {
+                archive,
+                selected: self.rar_volumes.borrow().clone(),
+                password: self.password.borrow().clone(),
+            };
+            self.runner.start(Task::test(&self.name.borrow()), request);
+            return;
+        }
         let request = Request::Test {
             archive,
             password: self.password.borrow().clone(),
         };
         self.runner.start(Task::test(&self.name.borrow()), request);
+    }
+
+    fn selected_rar(&self) -> Vec<PathBuf> {
+        #[cfg(feature = "rar")]
+        return self.rar_volumes.borrow().clone();
+        #[cfg(not(feature = "rar"))]
+        Vec::new()
     }
 
     fn back(&self) {

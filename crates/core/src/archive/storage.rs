@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::bound_volume::VolumeBinding;
 use crate::platform;
 
 #[derive(Clone, Debug)]
@@ -39,6 +40,8 @@ pub struct Storage {
     whole: AtomicBool,
     reads: Arc<Reads>,
     sfv_checked: AtomicBool,
+    selected_rar: bool,
+    rar_bindings: Option<Vec<VolumeBinding>>,
 }
 
 /// How much of the archive its readers have read. Opening a compressed tar
@@ -69,7 +72,143 @@ impl Reads {
 impl Storage {
     /// Opens `path`, plus its sibling volumes if it is part of a split set.
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
-        let paths = volume_set(path)?;
+        Self::open_paths(volume_set(path)?, writable)
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn open_selected_rar(
+        primary: &Path,
+        selected: &[PathBuf],
+        writable: bool,
+    ) -> Result<Self> {
+        use std::collections::HashMap;
+
+        let primary = std::path::absolute(primary)?;
+        let rar = rar_naming(&primary)
+            .filter(|rar| rar.index == 0)
+            .context("Open the first volume of the RAR set")?;
+        let mut choices = HashMap::with_capacity(selected.len());
+        for path in selected {
+            let path = std::path::absolute(path)?;
+            let name = path.file_name().context("Select a RAR volume file")?;
+            let belongs = rar_spelling(&path).is_some_and(|candidate| {
+                candidate.index > 0
+                    && rar
+                        .volume(candidate.index)
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        == Some(name)
+            });
+            if !belongs {
+                bail!(
+                    "{} is not a continuation volume of {}",
+                    path.display(),
+                    primary.display()
+                );
+            }
+            if !path.is_file() {
+                bail!("{} is not an available RAR volume file", path.display());
+            }
+            if choices.insert(name.to_os_string(), path).is_some() {
+                bail!("Select only one file for each missing RAR volume");
+            }
+        }
+
+        let mut paths = vec![primary];
+        while let Some(next) = rar.volume(paths.len()) {
+            let chosen = choices.remove(next.file_name().expect("a volume has a name"));
+            match chosen {
+                Some(_) if next.exists() => {
+                    bail!(
+                        "{} is already available next to the first volume",
+                        next.display()
+                    );
+                }
+                Some(path) => paths.push(path),
+                None if next.exists() => paths.push(next),
+                None if choices.is_empty() => break,
+                None => return Err(super::MissingRarVolume { expected: next }.into()),
+            }
+        }
+        if !choices.is_empty() {
+            bail!("The selected RAR volumes do not belong to this set");
+        }
+        Ok(Self::open_paths(paths, writable)?.with_rar_selection())
+    }
+
+    pub(crate) fn selected_rar(&self) -> bool {
+        self.selected_rar
+    }
+
+    pub(crate) fn with_rar_selection(mut self) -> Self {
+        self.selected_rar = true;
+        self
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn identify_rar(&mut self) -> Result<()> {
+        let ids = self
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let id = if i == 0 {
+                    VolumeBinding::capture(&self.first)
+                } else {
+                    platform::open_read_no_follow(&part.path)
+                        .and_then(|f| VolumeBinding::capture(&f))
+                };
+                id.with_context(|| format!("identifying {}", part.path.display()))
+            })
+            .collect::<Result<_>>()?;
+        self.rar_bindings = Some(ids);
+        if let Err(error) = self.check_rar_prefix(self.original_len()) {
+            self.rar_bindings = None;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_rar_bindings(mut self, ids: Vec<VolumeBinding>) -> Self {
+        self.rar_bindings = Some(ids);
+        self
+    }
+
+    pub(crate) fn rar_bindings(&self) -> Option<&[VolumeBinding]> {
+        self.rar_bindings.as_deref()
+    }
+
+    /// Volumes beyond the committed prefix may already have been removed.
+    pub(crate) fn check_rar_prefix(&self, committed: u64) -> Result<()> {
+        self.check_rar_lengths(committed, false)
+    }
+
+    fn check_rar_lengths(&self, committed: u64, restoring: bool) -> Result<()> {
+        if let Some(bindings) = self.rar_bindings() {
+            if bindings.len() != self.parts.len() || committed > self.original_len() {
+                bail!("The recorded RAR volumes do not match this extraction");
+            }
+            let last = self.parts.iter().rposition(|part| part.start < committed);
+            for (i, (part, binding)) in self.parts.iter().zip(bindings).enumerate() {
+                let needed = committed.saturating_sub(part.start).min(part.len);
+                let appended = restoring && last == Some(i);
+                let stable = if appended { needed } else { u64::MAX };
+                let have = original_rar_len(&part.path, binding, stable)?.unwrap_or_default();
+                if have > part.len && !appended {
+                    bail!("{} has grown since extraction started", part.path.display());
+                }
+                if have < needed {
+                    bail!(
+                        "{} is missing or shorter than the remaining RAR data. Put the original volume back to continue",
+                        part.path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open_paths(paths: Vec<PathBuf>, writable: bool) -> Result<Self> {
         let mut parts = Vec::with_capacity(paths.len());
         let mut start = 0;
         for p in paths {
@@ -139,6 +278,8 @@ impl Storage {
             whole: AtomicBool::new(false),
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
+            selected_rar: false,
+            rar_bindings: None,
         })
     }
 
@@ -236,24 +377,30 @@ impl Storage {
     /// point are deleted, the one it falls in is truncated.
     pub fn set_len(&self, len: u64) -> Result<()> {
         self.may_change()?;
+        self.check_rar_prefix(len)?;
         for (i, p) in self.parts.iter().enumerate().rev() {
             if p.start + p.len <= len {
                 break;
             }
             if i == 0 {
+                self.check_first_rar(u64::MAX)?;
                 platform::set_len_now(&self.first, len)?;
-            } else if p.start >= len {
-                match fs::remove_file(&p.path) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        return Err(e).with_context(|| format!("deleting {}", p.path.display()));
-                    }
-                    _ => {}
+                if self.rar_bindings().is_some() {
+                    self.first.sync_all()?;
                 }
+            } else if p.start >= len {
+                self.remove_part(i)?;
             } else {
-                let f = OpenOptions::new().write(true).open(&p.path)?;
+                let f = self.open_part_for_write(i, u64::MAX)?;
                 if f.metadata()?.len() > len - p.start {
                     platform::set_len_now(&f, len - p.start)?;
+                    if self.rar_bindings().is_some() {
+                        f.sync_all()?;
+                    }
                 }
+            }
+            if self.rar_bindings.is_some() {
+                crate::engine::crash_point("rar-after-volume-update");
             }
         }
         Ok(())
@@ -292,15 +439,11 @@ impl Storage {
     /// may have been whole, and `set_len` never touches whole volumes.
     pub fn cut_to(&self, len: u64) -> Result<()> {
         self.may_change()?;
+        self.check_rar_lengths(len, true)?;
         for (i, p) in self.parts.iter().enumerate().rev() {
             let keep = len.saturating_sub(p.start).min(p.len);
             if i > 0 && keep == 0 {
-                match fs::remove_file(&p.path) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        return Err(e).with_context(|| format!("deleting {}", p.path.display()));
-                    }
-                    _ => {}
-                }
+                self.remove_part(i)?;
                 continue;
             }
             let shrink = |f: &File| -> io::Result<()> {
@@ -311,9 +454,10 @@ impl Storage {
                 Ok(())
             };
             let done = if i == 0 {
-                shrink(&self.first)
+                self.check_first_rar(keep)
+                    .and_then(|()| shrink(&self.first))
             } else {
-                match OpenOptions::new().write(true).open(&p.path) {
+                match self.open_part_for_write(i, keep) {
                     Ok(f) => shrink(&f),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
                     Err(e) => Err(e),
@@ -368,15 +512,43 @@ impl Storage {
         };
         if i == 0 {
             // On Windows the locked handle is the only one allowed to write.
+            self.check_first_rar(u64::MAX)?;
             write(&self.first)
         } else {
-            write(&OpenOptions::new().write(true).open(&self.parts[i].path)?)
+            write(&self.open_part_for_write(i, u64::MAX)?)
         }
+    }
+
+    fn check_first_rar(&self, stable: u64) -> io::Result<()> {
+        if let Some(bindings) = self.rar_bindings() {
+            check_rar_binding(&self.first, &bindings[0], stable)?;
+        }
+        Ok(())
+    }
+
+    fn open_part_for_write(&self, i: usize, stable: u64) -> io::Result<File> {
+        let path = &self.parts[i].path;
+        if let Some(ids) = self.rar_bindings() {
+            let file = platform::open_existing_no_follow(path)?;
+            check_rar_binding(&file, &ids[i], stable)?;
+            Ok(file)
+        } else {
+            OpenOptions::new().write(true).open(path)
+        }
+    }
+
+    fn remove_part(&self, i: usize) -> Result<()> {
+        remove_part(&self.parts[i].path, self.rar_bindings().map(|ids| &ids[i]))
     }
 
     /// Deletes whatever is left of every part.
     pub fn remove(self) -> Result<()> {
         self.may_change()?;
+        if let Some(ids) = self.rar_bindings.clone() {
+            let recorded = self.record();
+            drop(self);
+            return remove_bound_rar(&recorded, &ids);
+        }
         let Self { parts, first, .. } = self;
         drop(first);
         for p in parts.iter() {
@@ -426,6 +598,58 @@ impl Storage {
         self.reads.done.store(0, Ordering::Relaxed);
         self.reads.total.store(total, Ordering::Relaxed);
     }
+}
+
+fn check_rar_binding(file: &File, binding: &VolumeBinding, stable: u64) -> io::Result<()> {
+    if !binding.matches(file, stable)? {
+        return Err(io::Error::other("it is no longer the original RAR volume"));
+    }
+    Ok(())
+}
+
+fn original_rar_len(path: &Path, binding: &VolumeBinding, stable: u64) -> Result<Option<u64>> {
+    let check = || -> io::Result<Option<u64>> {
+        match platform::open_read_no_follow(path) {
+            Ok(file) => {
+                check_rar_binding(&file, binding, stable)?;
+                Ok(Some(file.metadata()?.len()))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    check().with_context(|| format!("checking the original volume {}", path.display()))
+}
+
+fn remove_part(path: &Path, binding: Option<&VolumeBinding>) -> Result<()> {
+    if let Some(binding) = binding
+        && original_rar_len(path, binding, u64::MAX)?.is_none()
+    {
+        return Ok(());
+    }
+    match fs::remove_file(path) {
+        Ok(()) if binding.is_some() => {
+            crate::fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("deleting {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn remove_bound_rar(parts: &[(PathBuf, u64)], bindings: &[VolumeBinding]) -> Result<()> {
+    if parts.len() != bindings.len() {
+        bail!("The recorded RAR volumes do not match this extraction");
+    }
+    for ((path, _), binding) in parts.iter().zip(bindings) {
+        original_rar_len(path, binding, u64::MAX)?;
+    }
+    // As in a batch, remove the first volume last.
+    for ((path, _), binding) in parts.iter().zip(bindings).rev() {
+        remove_part(path, Some(binding))?;
+    }
+    Ok(())
 }
 
 /// The path of the first volume, if `path` names any volume of a split set.
@@ -716,9 +940,21 @@ fn rar_volume(path: &Path) -> Option<RarSet> {
     Some(set)
 }
 
-/// [`rar_volume`] by the name alone: a bare `name.rar` is the first volume
-/// of a set whether or not `name.r00` is there, as it may already be gone.
+/// A bare `name.rar` can be the first volume even with `name.r00` gone.
 fn rar_naming(path: &Path) -> Option<RarSet> {
+    let set = rar_spelling(path)?;
+    // A .zNN can also be a ZIP volume. Old RAR names are used for normal
+    // discovery only where the first volume and, for .zNN, .y99 exist.
+    if matches!(set.style, RarStyle::Old)
+        && set.index > 0
+        && (!set.has_volume(0) || (set.index > 800 && !set.has_volume(800)))
+    {
+        return None;
+    }
+    Some(set)
+}
+
+fn rar_spelling(path: &Path) -> Option<RarSet> {
     let name = path.file_name()?.to_str()?;
     let lower = name.to_ascii_lowercase();
     let upper = name.chars().rev().take(3).all(|c| !c.is_ascii_lowercase());
@@ -755,18 +991,12 @@ fn rar_naming(path: &Path) -> Option<RarSet> {
         let n = usize::from(bytes[0] - b'r') * 100
             + usize::from(bytes[1] - b'0') * 10
             + usize::from(bytes[2] - b'0');
-        let set = RarSet {
+        return Some(RarSet {
             stem: path.with_file_name(stem),
             style: RarStyle::Old,
             index: n + 1,
             upper,
-        };
-        // Other formats number their volumes the same way (`.z01` for a
-        // split ZIP), so it is a RAR volume only next to its first one. RAR
-        // reaches `.z00` only after `.y99`, and volumes are deleted from the
-        // last, so `.y99` is there for as long as a `.z` volume is.
-        let past_y = bytes[0] == b'z';
-        return (set.has_volume(0) && (!past_y || set.has_volume(800))).then_some(set);
+        });
     }
     None
 }

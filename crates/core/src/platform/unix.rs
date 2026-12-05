@@ -6,6 +6,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::SystemTime;
 
+#[cfg(feature = "rar")]
+pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
+    name.iter().map(|&c| char::from_u32(c as u32)).collect()
+}
+
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     match (fs::metadata(a), fs::metadata(b)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev(),
@@ -146,6 +151,15 @@ pub fn local_time(
 /// How many names the file has on its filesystem.
 pub fn link_count(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.nlink())
+}
+
+pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
+    Ok(file.metadata()?.nlink())
+}
+
+pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
+    let meta = file.metadata()?;
+    Ok([meta.dev(), meta.ino()])
 }
 
 /// Unix filesystems take any name without `/` or NUL, which path parsing

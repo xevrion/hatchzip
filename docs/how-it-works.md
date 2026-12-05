@@ -97,6 +97,10 @@ The journal and the saved tail are plain files next to the archive, so whoever s
 
 Whatever a journal says, it can only name the archive's own volumes, none of them a link, and links inside the output folder.
 
+A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes the selected paths and lengths as well as the destination. Resume uses those volumes after checking the journal against that record. The same kept space plan applies, counting all output and releasing no space from the archive.
+
+An in-place RAR extraction with explicitly selected volumes uses version 11. Its profile record also stores each volume's file identity and a short prefix so that resume can confirm the volumes it still needs and finish removing only the original volumes past the commit. Each batch commits before any volume is shortened or removed. Restore verifies the rebuilt archive using the remaining volumes in their recorded locations.
+
 ## One batch
 
 Units are processed in batches. Each batch goes through these steps, in this order:
@@ -315,6 +319,8 @@ A unit that can be streamed counts at most one step of output (256 MiB) plus a 1
 The real run never needs more than the check promised: it uses larger batches only when there is room for them, since each batch is sized against the free space measured at that moment. If something else on the machine fills the disk during the run, HatchZip stops before the next unit, saves its progress, and says how much space to free.
 
 When the output folder is on a different disk from the archive, freeing the archive does not help the output disk, and the check says so.
+
+For a RAR set with explicitly selected volumes, the in-place plan only credits bytes freed on the output filesystem. This mode frees space once a whole batch commits.
 
 ## Rejected before starting
 

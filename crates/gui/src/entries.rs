@@ -19,7 +19,7 @@ pub fn collect(job: &Job) -> Vec<Entry> {
     job.units
         .iter()
         .rev()
-        .flat_map(|u| &u.items)
+        .flat_map(|unit| &unit.items)
         .map(|item| Entry {
             path: item.path.to_string_lossy().into(),
             size: item.size,

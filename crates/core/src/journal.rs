@@ -13,6 +13,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::bound_volume::VolumeBinding;
 use crate::archive::storage::{self, Storage, Tail};
 pub use crate::archive::targz::{StreamPoint, TarAt};
 use crate::fsutil;
@@ -51,7 +52,21 @@ const FOLDERS_VERSION: u32 = 8;
 /// would delete whatever is at the paths of the entries left out, which no
 /// check looked at before the run began, and extract them over it.
 const SELECT_VERSION: u32 = 9;
-const READABLE: [u32; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+/// A kept RAR extraction with volumes selected in separate locations.
+const RAR_VOLUMES_VERSION: u32 = 10;
+const RAR_IN_PLACE_VERSION: u32 = 11;
+const READABLE: [u32; 10] = [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    RAR_VOLUMES_VERSION,
+    RAR_IN_PLACE_VERSION,
+];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
 /// ZIP that is one file and look for its journal there, so they find this
@@ -381,7 +396,60 @@ fn version_for(
 }
 
 impl Journal {
+    pub(crate) fn selected_rar(&self) -> bool {
+        matches!(self.version, RAR_VOLUMES_VERSION | RAR_IN_PLACE_VERSION)
+    }
+
+    pub(crate) fn rar_bindings(&self) -> Result<Option<Vec<VolumeBinding>>> {
+        if self.version != RAR_IN_PLACE_VERSION {
+            return Ok(None);
+        }
+        crate::chosen::rar_bindings(&self.parts[0].0, &self.output, &self.parts)
+            .map(Some)
+            .context("HatchZip could not confirm the original selected RAR volumes")
+    }
+
+    pub(crate) fn chosen_rar(&self, archive: &Path) -> bool {
+        if self.keep {
+            crate::chosen::chose_rar_parts(archive, &self.output, &self.parts)
+        } else {
+            crate::chosen::rar_bindings(archive, &self.output, &self.parts).is_some()
+        }
+    }
+
     pub fn create(paths: &Paths, storage: &Storage, plan: Plan) -> Result<Self> {
+        let parts = storage.record();
+        let version = if storage.selected_rar() {
+            let chosen = if plan.keep {
+                crate::chosen::chose_rar_parts(&paths.archive, &plan.output, &parts)
+            } else {
+                storage.rar_bindings().is_some_and(|ids| {
+                    crate::chosen::rar_bindings(&paths.archive, &plan.output, &parts).as_deref()
+                        == Some(ids)
+                })
+            };
+            if plan.format != crate::archive::RAR
+                || plan.tail_start != storage.original_len()
+                || !paths.beside_archive()
+                || !fsutil::same_path(&paths.archive, storage.primary())
+                || !chosen
+            {
+                bail!("HatchZip cannot resume this selection of RAR volumes. Nothing was modified");
+            }
+            if plan.keep {
+                RAR_VOLUMES_VERSION
+            } else {
+                RAR_IN_PLACE_VERSION
+            }
+        } else {
+            version_for(
+                plan.keep,
+                plan.replace.as_ref(),
+                &plan.case_folders,
+                !plan.folders.is_empty(),
+                plan.only.is_some(),
+            )
+        };
         // Before the journal, so no older build ever finds the journal of a
         // run on a split ZIP without the stub next to its `.zip`.
         if plan.format == crate::archive::SPLIT_ZIP {
@@ -394,15 +462,9 @@ impl Journal {
         fsutil::write_atomic(&paths.tail, &tail)?;
         let folders = crate::folders::save(&paths.folders, &plan.folders)?;
         let journal = Self {
-            version: version_for(
-                plan.keep,
-                plan.replace.as_ref(),
-                &plan.case_folders,
-                folders.is_some(),
-                plan.only.is_some(),
-            ),
+            version,
             format: plan.format.to_string(),
-            parts: storage.record(),
+            parts,
             tail_start: plan.tail_start,
             tail_crc: crc32fast::hash(&tail),
             output: plan.output,
@@ -480,12 +542,14 @@ impl Journal {
         let case = version == CASE_VERSION;
         let folders = version == FOLDERS_VERSION;
         let selects = version == SELECT_VERSION;
-        let later = folders || selects;
+        let selected_rar = journal.selected_rar();
+        let later = folders || selects || selected_rar;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
-        if (!selects && journal.folders.is_some() != folders)
+        if (!selects && !selected_rar && journal.folders.is_some() != folders)
             || (journal.folders_left && journal.folders.is_none())
-            || journal.only.is_some() != selects
-            || (selects && !journal.keep)
+            || (!selected_rar && journal.only.is_some() != selects)
+            || ((selects || version == RAR_VOLUMES_VERSION) && !journal.keep)
+            || (version == RAR_IN_PLACE_VERSION && (journal.keep || journal.only.is_some()))
             || journal.only.as_ref().is_some_and(|o| {
                 o.is_empty()
                     || !o.iter().all(|p| {
@@ -521,13 +585,15 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        journal.version = version_for(
-            journal.keep,
-            journal.replace.as_ref(),
-            &journal.case_folders,
-            journal.folders.is_some(),
-            journal.only.is_some(),
-        );
+        if !selected_rar {
+            journal.version = version_for(
+                journal.keep,
+                journal.replace.as_ref(),
+                &journal.case_folders,
+                journal.folders.is_some(),
+                journal.only.is_some(),
+            );
+        }
         journal.check_bound(paths)?;
         let tail =
             fs::read(&paths.tail).with_context(|| format!("reading {}", paths.tail.display()))?;
@@ -587,16 +653,33 @@ impl Journal {
         if split != (storage::is_split_zip(&paths.archive) && self.parts.len() > 1) {
             return Err(foreign());
         }
-        let count = self.parts.len();
-        for (i, (part, _)) in self.parts.iter().enumerate() {
-            if !storage::volume_path_in(&paths.archive, i, count)
-                .is_some_and(|v| fsutil::same_path(&v, part))
+        if self.selected_rar() {
+            if self.format != crate::archive::RAR
+                || self.resume.is_some()
+                || (self.keep && self.restoring.is_some())
+                || self.restoring.as_ref().is_some_and(|undo| !undo.is_empty())
+                || !self.links.is_empty()
+                || !paths.beside_archive()
+                || !fsutil::same_path(&paths.archive, &self.parts[0].0)
+                || !self.chosen_rar(&paths.archive)
             {
                 return Err(foreign());
+            }
+        } else {
+            let count = self.parts.len();
+            for (i, (part, _)) in self.parts.iter().enumerate() {
+                if !storage::volume_path_in(&paths.archive, i, count)
+                    .is_some_and(|v| fsutil::same_path(&v, part))
+                {
+                    return Err(foreign());
+                }
             }
         }
         // Restore only ever saves bytes it overwrites inside the archive.
         let len: u64 = self.parts.iter().map(|(_, l)| l).sum();
+        if self.selected_rar() && (self.tail_start != len || self.committed_len > len) {
+            return Err(foreign());
+        }
         let within = |(at, bytes): &(u64, Vec<u8>)| {
             at.checked_add(bytes.len() as u64)
                 .is_some_and(|end| end <= len)
@@ -894,7 +977,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, SELECT_VERSION + 1))
+        let err = Journal::load(&write(&dir, RAR_IN_PLACE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

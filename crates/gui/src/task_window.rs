@@ -99,6 +99,7 @@ pub(crate) fn job_for(
                 existing: settings.existing_files,
                 only: None,
                 nested: None,
+                selected_rar: Vec::new(),
             },
         ),
         None => (
@@ -142,6 +143,7 @@ pub(crate) fn nested_job(
             existing: Existing::Ask,
             only: None,
             nested: Some(written),
+            selected_rar: Vec::new(),
         },
     )
 }
