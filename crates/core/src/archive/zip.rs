@@ -479,6 +479,11 @@ const DESCRIPTOR: u32 = 0x0807_4b50;
 /// 22 bytes, the longest comment, and the ZIP64 locator before it.
 const END_SEARCH: u64 = 22 + 0xFFFF + 20;
 
+/// How many records that fit before the end are read before the tail is
+/// refused. A comment can nest thousands of them, each claiming a central
+/// directory up to itself, which would take minutes to read and reject.
+const MAX_END_RECORDS: usize = 8;
+
 /// Every end-of-archive record in `t`, the one nearest the end first: each
 /// signature whose comment fits in what is left. A comment can hold a
 /// signature that also fits, so all of them are returned; the callers
@@ -531,7 +536,11 @@ pub fn rebuild_index(tail: &Tail, keep: u64) -> Result<Vec<u8>> {
     // can hold a forged record in its comment. As for a split set, every
     // record that fits is read and only one that holds together is used.
     let mut built = Vec::new();
-    for &eocd in &eocd_candidates(t) {
+    let candidates = eocd_candidates(t);
+    if candidates.len() > MAX_END_RECORDS {
+        return Err(damaged_tail());
+    }
+    for &eocd in &candidates {
         if let Ok(bytes) = rebuild_from(t, tail.start, eocd, keep) {
             built.push(bytes);
         }
@@ -835,6 +844,15 @@ fn parse_split(
     let want = (total - lowest).min(END_SEARCH);
     let t = read(total - want, want as usize)?;
     let candidates = eocd_candidates(&t);
+    if candidates.is_empty() {
+        return Err(damaged("the last part has no end record"));
+    }
+    if candidates.len() > MAX_END_RECORDS {
+        return Err(damaged(&format!(
+            "the last part ends in more than {MAX_END_RECORDS} end records, so the real one \
+             cannot be told from a forged one"
+        )));
+    }
     let mut valid = Vec::new();
     let mut only = None;
     for &at in &candidates {
@@ -845,9 +863,6 @@ fn parse_split(
             Err(e) if candidates.len() == 1 => only = Some(e),
             Err(_) => {}
         }
-    }
-    if candidates.is_empty() {
-        return Err(damaged("the last part has no end record"));
     }
     if valid.len() == 1 {
         return Ok(valid.remove(0));
@@ -1858,6 +1873,57 @@ mod tests {
             err.to_string().contains("more than one readable index"),
             "{err:#}"
         );
+    }
+
+    /// A comment can nest thousands of records, each claiming a central
+    /// directory up to itself. Past a handful the tail is refused before
+    /// any directory is read, in the split parser and in the rebuild.
+    #[test]
+    fn more_end_records_than_the_limit_are_refused() {
+        let (zip, _) = many_files();
+        let mut fake = EOCD.to_le_bytes().to_vec();
+        fake.extend_from_slice(&0u16.to_le_bytes());
+        fake.extend_from_slice(&0u16.to_le_bytes());
+        fake.extend_from_slice(&0u16.to_le_bytes());
+        fake.extend_from_slice(&0u16.to_le_bytes());
+        fake.extend_from_slice(&0u32.to_le_bytes());
+        fake.extend_from_slice(&0u32.to_le_bytes());
+        fake.extend_from_slice(&0u16.to_le_bytes());
+        assert_eq!(fake.len(), 22);
+        let fakes: Vec<u8> = std::iter::repeat_n(fake, MAX_END_RECORDS)
+            .flatten()
+            .collect();
+
+        // A split set whose last part ends with the real record and these
+        // eight in its comment.
+        let (mut joined, mut parts) = split_set(&zip, 7_000, false);
+        let real = joined.len() - 22;
+        joined[real + 20..real + 22].copy_from_slice(&(fakes.len() as u16).to_le_bytes());
+        joined.extend_from_slice(&fakes);
+        let last = parts.len() - 1;
+        parts[last].len += fakes.len() as u64;
+        let err = match parse_split(&mut read_joined(&joined), 0, &parts) {
+            Ok(_) => panic!("a tail with more end records than the limit was read"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string()
+                .contains(&format!("more than {MAX_END_RECORDS} end records")),
+            "{err:#}"
+        );
+
+        // And the saved tail a restore rebuilds, with the same comment.
+        let eocd = zip.len() - 22;
+        let cd_size = u32_at(&zip, eocd + 12).unwrap() as usize;
+        let cd_start = eocd - cd_size;
+        let mut forged = zip.clone();
+        forged[eocd + 20..eocd + 22].copy_from_slice(&(fakes.len() as u16).to_le_bytes());
+        forged.extend_from_slice(&fakes);
+        let tail = Tail {
+            start: cd_start as u64,
+            bytes: forged[cd_start..].to_vec(),
+        };
+        assert!(rebuild_index(&tail, tail.start).is_err());
     }
 
     /// A signature in the comment that does not hold together is just
