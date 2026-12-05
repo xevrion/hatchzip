@@ -1,6 +1,6 @@
 pkgbase = hatchzip-bin
 	pkgdesc = Extract huge archives in place, without needing room for both the archive and its contents
-	pkgver = 0.1.13
+	pkgver = 0.1.14
 	pkgrel = 1
 	url = https://hatchzip.dev
 	arch = x86_64
@@ -18,13 +18,13 @@ pkgbase = hatchzip-bin
 	optdepends = libxi: desktop app on X11
 	optdepends = libxrandr: desktop app on X11
 	optdepends = libglvnd: OpenGL drawing in the desktop app
-	provides = hatchzip=0.1.13
+	provides = hatchzip=0.1.14
 	conflicts = hatchzip
 	options = !strip
 	options = !debug
-	source_x86_64 = hatchzip-bin-0.1.13-x86_64-linux.tar.gz::https://github.com/xevrion/hatchzip/releases/download/v0.1.13/hatchzip-x86_64-linux.tar.gz
-	source_x86_64 = hatchzip-bin-0.1.13-amd64.deb::https://github.com/xevrion/hatchzip/releases/download/v0.1.13/hatchzip_amd64.deb
-	sha256sums_x86_64 = fefc5b1d895112a988251af66c172662eda36ac31d820de5d5cc80893faae994
-	sha256sums_x86_64 = 894ab0c7e293238d00da6ef18c9332c39866ef8fd3d57c61cc351329e2e2a3e9
+	source_x86_64 = hatchzip-bin-0.1.14-x86_64-linux.tar.gz::https://github.com/xevrion/hatchzip/releases/download/v0.1.14/hatchzip-x86_64-linux.tar.gz
+	source_x86_64 = hatchzip-bin-0.1.14-amd64.deb::https://github.com/xevrion/hatchzip/releases/download/v0.1.14/hatchzip_amd64.deb
+	sha256sums_x86_64 = 20475dc318a501c9e0d7f93a182fd9c4197ab869033382458cb41e105c0713a6
+	sha256sums_x86_64 = 9ce71fe5845ea6770dfb7b11b48136de04b6599ee13a2bbfc61553658d2b53b4
 
 pkgname = hatchzip-bin
