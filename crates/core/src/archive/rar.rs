@@ -45,10 +45,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use unrar_ng_sys as native;
 
-use super::storage::{Part, Reader, Storage};
+use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
-    Codec, Damaged, Format, Item, Kind, Opened, PasswordCheck, PasswordNeeded, Sink, Stream, Unit,
-    Worker, WrongPassword, is_symlink_mode, safe_path,
+    Codec, Damaged, Format, Item, Kind, MissingRarVolume, Opened, PasswordCheck, PasswordNeeded,
+    Sink, Stream, Unit, Worker, WrongPassword, is_symlink_mode, safe_path,
 };
 use crate::platform;
 
@@ -346,6 +346,9 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         }
     }
     if parsed.more && !resuming {
+        if let Some(expected) = volume_path(storage.primary(), volumes.len()) {
+            return Err(MissingRarVolume { expected }.into());
+        }
         bail!(
             "{} is not the whole set: the last volume found says more follow. Put every volume \
              in one folder",

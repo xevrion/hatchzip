@@ -1435,14 +1435,30 @@ fn rar4_solid_check_json_reports_in_place_refusal() {
 }
 #[test]
 fn a_missing_volume_is_refused_untouched() {
-    let tmp = TempDir::new().unwrap();
-    let archive = copy_set("rar5", tmp.path());
-    fs::remove_file(tmp.path().join("set.part4.rar")).unwrap();
-    let before = snapshot_dir(tmp.path());
-    let out = extract(&archive, &tmp.path().join("out"), &[]);
-    assert!(!out.status.success());
-    assert_unchanged(&before);
-    refused_untouched(tmp.path(), &out);
+    use hatchzip_core::{archive::MissingRarVolume, engine::Job};
+
+    for (set, name) in [
+        ("rar4", "set.r00"),
+        ("rar4", "set.r05"),
+        ("rar5", "set.part4.rar"),
+        ("rar5", "set.part7.rar"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let missing = tmp.path().join(name);
+        fs::remove_file(&missing).unwrap();
+        let before = snapshot_dir(tmp.path());
+        let Err(error) = Job::open(&archive, false, None, Default::default()) else {
+            panic!("opened {set} without {name}");
+        };
+        let volume = error.downcast_ref::<MissingRarVolume>().unwrap();
+        assert_eq!(volume.expected, missing);
+
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert!(stderr(&out).contains(&format!("{name} is missing")));
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
 }
 
 #[test]
