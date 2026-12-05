@@ -15,8 +15,8 @@ use clap::{CommandFactory, Parser};
 use indicatif::{ProgressBar, ProgressStyle};
 
 use cli::{
-    Cli, Command, EXIT_DAMAGED, EXIT_FAILURE, EXIT_NO_SPACE, EXIT_PASSWORD, EXIT_PAUSED, Secret,
-    Space, Target,
+    Cli, Command, EXIT_DAMAGED, EXIT_FAILURE, EXIT_NO_SPACE, EXIT_PASSWORD, EXIT_PAUSED, Replace,
+    Secret, Space, Target,
 };
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
@@ -224,7 +224,7 @@ fn run(command: Command) -> Result<u8> {
             if as_json {
                 check_json_all(target, keep.keep_archive, space)
             } else {
-                check_all(target, keep.keep_archive, replace.replace, space)
+                check_all(target, keep.keep_archive, replace, space)
             }
         }
         Command::List {
@@ -439,14 +439,14 @@ fn report(
     Ok(plan.fits)
 }
 
-fn check_all(target: Target, keep: bool, replace: bool, space: Space) -> Result<u8> {
+fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {
     let archives = distinct(&target.archives)?;
     let code = each(&archives, false, |a| {
         check(
             a,
             target.output.clone(),
             target.secret.clone(),
-            (keep, replace),
+            (keep, &replace),
             &space,
         )
     });
@@ -781,7 +781,7 @@ fn check(
     archive: &Path,
     output: Option<PathBuf>,
     secret: Secret,
-    (keep, replace): (bool, bool),
+    (keep, replace): (bool, &Replace),
     space: &Space,
 ) -> Result<u8> {
     let (state, _) = open(archive, output, None, false, secret)?;
@@ -794,7 +794,12 @@ fn check(
             if let Ok(found) = session::existing(&job, &out)
                 && !found.is_empty()
             {
-                if replace {
+                if replace.skip_existing {
+                    say!(
+                        "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
+                        existing_files(found.len())
+                    );
+                } else if replace.replace {
                     say!(
                         "  {DIM}note: {} will be replaced{DIM:#}",
                         existing_files(found.len())
