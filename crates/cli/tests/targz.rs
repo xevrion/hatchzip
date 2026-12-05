@@ -59,6 +59,11 @@ fn files() -> Files {
 }
 
 fn tar_bytes(files: &Files) -> Vec<u8> {
+    tar_bytes_as(files, None)
+}
+
+/// The same, with the file `read_only` given mode 0444.
+fn tar_bytes_as(files: &Files, read_only: Option<&str>) -> Vec<u8> {
     let mut b = tar::Builder::new(Vec::new());
     let mut dir = tar::Header::new_gnu();
     dir.set_entry_type(tar::EntryType::Directory);
@@ -71,7 +76,11 @@ fn tar_bytes(files: &Files) -> Vec<u8> {
     for (name, data) in files {
         let mut h = tar::Header::new_gnu();
         h.set_size(data.len() as u64);
-        h.set_mode(0o644);
+        h.set_mode(if read_only == Some(name.as_str()) {
+            0o444
+        } else {
+            0o644
+        });
         h.set_mtime(1_700_000_000);
         b.append_data(&mut h, name, data.as_slice()).unwrap();
     }
@@ -405,6 +414,107 @@ fn a_file_changed_before_a_tar_gz_point_frees_nothing_past_the_last_one() {
         assert_ok(&extract(&archive, &out, &stream_env(&[])));
         assert_tree(&out, &files);
         assert_consumed(&archive);
+    }
+}
+
+/// The last file of the stream is finished, given its mode and renamed
+/// before the final commit, while the point in force still lies inside it.
+/// A run stopped there takes the file back as its part file, which it can
+/// only write to once its owner may, whatever mode the archive gave it.
+#[test]
+fn a_tar_gz_file_without_owner_write_resumes_from_a_point_inside_it() {
+    const LAST: &str = "zz/last.txt";
+    let mut files = files();
+    files.insert(LAST.into(), text(3_000_000));
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.tar.gz");
+    fs::write(&archive, gzip(&tar_bytes_as(&files, Some(LAST)), &[], 6)).unwrap();
+    let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[("HATCHZIP_CRASH_AT", "after-extract")]),
+    );
+    assert!(!crashed.status.success(), "the run should have crashed");
+    check_crashed(
+        &archive,
+        &original,
+        false,
+        "stopped before the commit",
+        &punch_probe_log(&crashed),
+        None,
+    );
+    // The point lies inside a file, which can only be the last one: the
+    // files between the huge one and it are smaller than a step together.
+    let inside = journal(&archive)["resume"]["written"].as_u64();
+    assert!(inside.is_some_and(|n| n > 0), "the point is at {inside:?}");
+    assert!(out.join(LAST).exists(), "the last file was not renamed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(out.join(LAST)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444, "the mode before the resume");
+    }
+
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(out.join(LAST)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444, "the mode after the resume");
+    }
+}
+
+/// A limit, shown as it is: a compressed tar's resume point holds no
+/// checksum of the file it lies in, so nothing tells a resumed run that
+/// another program changed the start of that file while no run was going.
+/// It goes on from the point and the changed bytes stay in the file. A
+/// streamed ZIP entry's point does hold one; see
+/// `a_part_file_changed_between_runs_is_not_continued` in `streaming.rs`.
+#[test]
+fn a_tar_gz_part_file_changed_between_runs_is_continued_as_it_is() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]),
+    );
+    assert!(!crashed.status.success(), "the run should have crashed");
+    let written = journal(&archive)["resume"]["written"].as_u64().unwrap();
+    assert!(written > 100, "the point holds {written} bytes of a file");
+    // The file the point lies in is the one still under its part name.
+    let part_of = |name: &str| out.join(format!("{name}.hatchzip-part"));
+    let open: Vec<&String> = files.keys().filter(|n| part_of(n).exists()).collect();
+    let [name] = open[..] else {
+        panic!("expected one part file, found {open:?}");
+    };
+    let mut bytes = fs::read(part_of(name)).unwrap();
+    bytes[100] = !bytes[100];
+    fs::write(part_of(name), &bytes).unwrap();
+
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_consumed(&archive);
+    let got = fs::read(out.join(name)).unwrap();
+    let mut expected = files[name].clone();
+    assert!(got != expected, "the changed byte was noticed after all");
+    expected[100] = !expected[100];
+    assert!(got == expected, "more than the changed byte differs");
+    for (other, data) in files.iter().filter(|(n, _)| *n != name) {
+        assert!(
+            fs::read(out.join(other)).unwrap() == *data,
+            "{other} differs"
+        );
     }
 }
 

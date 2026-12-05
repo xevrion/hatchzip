@@ -241,6 +241,107 @@ fn a_file_changed_before_its_bytes_are_cut_stops_the_run_and_is_extracted_again(
     }
 }
 
+/// The message for a file that is gone names two ways on: allow the file and
+/// run again, which the test above takes, or `restore`. This one takes the
+/// second, with entries already cut off behind the file: the archive is a
+/// normal one again and still holds the entry, and `--keep-archive` then
+/// extracts what is left without cutting anything.
+#[test]
+fn the_way_back_a_failed_read_back_names_works() {
+    let name = "game/data/big.pak";
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = build_zip(tmp.path(), &files);
+    let original = fs::metadata(&archive).unwrap().len();
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_REMOVE_AFTER_EXTRACT", name),
+    ];
+    let run = extract(&archive, &out, &env);
+    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+    assert!(!run.status.success(), "the run should have stopped");
+    assert!(stderr.contains("nothing more was cut"), "{stderr}");
+    assert!(
+        stderr.contains("If you trust this archive, allow the file or exclude the output folder"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`hatchzip restore` makes what is left a normal archive again"),
+        "{stderr}"
+    );
+    assert!(
+        fs::metadata(&archive).unwrap().len() < original,
+        "nothing was cut before the file's turn, so this shows less than it should"
+    );
+
+    assert_ok(&hatchzip(&["restore", a], &[]));
+    assert_no_side_files(&archive);
+    let before = snapshot(&archive);
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+    let mut held = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name(name).unwrap(), &mut held).unwrap();
+    assert!(held == files[name], "the restored archive lost {name}");
+    drop(zip);
+
+    let kept = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+        &[],
+    );
+    assert_ok(&kept);
+    assert_tree(&out, &files);
+    assert_unchanged(&before);
+}
+
+/// `HATCHZIP_NO_READ_BACK=1` is the troubleshooting switch that leaves the
+/// read back out: files are then only checked for being there with their
+/// length, so a file replaced by another of the same length passes and the
+/// archive is cut behind it, while one that is gone still stops the run.
+#[test]
+fn the_troubleshooting_switch_leaves_only_the_check_for_presence_and_length() {
+    let off = ("HATCHZIP_NO_READ_BACK", "1");
+    let name = "game/data/big.pak";
+    for one_by_one in [true, false] {
+        let what = format!("one by one: {one_by_one}");
+        let batch = one_by_one.then_some(("HATCHZIP_BATCH_ENTRIES", "1"));
+        let tmp = TempDir::new().unwrap();
+        let files = sample_files();
+        let archive = build_zip(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let mut env = vec![off, ("HATCHZIP_REPLACE_AFTER_EXTRACT", name)];
+        env.extend(batch);
+
+        assert_ok(&extract(&archive, &out, &env));
+        assert_consumed(&archive);
+        let got = fs::read(out.join(name)).unwrap();
+        let mut expected = files[name].clone();
+        assert!(got != expected, "{what}: the file was not replaced");
+        let last = expected.last_mut().unwrap();
+        *last = !*last;
+        assert!(got == expected, "{what}: more than its last byte differs");
+
+        let tmp = TempDir::new().unwrap();
+        let archive = build_zip(tmp.path(), &files);
+        let end = entry_end(&archive, name);
+        let out = tmp.path().join("out");
+        let mut env = vec![off, ("HATCHZIP_REMOVE_AFTER_EXTRACT", name)];
+        env.extend(batch);
+        let run = extract(&archive, &out, &env);
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(!run.status.success(), "{what}: the run should have stopped");
+        assert!(stderr.contains(name), "{what}: {stderr}");
+        assert!(stderr.contains("disappeared"), "{what}: {stderr}");
+        let left = fs::metadata(&archive).unwrap().len();
+        assert!(left >= end, "{what}: the archive was cut to {left}");
+
+        assert_ok(&extract(&archive, &out, &[off]));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
 #[test]
 fn resuming_twice_in_a_row_is_harmless() {
     let tmp = TempDir::new().unwrap();
