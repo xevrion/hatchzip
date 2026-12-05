@@ -26,7 +26,7 @@ platform="$sdk/platforms/${ANDROID_PLATFORM:-android-36}"
 api=30
 
 for needed in "$build_tools/aapt2" "$build_tools/d8" "$build_tools/zipalign" \
-    "$build_tools/apksigner" "$platform/android.jar"; do
+    "$build_tools/apksigner" "$build_tools/core-lambda-stubs.jar" "$platform/android.jar"; do
     if [ ! -e "$needed" ]; then
         echo "Missing $needed" >&2
         echo "Installed build-tools: $(ls "$sdk/build-tools" 2>/dev/null | tr '\n' ' ')" >&2
@@ -76,10 +76,11 @@ cd "$here"
     --manifest "$here/app/AndroidManifest.xml"
 
 # Java 8 source level is the newest that still accepts -bootclasspath, which
-# is how the Android API replaces the JDK's own classes.
+# is how the Android API replaces the JDK's own classes. android.jar leaves
+# out the class javac compiles lambdas against; build-tools ships it apart.
 find "$here/app/src" -name '*.java' >"$work/sources.txt"
 javac -source 8 -target 8 -Xlint:-options \
-    -bootclasspath "$platform/android.jar" \
+    -bootclasspath "$platform/android.jar:$build_tools/core-lambda-stubs.jar" \
     -d "$work/classes" @"$work/sources.txt"
 
 find "$work/classes" -name '*.class' >"$work/classes.txt"
