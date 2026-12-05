@@ -17,6 +17,28 @@ use crate::journal::{Journal, Paths, Plan};
 /// The first volume of the archive and where its journal lives. Paths are
 /// made absolute so a resume works from any directory.
 pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
+    // A pack that removes its sources writes the archive under this name
+    // until it is complete. It has no index yet, and whatever a reader made
+    // of it would not be the folder that was packed.
+    // The suffix is looked for in the name as it is: a lowercased copy can
+    // be longer or shorter in bytes (the Kelvin sign becomes a `k`), so its
+    // lengths say nothing about where to cut this one.
+    let name = archive.to_string_lossy();
+    let suffix = crate::pack::remove::WORK_SUFFIX;
+    let cut = name
+        .len()
+        .checked_sub(suffix.len())
+        .filter(|at| name.is_char_boundary(*at));
+    if let Some(at) = cut
+        && name[at..].eq_ignore_ascii_case(suffix)
+    {
+        let stem = &name[..at];
+        bail!(
+            "{} is an archive `hatchzip pack` has not finished. Run that pack command again to \
+             finish it, or `hatchzip pack --restore {stem}` to put its files back",
+            archive.display()
+        );
+    }
     let primary = std::path::absolute(storage::first_volume(archive))
         .with_context(|| format!("resolving {}", archive.display()))?;
     let paths = Paths::for_archive(&primary);
@@ -187,8 +209,46 @@ pub fn open(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    open_any(
+        primary, paths, output, only, writable, password, reads, false,
+    )
+}
+
+/// [`open`] for `pack --restore`, the only caller that goes on with an
+/// extraction into a folder in use; see [`Journal::shared`].
+pub(crate) fn open_shared(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    open_any(primary, paths, output, None, true, None, reads, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_any(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+    shared: bool,
+) -> Result<State> {
     if paths.exists() {
         let (mut journal, tail) = Journal::load(paths)?;
+        // Its rules are pack's: an extraction resumed by anything else
+        // would not know to keep what it finds in the folder.
+        if writable && journal.shared && !shared {
+            bail!(
+                "{} is being put back into {} by `hatchzip pack --restore`. Run `hatchzip pack \
+                 --restore {}` to complete it. Nothing was modified",
+                primary.display(),
+                journal.output.display(),
+                primary.display()
+            );
+        }
         // With every entry out, or the archive gone, this is no resume: it
         // only finishes, and a lost list costs the folders' permissions and
         // times, which the finish warns about.
@@ -922,10 +982,161 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
+    begin_with(job, paths, output, keep_archive, replace, false)
+}
+
+/// [`begin`] for an extraction into a folder its person goes on using, as a
+/// pack's restore is. Files in the way are no reason to refuse and are
+/// never replaced: [`reconcile`] deals with each one, now and whenever the
+/// run goes on. The job must have been told with [`Job::share`].
+pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<Journal> {
+    if !job.shared() {
+        bail!("this extraction was not opened for a folder that is in use");
+    }
+    begin_with(job, paths, output, false, None, true)
+}
+
+/// Whether nothing is at `rel` in `out` any more, after removing what is
+/// there if it is still the file `compared` describes.
+fn removed_if_same(out: &Path, rel: &Path, compared: &crate::platform::Identity) -> bool {
+    let name: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    match crate::platform::remove_same(out, &name.join("/"), compared) {
+        Ok(removed) => removed,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// What a run in a shared folder does about every file it finds at the
+/// path of an entry left to do, before it extracts anything and again each
+/// time it goes on. Such a file may be the run's own, written by a batch
+/// that was never committed, or the person's: one the pack kept, or one
+/// they put there since. Nothing but its bytes can tell, so each is
+/// compared with its entry, decoded from the archive:
+///
+/// - The same bytes, and no other hard link: removed, as pack removes a
+///   source the archive holds byte for byte. The entry brings it back.
+///   Not when `remove_same` is false, for a folder the run has no record
+///   of ever having taken files from: there it is kept as below.
+/// - The same bytes and another hard link, or it could not be removed: it
+///   stays as it is, moved aside and put back at the end.
+/// - Anything else: it is the person's. It is moved aside and put back at
+///   the end under its name, with the archive's copy next to it.
+///
+/// The journal lists a file before it is moved, so nothing is ever in the
+/// folder of moved files that the end would not put back. A folder at a
+/// file's path cannot be moved aside or written over, so it is refused.
+/// Returns how many files are kept next to the archive's copy.
+pub(crate) fn reconcile(
+    job: &Job,
+    journal: &mut Journal,
+    paths: &Paths,
+    remove_same: bool,
+) -> Result<u64> {
+    let out = journal.output.clone();
+    let count = |j: &Journal| j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
+    check_no_links_on_the_way(job, &out)?;
+    if let Some(item) = job
+        .units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind != crate::archive::Kind::Dir)
+        .find(|i| fs::symlink_metadata(out.join(&i.path)).is_ok_and(|m| m.is_dir()))
+    {
+        bail!(
+            "{} is a folder, and the archive's file '{}' goes back at that path. A folder is \
+             never moved or written over, so nothing more was put back. Move or rename that \
+             folder, then run the same command again",
+            out.join(&item.path).display(),
+            item.path.display()
+        );
+    }
+    let mut found = crate::replace::found(job, &out);
+    let mut differ = Vec::new();
+    // A half-streamed entry cannot be decoded again from its start. Its
+    // finished file under its real name, with no part file left, is what a
+    // run that stopped before its commit leaves, and the run checks that
+    // one against the point's checksum when it takes it back.
+    if let Some(open) = job.open_path()
+        && let Some(i) = found.iter().position(|p| p == open)
+    {
+        let open = found.swap_remove(i);
+        if fs::symlink_metadata(crate::engine::part_path(&out.join(&open))).is_ok() {
+            differ.push(open);
+        }
+    }
+    if found.is_empty() && differ.is_empty() {
+        return Ok(count(journal));
+    }
+    let rels: HashSet<PathBuf> = found.iter().cloned().collect();
+    let same = job.compare_existing(&out, &rels)?;
+    let mut keep = Vec::new();
+    for rel in found {
+        let Some(id) = same.get(&rel) else {
+            differ.push(rel);
+            continue;
+        };
+        let path = out.join(&rel);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        // The very link the archive holds: it is made at the end only where
+        // it is missing.
+        if meta.is_symlink() {
+            continue;
+        }
+        let single = crate::platform::names(&path, &meta).is_ok_and(|n| n <= 1);
+        if remove_same && single && removed_if_same(&out, &rel, id) {
+            crate::engine::crash_point("reconcile-removed");
+            continue;
+        }
+        keep.push(rel);
+    }
+    let aside: Vec<PathBuf> = keep.iter().chain(&differ).cloned().collect();
+    if aside.is_empty() {
+        return Ok(count(journal));
+    }
+    crate::replace::check_with(job, &out, &aside, journal.replace.is_some())?;
+    let r = journal.replace.get_or_insert(crate::journal::Replace {
+        moved: true,
+        keep: Vec::new(),
+        both: Vec::new(),
+    });
+    for rel in &keep {
+        r.both.retain(|p| p != rel);
+        if !r.keep.contains(rel) {
+            r.keep.push(rel.clone());
+        }
+    }
+    for rel in &differ {
+        r.keep.retain(|p| p != rel);
+        if !r.both.contains(rel) {
+            r.both.push(rel.clone());
+        }
+    }
+    journal.save(paths)?;
+    crate::engine::crash_point("reconcile-journaled");
+    crate::replace::move_aside(&out, &aside)?;
+    Ok(count(journal))
+}
+
+fn begin_with(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    keep_archive: bool,
+    replace: Option<&crate::replace::Choices>,
+    shared: bool,
+) -> Result<Journal> {
     // Front ends ask earlier; the folder may have changed since.
     job.check_case(&output)?;
     check_destination(&output, false)?;
-    let found = existing(job, &output)?;
+    let found = match shared {
+        true => Vec::new(),
+        false => existing(job, &output)?,
+    };
     if let Some(first) = found.first()
         && replace.is_none()
     {
@@ -993,6 +1204,7 @@ pub fn begin(
         case_beyond_ascii: job.case_beyond_ascii(),
         folders,
         only: job.selection().map(<[PathBuf]>::to_vec),
+        shared,
     };
     Journal::create(paths, &job.storage, plan)
 }
@@ -1079,6 +1291,35 @@ mod tests {
     use ::zip::write::{SimpleFileOptions, ZipWriter};
 
     use super::*;
+
+    /// An archive a pack has not finished is refused by its name, in any
+    /// case, and the message names the archive it will become. A name whose
+    /// lowercase form has another length in bytes used to be cut at the
+    /// wrong place, in the middle of a character.
+    #[test]
+    fn an_unfinished_pack_is_refused_whatever_its_name_holds() {
+        for (given, stem) in [
+            ("site.zip.hatchzip-packing", "site.zip"),
+            ("SITE.ZIP.HATCHZIP-PACKING", "SITE.ZIP"),
+            ("\u{212A}日.hatchzip-packing", "\u{212A}日"),
+            (
+                "\u{130}\u{130}\u{130}.Hatchzip-Packing",
+                "\u{130}\u{130}\u{130}",
+            ),
+            (".hatchzip-packing", ""),
+        ] {
+            let err = locate(Path::new(given)).err().unwrap().to_string();
+            assert!(err.contains("has not finished"), "{given}: {err}");
+            assert!(
+                err.contains(&format!("pack --restore {stem}` ")),
+                "{given}: {err}"
+            );
+        }
+        // Not that suffix: too short, or one that only ends alike.
+        for given in ["g", "日", "site.hatchzip-packin", "\u{212A}.zip"] {
+            assert!(locate(Path::new(given)).is_ok(), "{given}");
+        }
+    }
 
     /// A resume only deletes what is spelled as its entry: a `Makefile` on
     /// disk isn't `makefile`'s, even where the filesystem would find it.

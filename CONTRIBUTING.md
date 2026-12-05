@@ -69,6 +69,17 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |
 | `HATCHZIP_IGNORE_CASE_AT=<path>` | Act so for that one folder, whatever the ones inside it do |
 | `HATCHZIP_NORMALIZE_NAMES=1` | Act as if the system normalized names, as macOS does |
+| `HATCHZIP_CRASH_AT=pack-after-record`, `-create`, `-start`, `-entry`, `-compress`, `-flush`, `-verify`, `-journal`, `-remove`, `-folder-flush`, `-index`, `-done`, `-rename` or `-rmdir` | Abort `pack --remove-sources` after that step; `HATCHZIP_CRASH_AFTER` and `HATCHZIP_BATCH_ENTRIES` apply as for extraction |
+| `HATCHZIP_CRASH_AT=pack-restore-marked`, `-settled`, `-after-index`, `-after-done`, `-named` or `-extracted` | Abort `pack --restore` after that step |
+| `HATCHZIP_PACK_TOUCH=<moment>:<how>:<path>` | Change a source while it is packed: at `listed`, `reading`, `flushed`, `verified` or `committed`, `grow`, `shrink`, `replace` or `delete` the file at that path in the folder |
+| `HATCHZIP_PACK_FS=network`, `fuse`, `exfat` or `fat` | Act as if the folder were on such a file system; `fat` only applies its 4 GiB limit |
+| `HATCHZIP_PACK_FAIL_SAVE=<n>` | Fail a save of the pack's journal after `n` others, once the new journal is written |
+| `HATCHZIP_CRASH_AT=pack-finish-after-index`, `-after-done` or `-named` | Abort `pack --finish` after that step |
+| `HATCHZIP_CRASH_AT=pack-restore-begun`, `pack-restore-recorded`, `reconcile-removed` or `reconcile-journaled` | Abort `pack --restore` once its extraction has a journal, once a restore without a record has recorded itself, after a file that equals its entry is removed, and once the files in the way are listed |
+| `HATCHZIP_APPEAR=<file name>` | Put a file at that entry's path just before `pack --restore` gives its own file the name |
+| `HATCHZIP_SWAP_BEFORE_TAKE=<file name>` | Rename `<file name>.theirs` from the same folder over that entry's file after `pack --restore` compared it with the archive and before it takes the file back to go on streaming it |
+| `HATCHZIP_ASK_ANYWAY=1` | Let `pack --remove-sources` ask its question without a terminal |
+| `HATCHZIP_PACK_ZIP64=1` | Write every ZIP64 field whether needed or not |
 
 ### Testing against a nearly full disk
 
@@ -97,6 +108,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/core/src/archive/targz.rs` | `.tar.gz`: one unit decoded front to back, the tar parser and its resume points |
 | `crates/core/src/archive/resumable.rs` | Decoders that restart mid-stream: stored data, raw deflate, gzip members |
 | `crates/core/src/platform/` | Everything that differs between Linux, macOS and Windows |
+| `crates/core/src/pack/` | `pack`: the folder walk and its refusals, the ZIP writer, and `remove.rs` and `journal.rs` for a pack that removes its sources |
 | `crates/core/src/fsutil.rs` | Free space, atomic writes, timestamps |
 | `crates/cli/src/cli.rs` | Command line definition, help text and exit codes; also the source of the completions and man page |
 | `crates/cli/src/main.rs` | Commands, the space report, confirmation and progress display |
@@ -105,6 +117,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/cli/tests/streaming.rs`, `crates/cli/tests/targz.rs` | Freeing space inside a large file and inside a `.tar.gz`, killed at every step of a resume point |
 | `crates/cli/tests/cli.rs` | Exit codes, quiet mode, listing, completions and man page |
 | `crates/cli/tests/restore.rs` | `restore` for every format, checked by independent readers and the real `unzip`, `7z` and `tar` |
+| `crates/cli/tests/pack.rs`, `crates/cli/tests/pack_remove.rs` | `pack`: the round trip, and a pack that removes its sources killed at every step, resumed and restored |
 | `docs/` | [How it works](docs/how-it-works.md), [format notes](docs/formats.md) |
 
 ### Adding a format
@@ -117,6 +130,7 @@ A format is one file in `crates/core/src/archive/` that parses the archive into 
 
 - The order in [How it works](docs/how-it-works.md#one-batch) is the core invariant: the journal never claims a file before it is durable, and the archive is never truncated past an entry the journal doesn't claim.
 - A change that touches extraction, the journal or truncation must keep `resumes_after_a_crash_at_any_point` passing, and must add a crash point if it introduces a new step.
+- A pack that removes its sources follows the same rule with a source in the place of the archive: no file is removed before its bytes are compared with the archive and journaled. A change to `pack/remove.rs` must keep `crates/cli/tests/pack_remove.rs` passing, add a crash point for a new step, and never remove a file on a path no test runs.
 - Anything that can be refused should be refused before the archive is touched, never halfway through.
 
 ### Measured claims

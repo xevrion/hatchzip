@@ -4,11 +4,12 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
-    link_count, local_parts, local_time, mode_hides, name_problem, open_exclusive,
-    open_existing_no_follow, open_folder_no_follow, open_read_no_follow, path_len, read_back_open,
-    read_back_read, same_filesystem, set_len_now, sync_dir, unlock_file, unlock_folder,
-    unread_cause, zip_link_target, zip_mode,
+    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
+    create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked, link_count,
+    local_parts, local_time, meta_identity, mode_hides, name_problem, names, open_exclusive,
+    open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
+    path_identity, path_len, read_back_open, read_back_read, remove_same, same_filesystem,
+    set_len_now, sync_dir, unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -53,6 +54,143 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
 /// Why pack can't read this item faithfully, when it is a file whose data
 /// is somewhere else. Linux has nothing of the kind pack can tell.
 pub fn special_file(_path: &Path, _meta: &std::fs::Metadata) -> Option<&'static str> {
+    None
+}
+
+/// What the item at `path` carries that a ZIP made by pack does not bring
+/// back: extended attributes, which on Linux include access control lists
+/// and file capabilities. The SELinux label is left out: the system gives
+/// every file one and gives it again when the file is extracted.
+pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Vec<super::Lost>> {
+    fn list(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
+        // SAFETY: the caller passes a terminated path and a buffer of `len`.
+        unsafe { libc::llistxattr(p, buf, len) }
+    }
+    let mut names = super::unix::xattr_names(path, list)?;
+    names.retain(|n| n != "security.selinux");
+    let mut lost = Vec::new();
+    let before = names.len();
+    names.retain(|n| !n.starts_with("system.posix_acl_"));
+    if names.len() != before {
+        lost.push(super::Lost::of("an access control list"));
+    }
+    let before = names.len();
+    names.retain(|n| n != "security.capability");
+    if names.len() != before {
+        lost.push(super::Lost::of("file capabilities"));
+    }
+    if !names.is_empty() {
+        lost.push(super::Lost {
+            kind: "other extended attributes",
+            detail: super::unix::describe_xattrs(&names),
+        });
+    }
+    if let Some(flags) = lost_flags(path, meta)? {
+        lost.push(super::Lost {
+            kind: "file flags (chattr)",
+            detail: format!("file flags set with chattr ({flags})"),
+        });
+    }
+    Ok(lost)
+}
+
+/// The flags `chattr` sets that a ZIP has no place for, by the letters
+/// `lsattr` shows them with. The ones a file system sets by itself, such as
+/// the extents flag of ext4, are left out. Links have none, and nothing
+/// else than files and folders is packed.
+fn lost_flags(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // From linux/fs.h.
+    const LOST: [(libc::c_long, char); 14] = [
+        (0x0000_0001, 's'), // secure deletion
+        (0x0000_0002, 'u'), // undelete
+        (0x0000_0004, 'c'), // compress
+        (0x0000_0008, 'S'), // synchronous updates
+        (0x0000_0010, 'i'), // immutable
+        (0x0000_0020, 'a'), // append only
+        (0x0000_0040, 'd'), // no dump
+        (0x0000_0080, 'A'), // no access time updates
+        (0x0000_0400, 'm'), // do not compress
+        (0x0000_4000, 'j'), // data journalling
+        (0x0001_0000, 'D'), // synchronous folder updates
+        (0x0002_0000, 'T'), // top of a folder hierarchy
+        (0x0080_0000, 'C'), // no copy on write
+        (0x2000_0000, 'P'), // project inheritance
+    ];
+    if !meta.is_file() && !meta.is_dir() {
+        return Ok(None);
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let mut flags: libc::c_long = 0;
+    // SAFETY: the request fills the integer it is given a pointer to.
+    if unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) } != 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            // A file system that keeps no such flags.
+            Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS) => Ok(None),
+            _ => Err(e),
+        };
+    }
+    // The kernel writes an `int`; the rest of the `long` stays zero.
+    let set: String = LOST
+        .iter()
+        .filter(|(bit, _)| flags & 0xFFFF_FFFF & bit != 0)
+        .map(|(_, letter)| *letter)
+        .collect();
+    Ok((!set.is_empty()).then_some(set))
+}
+
+/// Why pack does not remove files from the file system `dir` is on: one
+/// whose flush it cannot rely on, a network, cluster or FUSE mount or a
+/// folder shared from a virtual machine's host, or one that cannot tell a
+/// changed file from an unchanged one, FAT and exFAT.
+pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+    // From statfs(2) and the kernel's magic.h.
+    const NETWORK: [u32; 14] = [
+        0x6969,      // NFS
+        0xFF53_4D42, // CIFS
+        0xFE53_4D42, // SMB2
+        0x517B,      // SMB
+        0x564C,      // NCP
+        0x0102_1997, // 9p, which WSL mounts Windows drives with
+        0x00C3_6400, // Ceph
+        0x5346_414F, // AFS
+        0x7375_7245, // Coda
+        0x786F_4256, // vboxsf, a VirtualBox shared folder
+        0xBACB_ACBC, // vmhgfs, a VMware shared folder
+        0x0BD0_0BD0, // Lustre
+        0x0116_1970, // GFS2
+        0x7461_636F, // OCFS2
+    ];
+    const FUSE: u32 = 0x6573_5546;
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+    // Fails closed: a file system that cannot be asked is not trusted.
+    let Some((kind, _)) = filesystem(dir) else {
+        return Some(super::UNKNOWN_FS);
+    };
+    match kind as u32 {
+        FUSE => Some(super::FUSE),
+        MSDOS => Some(super::FAT),
+        EXFAT => Some(super::EXFAT),
+        magic if NETWORK.contains(&magic) => Some(super::NETWORK),
+        _ => None,
+    }
+}
+
+/// The largest file `dir`'s file system holds, when that is less than any
+/// archive may need: 4 GiB less one byte on FAT.
+pub fn max_file_size(dir: &Path) -> Option<u64> {
+    const MSDOS: u32 = 0x4D44;
+    (filesystem(dir)?.0 as u32 == MSDOS).then_some(u32::MAX as u64)
+}
+
+/// The folder of a cloud sync client that `path` is inside, if one can be
+/// told. Linux has no common place or flag for them.
+pub fn sync_root(_path: &Path) -> Option<String> {
     None
 }
 

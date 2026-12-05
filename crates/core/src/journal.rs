@@ -51,7 +51,17 @@ const FOLDERS_VERSION: u32 = 8;
 /// would delete whatever is at the paths of the entries left out, which no
 /// check looked at before the run began, and extract them over it.
 const SELECT_VERSION: u32 = 9;
-const READABLE: [u32; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+/// Version 10 belongs to an extraction that saves damaged entries and goes
+/// on (`--skip-damaged`), which this build does not know. It is refused as
+/// a newer journal.
+///
+/// One that extracts into a folder its person goes on using, as a pack's
+/// restore does, writes version 11, whatever else it does. A build before
+/// that would resume it as an extraction that owns its output: it would
+/// delete whatever is at the paths of the entries left to do, and extract
+/// over what appears there.
+const SHARED_VERSION: u32 = 11;
+const READABLE: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, SHARED_VERSION];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
 /// ZIP that is one file and look for its journal there, so they find this
@@ -158,6 +168,11 @@ pub struct Journal {
     /// same selection, whatever it is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<PathBuf>>,
+    /// The output folder is not the run's own: its person may put files in
+    /// it while the run goes on, so nothing at the path of an entry is the
+    /// run's to delete or to write over. See [`crate::session::reconcile`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -368,6 +383,8 @@ pub struct Plan {
     pub folders: Vec<crate::folders::Folder>,
     /// The selected entries, if not every one is extracted.
     pub only: Option<Vec<PathBuf>>,
+    /// See [`Journal::shared`].
+    pub shared: bool,
 }
 
 fn version_for(
@@ -376,8 +393,11 @@ fn version_for(
     case_folders: &[PathBuf],
     folders: bool,
     only: bool,
+    shared: bool,
 ) -> u32 {
-    if only {
+    if shared {
+        SHARED_VERSION
+    } else if only {
         SELECT_VERSION
     } else if folders {
         FOLDERS_VERSION
@@ -414,6 +434,7 @@ impl Journal {
                 &plan.case_folders,
                 folders.is_some(),
                 plan.only.is_some(),
+                plan.shared,
             ),
             format: plan.format.to_string(),
             parts: storage.record(),
@@ -433,6 +454,7 @@ impl Journal {
             folders,
             folders_left: false,
             only: plan.only,
+            shared: plan.shared,
         };
         journal.save(paths)?;
         Ok(journal)
@@ -494,9 +516,15 @@ impl Journal {
         let case = version == CASE_VERSION;
         let folders = version == FOLDERS_VERSION;
         let selects = version == SELECT_VERSION;
-        let later = folders || selects;
+        // The shared version is written whatever else the run does too, and
+        // never keeps the archive or selects: only a pack's restore writes
+        // it.
+        let shares = version == SHARED_VERSION;
+        let later = folders || selects || shares;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
-        if (!selects && journal.folders.is_some() != folders)
+        if (!selects && !shares && journal.folders.is_some() != folders)
+            || journal.shared != shares
+            || (shares && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
             || journal.only.is_some() != selects
             || (selects && !journal.keep)
@@ -541,6 +569,7 @@ impl Journal {
             &journal.case_folders,
             journal.folders.is_some(),
             journal.only.is_some(),
+            journal.shared,
         );
         journal.check_bound(paths)?;
         let tail =
@@ -761,6 +790,44 @@ mod tests {
         }
     }
 
+    /// An extraction into a folder that is in use is version 11, which an
+    /// older build refuses rather than deleting what it finds there. It is
+    /// written whatever else the run does, never keeps the archive or
+    /// selects, and no other version may say it shares its folder.
+    #[test]
+    fn a_shared_folder_is_version_11_and_only_that_is() {
+        let dir =
+            std::env::temp_dir().join(format!("hatchzip-journal-shared-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let shared = r#","shared":true"#;
+        let (journal, _) = Journal::load(&write_with(&dir, SHARED_VERSION, shared)).unwrap();
+        assert!(journal.shared && journal.version == SHARED_VERSION);
+        assert!(serde_json::to_string(&journal).unwrap().contains(shared));
+
+        let moved = r#","shared":true,"replace":{"moved":true,"keep":["a.txt"],"both":["b"]}"#;
+        let (journal, _) = Journal::load(&write_with(&dir, SHARED_VERSION, moved)).unwrap();
+        assert!(journal.shared && journal.replace.is_some());
+
+        assert!(Journal::load(&write(&dir, SHARED_VERSION)).is_err());
+        let kept = r#","shared":true,"keep":true"#;
+        assert!(Journal::load(&write_with(&dir, SHARED_VERSION, kept)).is_err());
+        let only = r#","shared":true,"keep":true,"only":["a.txt"]"#;
+        assert!(Journal::load(&write_with(&dir, SHARED_VERSION, only)).is_err());
+        for older in [3, 5, 6, 7, 8, 9, 10] {
+            assert!(Journal::load(&write_with(&dir, older, shared)).is_err());
+        }
+        let (plain, _) = Journal::load(&write(&dir, 3)).unwrap();
+        assert!(!plain.shared);
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains(r#""shared""#)
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Keeping some existing files is version 6, which an older build
     /// refuses rather than deleting the files kept.
     #[test]
@@ -908,7 +975,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, SELECT_VERSION + 1))
+        let err = Journal::load(&write(&dir, SHARED_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

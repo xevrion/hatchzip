@@ -1,6 +1,6 @@
 ---
 name: hatchzip
-description: Use this BEFORE extracting any ZIP, 7z, RAR or tar archive when free disk space is low or might be ("disk is almost full", "not enough space", "No space left on device" from unzip, tar, 7z or unrar). HatchZip checks the fit first and can extract in place, freeing the archive's space as files come out, with crash-safe resume. Do not write your own script that truncates or deletes an archive while extracting, and do not move the archive to another drive without asking.
+description: Use this BEFORE extracting any ZIP, 7z, RAR or tar archive when free disk space is low or might be ("disk is almost full", "not enough space", "No space left on device" from unzip, tar, 7z or unrar), and before zipping a folder there is no room to copy. HatchZip checks the fit before it changes anything and can extract in place, freeing the archive's space as files come out, or pack a folder while removing each file once it is safely in the archive, with crash-safe resume. Do not write your own script that truncates or deletes an archive while extracting or deletes files while zipping, and do not move the archive to another drive without asking.
 ---
 
 # HatchZip: extract when there isn't room for both
@@ -53,6 +53,26 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 - **To undo a started extraction,** `hatchzip restore ARCHIVE` makes what is left of the archive a normal archive again. Files already extracted stay in the output folder.
 - **If the message mentions antivirus software or a file that disappeared,** stop and show the user the whole message. Never change antivirus settings, add an exclusion or take a file out of quarantine yourself: whether the archive can be trusted is the user's decision.
 
+## 5. Packing a folder
+
+`hatchzip pack FOLDER --keep-source -o ARCHIVE.zip` writes a ZIP and leaves the folder as it is. Use this whenever the archive fits; `hatchzip pack FOLDER --keep-source --check` says whether it does (exit status 3 when it may not).
+
+`hatchzip pack FOLDER --remove-sources` is for a folder there is no room to copy. **It deletes the user's files** as they go into the archive, directly and not to the trash, and afterwards the archive is the only copy. Never write a script of your own that zips a folder and deletes files as it goes. And never run this one unasked:
+
+1. **Always run the check before anything else.** It changes nothing:
+   `hatchzip pack FOLDER --remove-sources --check -o ARCHIVE.zip`
+   Read what it prints: the space required, what it refuses and why, and what would not come back (creation times, owners, special permission bits, links pointing outside the folder).
+2. **Ask the user, every time, before `--remove-sources`.** Say plainly: "This is not a backup. It permanently removes each file from FOLDER once it is in ARCHIVE.zip, not to the trash. Afterwards the archive is the only copy, on the same disk. Do you have another copy of anything you can't replace? Go ahead?" Only after a clear yes, for this folder:
+   `hatchzip pack FOLDER --remove-sources -o ARCHIVE.zip --yes`
+   Without `--yes` the command asks for the folder's name to be typed, which needs a terminal. `--yes` stands for the user's answer, so never pass it before they gave one.
+3. **Do not add `--drop-metadata`, `--allow-sparse` or `--keep-hard-links` on your own.** Each one accepts a loss the check refused. Tell the user what the check said and let them decide. With `--drop-metadata` the check counts what would be lost by kind; show the user that list.
+4. **If it stops,** run exactly the same command again; it resumes. That holds for exit status 3 too: when the disk fills during the run, the files packed so far are already removed from the folder and are in `ARCHIVE.zip.hatchzip-packing`, so it is not true that nothing changed. Never delete `ARCHIVE.zip.hatchzip-pack` or `ARCHIVE.zip.hatchzip-packing`: the second holds the files already removed from the folder. Exit status 1 after a finished pack means some files were left in the folder; show the user the list.
+5. **To undo,** `hatchzip pack --restore ARCHIVE.zip` puts the packed files back into the folder. It never deletes or overwrites a file it finds there: a file that differs from the archive's keeps its name, and the archive's copy lands next to it with a number added.
+6. **To stop without undoing,** `hatchzip pack --finish ARCHIVE.zip` makes the archive a normal ZIP of what was packed so far and removes nothing more.
+7. **If it says it has no record of starting the pack** (another computer, another user, a reset profile), do not delete the two files. Show the user the message. `--finish` works without the record, and so does `--restore ARCHIVE.zip --into FOLDER` once the user names the folder. If `--finish` says the folder is not there, ask the user where it is now and add `--into FOLDER`.
+
+Do not use it inside a folder a cloud service syncs (Dropbox, Google Drive, OneDrive, iCloud): removing a file there can remove it everywhere.
+
 ## Exit status
 
 | Code | Meaning | What to do |
@@ -60,7 +80,7 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 | 0 | Done | Report where the files are |
 | 1 | Failed; progress is saved if it had started | Show the message; run the same command again after fixing the cause |
 | 2 | Bad command line | Fix the arguments |
-| 3 | Not enough free space; nothing was changed | Tell the user how much more is needed |
+| 3 | Not enough free space. Nothing was changed, with one exception: `pack --remove-sources` whose disk filled during the run has already packed its earlier batches and removed their files from the folder. Its progress is saved | Tell the user how much more is needed. For such a pack, say that part of the folder is already in the unfinished archive, do not delete anything, and run the same command again once space is free |
 | 4 | The archive is damaged; nothing was deleted | Tell the user; suggest downloading it again |
 | 5 | Password protected and no correct password | Ask the user for it; pass it through the `HATCHZIP_PASSWORD` environment variable |
 | 130 | Paused with Ctrl+C | Run the same command again to continue |

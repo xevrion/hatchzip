@@ -74,6 +74,105 @@ pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens a file pack is about to read and then remove. Unix has no way to
+/// keep other programs from writing to it meanwhile, so this is
+/// [`open_read_no_follow`]; pack compares the file's identity instead.
+pub fn open_source(path: &Path) -> io::Result<File> {
+    open_read_no_follow(path)
+}
+
+fn identity_of(meta: &fs::Metadata) -> super::Identity {
+    super::Identity {
+        size: meta.len(),
+        mtime: (meta.mtime(), meta.mtime_nsec() as u32),
+        ctime: (meta.ctime(), meta.ctime_nsec() as u32),
+        file: meta.ino(),
+        volume: meta.dev(),
+    }
+}
+
+/// The identity of an open file.
+pub fn file_identity(file: &File) -> io::Result<super::Identity> {
+    file.metadata().map(|m| identity_of(&m))
+}
+
+/// The identity of whatever is at `path`, a link itself and never what it
+/// points to.
+pub fn path_identity(path: &Path) -> io::Result<super::Identity> {
+    fs::symlink_metadata(path).map(|m| identity_of(&m))
+}
+
+/// [`path_identity`] from metadata already read without following a link.
+pub fn meta_identity(_path: &Path, meta: &fs::Metadata) -> io::Result<super::Identity> {
+    Ok(identity_of(meta))
+}
+
+/// How many names a regular file has, from metadata already read.
+pub fn names(_path: &Path, meta: &fs::Metadata) -> io::Result<u64> {
+    Ok(meta.nlink())
+}
+
+/// Whether the file belongs to someone other than whoever runs this, in
+/// which case extraction gives it back to the wrong owner.
+pub fn foreign_owner(meta: &fs::Metadata) -> bool {
+    // SAFETY: reads the process's own user ID.
+    meta.uid() != unsafe { libc::geteuid() }
+}
+
+/// Extraction makes symbolic links again here, so a link packed and removed
+/// comes back as a link.
+pub const LINKS_COME_BACK: bool = true;
+
+/// The names of the extended attributes of the item at `path`, a link's own
+/// and never its target's. Empty where the file system has none.
+pub fn xattr_names(
+    path: &Path,
+    list: fn(*const libc::c_char, *mut libc::c_char, usize) -> isize,
+) -> io::Result<Vec<String>> {
+    let c = c_path(path)?;
+    loop {
+        // A null buffer of length zero asks for the size needed.
+        let need = list(c.as_ptr(), std::ptr::null_mut(), 0);
+        if need < 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                // The file system keeps no attributes, or not for this kind
+                // of file.
+                Some(libc::ENOTSUP | libc::EPERM) => Ok(Vec::new()),
+                _ => Err(e),
+            };
+        }
+        if need == 0 {
+            return Ok(Vec::new());
+        }
+        let mut buf = vec![0u8; need as usize];
+        let got = list(c.as_ptr(), buf.as_mut_ptr().cast(), buf.len());
+        if got < 0 {
+            // The list grew between the two calls.
+            if io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
+                continue;
+            }
+            return Err(io::Error::last_os_error());
+        }
+        buf.truncate(got as usize);
+        return Ok(buf
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect());
+    }
+}
+
+/// "extended attributes (a, b and 2 more)", for a refusal.
+pub fn describe_xattrs(names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().take(2).map(String::as_str).collect();
+    let more = match names.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("extended attributes ({}{more})", shown.join(", "))
+}
+
 /// Opens an existing folder to set its mode and time, failing if `path` is
 /// a link or anything but a folder.
 pub fn open_folder_no_follow(path: &Path) -> io::Result<File> {
@@ -223,6 +322,88 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Removes the file or link `name` (components joined by `/`) below `root`
+/// if it is still what `compared` describes. Every folder on the way is
+/// opened in turn without following a link, and the check and the removal
+/// both go through the last one's handle, so a link put in a folder's
+/// place meanwhile leads nowhere else. Between the check and the removal
+/// nothing holds the name: a file put there in that instant would go.
+pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (dirs, last) = match name.rsplit_once('/') {
+        Some((dirs, last)) => (dirs, last),
+        None => ("", name),
+    };
+    let mut dir: OwnedFd = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(root)?
+        .into();
+    for part in dirs.split('/').filter(|p| !p.is_empty()) {
+        let part = std::ffi::CString::new(part).map_err(|_| io::ErrorKind::InvalidInput)?;
+        // SAFETY: `dir` is open and the name is terminated.
+        let next = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                part.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if next < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a descriptor just opened, owned by nothing else.
+        dir = unsafe { OwnedFd::from_raw_fd(next) };
+    }
+    let last = std::ffi::CString::new(last).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // SAFETY: all zeros is a valid `stat`, which the call fills.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is open, the name is terminated and `st` is a local.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            last.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // Every field is an integer of some width, which differs by system.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    let now = super::Identity {
+        size: st.st_size as u64,
+        mtime: (st.st_mtime as i64, st.st_mtime_nsec as u32),
+        ctime: (st.st_ctime as i64, st.st_ctime_nsec as u32),
+        file: st.st_ino as u64,
+        volume: st.st_dev as u64,
+    };
+    if now != *compared {
+        return Ok(false);
+    }
+    // SAFETY: as above. Without `AT_REMOVEDIR` a folder is never removed.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), last.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Flushes a file that was just renamed into place. The flush of its
+/// folder, which [`crate::fsutil::write_atomic`] does, is what makes a
+/// rename durable here, so there is nothing more to do.
+pub fn flush_renamed(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Makes a symbolic link where nothing is, failing with `AlreadyExists`
+/// where something is.
+pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 

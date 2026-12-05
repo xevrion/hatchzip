@@ -1,0 +1,2517 @@
+//! Packing a folder that is larger than the free space, by removing each
+//! file once it is safely in the archive.
+//!
+//! This removes the person's own files, so the order is everything:
+//!
+//! 1. A batch of files is compressed into the archive, after its last
+//!    committed byte. A file that is not what it was when the folder was
+//!    walked, or that changes while it is read, is left out and left alone.
+//! 2. The archive is flushed to disk.
+//! 3. Every entry of the batch is read back from the archive, decoded, and
+//!    compared byte for byte with its source, read again.
+//! 4. The journal is saved with the batch's entries and the archive's new
+//!    committed length.
+//! 5. Only then is each source removed, if it is still the file that was
+//!    compared.
+//!
+//! So at any crash a file is in the folder unchanged, or in the archive
+//! below the journal's committed length, or both. A resume cuts the archive
+//! back to that length, compares every committed entry whose source is
+//! still there with the archive byte for byte before removing it, and goes
+//! on. [`restore`] instead finishes the archive as it is and extracts it
+//! back into the folder.
+//!
+//! The archive is written under its name plus [`WORK_SUFFIX`] and gets its
+//! name once it is complete. That is not the temporary name of a pack that
+//! keeps its sources, which the next such run removes as a leftover.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use super::journal::{self, Folder, Journal, Kept};
+use super::writer::{self, Changed, Known, Meta, Record, SourceRead, Writer};
+use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Stopped, Walk};
+use crate::archive::Kind as ArchiveKind;
+use crate::engine::{crash_point, human};
+use crate::platform::Identity;
+use crate::{chosen, fsutil, platform};
+
+/// Added to the archive's name while it is packed.
+pub const WORK_SUFFIX: &str = ".hatchzip-packing";
+/// Added to the archive's name for the journal.
+pub const JOURNAL_SUFFIX: &str = ".hatchzip-pack";
+
+/// A batch holds at most this many files and this much data, as a batch of
+/// an extraction does.
+const BATCH_MAX_FILES: usize = 512;
+const BATCH_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+const STORED: u16 = 0;
+const DEFLATED: u16 = 8;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub method: Method,
+    /// Free space the run never eats into.
+    pub keep_free: u64,
+    /// Pack files that have other hard links, and leave them in the folder.
+    pub keep_hard_links: bool,
+    /// Pack items whose extended attributes, access control lists, flags or
+    /// alternate data streams a ZIP does not hold, losing those.
+    pub drop_metadata: bool,
+    /// Pack files that take much less room on disk than they hold.
+    pub allow_sparse: bool,
+}
+
+struct Places {
+    source: PathBuf,
+    archive: PathBuf,
+    work: PathBuf,
+    journal: PathBuf,
+}
+
+fn suffixed(archive: &Path, suffix: &str) -> PathBuf {
+    let mut s = archive.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+impl Places {
+    fn of(source: &Path, archive: &Path) -> Self {
+        Self {
+            source: source.to_path_buf(),
+            archive: archive.to_path_buf(),
+            work: suffixed(archive, WORK_SUFFIX),
+            journal: suffixed(archive, JOURNAL_SUFFIX),
+        }
+    }
+
+    fn folder(&self) -> &Path {
+        self.archive.parent().unwrap_or(Path::new("."))
+    }
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// A pack that keeps its sources must not write an archive another run is
+/// still packing a folder into.
+pub(super) fn refuse_if_packing(archive: &Path) -> Result<()> {
+    let places = Places::of(Path::new(""), archive);
+    for p in [&places.journal, &places.work] {
+        if present(p)? {
+            bail!(
+                "a pack that removes its sources was started for {} and is not complete (see \
+                 {}). Run that command again to finish it, or `hatchzip pack --restore {}` to \
+                 put the files back. Nothing was written",
+                archive.display(),
+                p.display(),
+                archive.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What [`run`] will do, worked out before anything is changed.
+pub struct Plan {
+    /// The folder, canonical.
+    pub source: PathBuf,
+    /// The archive's name once it is complete.
+    pub archive: PathBuf,
+    /// Where it is written until then.
+    pub work: PathBuf,
+    pub journal: PathBuf,
+    /// The method in force: the journal's, for a pack that is resumed.
+    pub method: Method,
+    pub keep_free: u64,
+    /// The files and links still to pack, in the order they are packed.
+    todo: Vec<Entry>,
+    /// Every folder, as it was before anything was removed.
+    folders: Vec<Folder>,
+    resume: Option<Journal>,
+    /// Every ZIP64 field is written, for the tests.
+    zip64: bool,
+    /// Files and links still to pack, and their size.
+    pub files: u64,
+    pub links: u64,
+    pub bytes: u64,
+    pub folders_listed: u64,
+    /// Entries an interrupted run already has in the archive.
+    pub packed: u64,
+    /// The most the largest file still to pack can take in the archive.
+    pub largest: u64,
+    /// Room kept for the folder entries, the central directory and the
+    /// journal, which grow with the number of entries.
+    pub reserve: u64,
+    /// Free space the run needs to make progress: `largest` plus `reserve`.
+    pub needed: u64,
+    /// What an archive of everything still to pack takes at most, which is
+    /// what a pack that keeps the folder needs.
+    pub whole: u64,
+    /// Free space where the archive goes.
+    pub available: u64,
+    /// Links stored whose targets are outside the folder.
+    pub outside: Vec<Outside>,
+    /// What comes back differently, said before anything is removed.
+    pub notes: Vec<String>,
+    /// With `--drop-metadata`: each kind of thing the archive will not
+    /// hold, and how many items carry it, the folder itself included.
+    pub lost: Vec<(&'static str, u64)>,
+    /// The folder's own permissions and time.
+    own: Option<journal::Own>,
+}
+
+/// What no ZIP made by pack holds for any item, whatever the item carries.
+/// Said by `--check` and before the question, since the archive will be the
+/// only copy.
+pub const NEVER_KEPT: &str = "creation times, access times, the fraction of a second of each \
+                              modification time, links' own times and permissions, and owners \
+                              and groups";
+
+impl Plan {
+    pub fn fits(&self) -> bool {
+        self.needed.saturating_add(self.keep_free) <= self.available
+    }
+
+    pub fn resuming(&self) -> bool {
+        self.resume.is_some()
+    }
+}
+
+fn knob(name: &str) -> Option<String> {
+    super::knob(name)
+}
+
+/// The most an entry can take in the archive, header included.
+fn worst(e: &Entry, method: Method) -> u64 {
+    let data = match &e.kind {
+        Kind::Dir => 0,
+        Kind::Link(target) => target.len() as u64,
+        Kind::File(size) => match method {
+            Method::Store => *size,
+            Method::Deflate(level) => writer::deflate_bound(*size, level),
+        },
+    };
+    writer::LOCAL_FIXED + e.name.len() as u64 + writer::EXTRA_MAX + data
+}
+
+/// Loads the journal next to the archive, if there is one, and refuses it
+/// unless this computer recorded starting that pack: a resume removes
+/// files, and a journal next to an archive proves nothing about who put it
+/// there.
+fn open_journal(places: &Places) -> Result<Option<Journal>> {
+    let Some((journal, recorded)) = load_journal(places)? else {
+        return Ok(None);
+    };
+    if !fsutil::same_path(&journal.archive, &places.archive) {
+        bail!(
+            "{} is the journal of a pack into {}, not into {}. Nothing was modified",
+            places.journal.display(),
+            journal.archive.display(),
+            places.archive.display()
+        );
+    }
+    if !recorded {
+        return Err(unrecorded(places, &journal));
+    }
+    Ok(Some(journal))
+}
+
+/// The journal next to the archive, if there is one, and whether this
+/// computer's record of starting a pack vouches for it: the same archive,
+/// the same folder and the id the journal holds.
+fn load_journal(places: &Places) -> Result<Option<(Journal, bool)>> {
+    if !present(&places.journal)? {
+        return Ok(None);
+    }
+    let journal = Journal::load(&places.journal)?;
+    let recorded = fsutil::same_path(&journal.archive, &places.archive)
+        && chosen::packing(&journal.archive, &journal.source, &journal.id);
+    Ok(Some((journal, recorded)))
+}
+
+/// Why a journal with no record is not followed, and the two ways on that
+/// remove nothing from any folder.
+fn unrecorded(places: &Places, journal: &Journal) -> anyhow::Error {
+    anyhow!(
+        "{} is the journal of a pack of {} into {}, but HatchZip on this computer has no record \
+         of starting it, so it was not used and nothing was removed. If you did not start that \
+         pack, delete it and {work}. If you did (on another computer, as another user, or \
+         before this profile was reset), keep {work}: it holds the files already removed from \
+         the folder. `hatchzip pack --finish {archive}` makes it a normal ZIP of those files, \
+         and `hatchzip pack --restore {archive} --into <folder>` puts them back into the \
+         folder you name. Neither deletes, writes over or changes anything already in a \
+         folder",
+        places.journal.display(),
+        journal.source.display(),
+        journal.archive.display(),
+        work = places.work.display(),
+        archive = places.archive.display(),
+    )
+}
+
+/// A path with its folder canonical, for a file or folder that may be gone.
+fn in_real_folder(path: &Path) -> Option<PathBuf> {
+    let given = std::path::absolute(path).ok()?;
+    Some(
+        fs::canonicalize(given.parent()?)
+            .ok()?
+            .join(given.file_name()?),
+    )
+}
+
+/// The plan for a pack whose folder is gone because the pack removed it: a
+/// run killed after its last folder went has only its journal and record
+/// left to remove.
+fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Plan>> {
+    let (Some(source), Some(archive)) = (in_real_folder(source), in_real_folder(archive)) else {
+        return Ok(None);
+    };
+    let places = Places::of(&source, &archive);
+    let Some(journal) = open_journal(&places)? else {
+        return Ok(None);
+    };
+    if !journal.done || journal.restoring || !fsutil::same_path(&journal.source, &source) {
+        return Ok(None);
+    }
+    Ok(Some(Plan {
+        available: fsutil::available_space(places.folder())?,
+        source,
+        archive,
+        work: places.work,
+        journal: places.journal,
+        method: journal.method(),
+        keep_free: opts.keep_free,
+        todo: Vec::new(),
+        folders: journal.folders.clone(),
+        zip64: journal.zip64,
+        files: 0,
+        links: 0,
+        bytes: 0,
+        folders_listed: journal.folders.len() as u64,
+        packed: journal.entries.len() as u64,
+        largest: 0,
+        reserve: 0,
+        needed: 0,
+        whole: 0,
+        outside: Vec::new(),
+        notes: Vec::new(),
+        lost: Vec::new(),
+        own: journal.own,
+        resume: Some(journal),
+    }))
+}
+
+/// Walks `source` and checks everything that can be checked before
+/// anything is packed or removed. Nothing is written. A pack that was
+/// interrupted is planned from its journal and what is left in the folder.
+pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
+    let source = match fs::canonicalize(source) {
+        Ok(source) => source,
+        Err(e) => {
+            if let Some(plan) = finishing(source, archive, opts)? {
+                return Ok(plan);
+            }
+            return Err(e).with_context(|| format!("cannot open the folder {}", source.display()));
+        }
+    };
+    let meta = fs::metadata(&source).with_context(|| format!("reading {}", source.display()))?;
+    if !meta.is_dir() {
+        bail!(
+            "{} is not a folder. pack takes a folder and packs everything inside it",
+            source.display()
+        );
+    }
+    super::check_source(&source, &meta)?;
+    let archive = super::archive_place(archive, &source)?;
+    let places = Places::of(&source, &archive);
+    let resume = open_journal(&places)?;
+    match &resume {
+        Some(journal) => {
+            if !fsutil::same_path(&journal.source, &source) {
+                bail!(
+                    "{} is already being packed from {}. Run that pack again to complete it, \
+                     or `hatchzip pack --restore {}` to put its files back. Nothing was modified",
+                    archive.display(),
+                    journal.source.display(),
+                    archive.display()
+                );
+            }
+            if journal.restoring {
+                bail!(
+                    "a restore of this pack was started, which puts the files back. Run \
+                     `hatchzip pack --restore {}` again to complete it. Nothing was modified",
+                    archive.display()
+                );
+            }
+        }
+        None => {
+            if present(&archive)? {
+                bail!(
+                    "{} already exists. pack never overwrites a file; choose another name or \
+                     remove it. Nothing was modified",
+                    archive.display()
+                );
+            }
+            if let Some(other) = chosen::packing_into(&source)
+                .into_iter()
+                .find(|a| !fsutil::same_path(a, &archive))
+                .filter(|a| present(&suffixed(a, JOURNAL_SUFFIX)).unwrap_or(true))
+            {
+                bail!(
+                    "{} is already being packed into {}. Run that command again to finish it, \
+                     or `hatchzip pack --restore {}` to put the files back. Nothing was modified",
+                    source.display(),
+                    other.display(),
+                    other.display()
+                );
+            }
+            // A run that stopped right after it began leaves an empty file
+            // and a record, and nothing else.
+            let ours = fs::symlink_metadata(&places.work)
+                .is_ok_and(|m| m.is_file() && m.len() == 0)
+                && chosen::pack_id(&archive, &source).is_some();
+            if present(&places.work)? && !ours {
+                bail!(
+                    "{} already exists and has no journal, so it is not a pack this command \
+                     can go on with. Move it away and run the command again. Nothing was \
+                     modified",
+                    places.work.display()
+                );
+            }
+        }
+    }
+    let untouched = if resume.is_some() {
+        "The pack did not go on, and nothing more was removed"
+    } else {
+        "Nothing was modified"
+    };
+    let folder = places.folder();
+    // The archive has to grow on the disk the files leave, or nothing is
+    // gained by removing them.
+    if !fsutil::same_filesystem(&source, folder) {
+        bail!(
+            "{} is on another drive than {}. Removing sources is only done when the archive is \
+             on the folder's own drive; put the archive there, or pack with --keep-source. \
+             {untouched}",
+            archive.display(),
+            source.display()
+        );
+    }
+    let kind = knob("HATCHZIP_PACK_FS");
+    let unreliable = match kind.as_deref() {
+        Some("network") => Some(platform::NETWORK),
+        Some("fuse") => Some(platform::FUSE),
+        Some("exfat") => Some(platform::EXFAT),
+        Some("fat") => None,
+        _ => platform::unreliable_filesystem(&source)
+            .or_else(|| platform::unreliable_filesystem(folder)),
+    };
+    if let Some(what) = unreliable {
+        bail!(
+            "{} is on {what}. HatchZip removes no files there; pack with --keep-source. \
+             {untouched}",
+            source.display()
+        );
+    }
+    if let Some(root) = platform::sync_root(&source) {
+        bail!(
+            "{} is inside {root}, a folder a cloud service keeps in sync. Removing a file there \
+             can remove it from the cloud and from every other device, so no files are removed \
+             there. Pack with --keep-source. {untouched}",
+            source.display()
+        );
+    }
+
+    let method = resume.as_ref().map_or(opts.method, Journal::method);
+    let committed: HashSet<String> = resume
+        .iter()
+        .flat_map(|j| &j.entries)
+        .map(|e| e.name.clone())
+        .collect();
+    let mut walk = Walk {
+        source: source.clone(),
+        device: platform::device(&meta),
+        entries: Vec::new(),
+        outside: Vec::new(),
+        refused: Vec::new(),
+        checks: Some(Checks {
+            keep_hard_links: opts.keep_hard_links,
+            drop_metadata: opts.drop_metadata,
+            allow_sparse: opts.allow_sparse,
+            committed,
+        }),
+        notes: Notes::default(),
+    };
+    walk.dir(&source, &mut Vec::new())?;
+    // The walk goes through what the folder holds. The folder is removed
+    // too once it is empty, and comes back as a new one.
+    walk.own(&source, &meta);
+    let own = resume.as_ref().map_or(
+        Some(journal::Own {
+            mode: platform::zip_mode(&meta),
+            mtime: journal::secs(meta.modified().ok()),
+        }),
+        |j| j.own,
+    );
+    // With every file packed, only the archive's name and the cleanup are
+    // left, and what is in the folder now is no longer packed.
+    if !resume.as_ref().is_some_and(|j| j.done) {
+        walk.refuse(if resume.is_some() {
+            "so the pack did not go on and nothing more was removed"
+        } else {
+            "so nothing was packed or removed"
+        })?;
+    }
+    let Walk {
+        entries,
+        outside,
+        checks,
+        notes,
+        ..
+    } = walk;
+    let committed = checks.map(|c| c.committed).unwrap_or_default();
+
+    let mut folders: Vec<Folder> = resume
+        .as_ref()
+        .map(|j| j.folders.clone())
+        .unwrap_or_default();
+    let known: HashSet<String> = folders.iter().map(|f| f.name.clone()).collect();
+    let mut todo = Vec::new();
+    let (mut files, mut links, mut bytes) = (0, 0, 0);
+    // What was a folder is one in the archive's index, and what was packed
+    // as a file is a file there: neither can have become the other.
+    if let Some(e) = entries.iter().find(|e| match e.kind {
+        Kind::Dir => committed.contains(&e.name),
+        _ => known.contains(&e.name),
+    }) && !resume.as_ref().is_some_and(|j| j.done)
+    {
+        bail!(
+            "'{}' was {} when this pack began and is not one now, so the pack did not go on \
+             and nothing more was removed. Put it back as it was, or run `hatchzip pack \
+             --restore {}`",
+            e.name,
+            if matches!(e.kind, Kind::Dir) {
+                "a file or link"
+            } else {
+                "a folder"
+            },
+            archive.display()
+        );
+    }
+    for e in entries {
+        match &e.kind {
+            // A folder that appeared since the run began has no entry yet.
+            Kind::Dir => {
+                if !known.contains(&e.name) {
+                    folders.push(Folder {
+                        name: e.name,
+                        mode: e.mode,
+                        mtime: journal::secs(e.mtime),
+                    });
+                }
+                continue;
+            }
+            _ if committed.contains(&e.name) => continue,
+            Kind::Link(_) => links += 1,
+            Kind::File(size) => {
+                files += 1;
+                bytes += size;
+            }
+        }
+        todo.push(e);
+    }
+
+    // The folder entries and the central directory are written at the very
+    // end, and the journal is rewritten with every batch, so their room is
+    // kept from the start: a run that could not finish would be worse than
+    // one that did not begin.
+    let packed = resume.as_ref().map_or(&[][..], |j| &j.entries[..]);
+    let names = packed
+        .iter()
+        .map(|e| e.name.len() as u64)
+        .chain(todo.iter().map(|e| e.name.len() as u64));
+    let (mut index, mut journal_room) = (writer::END_RECORDS, 4096);
+    for name in names {
+        index += writer::CENTRAL_FIXED + name + writer::EXTRA_MAX;
+        journal_room += 2 * name + 320;
+    }
+    for f in &folders {
+        let name = f.name.len() as u64 + 1;
+        index += writer::LOCAL_FIXED + writer::CENTRAL_FIXED + 2 * (name + writer::EXTRA_MAX);
+        journal_room += 2 * name + 96;
+    }
+    // Twice: the journal is replaced by writing the new one next to it.
+    let reserve = index + 2 * journal_room;
+    let largest = todo.iter().map(|e| worst(e, method)).max().unwrap_or(0);
+    let whole = todo.iter().map(|e| worst(e, method)).sum::<u64>() + index;
+
+    let limit = match kind.as_deref() {
+        Some("fat") => Some(u32::MAX as u64),
+        _ => platform::max_file_size(folder),
+    };
+    let so_far = resume.as_ref().map_or(0, |j| j.committed_len);
+    if let Some(limit) = limit
+        && so_far.saturating_add(whole) > limit
+    {
+        bail!(
+            "the archive can take up to {}, and the file system of {} holds no file over {}. \
+             {untouched}",
+            human(so_far.saturating_add(whole)),
+            folder.display(),
+            human(limit)
+        );
+    }
+
+    let mut said = Vec::new();
+    let files_that = |n: u64, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 file {one}")
+        } else {
+            format!("{n} files {many}")
+        }
+    };
+    if notes.hard_links > 0 {
+        said.push(format!(
+            "{} packed and kept in the folder",
+            files_that(
+                notes.hard_links,
+                "has another hard link and is",
+                "have other hard links and are"
+            )
+        ));
+    }
+    if notes.owners > 0 {
+        said.push(format!(
+            "{}; extraction gives every file to whoever runs it",
+            files_that(
+                notes.owners,
+                "belongs to another user",
+                "belong to another user"
+            )
+        ));
+    }
+    if notes.special_bits > 0 {
+        said.push(format!(
+            "{} setuid, setgid or sticky bits, which extraction does not set again",
+            files_that(notes.special_bits, "has", "have")
+        ));
+    }
+    if notes.case > 0 {
+        said.push(format!(
+            "{} from another only in case; they come back here, but not on a file system that \
+             ignores case",
+            if notes.case == 1 {
+                "1 name differs".to_string()
+            } else {
+                format!("{} names differ", notes.case)
+            }
+        ));
+    }
+
+    // What a crashed or dropped batch wrote past the last commit is cut off
+    // before anything else, so its space counts as free.
+    let stale = resume
+        .as_ref()
+        .map_or(0, |j| held_past(&places.work, j.committed_len));
+    let available = fsutil::available_space(folder)?.saturating_add(stale);
+    let packed = packed.len() as u64;
+    let zip64 = resume
+        .as_ref()
+        .map_or(knob("HATCHZIP_PACK_ZIP64").is_some(), |j| j.zip64);
+    Ok(Plan {
+        available,
+        source,
+        archive,
+        work: places.work,
+        journal: places.journal,
+        method,
+        keep_free: opts.keep_free,
+        files,
+        links,
+        bytes,
+        folders_listed: folders.len() as u64,
+        packed,
+        largest,
+        reserve,
+        needed: largest + reserve,
+        whole,
+        outside,
+        notes: said,
+        lost: notes.lost.into_iter().collect(),
+        own,
+        todo,
+        folders,
+        zip64,
+        resume,
+    })
+}
+
+/// What the front end hears while a pack runs.
+pub struct Progress<'a> {
+    /// How many bytes of the files each read took.
+    pub read: &'a mut dyn FnMut(u64),
+    /// The archive's length after a batch was committed and its sources
+    /// removed.
+    pub committed: &'a mut dyn FnMut(u64),
+}
+
+pub enum Outcome {
+    Finished(Report),
+    /// Stopped between two steps. Nothing packed so far is lost, and the
+    /// same command goes on.
+    Paused,
+}
+
+/// What a finished pack did.
+pub struct Report {
+    pub archive: PathBuf,
+    /// The archive's size.
+    pub size: u64,
+    /// Files and links in the archive.
+    pub packed: u64,
+    /// In the archive and still in the folder, each with why it was not
+    /// removed.
+    pub kept: Vec<(String, String)>,
+    /// Not in the archive and still in the folder, each with why.
+    pub left: Vec<(String, String)>,
+    /// Other files found in the folder at the end, which appeared while it
+    /// was packed. At most 100 are named.
+    pub others: Vec<String>,
+    pub others_count: u64,
+    /// The folder itself is gone, since nothing was left in it.
+    pub folder_removed: bool,
+    pub free_before: u64,
+    pub free_after: u64,
+}
+
+fn name_path(name: &str) -> PathBuf {
+    name.split('/').collect()
+}
+
+fn packed(e: &Entry, r: &Record, id: Identity) -> journal::Entry {
+    journal::Entry {
+        name: e.name.clone(),
+        link: matches!(e.kind, Kind::Link(_)),
+        offset: r.offset,
+        method: r.method,
+        compressed: r.compressed,
+        size: r.size,
+        crc: r.crc,
+        mode: e.mode,
+        mtime: journal::secs(e.mtime),
+        zip64: r.zip64_sizes,
+        source: id,
+    }
+}
+
+fn record(e: &journal::Entry) -> Record {
+    Record::known(&Known {
+        meta: Meta {
+            name: &e.name,
+            mode: e.mode,
+            mtime: journal::time(e.mtime),
+        },
+        method: e.method,
+        crc: e.crc,
+        compressed: e.compressed,
+        size: e.size,
+        offset: e.offset,
+        zip64_sizes: e.zip64,
+    })
+}
+
+/// Less than this past a file's length is block rounding, not held space.
+const HELD_SLACK: u64 = 1 << 20;
+
+/// What the file at `path` holds on disk beyond `len` bytes.
+fn held_past(path: &Path, len: u64) -> u64 {
+    platform::allocated_bytes(path)
+        .unwrap_or(0)
+        .saturating_sub(len)
+}
+
+/// Cuts the archive to `len` and gives the space past it back. APFS, on a
+/// volume a failed write just filled, shortens the file but keeps its
+/// blocks, and a second truncation to the same length does nothing.
+/// Measured on macOS 27.0: once about 2 MiB were free again, extending the
+/// file over the blocks it still held and cutting it again released them.
+/// Nothing past `len` is ever read, so the bytes that come and go are
+/// nobody's.
+fn cut(file: &File, path: &Path, len: u64) -> io::Result<()> {
+    platform::set_len_now(file, len)?;
+    let held = held_past(path, len);
+    if held > HELD_SLACK {
+        platform::set_len_now(file, len + held)?;
+        platform::set_len_now(file, len)?;
+    }
+    Ok(())
+}
+
+fn lock(file: &File, work: &Path) -> Result<()> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(fs::TryLockError::WouldBlock) => {
+            bail!("another HatchZip run is packing into {}", work.display())
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", work.display()))
+        }
+    }
+}
+
+/// Opens the archive being packed, locked for this run, and cuts off what a
+/// crashed batch wrote past the journal's committed length: the sources of
+/// that batch were never touched.
+fn open_work(places: &Places, journal: &Journal) -> Result<File> {
+    let file = match platform::open_existing_no_follow(&places.work) {
+        Ok(file) => file,
+        // Removed by hand before anything was in it.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && journal.entries.is_empty() => {
+            let file = platform::create_new_no_follow(&places.work)
+                .with_context(|| format!("creating {}", places.work.display()))?;
+            fsutil::sync_dir(places.folder())?;
+            file
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
+            "{} is missing: it holds the {} files this pack already removed from {}. Put it \
+             back and run the command again. Nothing was modified",
+            places.work.display(),
+            journal.entries.len(),
+            journal.source.display()
+        ),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", places.work.display())),
+    };
+    lock(&file, &places.work)?;
+    let len = file
+        .metadata()
+        .with_context(|| format!("reading {}", places.work.display()))?
+        .len();
+    if len < journal.committed_len {
+        bail!(
+            "{} is {len} bytes, shorter than the {} its journal says were committed, so it is \
+             not the archive this pack wrote. Nothing was removed",
+            places.work.display(),
+            journal.committed_len
+        );
+    }
+    refuse_stale(&file, places, journal, len)?;
+    cut(&file, &places.work, journal.committed_len)
+        .with_context(|| format!("cutting {} back", places.work.display()))?;
+    Ok(file)
+}
+
+/// What is past the journal's committed length is a batch that was never
+/// committed, so its files are all still in the folder: none is removed
+/// before the journal that names it is saved. A journal that is older than
+/// the archive breaks that. A drive that did not keep a rename and the
+/// removals after it in order can leave one behind at a power cut, and
+/// cutting the archive back to it would cut away the only copy of files
+/// already removed. So before anything is cut, every entry found there is
+/// looked up in the folder, and one that is missing stops the run.
+fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
+    let mut at = journal.committed_len;
+    let mut missing = Vec::new();
+    while at + writer::LOCAL_FIXED <= len {
+        let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
+        let read = archive
+            .seek(SeekFrom::Start(at))
+            .and_then(|_| archive.read_exact(&mut fixed));
+        // Anything but an entry's header is the end of what can be told:
+        // the index, or the rest of an entry that was being written.
+        if read.is_err() || fixed[..4] != [0x50, 0x4b, 0x03, 0x04] {
+            break;
+        }
+        let u16_at = |i: usize| u64::from(u16::from_le_bytes([fixed[i], fixed[i + 1]]));
+        let u32_at = |i: usize| {
+            u64::from(u32::from_le_bytes([
+                fixed[i],
+                fixed[i + 1],
+                fixed[i + 2],
+                fixed[i + 3],
+            ]))
+        };
+        let (name_len, extra_len) = (u16_at(26), u16_at(28));
+        let mut rest = vec![0u8; (name_len + extra_len) as usize];
+        if archive.read_exact(&mut rest).is_err() {
+            break;
+        }
+        let (name, mut extra) = rest.split_at(name_len as usize);
+        let Ok(name) = std::str::from_utf8(name) else {
+            break;
+        };
+        let (mut compressed, size) = (u32_at(18), u32_at(22));
+        if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
+            let mut found = false;
+            while extra.len() >= 4 {
+                let tag = u16::from_le_bytes([extra[0], extra[1]]);
+                let field_len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+                let Some(field) = extra.get(4..4 + field_len) else {
+                    break;
+                };
+                if tag == 0x0001 && field_len >= 16 {
+                    compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
+                    found = true;
+                    break;
+                }
+                extra = &extra[4 + field_len..];
+            }
+            if !found {
+                break;
+            }
+        }
+        let next = at + writer::LOCAL_FIXED + name_len + extra_len + compressed;
+        // A folder's entry: folders are only ever removed at the very end.
+        let folder = name.ends_with('/');
+        if !folder && !name.is_empty() {
+            let path = places.source.join(name_path(name));
+            match fs::symlink_metadata(&path) {
+                Ok(m) => {
+                    // An entry that was being written when the run stopped
+                    // has no sizes in its header yet, and its data follows.
+                    // Its file is in the folder with something in it.
+                    if compressed == 0 && size == 0 && m.is_file() && m.len() > 0 {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(name.to_owned()),
+                Err(_) => {}
+            }
+        }
+        if next > len {
+            break;
+        }
+        at = next;
+    }
+    let [one, ..] = missing.as_slice() else {
+        return Ok(());
+    };
+    // With the folder gone, nothing says whether those files were removed:
+    // a drive moved to another computer, or a folder moved or renamed,
+    // takes the files with it.
+    if fs::symlink_metadata(&places.source).is_err() {
+        bail!(
+            "{work} holds '{one}'{more} past the {committed} bytes its journal records, and \
+             {source}, the folder those files would be in, is not there, so it cannot tell \
+             whether they are still in the folder. Nothing was cut and nothing was removed. If \
+             the folder was moved, name where it is now: `hatchzip pack --finish {archive} \
+             --into <folder>` makes the archive a normal ZIP of what was packed and removes \
+             nothing",
+            work = places.work.display(),
+            more = match missing.len() - 1 {
+                0 => String::new(),
+                1 => " and 1 other file".into(),
+                n => format!(" and {n} other files"),
+            },
+            committed = journal.committed_len,
+            source = places.source.display(),
+            archive = places.archive.display(),
+        );
+    }
+    bail!(
+        "{work} holds '{one}'{more} past the {committed} bytes its journal records, and that \
+         is not in {source} any more. A pack removes a file only once the journal names it, so \
+         the journal is older than the archive: the drive did not keep what was written to it \
+         in order, or the journal was put back from a copy. Cutting the archive back to the \
+         journal would cut that file away, so nothing was cut and nothing was removed. Keep \
+         {work} as it is: it may be the only copy. A tool that reads a ZIP without its index, \
+         such as `zip -FF`, can read the files out of a copy of it. If you removed '{one}' \
+         from the folder yourself, put an empty file at its path and run the same command \
+         again",
+        work = places.work.display(),
+        more = match missing.len() - 1 {
+            0 => String::new(),
+            1 => " and 1 other file".into(),
+            n => format!(" and {n} other files"),
+        },
+        committed = journal.committed_len,
+        source = places.source.display(),
+    )
+}
+
+/// Lets the test suite change a source at a named moment, as another
+/// program might: `HATCHZIP_PACK_TOUCH=<moment>:<how>:<path in the folder>`.
+/// Debug builds only.
+fn touch(moment: &str, source: &Path, current: Option<&str>) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let Some(spec) = knob("HATCHZIP_PACK_TOUCH") else {
+        return;
+    };
+    let mut parts = spec.splitn(3, ':');
+    let (Some(at), Some(how), Some(rel)) = (parts.next(), parts.next(), parts.next()) else {
+        return;
+    };
+    if at != moment || current.is_some_and(|c| c != rel) || DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let path = source.join(name_path(rel));
+    let done = match how {
+        "grow" => fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| io::Write::write_all(&mut f, b"grown while packing")),
+        "shrink" => fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_len(1)),
+        // Another file of the same length under the same name.
+        "replace" => fs::metadata(&path).and_then(|m| {
+            let other = suffixed(&path, ".swap");
+            fs::write(&other, vec![b'r'; m.len() as usize])?;
+            fs::rename(&other, &path)
+        }),
+        "delete" => fs::remove_file(&path),
+        _ => Ok(()),
+    };
+    if let Err(e) = done {
+        eprintln!("hatchzip: touching {} failed: {e}", path.display());
+    }
+}
+
+/// Where an entry's data starts, after checking that its local header in
+/// the archive says what the journal says.
+fn read_header(mut archive: &File, e: &journal::Entry) -> Result<u64> {
+    let wrong = |what: &str| anyhow!("its header in the archive has another {what}");
+    archive.seek(SeekFrom::Start(e.offset))?;
+    let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
+    archive.read_exact(&mut fixed)?;
+    let u16_at = |i: usize| u16::from_le_bytes([fixed[i], fixed[i + 1]]);
+    let u32_at =
+        |i: usize| u32::from_le_bytes([fixed[i], fixed[i + 1], fixed[i + 2], fixed[i + 3]]);
+    if u32_at(0) != 0x0403_4b50 {
+        bail!("no entry starts there");
+    }
+    let (name_len, extra_len) = (usize::from(u16_at(26)), usize::from(u16_at(28)));
+    let mut rest = vec![0u8; name_len + extra_len];
+    archive.read_exact(&mut rest)?;
+    let (name, mut extra) = rest.split_at(name_len);
+    let (mut compressed, mut size) = (u64::from(u32_at(18)), u64::from(u32_at(22)));
+    if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
+        // The ZIP64 field: both sizes, the uncompressed one before the
+        // other.
+        let mut found = false;
+        while extra.len() >= 4 {
+            let tag = u16::from_le_bytes([extra[0], extra[1]]);
+            let len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+            let Some(field) = extra.get(4..4 + len) else {
+                break;
+            };
+            if tag == 0x0001 && len >= 16 {
+                size = u64::from_le_bytes(field[..8].try_into().expect("8 bytes"));
+                compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
+                found = true;
+                break;
+            }
+            extra = &extra[4 + len..];
+        }
+        if !found {
+            bail!("its header in the archive holds no sizes");
+        }
+    }
+    if name != e.name.as_bytes() {
+        return Err(wrong("name"));
+    }
+    if u16_at(8) != e.method || !matches!(e.method, STORED | DEFLATED) {
+        return Err(wrong("method"));
+    }
+    if u32_at(14) != e.crc {
+        return Err(wrong("checksum"));
+    }
+    if compressed != e.compressed || size != e.size {
+        return Err(wrong("size"));
+    }
+    Ok(e.offset + writer::LOCAL_FIXED + (name_len + extra_len) as u64)
+}
+
+enum Decoder<'a> {
+    Stored(io::Take<&'a File>),
+    Deflate(flate2::read::DeflateDecoder<io::Take<&'a File>>),
+}
+
+impl Read for Decoder<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Stored(r) => r.read(buf),
+            Self::Deflate(r) => r.read(buf),
+        }
+    }
+}
+
+/// Reads until `buf` is full or the reader ends.
+fn fill(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// Decodes an entry's data from the archive to its end and checks its
+/// length and CRC-32 against the journal's, which is an error when they
+/// differ: the archive does not hold what was written. Meanwhile compares
+/// the bytes with `source`, read from where it is to its end, and returns
+/// why they differ if they do.
+fn decode_and_compare(
+    mut archive: &File,
+    e: &journal::Entry,
+    data_at: u64,
+    mut source: Option<&mut File>,
+) -> Result<Option<String>> {
+    archive.seek(SeekFrom::Start(data_at))?;
+    let raw = archive.take(e.compressed);
+    let mut decoder = match e.method {
+        STORED => Decoder::Stored(raw),
+        _ => Decoder::Deflate(flate2::read::DeflateDecoder::new(raw)),
+    };
+    let mut differs: Option<String> = None;
+    let mut crc = crc32fast::Hasher::new();
+    let mut total = 0u64;
+    let mut ours = vec![0u8; 1 << 18];
+    let mut theirs = vec![0u8; 1 << 18];
+    loop {
+        let n = fill(&mut decoder, &mut ours).context("it does not decode")?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > e.size {
+            bail!("it decodes to more than the {} bytes written", e.size);
+        }
+        crc.update(&ours[..n]);
+        if differs.is_none()
+            && let Some(src) = source.as_deref_mut()
+        {
+            match fill(src, &mut theirs[..n]) {
+                Ok(m) if m == n && theirs[..n] == ours[..n] => {}
+                Ok(_) => differs = Some("it changed after it was read".into()),
+                Err(e) => differs = Some(format!("it could not be read again: {e}")),
+            }
+        }
+    }
+    let consumed = match &decoder {
+        Decoder::Stored(r) => e.compressed - r.limit(),
+        Decoder::Deflate(r) => r.total_in(),
+    };
+    if total != e.size || consumed != e.compressed {
+        bail!(
+            "it decodes to {total} bytes from {consumed}, not {} from {}",
+            e.size,
+            e.compressed
+        );
+    }
+    if crc.finalize() != e.crc {
+        bail!("its checksum does not match");
+    }
+    // The source must end where the entry does.
+    if differs.is_none()
+        && let Some(src) = source
+    {
+        match fill(src, &mut theirs[..1]) {
+            Ok(0) => {}
+            Ok(_) => differs = Some("it changed after it was read".into()),
+            Err(e) => differs = Some(format!("it could not be read again: {e}")),
+        }
+    }
+    Ok(differs)
+}
+
+enum Compared {
+    /// The source holds exactly the entry's bytes, and was this file.
+    Same(Identity),
+    Differs(String),
+    /// Nothing is at the source's path any more.
+    Gone,
+}
+
+/// Reads one entry back from the archive and compares it with its source,
+/// byte for byte. An error means the archive itself does not read back.
+/// With `was`, the source must also still be the file it was when read.
+fn compare(
+    archive: &File,
+    e: &journal::Entry,
+    path: &Path,
+    was: Option<&Identity>,
+) -> Result<Compared> {
+    let unreadable = |why: anyhow::Error| {
+        anyhow!(
+            "'{}' does not read back from the archive (at byte {}): {why:#}",
+            e.name,
+            e.offset
+        )
+    };
+    let data_at = read_header(archive, e).map_err(unreadable)?;
+    if e.link {
+        let mut held = Vec::new();
+        if e.method != STORED || e.size > 1 << 20 {
+            return Err(unreadable(anyhow!("it is not a link's entry")));
+        }
+        let mut a = archive;
+        a.seek(SeekFrom::Start(data_at))
+            .map_err(|e| unreadable(e.into()))?;
+        a.take(e.size)
+            .read_to_end(&mut held)
+            .map_err(|e| unreadable(e.into()))?;
+        if held.len() as u64 != e.size || crc32fast::hash(&held) != e.crc {
+            return Err(unreadable(anyhow!("its checksum does not match")));
+        }
+        let id = match platform::path_identity(path) {
+            Ok(id) => id,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
+            Err(e) => {
+                return Ok(Compared::Differs(format!(
+                    "it could not be read again: {e}"
+                )));
+            }
+        };
+        let same = fs::read_link(path)
+            .ok()
+            .and_then(|t| platform::zip_link_target(&t))
+            .is_some_and(|t| t.as_bytes() == held);
+        return Ok(match (same, was) {
+            (false, _) => Compared::Differs("it changed after it was read".into()),
+            (true, Some(was)) if *was != id => {
+                Compared::Differs("it changed after it was read".into())
+            }
+            (true, _) => Compared::Same(id),
+        });
+    }
+    let mut source = match platform::open_source(path) {
+        Ok(f) => Some(f),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => {
+            decode_and_compare(archive, e, data_at, None).map_err(unreadable)?;
+            return Ok(Compared::Differs(format!(
+                "it could not be opened again: {err}"
+            )));
+        }
+    };
+    let before = source.as_ref().map(platform::file_identity).transpose();
+    let differs = decode_and_compare(archive, e, data_at, source.as_mut()).map_err(unreadable)?;
+    let Some(source) = source else {
+        return Ok(Compared::Gone);
+    };
+    if let Some(why) = differs {
+        return Ok(Compared::Differs(why));
+    }
+    match (before, platform::file_identity(&source)) {
+        (Ok(Some(before)), Ok(after)) if before == after && was.is_none_or(|w| *w == before) => {
+            Ok(Compared::Same(before))
+        }
+        (Err(e), _) | (_, Err(e)) => Ok(Compared::Differs(format!(
+            "it could not be checked again: {e}"
+        ))),
+        _ => Ok(Compared::Differs("it changed after it was read".into())),
+    }
+}
+
+/// Folders below the source that are still real folders all the way down,
+/// so nothing is removed through a link someone put in a folder's place.
+struct RealFolders<'a> {
+    source: &'a Path,
+    known: HashMap<String, bool>,
+}
+
+impl<'a> RealFolders<'a> {
+    fn new(source: &'a Path) -> Self {
+        Self {
+            source,
+            known: HashMap::new(),
+        }
+    }
+
+    /// Whether every folder from the source down to the one `name` is in is
+    /// a folder and no link.
+    fn hold(&mut self, name: &str) -> bool {
+        let parent = name.rsplit_once('/').map_or("", |(dir, _)| dir);
+        if let Some(real) = self.known.get(parent) {
+            return *real;
+        }
+        let is_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        let mut path = self.source.to_path_buf();
+        let mut real = is_dir(&path);
+        for part in parent.split('/').filter(|p| !p.is_empty()) {
+            path.push(part);
+            real = real && is_dir(&path);
+        }
+        self.known.insert(parent.to_owned(), real);
+        real
+    }
+}
+
+enum Removal {
+    Removed,
+    /// Already gone, which is where it was going.
+    Gone,
+    /// Why it stays, and whether it is still the file that was compared.
+    Kept(String, bool),
+}
+
+/// Removes the source `name` in the folder, which was compared with the
+/// archive, unless it is no longer the file that was compared. The check
+/// and the removal are one step as far as the system allows: through one
+/// handle on Windows, and on Linux and macOS through the file's folder,
+/// reached without following a link (see `platform::remove_same`).
+fn remove_source(source: &Path, name: &str, compared: &Identity) -> Removal {
+    match platform::remove_same(source, name, compared) {
+        Ok(true) => Removal::Removed,
+        Ok(false) => Removal::Kept("it changed after it was packed".into(), false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Removal::Gone,
+        Err(e) => {
+            // Whether it is still the file that was compared decides if a
+            // restore may take it for the archive's copy.
+            let same = platform::path_identity(&source.join(name_path(name)))
+                .is_ok_and(|now| now == *compared);
+            Removal::Kept(format!("it could not be removed: {e}"), same)
+        }
+    }
+}
+
+/// Flushes the folders files were removed from: one `syncfs` on Linux, each
+/// folder elsewhere. A removal that never reached the disk is harmless, as
+/// a resume finds the file, compares it and removes it again; flushing
+/// keeps the free space the next batch is sized against honest.
+fn flush_folders(source: &Path, folders: &BTreeSet<PathBuf>) -> Result<()> {
+    if !platform::SYNC_EACH_FILE {
+        return platform::sync_batch(source)
+            .with_context(|| format!("flushing {}", source.display()));
+    }
+    for dir in folders {
+        match fsutil::sync_dir(dir) {
+            Ok(()) => {}
+            // Removed by someone else since.
+            Err(_) if !dir.exists() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+struct Run<'a> {
+    places: &'a Places,
+    journal: Journal,
+    writer: Writer,
+    method: Method,
+    keep_free: u64,
+    reserve: u64,
+    stop: &'a AtomicBool,
+    /// Sources this run left out of the archive, each with why.
+    left: Vec<(String, String)>,
+    /// A save that changes what the journal commits failed, and nothing
+    /// says whether the journal on disk is the old one or the new one: a
+    /// save can fail after the new journal is in place. The archive is not
+    /// cut then. The next run reads whichever journal is there and cuts to
+    /// that.
+    unsure: bool,
+}
+
+/// One entry of a batch, written and not yet committed.
+struct Pending {
+    entry: journal::Entry,
+    id: Identity,
+    /// Why its source stays in the folder, once that is known.
+    keep: Option<String>,
+    /// The source was compared with the entry and holds the same bytes.
+    same: bool,
+    gone: bool,
+}
+
+impl Run<'_> {
+    fn save(&self) -> Result<()> {
+        self.journal.save(&self.places.journal)
+    }
+
+    /// Drops whatever was written past the last commit, unless a failed
+    /// save left it unknown where that is.
+    fn cut_back(&mut self) {
+        if self.unsure {
+            return;
+        }
+        let mark = (self.journal.committed_len, self.journal.entries.len());
+        if self.writer.rewind(mark).is_ok()
+            && let Ok(file) = self.writer.settle()
+        {
+            let _ = cut(file, &self.places.work, mark.0);
+        }
+    }
+
+    /// For every committed entry whose source is still in the folder,
+    /// compares the two byte for byte and removes the source only if they
+    /// are equal. This is what makes a journal that is wrong harmless: the
+    /// worst it can do is have a file removed that the archive holds byte
+    /// for byte.
+    fn settle_committed(&mut self) -> Result<()> {
+        let places = self.places;
+        let source = &places.source;
+        let archive = self.writer.settle()?;
+        let mut real = RealFolders::new(source);
+        let mut kept = Vec::new();
+        let mut touched = BTreeSet::new();
+        for e in &self.journal.entries {
+            let path = source.join(name_path(&e.name));
+            if !present(&path).unwrap_or(true) {
+                continue;
+            }
+            let keep = |why: String, same: bool| Kept {
+                name: e.name.clone(),
+                why,
+                same,
+            };
+            if !real.hold(&e.name) {
+                kept.push(keep("its folder is now a link".into(), false));
+                continue;
+            }
+            match compare(archive, e, &path, None).with_context(|| {
+                format!(
+                    "{} does not hold what its journal says. Nothing more was removed",
+                    places.work.display()
+                )
+            })? {
+                Compared::Gone => {}
+                Compared::Differs(why) => kept.push(keep(why, false)),
+                Compared::Same(id) => {
+                    // Removing one name of several frees nothing and would
+                    // part the names for good, whichever run finds them.
+                    let linked = fs::symlink_metadata(&path)
+                        .ok()
+                        .filter(fs::Metadata::is_file)
+                        .is_some_and(|m| platform::names(&path, &m).is_ok_and(|n| n > 1));
+                    if linked {
+                        kept.push(keep("it has another hard link".into(), true));
+                        continue;
+                    }
+                    match remove_source(source, &e.name, &id) {
+                        Removal::Kept(why, same) => kept.push(keep(why, same)),
+                        Removal::Removed => {
+                            touched.extend(path.parent().map(Path::to_path_buf));
+                            crash_point("pack-after-remove");
+                        }
+                        Removal::Gone => {}
+                    }
+                }
+            }
+        }
+        flush_folders(source, &touched)?;
+        self.journal.kept = kept;
+        self.writer.reposition()?;
+        self.save()
+    }
+
+    /// Packs `todo`, a batch at a time, each sized against the space that
+    /// is free at that moment.
+    fn batches(&mut self, todo: &[Entry], progress: &mut Progress) -> Result<()> {
+        let max_files = knob("HATCHZIP_BATCH_ENTRIES")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(BATCH_MAX_FILES);
+        let mut next = 0;
+        while next < todo.len() {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(Stopped.into());
+            }
+            let free = fsutil::available_space(self.places.folder())?;
+            let budget = free
+                .saturating_sub(self.keep_free)
+                .saturating_sub(self.reserve);
+            let (mut end, mut sum) = (next, 0u64);
+            while end < todo.len() && end - next < max_files.max(1) {
+                let most = worst(&todo[end], self.method);
+                if sum.saturating_add(most) > budget || (end > next && sum + most > BATCH_MAX_BYTES)
+                {
+                    break;
+                }
+                sum += most;
+                end += 1;
+            }
+            if end == next {
+                let most = worst(&todo[next], self.method);
+                let short = most
+                    .saturating_add(self.reserve)
+                    .saturating_add(self.keep_free)
+                    .saturating_sub(free);
+                // A drive that was filled to the last block may not have
+                // given back what a dropped batch wrote (see `cut`).
+                let held = held_past(&self.places.work, self.journal.committed_len);
+                let what = format!(
+                    "{} is free, and '{}' can take up to {} in the archive, besides {} for the \
+                     archive's index and the journal and {} kept free.",
+                    human(free),
+                    todo[next].name,
+                    human(most),
+                    human(self.reserve),
+                    human(self.keep_free)
+                );
+                if held > HELD_SLACK {
+                    let more = match short.saturating_sub(held) {
+                        0 => "a few megabytes".to_string(),
+                        more => human(more),
+                    };
+                    return Err(NoSpace(anyhow!(
+                        "{what} The drive is too full to give back the {} a dropped batch \
+                         wrote. Free up {more} and run the same command again: that space is \
+                         given back as the run starts. What is packed so far is kept",
+                        human(held)
+                    ))
+                    .into());
+                }
+                return Err(NoSpace(anyhow!(
+                    "{what} Free up {} and run the same command again; what is packed so far \
+                     is kept. If removing files did not free their space, a snapshot of the \
+                     drive may be holding them",
+                    human(short)
+                ))
+                .into());
+            }
+            self.batch(&todo[next..end], progress)?;
+            next = end;
+        }
+        Ok(())
+    }
+
+    /// Writes one entry, or says why its source is left out. An error is
+    /// the archive's, and ends the batch.
+    fn add(&mut self, e: &Entry, read: &mut dyn FnMut(u64)) -> Result<Result<Identity, String>> {
+        let source = &self.places.source;
+        let stop = self.stop;
+        let Some(listed) = &e.id else {
+            return Ok(Err("it was not checked when the folder was listed".into()));
+        };
+        let meta = Meta {
+            name: &e.name,
+            mode: e.mode,
+            mtime: e.mtime,
+        };
+        touch("listed", source, Some(&e.name));
+        let changed = || Ok(Err("it changed since the folder was listed".to_string()));
+        match &e.kind {
+            Kind::Dir => Ok(Err("it is a folder".into())),
+            Kind::Link(target) => {
+                let now = fs::read_link(&e.path)
+                    .ok()
+                    .and_then(|t| platform::zip_link_target(&t));
+                match platform::path_identity(&e.path) {
+                    Ok(id) if id == *listed && now.as_deref() == Some(target) => {}
+                    _ => return changed(),
+                }
+                self.writer
+                    .add_link(&meta, target)
+                    .with_context(|| format!("adding {}", e.path.display()))?;
+                Ok(Ok(*listed))
+            }
+            Kind::File(_) => {
+                let mut src = match platform::open_source(&e.path) {
+                    Ok(f) => f,
+                    Err(err) => return Ok(Err(format!("it could not be opened: {err}"))),
+                };
+                match platform::file_identity(&src) {
+                    Ok(id) if id == *listed => {}
+                    _ => return changed(),
+                }
+                let mark = self.writer.mark();
+                touch("reading", source, Some(&e.name));
+                let added =
+                    self.writer
+                        .add_file(&meta, &mut src, listed.size, self.method, stop, read);
+                if let Err(err) = added {
+                    let inner = |err: &io::Error| err.get_ref().map(|i| i.is::<Changed>());
+                    if inner(&err) == Some(true) {
+                        self.writer.rewind(mark)?;
+                        return Ok(Err("it changed while it was read".into()));
+                    }
+                    if err.get_ref().is_some_and(|i| i.is::<SourceRead>()) {
+                        self.writer.rewind(mark)?;
+                        return Ok(Err(format!("it could not be read: {err}")));
+                    }
+                    return Err(err).with_context(|| format!("adding {}", e.path.display()));
+                }
+                // Still the same file, under the same name, as when it was
+                // opened: nothing wrote to it and nothing took its place.
+                let same = |id: io::Result<Identity>| id.is_ok_and(|id| id == *listed);
+                if !same(platform::file_identity(&src)) || !same(platform::path_identity(&e.path)) {
+                    self.writer.rewind(mark)?;
+                    return Ok(Err("it changed while it was read".into()));
+                }
+                Ok(Ok(*listed))
+            }
+        }
+    }
+
+    fn batch(&mut self, batch: &[Entry], progress: &mut Progress) -> Result<()> {
+        let places = self.places;
+        let source = &places.source;
+        self.writer.reposition()?;
+        let mut pending: Vec<Pending> = Vec::new();
+        for e in batch {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(Stopped.into());
+            }
+            match self.add(e, &mut *progress.read)? {
+                Err(why) => self.left.push((e.name.clone(), why)),
+                Ok(id) => {
+                    let r = self.writer.last().expect("an entry was just written");
+                    pending.push(Pending {
+                        entry: packed(e, r, id),
+                        id,
+                        keep: e.keep.map(str::to_owned),
+                        same: false,
+                        gone: false,
+                    });
+                    crash_point("pack-after-entry");
+                }
+            }
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        crash_point("pack-after-compress");
+
+        // The whole batch reaches the disk before anything vouches for it.
+        let archive = self.writer.settle().context("writing the archive")?;
+        archive.sync_all().context("flushing the archive to disk")?;
+        crash_point("pack-after-flush");
+        touch("flushed", source, None);
+
+        for p in &mut pending {
+            let path = source.join(name_path(&p.entry.name));
+            match compare(archive, &p.entry, &path, Some(&p.id)).with_context(|| {
+                "the archive did not read back as it was written, so the batch was dropped and \
+                 nothing of it was removed"
+            })? {
+                Compared::Same(_) => p.same = true,
+                Compared::Differs(why) => p.keep = Some(why),
+                Compared::Gone => p.gone = true,
+            }
+        }
+        crash_point("pack-after-verify");
+        touch("verified", source, None);
+
+        let before = (self.journal.committed_len, self.journal.entries.len());
+        let (len, _) = self.writer.mark();
+        self.journal.committed_len = len;
+        self.journal
+            .entries
+            .extend(pending.iter().map(|p| p.entry.clone()));
+        if let Err(e) = self.save() {
+            self.journal.committed_len = before.0;
+            self.journal.entries.truncate(before.1);
+            self.unsure = true;
+            return Err(e);
+        }
+        crash_point("pack-after-journal");
+        touch("committed", source, None);
+
+        let mut real = RealFolders::new(source);
+        let mut touched = BTreeSet::new();
+        let mut kept = Vec::new();
+        for p in pending {
+            let name = p.entry.name;
+            if p.gone {
+                continue;
+            }
+            let (why, same) = match p.keep {
+                Some(why) => (why, p.same),
+                None if !real.hold(&name) => ("its folder is now a link".into(), false),
+                None => {
+                    let path = source.join(name_path(&name));
+                    match remove_source(source, &name, &p.id) {
+                        Removal::Kept(why, same) => (why, same),
+                        Removal::Removed => {
+                            touched.extend(path.parent().map(Path::to_path_buf));
+                            crash_point("pack-after-remove");
+                            continue;
+                        }
+                        Removal::Gone => continue,
+                    }
+                }
+            };
+            kept.push(Kept { name, why, same });
+        }
+        if !kept.is_empty() {
+            self.journal.kept.extend(kept);
+            self.save()?;
+        }
+        flush_folders(source, &touched)?;
+        crash_point("pack-after-folder-flush");
+        (progress.committed)(len);
+        Ok(())
+    }
+
+    /// Writes the folder entries, the central directory and the end records
+    /// after the last committed entry, from the journal, flushes them and
+    /// reads the index back. Returns the archive's length.
+    fn write_index(&mut self) -> Result<u64> {
+        self.writer.reposition()?;
+        for f in &self.journal.folders {
+            self.writer
+                .add_dir(&Meta {
+                    name: &format!("{}/", f.name),
+                    mode: f.mode,
+                    mtime: journal::time(f.mtime),
+                })
+                .context("writing the archive's folder entries")?;
+        }
+        let len = self.writer.index().context("writing the archive's index")?;
+        let archive = self.writer.file();
+        archive.sync_all().context("flushing the archive to disk")?;
+        let expected: Vec<(&str, ArchiveKind)> = self
+            .journal
+            .entries
+            .iter()
+            .map(|e| {
+                let kind = if e.link {
+                    ArchiveKind::Symlink
+                } else {
+                    ArchiveKind::File
+                };
+                (e.name.as_str(), kind)
+            })
+            .chain(
+                self.journal
+                    .folders
+                    .iter()
+                    .map(|f| (f.name.as_str(), ArchiveKind::Dir)),
+            )
+            .collect();
+        super::verify_index(archive, &expected)?;
+        Ok(len)
+    }
+
+    /// Finishes the archive: the index, then the journal's word that only
+    /// the name and the cleanup are left.
+    fn finish_archive(&mut self, point: &str) -> Result<()> {
+        let len = self.write_index()?;
+        crash_point(&format!("{point}-after-index"));
+        self.journal.done = true;
+        self.journal.final_len = Some(len);
+        if let Err(e) = self.save() {
+            self.journal.done = false;
+            self.journal.final_len = None;
+            self.unsure = true;
+            return Err(e);
+        }
+        crash_point(&format!("{point}-after-done"));
+        Ok(())
+    }
+}
+
+/// Gives the finished archive its name, with a rename that never replaces a
+/// file, or finds that an earlier run already did.
+fn name_archive(places: &Places, len: u64) -> Result<()> {
+    match fs::symlink_metadata(&places.work) {
+        Ok(m) if m.is_file() && m.len() == len => {}
+        Ok(_) => bail!(
+            "{} is not the {len} bytes this pack finished, so it was left alone. Nothing was \
+             modified",
+            places.work.display()
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(&places.archive).is_ok_and(|m| m.is_file() && m.len() == len) {
+                return Ok(());
+            }
+            bail!(
+                "the finished archive is missing: neither {} nor {} is the {len} bytes this \
+                 pack wrote. Put it back and run the command again. Nothing was modified",
+                places.work.display(),
+                places.archive.display()
+            );
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", places.work.display())),
+    }
+    match platform::rename_no_replace(&places.work, &places.archive) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
+            "{} appeared while the folder was packed, and pack never overwrites a file. The \
+             finished archive is {}; move the other file away and run the same command again \
+             to give the archive its name",
+            places.archive.display(),
+            places.work.display()
+        ),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "renaming {} to {}",
+                    places.work.display(),
+                    places.archive.display()
+                )
+            });
+        }
+    }
+    fsutil::sync_dir(places.folder())
+}
+
+/// Removes the folders the run emptied, from the deepest up, and the folder
+/// itself if nothing is left in it. A folder that holds anything stays, and
+/// so does anything that is no longer a folder.
+fn remove_folders(source: &Path, folders: &[Folder]) -> bool {
+    // A folder is listed before what is inside it.
+    for f in folders.iter().rev() {
+        let path = source.join(name_path(&f.name));
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) && fs::remove_dir(&path).is_ok() {
+            crash_point("pack-after-rmdir");
+        }
+    }
+    let gone =
+        fs::symlink_metadata(source).is_ok_and(|m| m.is_dir()) && fs::remove_dir(source).is_ok();
+    if gone {
+        crash_point("pack-after-rmdir");
+    }
+    gone
+}
+
+/// Every file and link still in the folder, by its path there.
+fn remaining(source: &Path) -> Vec<String> {
+    fn walk(dir: &Path, rel: &mut Vec<String>, out: &mut Vec<String>) {
+        let Ok(children) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<_> = children.flatten().collect();
+        children.sort_by_key(fs::DirEntry::file_name);
+        for child in children {
+            rel.push(child.file_name().to_string_lossy().into_owned());
+            if child.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&child.path(), rel, out);
+            } else {
+                out.push(rel.join("/"));
+            }
+            rel.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(source, &mut Vec::new(), &mut out);
+    out
+}
+
+fn forget(places: &Places) -> Result<()> {
+    match fs::remove_file(&places.journal) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("removing {}", places.journal.display()));
+        }
+        _ => {}
+    }
+    chosen::forget_pack(&places.archive);
+    Ok(())
+}
+
+/// The last steps, which a resume repeats until they are all done: the
+/// archive's name, the emptied folders, then the journal and the record.
+fn complete(
+    places: &Places,
+    journal: &Journal,
+    held: Option<File>,
+    left: Vec<(String, String)>,
+    free_before: u64,
+) -> Result<Report> {
+    let len = journal
+        .final_len
+        .context("the journal holds no final length")?;
+    name_archive(places, len)?;
+    drop(held);
+    crash_point("pack-after-rename");
+    let folder_removed = remove_folders(&places.source, &journal.folders);
+    let kept: Vec<(String, String)> = journal
+        .kept
+        .iter()
+        .map(|k| (k.name.clone(), k.why.clone()))
+        .collect();
+    let known: HashSet<&str> = kept
+        .iter()
+        .chain(&left)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let mut others: Vec<String> = remaining(&places.source)
+        .into_iter()
+        .filter(|name| !known.contains(name.as_str()))
+        .collect();
+    let others_count = others.len() as u64;
+    others.truncate(100);
+    forget(places)?;
+    Ok(Report {
+        archive: places.archive.clone(),
+        size: len,
+        packed: journal.entries.len() as u64,
+        kept,
+        left,
+        others,
+        others_count,
+        folder_removed,
+        free_before,
+        free_after: fsutil::available_space(places.folder()).unwrap_or(0),
+    })
+}
+
+/// Says what a failure left behind, in terms of what to do next.
+fn explain(e: anyhow::Error) -> anyhow::Error {
+    if e.is::<NoSpace>() {
+        return e;
+    }
+    let full = e
+        .chain()
+        .filter_map(|c| c.downcast_ref::<io::Error>())
+        .any(|io| io.kind() == io::ErrorKind::StorageFull);
+    if full {
+        return NoSpace(e.context(
+            "the disk is full. The batch being packed was dropped and none of its files were \
+             removed; what was packed before it is kept. Free up space and run the same \
+             command again",
+        ))
+        .into();
+    }
+    e.context(
+        "the pack stopped. What is packed so far is kept, and no file was removed that is not \
+         in the archive; run the same command again to go on",
+    )
+}
+
+fn stopped(e: &anyhow::Error) -> bool {
+    e.is::<Stopped>()
+        || e.chain()
+            .filter_map(|c| c.downcast_ref::<io::Error>())
+            .any(|io| io.get_ref().is_some_and(|i| i.is::<Stopped>()))
+}
+
+/// Creates the archive under its working name and saves the journal that
+/// names it, for a pack this computer has just recorded.
+fn begin(places: &Places, journal: Journal) -> Result<(Journal, File)> {
+    let file = match platform::create_new_no_follow(&places.work) {
+        Ok(file) => file,
+        // Left empty by a run that stopped here; the plan checked.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let file = platform::open_existing_no_follow(&places.work)
+                .with_context(|| format!("opening {}", places.work.display()))?;
+            if file.metadata()?.len() != 0 {
+                bail!(
+                    "{} appeared since the folder was checked. Nothing was modified",
+                    places.work.display()
+                );
+            }
+            file
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("creating {}", places.work.display()));
+        }
+    };
+    lock(&file, &places.work)?;
+    fsutil::sync_dir(places.folder())?;
+    crash_point("pack-after-create");
+    journal.save(&places.journal)?;
+    crash_point("pack-after-start");
+    Ok((journal, file))
+}
+
+/// Packs what the plan lists and removes each source once it is safely in
+/// the archive. Interrupted at any point, the same command goes on from
+/// the journal.
+pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Outcome> {
+    let places = Places {
+        source: plan.source,
+        archive: plan.archive,
+        work: plan.work,
+        journal: plan.journal,
+    };
+    let free_before = fsutil::available_space(places.folder())?;
+    let (journal, file) = match plan.resume {
+        Some(journal) if journal.done => {
+            // Only the archive's name and the cleanup were left.
+            let held = match platform::open_existing_no_follow(&places.work) {
+                Ok(file) => {
+                    lock(&file, &places.work)?;
+                    Some(file)
+                }
+                Err(_) => None,
+            };
+            let report = complete(&places, &journal, held, Vec::new(), free_before)?;
+            return Ok(Outcome::Finished(report));
+        }
+        Some(journal) => {
+            let file = open_work(&places, &journal)?;
+            (journal, file)
+        }
+        None => {
+            // The record before anything a resume would act on, and the
+            // archive before the journal that names it.
+            let id = journal::new_id();
+            chosen::remember_pack(&places.archive, &places.source, &id)?;
+            crash_point("pack-after-record");
+            let journal = Journal::new(
+                id,
+                &places.source,
+                &places.archive,
+                plan.method,
+                plan.zip64,
+                plan.folders.clone(),
+                plan.own,
+            );
+            let begun = begin(&places, journal);
+            if begun.is_err() && !present(&places.journal).unwrap_or(true) {
+                // Nothing was packed, and with no journal nothing ever
+                // will be under this record. An empty archive goes too:
+                // the plan made sure that no one else's was there.
+                if fs::symlink_metadata(&places.work).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                    let _ = fs::remove_file(&places.work);
+                }
+                chosen::forget_pack(&places.archive);
+            }
+            begun?
+        }
+    };
+    let resumed = !journal.entries.is_empty();
+    let records = journal.entries.iter().map(record).collect();
+    let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
+        .with_context(|| format!("opening {}", places.work.display()))?;
+    let mut run = Run {
+        places: &places,
+        method: journal.method(),
+        journal,
+        writer,
+        keep_free: plan.keep_free,
+        reserve: plan.reserve,
+        stop,
+        left: Vec::new(),
+        unsure: false,
+    };
+    // Folders that appeared since the run began get their entries too.
+    if run.journal.folders.len() != plan.folders.len() {
+        run.journal.folders = plan.folders;
+        run.save()?;
+    }
+    let packed = (|| {
+        if resumed {
+            run.settle_committed()?;
+        }
+        run.batches(&plan.todo, progress)?;
+        run.finish_archive("pack")
+    })();
+    if let Err(e) = packed {
+        run.cut_back();
+        if stopped(&e) {
+            return Ok(Outcome::Paused);
+        }
+        return Err(explain(e));
+    }
+    let Run {
+        journal,
+        writer,
+        left,
+        ..
+    } = run;
+    let held = writer.into_file().ok();
+    let report = complete(&places, &journal, held, left, free_before)?;
+    Ok(Outcome::Finished(report))
+}
+
+/// Whether `path`, canonical when it was recorded, is still reached without
+/// a link: it is a folder, or it is gone and the nearest folder above it
+/// that exists still resolves to itself.
+fn reached_as_before(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.is_dir() => return false,
+        Ok(_) => return fs::canonicalize(path).is_ok_and(|real| fsutil::same_path(&real, path)),
+        Err(_) => {}
+    }
+    path.ancestors()
+        .skip(1)
+        .find(|a| fs::symlink_metadata(a).is_ok())
+        .is_some_and(|a| fs::canonicalize(a).is_ok_and(|real| fsutil::same_path(&real, a)))
+}
+
+/// What [`restore`] did.
+pub struct Restored {
+    /// The folder the files are back in.
+    pub source: PathBuf,
+    /// Entries that were in the archive and came back.
+    pub entries: u64,
+    /// Files that had changed in the folder after they were packed, so both
+    /// are there now: the folder's own under its name, the archive's copy
+    /// next to it under a numbered one.
+    pub both: u64,
+    /// Said by the extraction, if the folders could not all be set.
+    pub warning: Option<String>,
+}
+
+pub enum RestoreOutcome {
+    Finished(Restored),
+    /// The extraction back was stopped; the same command goes on.
+    Paused,
+}
+
+/// The places of the pack `archive` names: the archive itself, the file
+/// that is there while it is packed, or its journal.
+fn named(archive: &Path) -> Result<Places> {
+    let given =
+        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let (Some(name), Some(folder)) = (given.file_name(), given.parent()) else {
+        bail!("{} is not an archive's name", archive.display());
+    };
+    let name = name.to_string_lossy();
+    let name = [WORK_SUFFIX, JOURNAL_SUFFIX]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .unwrap_or(&name);
+    let folder = fs::canonicalize(folder)
+        .with_context(|| format!("the folder {} does not exist", folder.display()))?;
+    Ok(Places::of(Path::new(""), &folder.join(name)))
+}
+
+/// Ends a pack that committed nothing. Nothing was removed then, and
+/// whatever the archive holds is a batch that never finished, unless the
+/// journal is older than the archive, which [`refuse_stale`] tells.
+fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
+    match platform::open_existing_no_follow(&places.work) {
+        Ok(file) => {
+            lock(&file, &places.work)?;
+            let len = file
+                .metadata()
+                .with_context(|| format!("reading {}", places.work.display()))?
+                .len();
+            refuse_stale(&file, places, journal, len)?;
+            fs::remove_file(&places.work)
+                .with_context(|| format!("removing {}", places.work.display()))?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("opening {}", places.work.display()));
+        }
+    }
+    forget(places)
+}
+
+/// Makes the archive a complete ZIP of what the journal has committed:
+/// cuts off an unfinished batch, writes the folder entries and the index,
+/// reads the index back and journals `done`. With `settle`, every
+/// committed file still in the folder is compared with the archive before
+/// that and removed if it is the same, as a resume does.
+fn finish_as_it_is(
+    places: &Places,
+    journal: Journal,
+    settle: bool,
+    keep_free: u64,
+    stop: &AtomicBool,
+    point: &str,
+) -> Result<Journal> {
+    let file = open_work(places, &journal)?;
+    let records = journal.entries.iter().map(record).collect();
+    let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
+        .with_context(|| format!("opening {}", places.work.display()))?;
+    let mut run = Run {
+        places,
+        method: journal.method(),
+        journal,
+        writer,
+        keep_free,
+        reserve: 0,
+        stop,
+        left: Vec::new(),
+        unsure: false,
+    };
+    if settle {
+        run.settle_committed()?;
+        crash_point(&format!("{point}-settled"));
+    }
+    run.finish_archive(point)?;
+    Ok(run.journal)
+}
+
+/// What [`finish`] did.
+pub struct Finished {
+    pub archive: PathBuf,
+    /// The archive's size.
+    pub size: u64,
+    /// Files and links in the archive.
+    pub packed: u64,
+    /// The folder the pack was taking them from, which was not touched.
+    pub source: PathBuf,
+}
+
+/// Stops a pack where it is and removes nothing: the archive becomes a
+/// complete ZIP of the files packed so far, under its own name, and the
+/// journal and the record go. Whatever is still in the folder stays there,
+/// the files of the last batch included if they were not removed yet,
+/// which are then in both places. It needs no record of the pack, so it is
+/// the way on when that record is lost: nothing here follows the journal
+/// to a file in any folder.
+///
+/// `into` names the folder the pack was taking files from, where it is now,
+/// for a pack whose folder was moved: it is only looked at, to tell an
+/// unfinished batch from files the journal does not record.
+pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<Finished> {
+    let mut places = named(archive)?;
+    let Some((mut journal, _)) = load_journal(&places)? else {
+        bail!(
+            "{} is not being packed with --remove-sources (there is no {}), so there is nothing \
+             to finish",
+            places.archive.display(),
+            places.journal.display()
+        );
+    };
+    if journal.restoring {
+        bail!(
+            "a restore of this pack was started, which puts the files back. Run `hatchzip pack \
+             --restore {}` again to complete it. Nothing was modified",
+            places.archive.display()
+        );
+    }
+    places.source = match into {
+        Some(into) => in_real_folder(into)
+            .filter(|f| f.is_dir())
+            .with_context(|| format!("{} is not a folder. Nothing was modified", into.display()))?,
+        None => journal.source.clone(),
+    };
+    let packed = journal.entries.len() as u64;
+    if journal.entries.is_empty() && !journal.done {
+        discard_empty(&places, &journal)?;
+        return Ok(Finished {
+            archive: places.archive,
+            size: 0,
+            packed: 0,
+            source: places.source,
+        });
+    }
+    if !journal.done {
+        journal = finish_as_it_is(&places, journal, false, 0, stop, "pack-finish")?;
+    }
+    let size = journal
+        .final_len
+        .context("the journal holds no final length")?;
+    name_archive(&places, size)?;
+    crash_point("pack-finish-named");
+    forget(&places)?;
+    Ok(Finished {
+        archive: places.archive,
+        size,
+        packed,
+        source: places.source,
+    })
+}
+
+/// Stops a pack for good and puts the files back: finishes the archive as
+/// it is, with the entries committed so far, then extracts it in place into
+/// the folder it was packed from, with the ordinary engine, its journal and
+/// its resume. Run again after an interruption, it goes on where it was.
+///
+/// A pack this computer has no record of starting is only put back into a
+/// folder the person names, `into`: the journal next to an archive proves
+/// nothing about who put it there. Such a restore compares nothing with the
+/// folder and removes nothing from it before the extraction, which itself
+/// deletes and replaces nothing it finds (see `session::reconcile`).
+pub fn restore(
+    archive: &Path,
+    into: Option<&Path>,
+    keep_free: u64,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut() -> crate::engine::Progress,
+) -> Result<RestoreOutcome> {
+    let mut places = named(archive)?;
+    let archive = places.archive.clone();
+    let Some((mut journal, recorded)) = load_journal(&places)? else {
+        bail!(
+            "{} is not being packed with --remove-sources (there is no {}), so there is nothing \
+             to put back",
+            archive.display(),
+            places.journal.display()
+        );
+    };
+    match (recorded, into) {
+        (true, None) => {}
+        (true, Some(into)) => {
+            let named = in_real_folder(into);
+            if !named.is_some_and(|n| fsutil::same_path(&n, &journal.source)) {
+                bail!(
+                    "{} was packed from {}, and its files go back there. Leave --into out. \
+                     Nothing was modified",
+                    archive.display(),
+                    journal.source.display()
+                );
+            }
+        }
+        (false, None) => return Err(unrecorded(&places, &journal)),
+        (false, Some(into)) => {
+            let folder = in_real_folder(into).with_context(|| {
+                format!(
+                    "the folder {} is in does not exist. Nothing was modified",
+                    into.display()
+                )
+            })?;
+            // The person named both, so both are theirs to name: a drive
+            // moved to another computer has other paths than the journal.
+            journal.source = folder;
+            journal.archive.clone_from(&archive);
+            journal.adopted = true;
+            if journal.id.is_empty() {
+                journal.id = journal::new_id();
+            }
+        }
+    }
+    places.source = journal.source.clone();
+    // The files go back into the folder they were in. Whatever is at its
+    // path must be that folder, reached the way it was: through a link the
+    // files would land wherever it points, and the modes and times of the
+    // folders there would be set.
+    if !reached_as_before(&places.source) {
+        bail!(
+            "{} is not the folder that was packed any more: it, or a folder above it, is now a \
+             link or a file. Nothing was put back through it and nothing was modified. Move \
+             what is there away and run this command again; the folder is made again",
+            places.source.display()
+        );
+    }
+    let entries = journal.entries.len() as u64;
+    let mut both = 0;
+    let mut warning = None;
+    if !journal.extracted {
+        let back;
+        (journal, back) = put_back(journal, &places, recorded, keep_free, stop, progress)?;
+        match back {
+            Back::Extracted { kept, said } => (both, warning) = (kept, said),
+            Back::Empty => {
+                return Ok(RestoreOutcome::Finished(Restored {
+                    source: places.source,
+                    entries: 0,
+                    both: 0,
+                    warning: None,
+                }));
+            }
+            Back::Paused => return Ok(RestoreOutcome::Paused),
+        }
+        // Before the folders are set and the record goes: once the files
+        // are back, the archive is gone and any of them may be moved or
+        // deleted, so a run after this must not look for either.
+        journal.extracted = true;
+        journal.save(&places.journal)?;
+    }
+    crash_point("pack-restore-extracted");
+
+    // Extraction sets the folders it creates. The ones that were still
+    // there had files removed from them, which changed their times. The
+    // folder that was packed is the one with no path of its own: it has no
+    // entry in the archive, so the journal holds what it was. A folder the
+    // person named for a pack with no record is theirs, and so is every
+    // folder already in it: the journal that describes them proves nothing,
+    // so only those the extraction created are set.
+    let folders: Vec<crate::folders::Folder> = journal
+        .folders
+        .iter()
+        .map(|f| crate::folders::Folder {
+            path: name_path(&f.name),
+            mode: Some(f.mode),
+            mtime: f.mtime.map(|secs| (secs, 0)),
+        })
+        .chain(journal.own.map(|own| crate::folders::Folder {
+            path: PathBuf::new(),
+            mode: Some(own.mode),
+            mtime: own.mtime.map(|secs| (secs, 0)),
+        }))
+        .collect();
+    if !journal.adopted
+        && let Err(e) = crate::folders::apply(&folders, &places.source)
+    {
+        warning.get_or_insert(format!("{e:#}"));
+    }
+    forget(&places)?;
+    Ok(RestoreOutcome::Finished(Restored {
+        source: places.source,
+        entries,
+        both,
+        warning,
+    }))
+}
+
+/// How far [`put_back`] got.
+enum Back {
+    /// The files are back in the folder, `kept` of them next to a file of
+    /// the person's, with what the extraction said if it could not set
+    /// every folder.
+    Extracted {
+        kept: u64,
+        said: Option<String>,
+    },
+    /// The pack had committed nothing, so there was nothing to put back.
+    Empty,
+    Paused,
+}
+
+/// Marks the pack as being restored, finishes its archive as it is and
+/// extracts it back into the folder: everything [`restore`] does before
+/// the folders' modes and times.
+fn put_back(
+    mut journal: Journal,
+    places: &Places,
+    recorded: bool,
+    keep_free: u64,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut() -> crate::engine::Progress,
+) -> Result<(Journal, Back)> {
+    use crate::session::{self, Output, State};
+
+    // Looked at before the journal is marked, so a refusal changes nothing.
+    if !journal.done
+        && let Ok(file) = platform::open_existing_no_follow(&places.work)
+        && let Ok(meta) = file.metadata()
+    {
+        refuse_stale(&file, places, &journal, meta.len())?;
+    }
+    if !journal.restoring || !recorded {
+        journal.restoring = true;
+        journal.save(&places.journal)?;
+    }
+    crash_point("pack-restore-marked");
+
+    if journal.entries.is_empty() && !journal.done {
+        discard_empty(places, &journal)?;
+        return Ok((journal, Back::Empty));
+    }
+    if !journal.done {
+        // With a record, the sources that are byte for byte in the archive
+        // go here, since they are about to come back from it; the rest
+        // collide and are kept. Without one, nothing in the folder is
+        // looked at until the extraction, which removes nothing either
+        // unless the archive holds it byte for byte.
+        journal = finish_as_it_is(places, journal, recorded, keep_free, stop, "pack-restore")?;
+    }
+    if !recorded {
+        // From here on this computer vouches for the pack: the person
+        // named its archive and its folder, and the archive is complete.
+        chosen::remember_pack(&places.archive, &places.source, &journal.id)?;
+        crash_point("pack-restore-recorded");
+    }
+    let len = journal
+        .final_len
+        .context("the journal holds no final length")?;
+    let extracting = !present(&places.work)?
+        && (present(&suffixed(&places.archive, ".hatchzip"))? || !present(&places.archive)?);
+    // Once the extraction has begun, the archive is shorter than it was, or
+    // gone, and its own journal says where it is.
+    if !extracting {
+        name_archive(places, len)?;
+    }
+    crash_point("pack-restore-named");
+
+    let (primary, paths) = session::locate(&places.archive)?;
+    let mut both = 0;
+    let mut warning = None;
+    if !present(&primary)? && !paths.exists() {
+        // An extraction that completed removes the archive and its own
+        // journal. So does someone moving the archive away, and then the
+        // files are not back.
+        let missing = journal
+            .entries
+            .iter()
+            .filter(|e| !present(&places.source.join(name_path(&e.name))).unwrap_or(true))
+            .count();
+        if missing > 0 {
+            bail!(
+                "{} is missing, and {missing} of the {} files packed into it are not in {}. If \
+                 it was moved, put it back and run this command again. Nothing was modified",
+                places.archive.display(),
+                journal.entries.len(),
+                places.source.display()
+            );
+        }
+    } else {
+        let reads = Arc::default();
+        let fits = |plan: &session::SpacePlan| -> Result<()> {
+            if plan.fits {
+                return Ok(());
+            }
+            Err(NoSpace(anyhow!(
+                "putting the files back needs {} free besides {} kept free, and {} is free. \
+                 {} is a complete ZIP of the files packed; free up space and run the same \
+                 command again",
+                human(plan.needed),
+                human(plan.keep_free),
+                human(plan.free),
+                places.archive.display()
+            ))
+            .into())
+        };
+        // The folder is the person's, and they may be using it: the
+        // extraction is a shared one, which deletes and replaces nothing it
+        // finds there (see `session::reconcile`). A file that turns up at
+        // an entry's path while its batch is written stops that batch, and
+        // the next round finds it and keeps it.
+        let mut rounds = 0;
+        loop {
+            let out = Output::Named(places.source.clone());
+            let paths = crate::journal::Paths::for_archive(&primary);
+            let opened = session::open_shared(&primary, &paths, out, &reads)?;
+            let (job, mut j, fresh) = match opened {
+                State::Orphan(mut j) => {
+                    both = j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
+                    warning = crate::engine::finish_orphaned(&mut j, &paths)?;
+                    break;
+                }
+                State::Resume(job, j) => {
+                    if !j.shared {
+                        bail!(
+                            "{} is being extracted by `hatchzip extract`, not put back by this \
+                             command. Run that extraction again to complete it. Nothing was \
+                             modified",
+                            places.archive.display()
+                        );
+                    }
+                    // Its own part files, before the space is counted.
+                    session::clear_uncommitted(&job, &j.output)?;
+                    (job, j, false)
+                }
+                State::Fresh(mut job, out) => {
+                    if job.storage.original_len() != len {
+                        bail!(
+                            "{} is not the {len} bytes this pack finished, so nothing was \
+                             extracted from it",
+                            places.archive.display()
+                        );
+                    }
+                    job.share();
+                    fits(&session::plan(&job, &out, false, keep_free, false)?)?;
+                    let j = session::begin_shared(&job, &paths, out)?;
+                    crash_point("pack-restore-begun");
+                    (job, j, true)
+                }
+            };
+            // What is in the folder at the path of an entry: a file the
+            // pack kept, or one that was put there since. Each is compared
+            // with the archive, and none is deleted or written over unless
+            // it holds the entry's bytes.
+            both = session::reconcile(&job, &mut j, &paths, !journal.adopted)?;
+            if !fresh {
+                fits(&session::plan(&job, &j.output, true, keep_free, false)?)?;
+            }
+            let run = crate::engine::Run {
+                job,
+                journal: j,
+                paths,
+                stop,
+                progress: progress(),
+                keep_free,
+            };
+            match run.execute() {
+                Ok(crate::engine::Outcome::Finished(w)) => {
+                    warning = w;
+                    break;
+                }
+                Ok(crate::engine::Outcome::Paused) => return Ok((journal, Back::Paused)),
+                Err(e) if e.is::<crate::engine::InTheWay>() && rounds < 16 => rounds += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    let back = Back::Extracted {
+        kept: both,
+        said: warning,
+    };
+    Ok((journal, back))
+}
