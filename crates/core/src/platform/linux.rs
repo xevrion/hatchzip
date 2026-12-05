@@ -168,7 +168,11 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     const FUSE: u32 = 0x6573_5546;
     const MSDOS: u32 = 0x4D44;
     const EXFAT: u32 = 0x2011_BAB0;
-    match filesystem(dir)?.0 as u32 {
+    // Fails closed: a file system that cannot be asked is not trusted.
+    let Some((kind, _)) = filesystem(dir) else {
+        return Some(super::UNKNOWN_FS);
+    };
+    match kind as u32 {
         FUSE => Some(super::FUSE),
         MSDOS => Some(super::FAT),
         EXFAT => Some(super::EXFAT),

@@ -1847,9 +1847,336 @@ fn an_archive_on_another_drive_is_refused() {
     assert!(!archive.exists());
 }
 
+/// A folder holding one file large enough to be streamed back by a
+/// restore with `HATCHZIP_STREAM_STEP`, packed and removed by a pack that
+/// was killed right after.
+fn packed_lone_file(tmp: &Path) -> (PathBuf, PathBuf, Vec<u8>) {
+    let src = tmp.join("site");
+    fs::create_dir_all(&src).unwrap();
+    // More than the run reads at a time, or no point falls inside it.
+    let bytes = common::noise(3_000_000, 11);
+    fs::write(src.join("big.bin"), &bytes).unwrap();
+    let archive = tmp.join("site.zip");
+    let killed = hatchzip(
+        &[
+            "pack",
+            s(&src),
+            "-o",
+            s(&archive),
+            "--remove-sources",
+            "--yes",
+            "--keep-free",
+            "0",
+            "--store",
+        ],
+        &[
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!killed.status.success(), "the pack should have crashed");
+    assert!(!src.join("big.bin").exists());
+    (src, archive, bytes)
+}
+
+const STREAMED: &[(&str, &str)] = &[
+    ("HATCHZIP_STREAM_STEP", "65536"),
+    ("HATCHZIP_BATCH_ENTRIES", "1"),
+];
+
+/// A streamed entry's file gets its real name before the run commits it.
+/// A restore killed in between and run again takes that file back to go
+/// on, but in the person's folder something else may be there by then:
+/// a longer file, a shorter one, a folder. None of them is the restore's,
+/// so each is left exactly as it is and the run says why. The file as the
+/// restore left it is taken back and the restore completes.
+#[test]
+fn a_streamed_file_replaced_before_its_commit_is_left_alone() {
+    type Put = fn(&Path, &[u8]);
+    let cases: [(&str, Put); 4] = [
+        ("longer", |p, b| {
+            fs::write(p, [b, b"more of the person's own".as_slice()].concat()).unwrap()
+        }),
+        ("shorter", |p, b| fs::write(p, &b[..2_000_000]).unwrap()),
+        ("folder", |p, _| {
+            fs::create_dir(p).unwrap();
+            fs::write(p.join("inside.txt"), b"the person's").unwrap();
+        }),
+        ("as the restore left it", |_, _| {}),
+    ];
+    for (case, put) in cases {
+        let tmp = TempDir::new().unwrap();
+        let (src, archive, bytes) = packed_lone_file(tmp.path());
+        let restore = |extra: &[(&str, &str)]| {
+            let mut env = STREAMED.to_vec();
+            env.extend_from_slice(extra);
+            hatchzip(
+                &["pack", "--restore", s(&archive), "--keep-free", "0"],
+                &env,
+            )
+        };
+        let killed = restore(&[
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ]);
+        assert!(!killed.status.success(), "{case}: should have crashed");
+        let (dest, part) = (src.join("big.bin"), src.join("big.bin.hatchzip-part"));
+        assert!(
+            fs::read(&dest).unwrap() == bytes,
+            "{case}: not under its name"
+        );
+        assert!(!part.exists(), "{case}");
+        // The run journaled a point inside the file: it was streamed.
+        let journal = tmp.path().join("site.zip.hatchzip");
+        let j: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        assert!(
+            j["resume"]["written"].as_u64().is_some_and(|w| w > 0),
+            "{case}: {j}"
+        );
+
+        if case != "as the restore left it" {
+            fs::remove_file(&dest).unwrap();
+            put(&dest, &bytes);
+            let theirs = manifest(&src);
+            let out = restore(&[]);
+            assert!(!out.status.success(), "{case}: {out:?}");
+            let err = text(&out.stderr);
+            assert!(!err.contains("HATCHZIP_NO_READ_BACK"), "{case}: {err}");
+            assert_eq!(manifest(&src), theirs, "{case}: {err}");
+            assert!(!part.exists(), "{case}: {err}");
+            continue;
+        }
+        assert_ok(&restore(&[]));
+        assert!(fs::read(&dest).unwrap() == bytes, "{case}");
+        assert!(!archive.exists() && !journal.exists() && !part.exists());
+        assert_forgotten(&archive);
+    }
+}
+
+/// A pack killed in the middle of a batch whose folder and archive were
+/// then moved, and whose record is lost: the journal is not older than the
+/// archive, the folder is somewhere else. `--finish` says so instead of
+/// calling the journal stale, and finishes once told where the folder is.
+#[test]
+fn finish_asks_where_a_moved_folder_is() {
+    let t = tree();
+    crashed(&t, "pack-after-compress", 1);
+    lose_record(&t.archive);
+    let moved = TempDir::new().unwrap();
+    for name in [
+        "site",
+        "site.zip.hatchzip-pack",
+        "site.zip.hatchzip-packing",
+    ] {
+        fs::rename(t.tmp.path().join(name), moved.path().join(name)).unwrap();
+    }
+    let (archive, src) = (moved.path().join("site.zip"), moved.path().join("site"));
+    let work = moved.path().join("site.zip.hatchzip-packing");
+    let before = (fs::read(&work).unwrap(), manifest(&src));
+
+    let out = hatchzip(&["pack", "--finish", s(&archive)], &[]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = text(&out.stderr);
+    assert!(!err.contains("older than the archive"), "{err}");
+    assert!(
+        err.contains("is not there") && err.contains("--into"),
+        "{err}"
+    );
+    assert!(fs::read(&work).unwrap() == before.0, "the archive changed");
+    assert_eq!(manifest(&src), before.1);
+
+    let out = hatchzip(&["pack", "--finish", s(&archive), "--into", s(&src)], &[]);
+    assert_ok(&out);
+    assert_eq!(manifest(&src), before.1, "--finish changed the folder");
+    assert!(!work.exists() && archive.is_file());
+    unzip_tests(&archive);
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        if entry.is_dir() || entry.is_symlink() {
+            continue;
+        }
+        let name = entry.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        assert!(
+            t.held.get(&name) == Some(&Held::File(data)),
+            "{name} differs in the archive"
+        );
+    }
+}
+
+/// Once the files are back, any of them may be moved or deleted at once.
+/// A restore killed after the extraction completed finishes on the next
+/// run whatever happened to them since, and leaves no pack behind.
+#[test]
+fn a_restore_killed_once_the_files_are_back_completes_whatever_was_done_to_them() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let killed = restore(&t, &[("HATCHZIP_CRASH_AT", "pack-restore-extracted")]);
+    assert!(!killed.status.success(), "should have crashed");
+    assert_eq!(manifest(&t.src), t.before, "the files are not back");
+    fs::remove_file(t.src.join("index.html")).unwrap();
+    fs::remove_file(t.src.join("media/noise.bin")).unwrap();
+    let out = restore(&t, &[]);
+    assert_ok(&out);
+    assert!(!t.src.join("index.html").exists());
+    assert!(!t.journal.exists() && !t.work.exists() && !t.archive.exists());
+    assert_forgotten(&t.archive);
+    // Nothing is left that a pack of the folder would stop at.
+    assert_ok(&pack(&t, &[], &[]));
+    assert!(!t.src.exists() && t.archive.is_file());
+}
+
+/// A folder where a file of the archive goes back cannot be moved aside or
+/// written over. The restore says so at once and leaves the folder as it
+/// is, and goes on once the folder is out of the way.
+#[test]
+fn a_folder_where_a_file_goes_back_is_refused_at_once() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+    let gone = journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_owned())
+        .find(|n| !n.contains('/') && !t.src.join(n).exists())
+        .expect("a file at the top that was removed");
+    let folder = t.src.join(&gone);
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inside.txt"), b"the person's").unwrap();
+    let theirs = manifest(&folder);
+    // Before the extraction begins, opening the archive refuses it.
+    let out = restore(&t, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("is a folder"), "{out:?}");
+    assert_eq!(manifest(&folder), theirs, "the folder changed");
+
+    // Once it has begun, it is found when the run goes on.
+    fs::remove_dir_all(&folder).unwrap();
+    let killed = restore(&t, &[("HATCHZIP_CRASH_AT", "pack-restore-begun")]);
+    assert!(!killed.status.success(), "should have crashed");
+    assert!(!folder.exists());
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inside.txt"), b"the person's").unwrap();
+    let theirs = manifest(&folder);
+    let out = restore(&t, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = text(&out.stderr);
+    assert!(err.contains("is a folder"), "{err}");
+    assert!(err.contains("Move or rename that folder"), "{err}");
+    assert_eq!(manifest(&folder), theirs, "the folder changed");
+
+    fs::remove_dir_all(&folder).unwrap();
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "with the folder moved out of the way");
+}
+
+/// The extraction a restore runs keeps whatever it finds in the person's
+/// folder, which `hatchzip extract` does not know to do. So `extract` does
+/// not go on with it, and says which command does.
+#[test]
+fn extract_leaves_a_restore_to_pack() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let killed = restore(
+        &t,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!killed.status.success(), "should have crashed");
+    let before = manifest(&t.src);
+    // By the names the journal holds, which are canonical.
+    let (archive, src) = (
+        fs::canonicalize(&t.archive).unwrap(),
+        fs::canonicalize(&t.src).unwrap(),
+    );
+    let out = extract(&archive, &src, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("pack --restore"), "{out:?}");
+    assert_eq!(manifest(&t.src), before);
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "after extract was refused");
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
+
+    /// A journal with no record proves nothing, so a restore into a folder
+    /// the person names only adds to it, whatever the journal says. Here
+    /// the journal says the folder and a folder already in it are open to
+    /// everyone and from 1970, and a private file already there holds the
+    /// bytes of an entry: none of the three is changed, deleted or made
+    /// again.
+    #[test]
+    fn a_restore_with_no_record_changes_nothing_already_in_the_folder() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let t = tree();
+        crashed(&t, "pack-after-journal", 1);
+        lose_record(&t.archive);
+        let mut journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+        let (name, bytes) = journal["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .find_map(|n| match t.held.get(&n) {
+                Some(Held::File(b)) if !b.is_empty() => Some((n, b.clone())),
+                _ => None,
+            })
+            .expect("a packed file");
+        journal["own"] = serde_json::json!({"mode": 0o40777, "mtime": 0});
+        let folders = journal["folders"].as_array_mut().unwrap();
+        for f in folders.iter_mut() {
+            f["mode"] = 0o40777.into();
+            f["mtime"] = 0.into();
+        }
+        folders.push(serde_json::json!({"name": ".ssh", "mode": 0o40777, "mtime": 0}));
+        fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+        let victim = t.tmp.path().join("victim");
+        let ssh = victim.join(".ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        fs::write(ssh.join("id"), b"private").unwrap();
+        let same = victim.join(&name);
+        fs::create_dir_all(same.parent().unwrap()).unwrap();
+        fs::write(&same, &bytes).unwrap();
+        fs::set_permissions(&same, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o750)).unwrap();
+        let meta = |p: &Path| {
+            let m = fs::symlink_metadata(p).unwrap();
+            (m.mode(), m.ino(), m.mtime())
+        };
+        let (victim_mode, ssh_was, same_was) = (meta(&victim).0, meta(&ssh), meta(&same));
+
+        let out = hatchzip(
+            &[
+                "pack",
+                "--restore",
+                s(&t.archive),
+                "--into",
+                s(&victim),
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        );
+        assert_ok(&out);
+        assert_eq!(meta(&victim).0, victim_mode, "the folder's mode changed");
+        assert_eq!(meta(&ssh), ssh_was, "a folder already there changed");
+        assert_eq!(meta(&same), same_was, "a file already there was made again");
+        assert!(fs::read(&same).unwrap() == bytes);
+        assert_eq!(fs::read(ssh.join("id")).unwrap(), b"private");
+        assert!(!t.journal.exists() && !t.work.exists() && !t.archive.exists());
+    }
 
     /// A link is packed as a link and only the link is removed, never what
     /// it points to, in the folder or outside it.
@@ -2444,6 +2771,7 @@ mod windows {
     /// So is a folder below one that carries a mark cloud files carry, here
     /// "free up space", whatever its path. `attrib` sets it on an ordinary
     /// folder where the system allows; no sync client is at hand to set it.
+    /// It does on the NTFS volumes CI runs on, so there it has to run.
     #[test]
     fn a_folder_below_one_marked_as_cloud_files_is_refused() {
         let t = tree();
@@ -2460,7 +2788,7 @@ mod windows {
             skipped(
                 "a_folder_below_one_marked_as_cloud_files_is_refused",
                 &format!("attrib +u did not mark the folder ({set:?})"),
-                false,
+                on_ci(),
             );
             return;
         }

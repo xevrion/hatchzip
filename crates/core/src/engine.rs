@@ -1396,15 +1396,50 @@ fn create_part(part: &Path) -> Result<File> {
     })
 }
 
+/// What a streamed file's resume point, and in a shared folder its entry,
+/// say the file must hold before a run takes it back and writes on.
+struct Taken<'a> {
+    /// How much of the file the point covers.
+    written: u64,
+    /// CRC-32 of those bytes, compared before anything after them is cut
+    /// off. `None` when the run does not read its files back.
+    head: Option<u32>,
+    /// The entry's size and CRC-32, which the format may not record.
+    size: u64,
+    crc: Option<u32>,
+    /// [`Job::shared`]: whatever is under the file's real name may be the
+    /// person's.
+    shared: bool,
+    stop: &'a AtomicBool,
+}
+
 /// Opens a streamed file's part file positioned at `written`, cutting off
 /// anything written after that point.
-fn open_part(dest: &Path, part: &Path, written: u64) -> Result<File> {
+fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
+    let written = at.written;
     if written == 0 {
         return create_part(part);
     }
-    if fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_ok() {
+    let mut checked = false;
+    if fs::symlink_metadata(part).is_err()
+        && let Ok(meta) = fs::symlink_metadata(dest)
+    {
         // The previous run finished the file and renamed it, then stopped
-        // before committing. The point it journaled still holds.
+        // before committing. The point it journaled still holds, if what is
+        // there now is that file.
+        if at.shared {
+            finished_here(dest, &meta, at)?;
+            checked = true;
+        } else if let Some(head) = at.head {
+            check_head(
+                dest,
+                &mut platform::open_read_no_follow(dest)?,
+                head,
+                at,
+                false,
+            )?;
+            checked = true;
+        }
         fs::rename(dest, part).with_context(|| format!("reopening {}", dest.display()))?;
     }
     // A file that was finished, or failed its read back at the commit,
@@ -1428,9 +1463,100 @@ fn open_part(dest: &Path, part: &Path, written: u64) -> Result<File> {
             part.display()
         );
     }
+    // Before the cut, so a file that is not as the run left it keeps
+    // every byte it has.
+    if let Some(head) = at.head.filter(|_| !checked) {
+        check_head(part, &mut file, head, at, true)?;
+    }
     file.set_len(written)?;
     file.seek(SeekFrom::Start(written))?;
     Ok(file)
+}
+
+/// Whether the `at.written` bytes `file` starts with are the ones the point's
+/// checksum describes.
+fn check_head(path: &Path, file: &mut File, head: u32, at: &Taken, part: bool) -> Result<()> {
+    let mut buf = vec![0; BUF_SIZE];
+    match crc_of_start(file, at.written, &mut buf, at.stop) {
+        Ok(crc) if crc == head => Ok(()),
+        Ok(_) => {
+            let way_out = if at.shared {
+                ""
+            } else {
+                ". If it cannot be put back, running with HATCHZIP_NO_READ_BACK=1 set finishes \
+                 the entry with the changed bytes left in it"
+            };
+            let named = if part { "" } else { " under that name" };
+            bail!(
+                "the {} bytes of it extracted so far are not as this extraction left them: \
+                 another program changed the file, or the disk did not store it correctly. The \
+                 archive data behind them is already released, so they cannot be extracted \
+                 again, and nothing more was cut. Put the file back as it was at {}{named}, then \
+                 run the same command again{way_out}",
+                at.written,
+                path.display()
+            )
+        }
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e.into()),
+        Err(e) => Err(e).context(format!(
+            "reading the {} bytes of {} extracted so far",
+            at.written,
+            path.display()
+        )),
+    }
+}
+
+/// In a shared folder, the file under a streamed entry's real name is taken
+/// back only if it is the one the run finished there: a regular file of
+/// the entry's size whose bytes match the entry's checksum and the point's.
+/// Anything else is the person's, since they may have put a file there
+/// after the run renamed its own, and it is left exactly as it is.
+fn finished_here(dest: &Path, meta: &fs::Metadata, at: &Taken) -> Result<()> {
+    let refuse = |why: &str| {
+        anyhow!(
+            "{} is not the file this restore finished there: {why}. It was left as it is. The \
+             archive data that file was extracted from is already released, so it cannot be \
+             extracted again: put the file back under that name as the restore left it, then \
+             run the same command again",
+            dest.display()
+        )
+    };
+    if meta.is_dir() {
+        return Err(refuse("a folder is there now"));
+    }
+    if !meta.is_file() {
+        return Err(refuse("it is a link or a special file"));
+    }
+    if meta.len() != at.size {
+        return Err(refuse(&format!(
+            "it holds {} bytes where the archive's file holds {}",
+            meta.len(),
+            at.size
+        )));
+    }
+    let (Some(head), Some(crc)) = (at.head, at.crc) else {
+        return Err(refuse("the archive records no checksum to compare it with"));
+    };
+    let mut file = platform::open_read_no_follow(dest)
+        .with_context(|| format!("reading {}", dest.display()))?;
+    let mut buf = vec![0; BUF_SIZE];
+    let start = crc_of_start(&mut file, at.written, &mut buf, at.stop)?;
+    let mut whole = crc32fast::Hasher::new_with_initial(start);
+    loop {
+        if at.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        match platform::read_back_read(&mut file, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => whole.update(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e).context(format!("reading {}", dest.display())),
+        }
+    }
+    if start != head || whole.finalize() != crc {
+        return Err(refuse("its bytes are not the archive's"));
+    }
+    Ok(())
 }
 
 /// A file of a compressed tar being written to its part file.
@@ -1760,7 +1886,21 @@ impl Run<'_> {
         }
         // Opened before anything below may delete it: if something is in the
         // way of a new part file, it is not ours to remove.
-        let file = open_part(&dest, &part, at.written).with_context(what)?;
+        let taken = Taken {
+            written: at.written,
+            // A shared folder's file is always compared: nothing else tells
+            // the run's own file from one the person put there.
+            head: (self.reads_back() || self.job.shared).then_some(at.crc),
+            size: item.size,
+            crc: stream.crc,
+            shared: self.job.shared,
+            stop: self.stop,
+        };
+        let file = match open_part(&dest, &part, &taken) {
+            Ok(file) => file,
+            Err(e) if is_interrupt(&e) => return Ok(None),
+            Err(e) => return Err(e).with_context(what),
+        };
         let result = self
             .stream_file(&item, stream, at, file, &dest, &part, out)
             .with_context(what);
@@ -1783,36 +1923,6 @@ impl Run<'_> {
         out: &Path,
     ) -> Result<Option<Extracted>> {
         let reads_back = self.reads_back();
-        // What the part file holds up to the point is the only copy of it,
-        // and the run is about to add to it. If another program replaced or
-        // changed the file since, going on would commit its bytes with the
-        // rest of the entry behind them, so they are compared with the
-        // checksum the point holds before anything is written.
-        if reads_back && at.written > 0 {
-            let mut buf = vec![0; BUF_SIZE];
-            match crc_of_start(&mut file, at.written, &mut buf, self.stop) {
-                Ok(crc) if crc == at.crc => {}
-                Ok(_) => bail!(
-                    "the {} bytes of it extracted so far are not as this extraction left them: \
-                     another program changed the file, or the disk did not store it correctly. \
-                     The archive data behind them is already released, so they cannot be \
-                     extracted again, and nothing more was cut. Put the file back as it was at \
-                     {}, then run the same command again. If it cannot be put back, running \
-                     with HATCHZIP_NO_READ_BACK=1 set finishes the entry with the changed \
-                     bytes left in it",
-                    at.written,
-                    part.display()
-                ),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(None),
-                Err(e) => {
-                    return Err(e).context(format!(
-                        "reading the {} bytes of it extracted so far",
-                        at.written
-                    ));
-                }
-            }
-            file.seek(SeekFrom::Start(at.written))?;
-        }
         let window = match stream.codec {
             Codec::Stored => Vec::new(),
             Codec::Deflate => read_window(&mut file, at.written)?,
@@ -2082,7 +2192,18 @@ impl Run<'_> {
                                 fs::create_dir_all(parent).with_context(what)?;
                             }
                             let part = part_path(&dest);
-                            let file = open_part(&dest, &part, done).with_context(what)?;
+                            // A tar's point holds no checksum of the open
+                            // file, so in a shared folder a finished one is
+                            // never taken back.
+                            let taken = Taken {
+                                written: done,
+                                head: None,
+                                size: item.size,
+                                crc: None,
+                                shared: self.job.shared,
+                                stop: self.stop,
+                            };
+                            let file = open_part(&dest, &part, &taken).with_context(what)?;
                             open = Some(OpenFile {
                                 item,
                                 dest,
@@ -4444,7 +4565,16 @@ mod tests {
         for at in [&part, &dest] {
             fs::write(at, b"hello, archive").unwrap();
             fs::set_permissions(at, fs::Permissions::from_mode(0o444)).unwrap();
-            let mut file = open_part(&dest, &part, 5).unwrap();
+            let stop = AtomicBool::new(false);
+            let taken = Taken {
+                written: 5,
+                head: Some(crc32fast::hash(b"hello")),
+                size: 14,
+                crc: None,
+                shared: false,
+                stop: &stop,
+            };
+            let mut file = open_part(&dest, &part, &taken).unwrap();
             file.write_all(b"!").unwrap();
             drop(file);
             assert!(!dest.exists());

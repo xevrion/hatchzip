@@ -173,7 +173,10 @@ fn file_system(dir: &Path) -> Option<(String, bool)> {
 /// whose flush it cannot rely on, a network or FUSE mount, or one that
 /// cannot tell a changed file from an unchanged one, FAT and exFAT.
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
-    let (kind, local) = file_system(dir)?;
+    // Fails closed: a file system that cannot be asked is not trusted.
+    let Some((kind, local)) = file_system(dir) else {
+        return Some(super::UNKNOWN_FS);
+    };
     match kind.as_str() {
         k if k.contains("fuse") => Some(super::FUSE),
         "msdos" => Some(super::FAT),

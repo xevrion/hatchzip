@@ -209,8 +209,46 @@ pub fn open(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    open_any(
+        primary, paths, output, only, writable, password, reads, false,
+    )
+}
+
+/// [`open`] for `pack --restore`, the only caller that goes on with an
+/// extraction into a folder in use; see [`Journal::shared`].
+pub(crate) fn open_shared(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    open_any(primary, paths, output, None, true, None, reads, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_any(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+    shared: bool,
+) -> Result<State> {
     if paths.exists() {
         let (mut journal, tail) = Journal::load(paths)?;
+        // Its rules are pack's: an extraction resumed by anything else
+        // would not know to keep what it finds in the folder.
+        if writable && journal.shared && !shared {
+            bail!(
+                "{} is being put back into {} by `hatchzip pack --restore`. Run `hatchzip pack \
+                 --restore {}` to complete it. Nothing was modified",
+                primary.display(),
+                journal.output.display(),
+                primary.display()
+            );
+        }
         // With every entry out, or the archive gone, this is no resume: it
         // only finishes, and a lost list costs the folders' permissions and
         // times, which the finish warns about.
@@ -980,18 +1018,41 @@ fn removed_if_same(out: &Path, rel: &Path, compared: &crate::platform::Identity)
 ///
 /// - The same bytes, and no other hard link: removed, as pack removes a
 ///   source the archive holds byte for byte. The entry brings it back.
+///   Not when `remove_same` is false, for a folder the run has no record
+///   of ever having taken files from: there it is kept as below.
 /// - The same bytes and another hard link, or it could not be removed: it
 ///   stays as it is, moved aside and put back at the end.
 /// - Anything else: it is the person's. It is moved aside and put back at
 ///   the end under its name, with the archive's copy next to it.
 ///
 /// The journal lists a file before it is moved, so nothing is ever in the
-/// folder of moved files that the end would not put back. Returns how many
-/// files are kept next to the archive's copy.
-pub(crate) fn reconcile(job: &Job, journal: &mut Journal, paths: &Paths) -> Result<u64> {
+/// folder of moved files that the end would not put back. A folder at a
+/// file's path cannot be moved aside or written over, so it is refused.
+/// Returns how many files are kept next to the archive's copy.
+pub(crate) fn reconcile(
+    job: &Job,
+    journal: &mut Journal,
+    paths: &Paths,
+    remove_same: bool,
+) -> Result<u64> {
     let out = journal.output.clone();
     let count = |j: &Journal| j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
     check_no_links_on_the_way(job, &out)?;
+    if let Some(item) = job
+        .units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind != crate::archive::Kind::Dir)
+        .find(|i| fs::symlink_metadata(out.join(&i.path)).is_ok_and(|m| m.is_dir()))
+    {
+        bail!(
+            "{} is a folder, and the archive's file '{}' goes back at that path. A folder is \
+             never moved or written over, so nothing more was put back. Move or rename that \
+             folder, then run the same command again",
+            out.join(&item.path).display(),
+            item.path.display()
+        );
+    }
     let mut found = crate::replace::found(job, &out);
     let mut differ = Vec::new();
     // A half-streamed entry cannot be decoded again from its start. Its
@@ -1027,7 +1088,7 @@ pub(crate) fn reconcile(job: &Job, journal: &mut Journal, paths: &Paths) -> Resu
             continue;
         }
         let single = crate::platform::names(&path, &meta).is_ok_and(|n| n <= 1);
-        if single && removed_if_same(&out, &rel, id) {
+        if remove_same && single && removed_if_same(&out, &rel, id) {
             crate::engine::crash_point("reconcile-removed");
             continue;
         }

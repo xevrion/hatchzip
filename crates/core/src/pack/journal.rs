@@ -122,6 +122,19 @@ pub(super) struct Journal {
     /// back, never by packing more.
     #[serde(default, skip_serializing_if = "is_false")]
     pub restoring: bool,
+    /// The restore puts the files back into a folder the person named,
+    /// because this computer had no record of the pack. Nothing in that
+    /// folder is the pack's to change, so the restore only adds to it:
+    /// a file there that holds an entry's bytes stays as it is, and only
+    /// folders the extraction creates get a mode and a time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub adopted: bool,
+    /// The extraction back into the folder completed. From here on the
+    /// archive is gone and the files are the folder's, so nothing is looked
+    /// for any more: only the folders' modes and times and the record are
+    /// left.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extracted: bool,
 }
 
 pub(super) fn secs(t: Option<SystemTime>) -> Option<i64> {
@@ -204,6 +217,8 @@ impl Journal {
             done: false,
             final_len: None,
             restoring: false,
+            adopted: false,
+            extracted: false,
         }
     }
 
@@ -289,6 +304,9 @@ impl Journal {
         }
         if let Some(k) = self.kept.iter().find(|k| !names.contains(k.name.as_str())) {
             return Err(format!("'{}' kept but not packed", k.name));
+        }
+        if self.extracted && !(self.done && self.restoring) {
+            return Err("an extraction back that was never started".into());
         }
         match (self.done, self.final_len) {
             (true, Some(len)) if len >= self.committed_len => Ok(()),

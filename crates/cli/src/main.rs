@@ -269,7 +269,7 @@ fn run(command: Command) -> Result<u8> {
                 return pack_restore(&folder, into.as_deref(), keep_free);
             }
             if finish {
-                return pack_finish(&folder);
+                return pack_finish(&folder, into.as_deref());
             }
             if !keep_source && !remove_sources {
                 bail!(
@@ -1414,8 +1414,8 @@ fn pack_remove(
 }
 
 /// `pack --finish`: complete the archive as it is and remove nothing more.
-fn pack_finish(archive: &Path) -> Result<u8> {
-    let done = pack::remove::finish(archive, &STOP)?;
+fn pack_finish(archive: &Path, into: Option<&Path>) -> Result<u8> {
+    let done = pack::remove::finish(archive, into, &STOP)?;
     if done.packed == 0 {
         say!(
             "{GOOD}Pack discarded.{GOOD:#} Nothing had been packed, and {} was not changed.",

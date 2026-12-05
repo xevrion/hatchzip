@@ -60,6 +60,10 @@ pub const NETWORK: &str =
     "a network file system, where HatchZip cannot rely on a flush having reached the disk";
 pub const FUSE: &str =
     "a FUSE file system, where HatchZip cannot rely on a flush having reached the disk";
+/// What a file system that could not be asked what it is gets: nothing can
+/// be relied on there either.
+pub const UNKNOWN_FS: &str = "a file system HatchZip could not identify, so it cannot rely on a flush having reached the \
+     disk";
 /// And on FAT and exFAT: a file's time is kept to two seconds there and no
 /// time of change at all, so a file another program wrote to cannot be told
 /// from one nobody touched, and neither keeps a log that holds a rename and

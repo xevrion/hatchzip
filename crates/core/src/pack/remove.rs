@@ -252,7 +252,8 @@ fn unrecorded(places: &Places, journal: &Journal) -> anyhow::Error {
          before this profile was reset), keep {work}: it holds the files already removed from \
          the folder. `hatchzip pack --finish {archive}` makes it a normal ZIP of those files, \
          and `hatchzip pack --restore {archive} --into <folder>` puts them back into the \
-         folder you name. Neither removes a file from a folder",
+         folder you name. Neither deletes, writes over or changes anything already in a \
+         folder",
         places.journal.display(),
         journal.source.display(),
         journal.archive.display(),
@@ -897,6 +898,28 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
     let [one, ..] = missing.as_slice() else {
         return Ok(());
     };
+    // With the folder gone, nothing says whether those files were removed:
+    // a drive moved to another computer, or a folder moved or renamed,
+    // takes the files with it.
+    if fs::symlink_metadata(&places.source).is_err() {
+        bail!(
+            "{work} holds '{one}'{more} past the {committed} bytes its journal records, and \
+             {source}, the folder those files would be in, is not there, so it cannot tell \
+             whether they are still in the folder. Nothing was cut and nothing was removed. If \
+             the folder was moved, name where it is now: `hatchzip pack --finish {archive} \
+             --into <folder>` makes the archive a normal ZIP of what was packed and removes \
+             nothing",
+            work = places.work.display(),
+            more = match missing.len() - 1 {
+                0 => String::new(),
+                1 => " and 1 other file".into(),
+                n => format!(" and {n} other files"),
+            },
+            committed = journal.committed_len,
+            source = places.source.display(),
+            archive = places.archive.display(),
+        );
+    }
     bail!(
         "{work} holds '{one}'{more} past the {committed} bytes its journal records, and that \
          is not in {source} any more. A pack removes a file only once the journal names it, so \
@@ -2121,7 +2144,11 @@ pub struct Finished {
 /// which are then in both places. It needs no record of the pack, so it is
 /// the way on when that record is lost: nothing here follows the journal
 /// to a file in any folder.
-pub fn finish(archive: &Path, stop: &AtomicBool) -> Result<Finished> {
+///
+/// `into` names the folder the pack was taking files from, where it is now,
+/// for a pack whose folder was moved: it is only looked at, to tell an
+/// unfinished batch from files the journal does not record.
+pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<Finished> {
     let mut places = named(archive)?;
     let Some((mut journal, _)) = load_journal(&places)? else {
         bail!(
@@ -2138,7 +2165,12 @@ pub fn finish(archive: &Path, stop: &AtomicBool) -> Result<Finished> {
             places.archive.display()
         );
     }
-    places.source = journal.source.clone();
+    places.source = match into {
+        Some(into) => in_real_folder(into)
+            .filter(|f| f.is_dir())
+            .with_context(|| format!("{} is not a folder. Nothing was modified", into.display()))?,
+        None => journal.source.clone(),
+    };
     let packed = journal.entries.len() as u64;
     if journal.entries.is_empty() && !journal.done {
         discard_empty(&places, &journal)?;
@@ -2183,8 +2215,6 @@ pub fn restore(
     stop: &AtomicBool,
     progress: &mut dyn FnMut() -> crate::engine::Progress,
 ) -> Result<RestoreOutcome> {
-    use crate::session::{self, Output, State};
-
     let mut places = named(archive)?;
     let archive = places.archive.clone();
     let Some((mut journal, recorded)) = load_journal(&places)? else {
@@ -2220,6 +2250,7 @@ pub fn restore(
             // moved to another computer has other paths than the journal.
             journal.source = folder;
             journal.archive.clone_from(&archive);
+            journal.adopted = true;
             if journal.id.is_empty() {
                 journal.id = journal::new_id();
             }
@@ -2238,12 +2269,100 @@ pub fn restore(
             places.source.display()
         );
     }
+    let entries = journal.entries.len() as u64;
+    let mut both = 0;
+    let mut warning = None;
+    if !journal.extracted {
+        let back;
+        (journal, back) = put_back(journal, &places, recorded, keep_free, stop, progress)?;
+        match back {
+            Back::Extracted { kept, said } => (both, warning) = (kept, said),
+            Back::Empty => {
+                return Ok(RestoreOutcome::Finished(Restored {
+                    source: places.source,
+                    entries: 0,
+                    both: 0,
+                    warning: None,
+                }));
+            }
+            Back::Paused => return Ok(RestoreOutcome::Paused),
+        }
+        // Before the folders are set and the record goes: once the files
+        // are back, the archive is gone and any of them may be moved or
+        // deleted, so a run after this must not look for either.
+        journal.extracted = true;
+        journal.save(&places.journal)?;
+    }
+    crash_point("pack-restore-extracted");
+
+    // Extraction sets the folders it creates. The ones that were still
+    // there had files removed from them, which changed their times. The
+    // folder that was packed is the one with no path of its own: it has no
+    // entry in the archive, so the journal holds what it was. A folder the
+    // person named for a pack with no record is theirs, and so is every
+    // folder already in it: the journal that describes them proves nothing,
+    // so only those the extraction created are set.
+    let folders: Vec<crate::folders::Folder> = journal
+        .folders
+        .iter()
+        .map(|f| crate::folders::Folder {
+            path: name_path(&f.name),
+            mode: Some(f.mode),
+            mtime: f.mtime.map(|secs| (secs, 0)),
+        })
+        .chain(journal.own.map(|own| crate::folders::Folder {
+            path: PathBuf::new(),
+            mode: Some(own.mode),
+            mtime: own.mtime.map(|secs| (secs, 0)),
+        }))
+        .collect();
+    if !journal.adopted
+        && let Err(e) = crate::folders::apply(&folders, &places.source)
+    {
+        warning.get_or_insert(format!("{e:#}"));
+    }
+    forget(&places)?;
+    Ok(RestoreOutcome::Finished(Restored {
+        source: places.source,
+        entries,
+        both,
+        warning,
+    }))
+}
+
+/// How far [`put_back`] got.
+enum Back {
+    /// The files are back in the folder, `kept` of them next to a file of
+    /// the person's, with what the extraction said if it could not set
+    /// every folder.
+    Extracted {
+        kept: u64,
+        said: Option<String>,
+    },
+    /// The pack had committed nothing, so there was nothing to put back.
+    Empty,
+    Paused,
+}
+
+/// Marks the pack as being restored, finishes its archive as it is and
+/// extracts it back into the folder: everything [`restore`] does before
+/// the folders' modes and times.
+fn put_back(
+    mut journal: Journal,
+    places: &Places,
+    recorded: bool,
+    keep_free: u64,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut() -> crate::engine::Progress,
+) -> Result<(Journal, Back)> {
+    use crate::session::{self, Output, State};
+
     // Looked at before the journal is marked, so a refusal changes nothing.
     if !journal.done
         && let Ok(file) = platform::open_existing_no_follow(&places.work)
         && let Ok(meta) = file.metadata()
     {
-        refuse_stale(&file, &places, &journal, meta.len())?;
+        refuse_stale(&file, places, &journal, meta.len())?;
     }
     if !journal.restoring || !recorded {
         journal.restoring = true;
@@ -2251,15 +2370,9 @@ pub fn restore(
     }
     crash_point("pack-restore-marked");
 
-    let entries = journal.entries.len() as u64;
     if journal.entries.is_empty() && !journal.done {
-        discard_empty(&places, &journal)?;
-        return Ok(RestoreOutcome::Finished(Restored {
-            source: places.source,
-            entries: 0,
-            both: 0,
-            warning: None,
-        }));
+        discard_empty(places, &journal)?;
+        return Ok((journal, Back::Empty));
     }
     if !journal.done {
         // With a record, the sources that are byte for byte in the archive
@@ -2267,7 +2380,7 @@ pub fn restore(
         // collide and are kept. Without one, nothing in the folder is
         // looked at until the extraction, which removes nothing either
         // unless the archive holds it byte for byte.
-        journal = finish_as_it_is(&places, journal, recorded, keep_free, stop, "pack-restore")?;
+        journal = finish_as_it_is(places, journal, recorded, keep_free, stop, "pack-restore")?;
     }
     if !recorded {
         // From here on this computer vouches for the pack: the person
@@ -2283,7 +2396,7 @@ pub fn restore(
     // Once the extraction has begun, the archive is shorter than it was, or
     // gone, and its own journal says where it is.
     if !extracting {
-        name_archive(&places, len)?;
+        name_archive(places, len)?;
     }
     crash_point("pack-restore-named");
 
@@ -2301,10 +2414,10 @@ pub fn restore(
             .count();
         if missing > 0 {
             bail!(
-                "{} is missing, and {missing} of the {entries} files packed into it are not in \
-                 {}. If it was moved, put it back and run this command again. Nothing was \
-                 modified",
+                "{} is missing, and {missing} of the {} files packed into it are not in {}. If \
+                 it was moved, put it back and run this command again. Nothing was modified",
                 places.archive.display(),
+                journal.entries.len(),
                 places.source.display()
             );
         }
@@ -2334,7 +2447,7 @@ pub fn restore(
         loop {
             let out = Output::Named(places.source.clone());
             let paths = crate::journal::Paths::for_archive(&primary);
-            let opened = session::open(&primary, &paths, out, None, true, None, &reads)?;
+            let opened = session::open_shared(&primary, &paths, out, &reads)?;
             let (job, mut j, fresh) = match opened {
                 State::Orphan(mut j) => {
                     both = j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
@@ -2373,7 +2486,7 @@ pub fn restore(
             // pack kept, or one that was put there since. Each is compared
             // with the archive, and none is deleted or written over unless
             // it holds the entry's bytes.
-            both = session::reconcile(&job, &mut j, &paths)?;
+            both = session::reconcile(&job, &mut j, &paths, !journal.adopted)?;
             if !fresh {
                 fits(&session::plan(&job, &j.output, true, keep_free, false)?)?;
             }
@@ -2390,40 +2503,15 @@ pub fn restore(
                     warning = w;
                     break;
                 }
-                Ok(crate::engine::Outcome::Paused) => return Ok(RestoreOutcome::Paused),
+                Ok(crate::engine::Outcome::Paused) => return Ok((journal, Back::Paused)),
                 Err(e) if e.is::<crate::engine::InTheWay>() && rounds < 16 => rounds += 1,
                 Err(e) => return Err(e),
             }
         }
     }
-    crash_point("pack-restore-extracted");
-
-    // Extraction sets the folders it creates. The ones that were still
-    // there had files removed from them, which changed their times. The
-    // folder that was packed is the one with no path of its own: it has no
-    // entry in the archive, so the journal holds what it was.
-    let folders: Vec<crate::folders::Folder> = journal
-        .folders
-        .iter()
-        .map(|f| crate::folders::Folder {
-            path: name_path(&f.name),
-            mode: Some(f.mode),
-            mtime: f.mtime.map(|secs| (secs, 0)),
-        })
-        .chain(journal.own.map(|own| crate::folders::Folder {
-            path: PathBuf::new(),
-            mode: Some(own.mode),
-            mtime: own.mtime.map(|secs| (secs, 0)),
-        }))
-        .collect();
-    if let Err(e) = crate::folders::apply(&folders, &places.source) {
-        warning.get_or_insert(format!("{e:#}"));
-    }
-    forget(&places)?;
-    Ok(RestoreOutcome::Finished(Restored {
-        source: places.source,
-        entries,
-        both,
-        warning,
-    }))
+    let back = Back::Extracted {
+        kept: both,
+        said: warning,
+    };
+    Ok((journal, back))
 }

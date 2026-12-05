@@ -594,7 +594,9 @@ fn file_system_name(dir: &Path) -> Option<String> {
 /// refused with the rest.
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     use std::path::Prefix;
-    let real = fs::canonicalize(dir).ok()?;
+    let Ok(real) = fs::canonicalize(dir) else {
+        return Some(super::UNKNOWN_FS);
+    };
     if let Some(Component::Prefix(p)) = real.components().next()
         && matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
     {

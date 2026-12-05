@@ -236,6 +236,7 @@ pub enum Command {
     },
     /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
     #[command(
+        group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
         long_about = "Pack a folder into a new ZIP archive. One of --keep-source and \
             --remove-sources is required.\n\n\
             With --keep-source the folder is kept unchanged, so free space is required for the \
@@ -283,7 +284,10 @@ pub enum Command {
             starting, in the profile of whoever started it. When that record is gone (the \
             drive moved to another computer, another user, a profile that was reset), \
             --finish still works, and so does --restore with --into <folder>, which names the \
-            folder to put the files back into. Neither removes a file from a folder.\n\n\
+            folder to put the files back into. Neither deletes, writes over or changes anything \
+            already in a folder: --restore --into only adds the archive's files, and sets \
+            permissions and times only on folders it creates. If the folder was moved, \
+            --finish --into <folder> names where it is now.\n\n\
             Refused before anything is written: an archive inside the folder, a drive's root, \
             a mount point, system folders and the home folder taken whole, or a folder holding \
             one of them, another drive mounted inside the folder, devices, pipes and sockets, \
@@ -366,8 +370,10 @@ pub enum Command {
         )]
         restore: bool,
         /// With --restore, for a pack this computer has no record of
-        /// starting: the folder to put the files back into
-        #[arg(long, value_name = "FOLDER", requires = "restore")]
+        /// starting: the folder to put the files back into. With --finish,
+        /// for a pack whose folder was moved: where that folder is now,
+        /// which is only looked at
+        #[arg(long, value_name = "FOLDER", requires = "restore_or_finish")]
         into: Option<PathBuf>,
         /// Stop a pack that removes its sources where it is: the archive
         /// becomes a normal ZIP of the files packed so far, and nothing
