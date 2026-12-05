@@ -46,11 +46,15 @@ It changes nothing. Read `archives[0].space_plan`:
 
 Never pass `--yes` without the user's yes to removing the archive. Use `--keep-free` lower than 2GB only if the user asks.
 
+**Never add `--skip-damaged` on your own.** It makes HatchZip go past damaged entries, and extracting in place then removes their data from the archive for good, so no other program can try to read them again. If an extraction stops at a damaged entry, stop too: show the user the message, and say the choices are `hatchzip restore ARCHIVE` (what is left becomes a normal archive again, the damaged entry included), downloading the archive again, or `--skip-damaged`, which saves what decodes of each damaged file as `NAME.damaged` and cannot be undone. Pass it only after the user chose it in so many words.
+
 ## 4. If it stops
 
 - **Never delete files named `*.hatchzip*`** next to the archive or in the output folder. They are HatchZip's progress record.
 - **To continue,** run exactly the same command again. It resumes where it stopped.
 - **To undo a started extraction,** `hatchzip restore ARCHIVE` puts the extracted files back into a normal archive.
+- **If it stopped at a damaged entry,** running the same command again stops there again. Do not add `--skip-damaged` yourself; see step 3.
+- `hatchzip check ARCHIVE --json` on a partially extracted archive lists in `archives[0].damaged_entries` the entries an earlier `--skip-damaged` run went past (`path`, `size_bytes`, `saved_bytes`, `saved_path`, `reason`).
 
 ## Exit status
 
@@ -62,6 +66,7 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 | 3 | Not enough free space; nothing was changed | Tell the user how much more is needed |
 | 4 | The archive is damaged; nothing was deleted | Tell the user; suggest downloading it again |
 | 5 | Password protected and no correct password | Ask the user for it; pass it through the `HATCHZIP_PASSWORD` environment variable |
+| 6 | Completed with `--skip-damaged`, but some entries were damaged and not extracted whole | Show the user the list HatchZip printed: each damaged entry, how many bytes were saved, and its `NAME.damaged` file. Never report this run as a full success |
 | 130 | Paused with Ctrl+C | Run the same command again to continue |
 
 ## Good to know

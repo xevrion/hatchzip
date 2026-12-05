@@ -483,6 +483,43 @@ impl Format for SevenZ {
         }))
     }
 
+    /// A block in these methods fails to decode only when its data is
+    /// damaged: what they need in memory is settled when the decoder is
+    /// built, before any data is read. Zstandard, Brotli and LZ4 can refuse
+    /// valid data while reading it, such as a window larger than the decoder
+    /// allows, and an encrypted block fails the same way with a wrong
+    /// password, so those are never taken for damaged.
+    fn damage_proof(&self, unit: &Unit) -> bool {
+        use sevenz_rust2::EncoderMethod as Method;
+        let filters = [
+            Method::ID_DELTA,
+            Method::ID_BCJ_X86,
+            Method::ID_BCJ_PPC,
+            Method::ID_BCJ_IA64,
+            Method::ID_BCJ_ARM,
+            Method::ID_BCJ_ARM64,
+            Method::ID_BCJ_ARM_THUMB,
+            Method::ID_BCJ_SPARC,
+            Method::ID_BCJ_RISCV,
+            Method::ID_BCJ2,
+        ];
+        let codecs = [
+            Method::ID_COPY,
+            Method::ID_LZMA,
+            Method::ID_LZMA2,
+            Method::ID_BZIP2,
+            Method::ID_DEFLATE,
+            Method::ID_PPMD,
+        ];
+        !unit.encrypted
+            && self.archive.blocks.get(unit.key).is_some_and(|block| {
+                block.coders.iter().all(|c| {
+                    let id = c.encoder_method_id();
+                    filters.contains(&id) || codecs.contains(&id)
+                })
+            })
+    }
+
     fn restarts(&self, unit: &Unit, budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
         let block = self.archive.blocks.get(unit.key)?;
         let index = *self

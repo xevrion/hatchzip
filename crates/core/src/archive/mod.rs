@@ -129,6 +129,29 @@ impl std::fmt::Display for Damaged {
 
 impl std::error::Error for Damaged {}
 
+/// An entry's data does not decode, or decodes to something other than what
+/// the archive records for it. Unlike [`Damaged`], this is found while the
+/// entry is extracted, when part of the archive may already be gone. Only a
+/// unit its format vouches for ([`Format::damage_proof`]) gets this error,
+/// and a run allowed to ([`crate::session::skip_damaged`]) saves what decoded
+/// and goes on. It prints as the error it holds.
+#[derive(Debug)]
+pub struct DamagedData(pub anyhow::Error);
+
+impl DamagedData {
+    pub(crate) fn because(why: &'static str) -> anyhow::Error {
+        Self(anyhow::anyhow!(why)).into()
+    }
+}
+
+impl std::fmt::Display for DamagedData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for DamagedData {}
+
 /// The archive is valid but uses something this build does not extract: an
 /// unknown or unprovided check, an unknown filter, several xz streams, or a
 /// dictionary too large to hold. Front ends report it as unsupported, never
@@ -227,6 +250,15 @@ pub trait Format: Send + Sync {
     /// from its start, so the budget is what keeps this short.
     fn restarts(&self, _unit: &Unit, _budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
         None
+    }
+
+    /// Whether a failure to decode `unit`'s data can only mean the data is
+    /// damaged. A method this build may not fully support, or data that is
+    /// decrypted on the way, fails the same way for other reasons, and
+    /// another program could still read such an entry: it must never be
+    /// taken for damage and cut from the archive.
+    fn damage_proof(&self, _unit: &Unit) -> bool {
+        false
     }
 
     fn password_check(&self) -> PasswordCheck {

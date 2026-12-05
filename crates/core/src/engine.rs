@@ -38,7 +38,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
@@ -47,10 +47,10 @@ use crate::archive::resumable::{self, Decoder};
 use crate::archive::storage::{Reads, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
 use crate::archive::{
-    self, BlockRestarts, Codec, Format, Item, Kind, PasswordCheck, Sink, SolidWalker, Stream, Unit,
-    lzma2,
+    self, BlockRestarts, Codec, DamagedData, Format, Item, Kind, PasswordCheck, Sink, SolidWalker,
+    Stream, Unit, Worker, lzma2,
 };
-use crate::journal::{Journal, Link, Paths, Resume, TarAt};
+use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::{folders, fsutil, platform, replace};
 
 /// Larger batches extract in parallel better, smaller ones redo less work
@@ -125,7 +125,20 @@ pub struct Job {
     case_clashes: Box<CaseClashes>,
     /// The entries chosen, when only some are extracted.
     only: Option<Only>,
+    /// This run may save a damaged entry as far as it decoded and go on,
+    /// instead of stopping at it: see [`Job::allow_skip`].
+    skip: bool,
+    /// A run of this extraction was allowed to, now or earlier, so a
+    /// `.damaged` file at the path of an entry left to do is its own.
+    skipped: bool,
+    /// The damaged entries of the batch being extracted, until its commit
+    /// puts them in the journal.
+    found: Mutex<Vec<DamagedEntry>>,
 }
+
+/// How many damaged entries one extraction keeps track of. They are listed
+/// in the journal, which is rewritten at every commit.
+const MAX_DAMAGED: usize = 100_000;
 
 /// The entries an extraction is limited to. `units` then holds only units
 /// with something selected, and their items only what is selected.
@@ -669,6 +682,7 @@ impl Job {
             job.restrict(only.clone());
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
+        job.skipped = journal.skip_damaged;
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
         if let Some(r) = &journal.resume {
@@ -707,7 +721,122 @@ impl Job {
             started: false,
             case_clashes: Box::default(),
             only: None,
+            skip: false,
+            skipped: false,
+            found: Mutex::default(),
         })
+    }
+
+    /// Why no run may save this archive's damaged entries and go on, if
+    /// none may. Then damage stops it, as it does without being asked.
+    pub fn skip_refusal(&self) -> Option<&'static str> {
+        if self.is_stream() {
+            Some(
+                "a compressed tar is one stream that is checked whole before anything is \
+                 extracted, so damage in it stops the extraction while the archive is still \
+                 untouched, and there is never a damaged entry to save",
+            )
+        } else if self.format_name == archive::RAR {
+            Some("saving damaged entries is not available for RAR archives")
+        } else if self.encrypted() {
+            Some(
+                "the archive is encrypted, and in an encrypted entry a wrong password cannot be \
+                 told from damage",
+            )
+        } else {
+            None
+        }
+    }
+
+    /// Refuses what would keep a damaged entry from being saved under its
+    /// name plus [`DAMAGED_SUFFIX`]: another entry of that name, or anything
+    /// at it in `out`. With both ruled out before a run is allowed to save
+    /// one, the name is always free, nothing is ever replaced, and a file
+    /// found there later is the extraction's own.
+    pub(crate) fn check_damaged_names(&self, out: &Path) -> Result<()> {
+        let key = |p: &Path| fsutil::fold_name(&p.to_string_lossy());
+        let items = || self.units.iter().flat_map(|u| &u.items);
+        let mut taken = HashSet::new();
+        for item in items() {
+            for path in item.path.ancestors() {
+                if path.as_os_str().is_empty() || !taken.insert(key(path)) {
+                    break;
+                }
+            }
+        }
+        let look = out.exists();
+        for item in items().filter(|i| i.kind == Kind::File) {
+            let saved = damaged_path(&item.path);
+            if taken.contains(&key(&saved)) {
+                bail!(
+                    "the archive holds '{}' as well as '{}', which is the name the second would \
+                     be saved under if it were damaged, so damaged entries cannot be saved in \
+                     this extraction. Nothing was modified",
+                    saved.display(),
+                    item.path.display()
+                );
+            }
+            if look && fs::symlink_metadata(out.join(&saved)).is_ok() {
+                bail!(
+                    "{} already exists, and '{}' would be saved under that name if it were \
+                     damaged. HatchZip does not replace a file it did not create. Move it or \
+                     choose another destination. Nothing was modified",
+                    out.join(&saved).display(),
+                    item.path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets this run save damaged entries and go on. Only
+    /// [`crate::session::skip_damaged`] calls it, once the journal says so.
+    pub(crate) fn allow_skip(&mut self) {
+        self.skip = true;
+        self.skipped = true;
+    }
+
+    /// Whether this run saves damaged entries and goes on.
+    pub fn skips_damaged(&self) -> bool {
+        self.skip
+    }
+
+    /// The damaged entries found since the last commit, in a fixed order.
+    fn take_found(&self) -> Vec<DamagedEntry> {
+        let mut found = std::mem::take(&mut *self.found.lock().unwrap_or_else(|e| e.into_inner()));
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        found
+    }
+
+    fn note_damaged(&self, item: &Item, saved: u64, why: Damage) {
+        self.found
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(DamagedEntry {
+                path: item.path.clone(),
+                size: item.size,
+                saved,
+                why,
+            });
+    }
+
+    /// Takes back what a sink saved of `unit`'s damaged entry, for a failure
+    /// that turned out not to be damage. The batch then fails like any
+    /// other, and nothing of it is committed.
+    fn forget_damaged(&self, unit: &Unit, out: &Path) {
+        let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        found.retain(|d| {
+            let ours = unit.items.iter().any(|i| i.path == d.path);
+            if ours && d.saved > 0 {
+                let _ = fs::remove_file(damaged_path(&out.join(&d.path)));
+            }
+            !ours
+        });
+    }
+
+    /// [`Reads::gaps`] so far: see [`Watch::trusted`].
+    fn gaps(&self) -> u64 {
+        self.storage.reads().gaps.load(Ordering::Relaxed)
     }
 
     /// Limits a fresh job to the entries at `given` and everything inside
@@ -1146,7 +1275,10 @@ impl Job {
                     continue;
                 }
                 let dest = out.join(&item.path);
-                for p in [part_path(&dest), dest] {
+                // What a batch saved of a damaged entry is as uncommitted as
+                // its other files, and the entry is still in the archive.
+                let damaged = self.skipped.then(|| damaged_path(&dest));
+                for p in [part_path(&dest), dest].into_iter().chain(damaged) {
                     if let Ok(m) = fs::symlink_metadata(&p)
                         && m.is_file()
                     {
@@ -1165,7 +1297,7 @@ impl Job {
             return 0;
         };
         let dest = out.join(&item.path);
-        [part_path(&dest), dest]
+        [part_path(&dest), damaged_path(&dest), dest]
             .iter()
             .find_map(|p| fs::metadata(p).ok())
             .map_or(0, |m| {
@@ -1176,39 +1308,71 @@ impl Job {
     /// Reads every unit and lets the decoders check their checksums,
     /// writing nothing.
     pub fn verify(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
+        match self.verify_skipping(on_bytes)? {
+            failures if failures.is_empty() => Ok(()),
+            failures => Err(Self::damaged_units(&failures)),
+        }
+    }
+
+    /// [`verify`](Self::verify) for a run that saves damaged entries and
+    /// goes on ([`crate::session::skip_damaged`]): the units that fail,
+    /// each with why, if such a run gets past every one of them. A failure
+    /// it would stop at is an error here, as in [`verify`](Self::verify),
+    /// before anything is touched. A solid block is listed once, by the
+    /// entry it fails at: what follows it there is lost with it.
+    pub fn verify_skipping(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Vec<String>> {
         let failures = if self.format.serial() {
             self.verify_serial(on_bytes)?
         } else {
             self.verify_parallel(on_bytes)
         };
-        if failures.is_empty() {
-            return Ok(());
+        let all: Vec<String> = failures.iter().map(|(why, _)| why.clone()).collect();
+        if failures.iter().all(|(_, damage)| *damage) {
+            Ok(all)
+        } else {
+            Err(Self::damaged_units(&all))
         }
+    }
+
+    fn damaged_units(failures: &[String]) -> anyhow::Error {
         let mut msg = format!("{} damaged:", failures.len());
         for f in failures.iter().take(10) {
             msg.push_str("\n  ");
             msg.push_str(f);
         }
-        Err(anyhow!(msg))
+        anyhow!(msg)
+    }
+
+    /// What failed to verify `unit`, and whether that is damaged data and
+    /// nothing else.
+    fn verify_unit(
+        &self,
+        worker: &mut dyn Worker,
+        unit: &Unit,
+        sink: &mut VerifySink,
+    ) -> Option<(String, bool)> {
+        sink.proof = self.format.damage_proof(unit);
+        let e = worker.extract(self.decodable(unit), sink).err()?;
+        Some((format!("{e:#}"), sink.proof && is_damage(&e)))
     }
 
     /// One worker walks every unit from the lowest up.
-    fn verify_serial(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Vec<String>> {
+    fn verify_serial(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Vec<(String, bool)>> {
         let mut worker = self.format.worker(1)?;
         let mut sink = VerifySink {
             on_bytes,
             buf: vec![0; BUF_SIZE],
+            proof: false,
         };
         Ok(self
             .units
             .iter()
             .rev()
-            .filter_map(|u| worker.extract(self.decodable(u), &mut sink).err())
-            .map(|e| format!("{e:#}"))
+            .filter_map(|u| self.verify_unit(&mut *worker, u, &mut sink))
             .collect())
     }
 
-    fn verify_parallel(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Vec<String> {
+    fn verify_parallel(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Vec<(String, bool)> {
         let threads = threads_per_unit(self.units.len());
         self.units
             .par_iter()
@@ -1219,15 +1383,13 @@ impl Job {
                         VerifySink {
                             on_bytes,
                             buf: vec![0; BUF_SIZE],
+                            proof: false,
                         },
                     )
                 },
-                |(worker, sink), unit| {
-                    let mut run = || -> Result<()> {
-                        let w = worker.as_mut().map_err(|e| anyhow!("{e:#}"))?;
-                        w.extract(self.decodable(unit), sink)
-                    };
-                    run().err().map(|e| format!("{e:#}"))
+                |(worker, sink), unit| match worker.as_mut() {
+                    Ok(w) => self.verify_unit(&mut **w, unit, sink),
+                    Err(e) => Some((format!("{e:#}"), false)),
                 },
             )
             .flatten()
@@ -1258,6 +1420,84 @@ pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut part = dest.as_os_str().to_owned();
     part.push(PART_SUFFIX);
     PathBuf::from(part)
+}
+
+/// Added to an entry's name for what decoded of it when its data is damaged
+/// and the run goes on: see [`crate::session::skip_damaged`].
+pub const DAMAGED_SUFFIX: &str = ".damaged";
+
+/// Where what decoded of a damaged entry is saved: never at `dest` itself,
+/// where it would pass for the entry.
+pub fn damaged_path(dest: &Path) -> PathBuf {
+    let mut damaged = dest.as_os_str().to_owned();
+    damaged.push(DAMAGED_SUFFIX);
+    PathBuf::from(damaged)
+}
+
+/// Whether `e` says an entry's data is damaged, and nothing else.
+pub fn is_damage(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<DamagedData>())
+}
+
+/// What a sink returns once it has saved a damaged entry: the rest of the
+/// unit is not decoded, and [`Run::extract_unit`] takes it from there.
+#[derive(Debug)]
+struct Skipped;
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a damaged entry was saved as far as it decoded")
+    }
+}
+
+impl std::error::Error for Skipped {}
+
+/// Turns the part file of a damaged entry into `<name>.damaged`, holding
+/// what decoded of it, and notes it for the journal. Nothing was at that
+/// name when the run was allowed to save damaged entries, and nothing there
+/// is ever replaced. With nothing decoded, no file is left.
+fn keep_damaged(job: &Job, item: &Item, part: &Path, dest: &Path) -> Result<()> {
+    let saved = fs::symlink_metadata(part)
+        .with_context(|| format!("reading {}", part.display()))?
+        .len();
+    if saved == 0 {
+        fs::remove_file(part).with_context(|| format!("removing {}", part.display()))?;
+    } else {
+        let kept = damaged_path(dest);
+        if platform::SYNC_EACH_FILE {
+            // The journal is about to say these bytes are on disk.
+            platform::open_existing_no_follow(part)
+                .and_then(|f| f.sync_all())
+                .with_context(|| format!("flushing {}", part.display()))?;
+        }
+        platform::rename_no_replace(part, &kept).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                anyhow!(
+                    "{} already exists, and HatchZip does not replace a file it did not create. \
+                     Move it, then run the extraction again",
+                    kept.display()
+                )
+            } else {
+                anyhow::Error::new(e).context(format!("saving {}", kept.display()))
+            }
+        })?;
+    }
+    let why = if saved == item.size {
+        Damage::Checksum
+    } else {
+        Damage::Decode
+    };
+    job.note_damaged(item, saved, why);
+    Ok(())
+}
+
+/// Why a decoding failure was not taken for damage though it reads like it.
+fn unreliable(e: anyhow::Error) -> anyhow::Error {
+    e.context(
+        "part of the archive could not be read while this entry was decoded, so the entry was \
+         not saved as damaged. Check that the archive, with every volume, is where it was, then \
+         run the command again",
+    )
 }
 
 /// Creates the part file a new file is first written to. Whatever is
@@ -1309,6 +1549,17 @@ fn open_part(dest: &Path, part: &Path, written: u64) -> Result<File> {
     Ok(file)
 }
 
+/// A streamed entry saved as damaged, in a run that stopped before its
+/// commit, goes back to being the part file its resume point describes.
+fn take_back_damaged(dest: &Path, part: &Path) -> Result<()> {
+    let damaged = damaged_path(dest);
+    let there = |p: &Path| fs::symlink_metadata(p).is_ok();
+    if !there(part) && !there(dest) && there(&damaged) {
+        fs::rename(&damaged, part).with_context(|| format!("reopening {}", damaged.display()))?;
+    }
+    Ok(())
+}
+
 /// A file of a compressed tar being written to its part file.
 struct OpenFile {
     item: Item,
@@ -1355,9 +1606,64 @@ pub struct Progress {
 }
 
 pub enum Outcome {
-    /// With a warning for the person if the folders could not be set.
-    Finished(Option<String>),
+    Finished(Finished),
     Paused,
+}
+
+/// How a completed extraction ended.
+pub struct Finished {
+    /// For the person, if the folders could not be set.
+    pub warning: Option<String>,
+    /// The entries that were damaged in the archive, which runs allowed to
+    /// ([`crate::session::skip_damaged`]) saved as far as they decoded
+    /// instead of stopping. Their archive bytes went with the rest, so an
+    /// extraction with any did not give back everything the archive listed.
+    pub damaged: Vec<DamagedEntry>,
+}
+
+impl Finished {
+    fn of(journal: &Journal, warning: Option<String>) -> Self {
+        Self {
+            warning,
+            damaged: journal.damaged.clone(),
+        }
+    }
+
+    /// Everything here as one text, for a front end that shows a warning
+    /// and nothing more specific. One that lists the damaged entries itself
+    /// shows `warning` instead.
+    pub fn notice(&self) -> Option<String> {
+        let Some(one) = self.damaged.first() else {
+            return self.warning.clone();
+        };
+        let path = one.path.display();
+        let saved = self.damaged.iter().filter(|d| d.saved > 0).count();
+        let mut text = match (self.damaged.len(), saved) {
+            (1, 0) => format!(
+                "'{path}' is damaged in the archive and was not extracted: nothing of it could \
+                 be decoded"
+            ),
+            (1, _) => format!(
+                "'{path}' is damaged in the archive and was not extracted whole: what decoded of \
+                 it is saved as '{}'",
+                damaged_path(&one.path).display()
+            ),
+            (n, 0) => format!(
+                "{n} entries are damaged in the archive and were not extracted, '{path}' among \
+                 them: nothing of them could be decoded"
+            ),
+            (n, saved) => format!(
+                "{n} entries are damaged in the archive and were not extracted whole, '{path}' \
+                 among them: what decoded of {saved} of them is saved under the entry's name \
+                 plus {DAMAGED_SUFFIX}"
+            ),
+        };
+        if let Some(w) = &self.warning {
+            text.push_str(". ");
+            text.push_str(w);
+        }
+        Some(text)
+    }
 }
 
 pub struct Run<'a> {
@@ -1444,10 +1750,75 @@ impl Run<'_> {
         Ok(Outcome::Finished(self.finish(&out)?))
     }
 
+    /// Decodes `unit` into `sink`. In a run that may, an entry whose data is
+    /// damaged does not fail the batch: the sink saved what decoded of it
+    /// (see [`DiskSink::write`]), and whatever the unit holds after it is
+    /// noted as lost, since a solid block decodes only in order and nothing
+    /// after the damage can be trusted.
+    fn extract_unit(
+        &self,
+        worker: &mut dyn Worker,
+        unit: &Unit,
+        sink: &mut DiskSink,
+    ) -> Result<()> {
+        let whole = self.job.decodable(unit);
+        sink.watch.proof = self.job.format.damage_proof(unit);
+        sink.watch.handed = 0;
+        let Err(e) = worker.extract(whole, sink) else {
+            return Ok(());
+        };
+        // Any other failure is one, as before: only a sink that has saved
+        // the entry it was handed last says the unit can be left.
+        if !e.chain().any(|c| c.is::<Skipped>()) {
+            return Err(e);
+        }
+        // The unit is read once more before the entry is given up on. A
+        // drive or a cable that returned something else for one read fails a
+        // checksum like damage does, and must not cost an entry that is
+        // whole in the archive: only one that fails twice is damaged.
+        let mut again = VerifySink {
+            on_bytes: &|_| {},
+            buf: vec![0; BUF_SIZE],
+            proof: sink.watch.proof,
+        };
+        let confirmed = match worker.extract(whole, &mut again) {
+            Err(e) if is_damage(&e) && sink.watch.trusted() => Ok(()),
+            Err(e) if is_damage(&e) => Err(unreliable(e)),
+            Err(e) => Err(e),
+            Ok(()) => Err(anyhow!(
+                "{} failed to decode, then decoded without a fault when it was read again, so \
+                 the archive is not damaged there: the drive or the memory returned something \
+                 else the time before. Nothing was saved as damaged. Check the drive, then run \
+                 the command again",
+                match whole.items.as_slice() {
+                    [one] => format!("'{}'", one.path.display()),
+                    items => format!("an entry in a block of {} files", items.len()),
+                }
+            )),
+        };
+        if let Err(e) = confirmed {
+            self.job.forget_damaged(whole, sink.out);
+            return Err(e);
+        }
+        let selected = |i: &&Item| self.job.selection().is_none_or(|o| picks(o, &i.path));
+        for item in whole.items.iter().skip(sink.watch.handed).filter(selected) {
+            match item.kind {
+                Kind::Dir => {}
+                // An empty file has no data to lose: it is made as always.
+                Kind::File if item.size == 0 => sink
+                    .write(item, &mut io::empty())
+                    .with_context(|| format!("extracting '{}'", item.path.display()))?,
+                _ => self.job.note_damaged(item, 0, Damage::AfterDamage),
+            }
+        }
+        Ok(())
+    }
+
     /// Commits `units[start..end]`, all extracted, and truncates the archive
     /// behind them.
     fn commit(&mut self, start: usize, end: usize, links: Vec<Link>, out: &Path) -> Result<()> {
         let batch = &self.job.units[start..end];
+        let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
         // take back, since its archive bytes are about to be truncated.
         platform::sync_batch(out).context("flushing extracted files to disk")?;
@@ -1460,10 +1831,14 @@ impl Run<'_> {
             // about to claim. Walk up to the output folder, as the
             // streaming points already do.
             let mut dirs: HashSet<PathBuf> = HashSet::new();
+            // An entry lost to damage wrote nothing, so the folder it would
+            // have gone into may not be there.
+            let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
             for it in batch
                 .iter()
                 .flat_map(|u| &u.items)
                 .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
+                .filter(|it| !lost(it))
             {
                 for parent in out.join(&it.path).ancestors().skip(1) {
                     dirs.insert(parent.to_path_buf());
@@ -1486,12 +1861,22 @@ impl Run<'_> {
         // a rerun resumes past it.
         if self.journal.resume.is_none() {
             remove_after_extract(batch, out);
-            verify_extracted(batch, out)?;
+            verify_batch(batch, out, &damaged)?;
+        }
+        if self.journal.damaged.len() + damaged.len() > MAX_DAMAGED {
+            bail!(
+                "more than {MAX_DAMAGED} entries of this archive are damaged, more than HatchZip \
+                 keeps track of, so the extraction stops here. Run `hatchzip restore` to get \
+                 what is left back as an archive"
+            );
         }
 
         let new_len = batch.last().expect("batches are never empty").start;
         self.journal.committed_len = new_len;
         self.journal.links.extend(links);
+        // Claimed with the batch, in the same write: from here on the
+        // journal is the only record that these entries did not come out.
+        self.journal.damaged.extend(damaged);
         // A streamed unit's point is spent once the unit itself is claimed;
         // both change in the same atomic write.
         self.journal.resume = None;
@@ -1545,6 +1930,23 @@ impl Run<'_> {
     /// crash before the journal write leaves the previous point in force,
     /// and everything it needs is still in the archive.
     fn stream_unit(&mut self, i: usize, stream: &Stream, out: &Path) -> Result<bool> {
+        // Only for a unit whose format vouches that such a failure is damage.
+        let skip = self.job.skip && self.job.format.damage_proof(&self.job.units[i]);
+        match self.stream_once(i, stream, out, false) {
+            // Data that reads as damaged is decoded once more, from the last
+            // resume point, before the entry is given up on: a drive or a
+            // cable that returned something else for one read must not cost
+            // an entry that is whole in the archive. If it decodes this
+            // time, it is extracted like any other.
+            Err(e) if skip && is_damage(&e) => self.stream_once(i, stream, out, true),
+            r => r,
+        }
+    }
+
+    /// [`stream_unit`](Self::stream_unit), from the unit's last resume point.
+    /// With `again`, in a run that may, damaged data is no failure: what
+    /// decoded is kept as `<name>.damaged` and the unit is done.
+    fn stream_once(&mut self, i: usize, stream: &Stream, out: &Path, again: bool) -> Result<bool> {
         let unit_start = self.job.units[i].start;
         let item = self.job.units[i].items[0].clone();
         let dest = out.join(&item.path);
@@ -1561,12 +1963,31 @@ impl Run<'_> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).with_context(what)?;
         }
+        if self.job.skipped && !started_here {
+            take_back_damaged(&dest, &part).with_context(what)?;
+        }
+        let gaps = self.job.gaps();
         // Opened before anything below may delete it: if something is in the
         // way of a new part file, it is not ours to remove.
         let file = open_part(&dest, &part, at.written).with_context(what)?;
         let result = self
             .stream_file(&item, stream, at, file, &dest, &part, out)
             .with_context(what);
+        let result = match result {
+            // What decoded is in the part file, and the bytes it came from
+            // may already be freed. It is kept, never under the entry's
+            // name, and the unit commits like any other.
+            Err(e) if again && is_damage(&e) => {
+                if self.job.gaps() != gaps {
+                    Err(unreliable(e))
+                } else {
+                    keep_damaged(&self.job, &item, &part, &dest)
+                        .with_context(what)
+                        .map(|()| true)
+                }
+            }
+            r => r,
+        };
         if result.is_err() && started_here && self.journal.resume.is_none() {
             // Nothing was punched yet, so the next run starts this file over.
             let _ = fs::remove_file(&part);
@@ -1609,7 +2030,9 @@ impl Run<'_> {
             }
             written += n as u64;
             if written > item.size {
-                bail!("it is larger than the archive records");
+                return Err(DamagedData::because(
+                    "it is larger than the archive records",
+                ));
             }
             file.write_all(&buf[..n])?;
             crc.update(&buf[..n]);
@@ -1652,12 +2075,14 @@ impl Run<'_> {
             }
         }
         if written != item.size {
-            bail!("it is smaller than the archive records");
+            return Err(DamagedData::because(
+                "it is smaller than the archive records",
+            ));
         }
         if let Some(expected) = stream.crc
             && crc.finalize() != expected
         {
-            bail!("its data is damaged (CRC mismatch)");
+            return Err(DamagedData::because("its data is damaged (CRC mismatch)"));
         }
         if let Some(t) = item.mtime {
             file.set_modified(t)?;
@@ -2045,6 +2470,7 @@ impl Run<'_> {
                 buf: vec![0; BUF_SIZE],
                 links: Vec::new(),
                 only: self.job.selection(),
+                watch: Watch::over(&self.job),
             };
             let mut worker = self
                 .job
@@ -2053,7 +2479,7 @@ impl Run<'_> {
                 .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
             // Lowest first, so the worker reads the archive front to back.
             for unit in batch.iter().rev() {
-                match worker.extract(self.job.decodable(unit), &mut sink) {
+                match self.extract_unit(&mut *worker, unit, &mut sink) {
                     Ok(()) => {}
                     Err(e) if is_interrupt(&e) => return Ok(None),
                     Err(e) => return Err(e),
@@ -2073,6 +2499,7 @@ impl Run<'_> {
                         buf: vec![0; BUF_SIZE],
                         links: Vec::new(),
                         only: self.job.selection(),
+                        watch: Watch::over(&self.job),
                     };
                     (self.job.format.worker(threads), sink)
                 },
@@ -2080,7 +2507,7 @@ impl Run<'_> {
                     let w = worker
                         .as_mut()
                         .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
-                    w.extract(self.job.decodable(unit), sink)?;
+                    self.extract_unit(&mut **w, unit, sink)?;
                     Ok(std::mem::take(&mut sink.links))
                 },
             )
@@ -2098,15 +2525,16 @@ impl Run<'_> {
         Ok((!interrupted).then_some(links))
     }
 
-    fn finish(mut self, out: &Path) -> Result<Option<String>> {
+    fn finish(mut self, out: &Path) -> Result<Finished> {
         make_links_and_settle(&mut self.journal, &self.paths, out)?;
         // Last, since every file, link and put-back file changes its
         // folder's time.
         let warning = set_folders(&self.journal, &self.paths, out)?;
+        let done = Finished::of(&self.journal, warning);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
             self.paths.remove()?;
-            return Ok(warning);
+            return Ok(done);
         }
         let Self { job, paths, .. } = self;
         let Job {
@@ -2120,7 +2548,7 @@ impl Run<'_> {
         // first entry. The saved index goes with it.
         storage.remove()?;
         paths.remove()?;
-        Ok(warning)
+        Ok(done)
     }
 }
 
@@ -2176,6 +2604,40 @@ fn verify_extracted(batch: &[Unit], out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// [`verify_extracted`] for a batch that went past the entries in `damaged`.
+/// Those have no file under their own name. What was saved of each is
+/// checked the same way: once the batch commits there is no other copy of
+/// that either.
+fn verify_batch(batch: &[Unit], out: &Path, damaged: &[DamagedEntry]) -> Result<()> {
+    if damaged.is_empty() {
+        return verify_extracted(batch, out);
+    }
+    let passed: HashSet<&Path> = damaged.iter().map(|d| d.path.as_path()).collect();
+    let whole: Vec<Unit> = batch
+        .iter()
+        .map(|u| {
+            let mut u = u.clone();
+            u.items.retain(|i| !passed.contains(i.path.as_path()));
+            u
+        })
+        .collect();
+    verify_extracted(&whole, out)?;
+    for d in damaged.iter().filter(|d| d.saved > 0) {
+        let kept = damaged_path(&out.join(&d.path));
+        if !fs::symlink_metadata(&kept).is_ok_and(|m| m.is_file() && m.len() == d.saved) {
+            bail!(
+                "'{}' is damaged in the archive and what decoded of it was saved as {}, but that \
+                 file disappeared or changed before it was recorded. Antivirus software \
+                 sometimes removes files as they are written. The archive still holds the \
+                 entry, so running the same command again saves it again",
+                d.path.display(),
+                kept.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Lets the test suite remove an extracted file between the batch reaching
 /// the disk and the journal claiming it, as antivirus software might.
 fn remove_after_extract(batch: &[Unit], out: &Path) {
@@ -2198,10 +2660,11 @@ fn remove_after_extract(batch: &[Unit], out: &Path) {
 /// A run that crashed after deleting the archive but before cleaning up only
 /// has its links and side files left to deal with. Returns a warning for the
 /// person if the folders could not be set.
-pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Option<String>> {
+pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished> {
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
+    let done = Finished::of(journal, warning);
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep {
@@ -2215,7 +2678,7 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Option<St
         }
     }
     paths.remove()?;
-    Ok(warning)
+    Ok(done)
 }
 
 /// Makes the links and puts the replaced files back, unless an earlier run
@@ -2370,14 +2833,76 @@ struct DiskSink<'a> {
     links: Vec<Link>,
     /// The selection, if only some entries are extracted.
     only: Option<&'a [PathBuf]>,
+    watch: Watch<'a>,
+}
+
+/// What a sink needs to tell damaged data from every other failure, and to
+/// save a damaged entry and go on in a run that may.
+struct Watch<'a> {
+    job: &'a Job,
+    /// [`Reads::gaps`] when the batch began.
+    gaps: u64,
+    /// A failure to decode the unit being extracted can only mean its data
+    /// is damaged ([`Format::damage_proof`]).
+    proof: bool,
+    /// How many of that unit's entries the decoder has handed over.
+    handed: usize,
+}
+
+impl<'a> Watch<'a> {
+    fn over(job: &'a Job) -> Self {
+        Self {
+            job,
+            gaps: job.gaps(),
+            proof: false,
+            handed: 0,
+        }
+    }
+
+    /// A failed read of an entry's data. The system's own read errors carry
+    /// its error number; what is left comes from the decoder, which in a
+    /// unit the format vouches for can only mean damaged data.
+    fn unread(&self, e: io::Error) -> anyhow::Error {
+        if self.proof && e.raw_os_error().is_none() && e.kind() != io::ErrorKind::Interrupted {
+            DamagedData(e.into()).into()
+        } else {
+            e.into()
+        }
+    }
+
+    /// Data that decoded to something other than the archive records.
+    fn mismatch(&self, why: &'static str) -> anyhow::Error {
+        if self.proof {
+            DamagedData::because(why)
+        } else {
+            anyhow!(why)
+        }
+    }
+
+    /// Whether `e` is damage this run saves and goes on from.
+    fn skips(&self, e: &anyhow::Error) -> bool {
+        self.job.skip && self.proof && is_damage(e)
+    }
+
+    /// Whether every read of the archive since the batch began returned
+    /// what the archive holds. A volume that went missing reads as zeros,
+    /// which fail a checksum exactly as damage does; cutting the archive
+    /// on that would destroy data that is fine.
+    fn trusted(&self) -> bool {
+        self.job.gaps() == self.gaps
+    }
 }
 
 impl Sink for DiskSink<'_> {
     fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+        self.watch.handed += 1;
         if self.only.is_some_and(|o| !picks(o, &item.path)) {
-            return self
-                .skip(data)
-                .with_context(|| format!("reading past '{}'", item.path.display()));
+            return match self.skip(data) {
+                // Nothing of an entry left out is saved, but what follows it
+                // in its block is lost with it.
+                Err(e) if self.watch.skips(&e) && self.watch.trusted() => Err(Skipped.into()),
+                r => r.with_context(|| format!("reading past '{}'", item.path.display())),
+            };
         }
         self.write(item, data)
             .with_context(|| format!("extracting '{}'", item.path.display()))
@@ -2392,9 +2917,25 @@ impl DiskSink<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
-            if data.read(&mut self.buf)? == 0 {
+            if data.read(&mut self.buf).map_err(|e| self.watch.unread(e))? == 0 {
                 return Ok(());
             }
+        }
+    }
+
+    /// What to do about `e`, which stopped an entry's data. In a run that
+    /// may, damaged data is no failure: `save` keeps what there is of the
+    /// entry, and [`Skipped`] ends the unit there.
+    fn damaged(&self, e: anyhow::Error, save: impl FnOnce() -> Result<()>) -> anyhow::Error {
+        if !self.watch.skips(&e) {
+            return e;
+        }
+        if !self.watch.trusted() {
+            return unreliable(e);
+        }
+        match save() {
+            Ok(()) => Skipped.into(),
+            Err(e) => e,
         }
     }
 
@@ -2407,7 +2948,14 @@ impl DiskSink<'_> {
             }
             Kind::Symlink => {
                 let mut target = Vec::new();
-                data.take(MAX_SYMLINK).read_to_end(&mut target)?;
+                if let Err(e) = data.take(MAX_SYMLINK).read_to_end(&mut target) {
+                    // A link is its target; half of one is nothing to keep.
+                    let job = self.watch.job;
+                    return Err(self.damaged(self.watch.unread(e), || {
+                        job.note_damaged(item, 0, Damage::Decode);
+                        Ok(())
+                    }));
+                }
                 let target = PathBuf::from(String::from_utf8(target)?);
                 self.links.push(Link {
                     path: item.path.clone(),
@@ -2433,10 +2981,16 @@ impl DiskSink<'_> {
         let part = part_path(&dest);
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
-        let result = self.copy(item, data, dst);
-        if result.is_err() {
-            let _ = fs::remove_file(&part);
-            return result;
+        if let Err(e) = self.copy(item, data, dst) {
+            // Damaged data is kept as far as it decoded, as `<name>.damaged`
+            // and never as the entry itself. Any other failure leaves
+            // nothing behind, as before.
+            let job = self.watch.job;
+            let e = self.damaged(e, || keep_damaged(job, item, &part, &dest));
+            if !e.is::<Skipped>() {
+                let _ = fs::remove_file(&part);
+            }
+            return Err(e);
         }
         fs::rename(&part, &dest)?;
         Ok(())
@@ -2450,19 +3004,21 @@ impl DiskSink<'_> {
             }
             // Decoders check their CRC when the stream ends, so a read error
             // here is how corruption surfaces.
-            let n = data.read(&mut self.buf)?;
+            let n = data.read(&mut self.buf).map_err(|e| self.watch.unread(e))?;
             if n == 0 {
                 break;
             }
             written += n as u64;
             if written > item.size {
-                bail!("it is larger than the archive records");
+                return Err(self.watch.mismatch("it is larger than the archive records"));
             }
             dst.write_all(&self.buf[..n])?;
             (self.on_bytes)(n as u64);
         }
         if written != item.size {
-            bail!("it is smaller than the archive records");
+            return Err(self
+                .watch
+                .mismatch("it is smaller than the archive records"));
         }
         if let Some(t) = item.mtime {
             dst.set_modified(t)?;
@@ -2510,6 +3066,8 @@ impl Sink for ProbeSink {
 struct VerifySink<'a> {
     on_bytes: &'a (dyn Fn(u64) + Sync),
     buf: Vec<u8>,
+    /// As [`Watch::proof`], for the unit being verified.
+    proof: bool,
 }
 
 impl Sink for VerifySink<'_> {
@@ -2518,6 +3076,15 @@ impl Sink for VerifySink<'_> {
         loop {
             let n = data
                 .read(&mut self.buf)
+                .map_err(|e| {
+                    // As [`Watch::unread`] tells a decoder's failure from
+                    // the system's.
+                    if self.proof && e.raw_os_error().is_none() {
+                        DamagedData(e.into()).into()
+                    } else {
+                        anyhow::Error::new(e)
+                    }
+                })
                 .with_context(|| format!("'{}'", item.path.display()))?;
             if n == 0 {
                 break;
@@ -2526,10 +3093,15 @@ impl Sink for VerifySink<'_> {
             (self.on_bytes)(n as u64);
         }
         if item.kind == Kind::File && read != item.size {
-            bail!(
+            let short = anyhow!(
                 "'{}' is shorter than the archive records",
                 item.path.display()
             );
+            return Err(if self.proof {
+                DamagedData(short).into()
+            } else {
+                short
+            });
         }
         Ok(())
     }
@@ -2646,6 +3218,41 @@ mod tests {
         ] {
             assert_eq!(human(bytes), shown, "{bytes} bytes");
         }
+    }
+
+    /// A front end that only shows a warning still says an extraction went
+    /// past damaged entries, and one with none says nothing new.
+    #[test]
+    fn the_notice_names_the_damaged_entries() {
+        let entry = |path: &str, saved| DamagedEntry {
+            path: PathBuf::from(path),
+            size: 10,
+            saved,
+            why: Damage::Decode,
+        };
+        let done = |damaged: Vec<DamagedEntry>, warning: Option<&str>| Finished {
+            warning: warning.map(String::from),
+            damaged,
+        };
+        assert_eq!(done(Vec::new(), None).notice(), None);
+        assert_eq!(done(Vec::new(), Some("w")).notice().as_deref(), Some("w"));
+        assert_eq!(
+            done(vec![entry("a.txt", 4)], None).notice().unwrap(),
+            "'a.txt' is damaged in the archive and was not extracted whole: what decoded of it \
+             is saved as 'a.txt.damaged'"
+        );
+        assert_eq!(
+            done(vec![entry("a.txt", 0)], Some("w")).notice().unwrap(),
+            "'a.txt' is damaged in the archive and was not extracted: nothing of it could be \
+             decoded. w"
+        );
+        assert_eq!(
+            done(vec![entry("a.txt", 4), entry("b.txt", 0)], None)
+                .notice()
+                .unwrap(),
+            "2 entries are damaged in the archive and were not extracted whole, 'a.txt' among \
+             them: what decoded of 1 of them is saved under the entry's name plus .damaged"
+        );
     }
 
     /// The folder that decides is the one holding the first names to differ.

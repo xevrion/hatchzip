@@ -248,6 +248,22 @@ impl Format for Zip {
         }
     }
 
+    /// Stored and deflated data fail to decode only when damaged. The other
+    /// methods have variants a decoder can refuse, such as a zstd window
+    /// larger than it allows, which reads like damage but is not. This is
+    /// about the data alone: a local header that does not read as one fails
+    /// before any data is decoded, and is never taken for damaged data.
+    fn damage_proof(&self, unit: &Unit) -> bool {
+        !unit.encrypted
+            && self.meta.entry(unit.key).is_ok_and(|e| {
+                !e.encrypted()
+                    && matches!(
+                        e.compression(),
+                        CompressionMethod::Stored | CompressionMethod::Deflated
+                    )
+            })
+    }
+
     fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
         let e = self.meta.entry(unit.key)?;
         // Encrypted data is decrypted by the zip crate on the way out; read

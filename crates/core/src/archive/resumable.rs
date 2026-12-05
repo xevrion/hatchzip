@@ -20,7 +20,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use libz_rs_sys as z;
 
 use super::storage::Reader;
-use super::{Codec, Stream};
+use super::{Codec, DamagedData, Stream};
 
 /// How much output from just before a resume point a decoder needs to start
 /// there: the deflate window.
@@ -297,10 +297,10 @@ impl Inflate {
                 }
                 z::Z_OK => {}
                 z::Z_BUF_ERROR if self.strm.avail_in == 0 && self.next_read >= self.end => {
-                    bail!("its compressed data ends early");
+                    return Err(DamagedData::because("its compressed data ends early"));
                 }
                 z::Z_BUF_ERROR => {}
-                _ => bail!("its compressed data is damaged ({})", self.message()),
+                _ => return Err(self.failure(ret)),
             }
             if produced > 0 {
                 if self.data_type & 192 == 192 {
@@ -328,7 +328,18 @@ impl Inflate {
                 self.done = true;
                 Ok(())
             }
-            _ => bail!("its compressed data is damaged ({})", self.message()),
+            _ => Err(self.failure(ret)),
+        }
+    }
+
+    /// Why inflate stopped. Only a data error says the stream itself is
+    /// damaged; running out of memory, say, reads the same but is not.
+    fn failure(&self, ret: i32) -> anyhow::Error {
+        let e = anyhow!("its compressed data is damaged ({})", self.message());
+        if ret == z::Z_DATA_ERROR {
+            DamagedData(e).into()
+        } else {
+            e
         }
     }
 

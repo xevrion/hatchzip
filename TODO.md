@@ -113,7 +113,8 @@ Ticked when it is merged and tested, not when it is started.
 
 ## Safety and polish
 
-- [ ] `--skip-damaged`: save what can be saved as `name.damaged` and keep going
+- [x] `--skip-damaged`: save what can be saved as `name.damaged` and keep going: ZIP entries stored or deflated (streamed ones too) and 7z, where a solid block loses what follows the damage; refused for compressed tar, RAR, encrypted archives and with `--replace`; journal version 10, exit status 6, `damaged_entries` in `check --json`; command line only, the app has no setting for it
+- [ ] `--skip-damaged` for RAR (UnRAR reports damaged data apart from a failed read) and for encrypted RAR 5, whose headers prove the password for every file
 - [ ] Read each file back before cutting its bytes from the archive, to catch antivirus quarantine and bad writes
 - [x] Windows: reserved names (`CON`, `NUL`, ...), trailing dots and spaces, and forbidden characters are refused before anything is touched
 - [x] Paths over 260 characters extract and resume (test runs on Windows CI too)

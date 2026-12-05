@@ -51,7 +51,13 @@ const FOLDERS_VERSION: u32 = 8;
 /// would delete whatever is at the paths of the entries left out, which no
 /// check looked at before the run began, and extract them over it.
 const SELECT_VERSION: u32 = 9;
-const READABLE: [u32; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+/// One allowed to save damaged entries as `.damaged` files and go on writes
+/// version 10, whatever else it does. A build before that would finish it
+/// without a word about the entries that came out damaged, and would leave
+/// the `.damaged` file of a batch that never committed next to the entry it
+/// then extracts again.
+const DAMAGED_VERSION: u32 = 10;
+const READABLE: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
 /// ZIP that is one file and look for its journal there, so they find this
@@ -90,6 +96,35 @@ pub struct Resume {
     /// journal before reading this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<Box<StreamPoint>>,
+}
+
+/// An entry the run could not decode and did not stop at: see
+/// [`crate::session::skip_damaged`]. Its bytes in the archive are cut like
+/// any other entry's once the batch commits, so this record and the file it
+/// names are all that is left of it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DamagedEntry {
+    /// As the archive names it, relative to the output folder.
+    pub path: PathBuf,
+    /// The size the archive records for it.
+    pub size: u64,
+    /// How many bytes decoded, saved as `<path>.damaged`. With none, no
+    /// file was written.
+    pub saved: u64,
+    pub why: Damage,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Damage {
+    /// Every byte decoded, but the result does not match its checksum, so
+    /// some of it is wrong and nothing says which part.
+    Checksum,
+    /// Decoding stopped before the end of the entry.
+    Decode,
+    /// It follows a damaged entry in a solid block, which decodes only in
+    /// order.
+    AfterDamage,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +193,16 @@ pub struct Journal {
     /// same selection, whatever it is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<PathBuf>>,
+    /// A run of this extraction was allowed to save damaged entries as
+    /// `.damaged` files and go on. Nothing was at those names when it was
+    /// allowed, so one at the path of an entry left to do is the
+    /// extraction's own, to delete with the rest of an uncommitted batch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_damaged: bool,
+    /// The entries saved so, in the order their batches committed. Kept to
+    /// the end, so the run that completes the extraction reports them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub damaged: Vec<DamagedEntry>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -362,8 +407,11 @@ fn version_for(
     case_folders: &[PathBuf],
     folders: bool,
     only: bool,
+    skip_damaged: bool,
 ) -> u32 {
-    if only {
+    if skip_damaged {
+        DAMAGED_VERSION
+    } else if only {
         SELECT_VERSION
     } else if folders {
         FOLDERS_VERSION
@@ -400,6 +448,7 @@ impl Journal {
                 &plan.case_folders,
                 folders.is_some(),
                 plan.only.is_some(),
+                false,
             ),
             format: plan.format.to_string(),
             parts: storage.record(),
@@ -419,6 +468,8 @@ impl Journal {
             folders,
             folders_left: false,
             only: plan.only,
+            skip_damaged: false,
+            damaged: Vec::new(),
         };
         journal.save(paths)?;
         Ok(journal)
@@ -473,19 +524,30 @@ impl Journal {
         }
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
-        // Versions 7, 8 and 9 are written whatever else the run does, so
-        // they say nothing about keeping or replacing. Only 8 and 9 may have
-        // folders, only 9 a selection, which always keeps the archive, and
-        // only those three may have case folders, which 7 is there for.
+        // Versions 7 to 10 are written whatever else the run does, so they
+        // say nothing about keeping or replacing. Only 8 and later may have
+        // folders, only 9 and 10 a selection, which always keeps the
+        // archive, and only those four may have case folders, which 7 is
+        // there for. Only 10 saves damaged entries, and never while
+        // replacing files.
         let case = version == CASE_VERSION;
         let folders = version == FOLDERS_VERSION;
         let selects = version == SELECT_VERSION;
-        let later = folders || selects;
+        let skips = version == DAMAGED_VERSION;
+        let later = folders || selects || skips;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
-        if (!selects && journal.folders.is_some() != folders)
+        let inside = |p: &PathBuf| {
+            p.components().next().is_some()
+                && p.components().all(|c| matches!(c, Component::Normal(_)))
+        };
+        if (!selects && !skips && journal.folders.is_some() != folders)
             || (journal.folders_left && journal.folders.is_none())
-            || journal.only.is_some() != selects
-            || (selects && !journal.keep)
+            || (!skips && journal.only.is_some() != selects)
+            || (journal.only.is_some() && !journal.keep)
+            || journal.skip_damaged != skips
+            || (skips && journal.replace.is_some())
+            || (!skips && !journal.damaged.is_empty())
+            || !journal.damaged.iter().all(|d| inside(&d.path))
             || journal.only.as_ref().is_some_and(|o| {
                 o.is_empty()
                     || !o.iter().all(|p| {
@@ -512,10 +574,6 @@ impl Journal {
         }
         // Each is joined to the output folder and renamed, so each must stay
         // inside it.
-        let inside = |p: &PathBuf| {
-            p.components().next().is_some()
-                && p.components().all(|c| matches!(c, Component::Normal(_)))
-        };
         if let Some(r) = &journal.replace
             && !r.keep.iter().chain(&r.both).all(inside)
         {
@@ -527,6 +585,7 @@ impl Journal {
             &journal.case_folders,
             journal.folders.is_some(),
             journal.only.is_some(),
+            journal.skip_damaged,
         );
         journal.check_bound(paths)?;
         let tail =
@@ -546,6 +605,14 @@ impl Journal {
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
         fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?)
+    }
+
+    /// Records that a run may save damaged entries and go on, which makes
+    /// this a journal older builds refuse. See [`DAMAGED_VERSION`].
+    pub(crate) fn allow_damaged(&mut self, paths: &Paths) -> Result<()> {
+        self.skip_damaged = true;
+        self.version = DAMAGED_VERSION;
+        self.save(paths)
     }
 
     /// The progress files this journal has next to the archive, for a
@@ -883,6 +950,76 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Saving damaged entries makes a journal version 10 whatever else the
+    /// run does, so a build that would finish it without naming them refuses
+    /// it, and no other journal may record a damaged entry.
+    #[test]
+    fn saving_damaged_entries_is_version_10_and_only_that_is() {
+        let dir =
+            std::env::temp_dir().join(format!("hatchzip-journal-damaged-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let entry = r#"{"path":"docs/a.txt","size":10,"saved":4,"why":"decode"}"#;
+        let skips = format!(r#","skip_damaged":true,"damaged":[{entry}]"#);
+        let (journal, _) = Journal::load(&write_with(&dir, 10, &skips)).unwrap();
+        assert_eq!(journal.version, DAMAGED_VERSION);
+        assert_eq!(
+            journal.damaged,
+            [DamagedEntry {
+                path: PathBuf::from("docs/a.txt"),
+                size: 10,
+                saved: 4,
+                why: Damage::Decode,
+            }]
+        );
+        let saved = serde_json::to_string(&journal).unwrap();
+        assert!(saved.contains(r#""version":10"#), "{saved}");
+        assert!(saved.contains(r#""why":"decode""#), "{saved}");
+
+        // Alongside a kept archive, a selection and names that differ in case.
+        let more = r#","skip_damaged":true,"keep":true,"only":["a"],"case_folders":["a"]"#;
+        let (journal, _) = Journal::load(&write_with(&dir, 10, more)).unwrap();
+        assert_eq!(journal.version, DAMAGED_VERSION);
+        assert!(journal.keep && journal.damaged.is_empty());
+
+        // Every earlier journal still reads as it did, at its own version.
+        let (mut journal, _) = Journal::load(&write(&dir, 3)).unwrap();
+        assert!(!journal.skip_damaged);
+        let saved = serde_json::to_string(&journal).unwrap();
+        assert!(!saved.contains(r#""skip_damaged""#) && !saved.contains(r#""damaged":"#));
+        assert!(saved.contains(r#""version":3"#), "{saved}");
+        // Allowing it is what moves a journal to version 10.
+        let paths = Paths::for_archive(&dir.join("game.zip"));
+        journal.allow_damaged(&paths).unwrap();
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.skip_damaged);
+        assert_eq!(journal.version, DAMAGED_VERSION);
+
+        assert!(Journal::load(&write(&dir, 10)).is_err());
+        assert!(Journal::load(&write_with(&dir, 3, r#","skip_damaged":true"#)).is_err());
+        assert!(
+            Journal::load(&write_with(
+                &dir,
+                9,
+                &format!(r#","keep":true,"only":["a"]{skips}"#)
+            ))
+            .is_err()
+        );
+        let recorded = format!(r#","damaged":[{entry}]"#);
+        assert!(Journal::load(&write_with(&dir, 3, &recorded)).is_err());
+        // Never while replacing files, never a selection that cuts the
+        // archive, and never a path outside the output folder.
+        let replacing = r#","skip_damaged":true,"replace":{"moved":true}"#;
+        assert!(Journal::load(&write_with(&dir, 10, replacing)).is_err());
+        let cutting = r#","skip_damaged":true,"only":["a"]"#;
+        assert!(Journal::load(&write_with(&dir, 10, cutting)).is_err());
+        let outside =
+            r#","skip_damaged":true,"damaged":[{"path":"../a","size":1,"saved":0,"why":"decode"}]"#;
+        assert!(Journal::load(&write_with(&dir, 10, outside)).is_err());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A run started by the previous release resumes; one started by a
     /// release that knows more is refused before anything is touched.
     #[test]
@@ -894,7 +1031,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, SELECT_VERSION + 1))
+        let err = Journal::load(&write(&dir, DAMAGED_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

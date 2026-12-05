@@ -15,8 +15,8 @@ use clap::{CommandFactory, Parser};
 use indicatif::{ProgressBar, ProgressStyle};
 
 use cli::{
-    Cli, Command, EXIT_DAMAGED, EXIT_FAILURE, EXIT_NO_SPACE, EXIT_PASSWORD, EXIT_PAUSED, Secret,
-    Space, Target,
+    Cli, Command, EXIT_DAMAGED, EXIT_FAILURE, EXIT_NO_SPACE, EXIT_PASSWORD, EXIT_PAUSED,
+    EXIT_SKIPPED, Secret, Space, Target,
 };
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
@@ -24,7 +24,7 @@ use hatchzip_core::archive::{
 };
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::human;
-use hatchzip_core::journal::{Journal, Paths};
+use hatchzip_core::journal::{Damage, DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, display_name, locate};
 
@@ -198,6 +198,7 @@ fn run(command: Command) -> Result<u8> {
             yes,
             nested,
             only,
+            skip_damaged,
         } => {
             let opts = Options {
                 // The entries left out stay in the archive, so it is kept.
@@ -211,6 +212,7 @@ fn run(command: Command) -> Result<u8> {
                 yes,
                 several: false,
                 nested,
+                skip_damaged,
             };
             extract_all(target, opts)
         }
@@ -513,6 +515,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                     in_place_refusal_reason: refusal,
                                 }),
                                 solid_blocks: blocks,
+                                damaged_entries: None,
                                 error: None,
                             },
                             code,
@@ -563,6 +566,9 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                             in_place_refusal_reason: refusal,
                                         }),
                                         solid_blocks: blocks,
+                                        damaged_entries: Some(
+                                            journal.damaged.iter().map(Into::into).collect(),
+                                        ),
                                         error: None,
                                     },
                                     code,
@@ -579,13 +585,14 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                     archive: json::ArchiveMetadata {
                         archive_path: json::archive_path(archive),
                         state: Some(json::ArchiveState::Resuming),
-                        format: Some(journal.format),
+                        format: Some(journal.format.clone()),
                         archive_size_bytes: None,
                         entry_count: Some(0),
                         remaining_uncompressed_size_bytes: Some(0),
                     },
                     space_plan: None,
                     solid_blocks: None,
+                    damaged_entries: Some(journal.damaged.iter().map(Into::into).collect()),
                     error: None,
                 },
                 0,
@@ -771,6 +778,7 @@ fn check_json_failure(
             archive: metadata,
             space_plan: None,
             solid_blocks: None,
+            damaged_entries: None,
             error: Some(message),
         },
         code,
@@ -812,14 +820,28 @@ fn check(
             let keep = session::keeps_archive(&journal, keep)?;
             let fits = report(&job, &journal.output, Some(&journal), space.keep_free, keep)?;
             say_restarts(&job, keep);
+            say_damaged_so_far(&journal);
             fits
         }
-        State::Orphan(_) => {
+        State::Orphan(journal) => {
             say!("All entries are already extracted. Run extract to complete the cleanup.");
+            say_damaged_so_far(&journal);
             true
         }
     };
     Ok(if fits { 0 } else { EXIT_NO_SPACE })
+}
+
+/// On a partially extracted archive: how many entries an earlier run went
+/// past as damaged. The run that completes the extraction lists them.
+fn say_damaged_so_far(journal: &Journal) {
+    if !journal.damaged.is_empty() {
+        say!(
+            "  {DIM}note: {} so far damaged and not extracted whole (--skip-damaged); extract \
+             lists them when it completes{DIM:#}",
+            entries(journal.damaged.len())
+        );
+    }
 }
 
 /// Says what [`restart_note`] has to say about the blocks [`large_blocks`]
@@ -998,7 +1020,7 @@ fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
             });
         }
     }
-    if let Err(e) = verify(&job) {
+    if let Err(e) = verify(&job, false) {
         eprintln!("{ERROR}error:{ERROR:#} {e:#}");
         return Ok(EXIT_DAMAGED);
     }
@@ -1225,7 +1247,69 @@ fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
             hatchzip_core::replace::folder(&r.output).display()
         );
     }
+    if !r.damaged.is_empty() {
+        // Restore succeeded, and this is still what it cannot give back.
+        let (entries, they) = if r.damaged.len() == 1 {
+            ("1 damaged entry".to_string(), "It is")
+        } else {
+            (format!("{} damaged entries", r.damaged.len()), "They are")
+        };
+        eprintln!(
+            "The extraction went past {entries} (--skip-damaged) before it was stopped. {they} \
+             not in the restored archive:"
+        );
+        list_damaged(&r.damaged);
+    }
     Ok(0)
+}
+
+/// One line for each damaged entry: what was saved of it and where, and why
+/// no more. Always printed, `--quiet` or not: it is what did not come out.
+fn list_damaged(damaged: &[DamagedEntry]) {
+    for d in damaged {
+        let path = d.path.display();
+        let why = match d.why {
+            Damage::Checksum => "the data does not match its checksum, so part of it is wrong",
+            Damage::Decode => "its data could not be decoded past that point",
+            Damage::AfterDamage => "it follows a damaged entry in the same solid block",
+        };
+        if d.saved == 0 {
+            eprintln!("  {path}: nothing saved of {} bytes ({why})", d.size);
+        } else {
+            let saved = if d.saved == d.size {
+                format!("all {} bytes", d.size)
+            } else {
+                format!("{} of {} bytes", d.saved, d.size)
+            };
+            eprintln!(
+                "  {path}: {saved} saved as {} ({why})",
+                engine::damaged_path(&d.path).display()
+            );
+        }
+    }
+}
+
+/// The end of a run that went past damaged entries: every one of them, and
+/// that their archive bytes are gone unless the archive was kept.
+fn report_damaged(damaged: &[DamagedEntry], keep: bool) {
+    eprintln!(
+        "{ERROR}{} damaged in the archive and {} not extracted whole:{ERROR:#}",
+        if damaged.len() == 1 {
+            "1 entry is".to_string()
+        } else {
+            format!("{} entries are", damaged.len())
+        },
+        if damaged.len() == 1 { "was" } else { "were" }
+    );
+    list_damaged(damaged);
+    if keep {
+        eprintln!("The archive was kept and still holds them as they are.");
+    } else {
+        eprintln!(
+            "Their data was removed from the archive with the rest, so the .damaged files are \
+             all that is left of them."
+        );
+    }
 }
 
 /// How one archive of a run ended, for the summary of several.
@@ -1235,6 +1319,9 @@ enum Ended {
         /// Every file this run wrote and the person did not keep, as absolute
         /// paths: what `--nested` may pick archives from.
         written: Vec<PathBuf>,
+        /// The extraction went past damaged entries (`--skip-damaged`), so
+        /// it is complete without being everything the archive listed.
+        damaged: bool,
     },
     /// Stopped with the given status; `saved` if a journal holds progress.
     Stopped { code: u8, saved: bool },
@@ -1256,6 +1343,8 @@ struct Options {
     several: bool,
     /// After extracting, find the archives inside and extract them too.
     nested: bool,
+    /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
+    skip_damaged: bool,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -1288,6 +1377,8 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     .context("installing Ctrl+C handler")?;
 
     let mut done = 0;
+    // Completed, but not with everything: the status says so at the end.
+    let mut any_damaged = false;
     let mut outputs: Vec<PathBuf> = Vec::new();
     let mut nested_candidates: Vec<PathBuf> = Vec::new();
     for (i, archive) in archives.iter().enumerate() {
@@ -1310,8 +1401,13 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             },
         };
         match ended {
-            Ended::Extracted { output, written } => {
+            Ended::Extracted {
+                output,
+                written,
+                damaged,
+            } => {
                 done += 1;
+                any_damaged |= damaged;
                 if !outputs.contains(&output) {
                     outputs.push(output);
                 }
@@ -1368,6 +1464,10 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             // The list above was the confirmation; each one is not asked
             // again.
             nested_opts.yes = true;
+            // Going past damage was asked for the archives named, which the
+            // person could look at beforehand. One found inside stops at
+            // damage, and can be extracted on its own with the flag.
+            nested_opts.skip_damaged = false;
             let mut nested_done = 0;
             for (i, archive) in nested.iter().enumerate() {
                 say!();
@@ -1409,9 +1509,16 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     }
     if opts.several {
         say!();
-        say!("{GOOD}All {} archives extracted.{GOOD:#}", archives.len());
+        if any_damaged {
+            say!(
+                "All {} archives extracted, with the damaged entries listed above.",
+                archives.len()
+            );
+        } else {
+            say!("{GOOD}All {} archives extracted.{GOOD:#}", archives.len());
+        }
     }
-    Ok(0)
+    Ok(if any_damaged { EXIT_SKIPPED } else { 0 })
 }
 
 /// What the nested phase did when one archive stopped it. The command that
@@ -1530,7 +1637,8 @@ fn extract(
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
-            if let Some(warning) = engine::finish_orphaned(&mut journal, &paths)? {
+            let done = engine::finish_orphaned(&mut journal, &paths)?;
+            if let Some(warning) = &done.warning {
                 eprintln!("warning: {warning}");
             }
             if journal.only.is_some() {
@@ -1538,16 +1646,25 @@ fn extract(
             } else if journal.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
-            say!(
-                "{GOOD}Extraction complete.{GOOD:#} Files are in {}.",
-                journal.output.display()
-            );
+            if done.damaged.is_empty() {
+                say!(
+                    "{GOOD}Extraction complete.{GOOD:#} Files are in {}.",
+                    journal.output.display()
+                );
+            } else {
+                report_damaged(&done.damaged, journal.keep);
+                say!(
+                    "Extraction complete except for the damaged entries. Files are in {}.",
+                    journal.output.display()
+                );
+            }
             return Ok(Ended::Extracted {
                 output: journal.output,
                 written: Vec::new(),
+                damaged: !done.damaged.is_empty(),
             });
         }
-        State::Resume(job, journal) => {
+        State::Resume(mut job, mut journal) => {
             let keep = session::keeps_archive(&journal, opts.keep)?;
             if journal.only.is_some() && opts.only.is_none() {
                 say!(
@@ -1563,10 +1680,26 @@ fn extract(
                     saved: true,
                 });
             }
+            if opts.skip_damaged {
+                // Asked about once for an extraction, before this run
+                // deletes or writes anything.
+                if !journal.skip_damaged {
+                    session::check_skip_damaged(&job, &journal.output, journal.replace.is_some())?;
+                    if !opts.yes && !keep {
+                        confirm_skip_damaged()?;
+                    }
+                }
+                session::skip_damaged(&mut job, &mut journal, &paths)?;
+            } else if journal.skip_damaged {
+                say!(
+                    "An earlier run of this extraction went past damaged entries \
+                     (--skip-damaged). This run stops at one unless --skip-damaged is given again."
+                );
+            }
             session::clear_uncommitted(&job, &journal.output)?;
             (job, journal)
         }
-        State::Fresh(job, out) => {
+        State::Fresh(mut job, out) => {
             in_place_possible(&job, opts.keep)?;
             if opts.implied_keep {
                 say!(
@@ -1579,6 +1712,9 @@ fn extract(
             }
             if !found.is_empty() && !opts.replace && !opts.skip_existing {
                 return Err(refuse_existing(&out, &found));
+            }
+            if opts.skip_damaged {
+                session::check_skip_damaged(&job, &out, !found.is_empty())?;
             }
             if !report(&job, &out, None, keep_free, opts.keep)? {
                 return no_space;
@@ -1595,7 +1731,7 @@ fn extract(
                 );
             }
             if opts.verify_first
-                && let Err(e) = verify(&job)
+                && let Err(e) = verify(&job, opts.skip_damaged)
             {
                 eprintln!("{ERROR}error:{ERROR:#} {e:#}");
                 return Ok(Ended::Stopped {
@@ -1624,7 +1760,7 @@ fn extract(
             // Nothing is removed when the archive is kept, so there is
             // nothing to confirm.
             if !opts.yes && !opts.keep {
-                confirm(&display_name(&job), &out)?;
+                confirm(&display_name(&job), &out, opts.skip_damaged)?;
             }
             let choices = hatchzip_core::replace::Choices {
                 keep: if opts.skip_existing {
@@ -1635,7 +1771,10 @@ fn extract(
                 both: Vec::new(),
             };
             let replace = (opts.replace || opts.skip_existing).then_some(&choices);
-            let journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            if opts.skip_damaged {
+                session::skip_damaged(&mut job, &mut journal, &paths)?;
+            }
             (job, journal)
         }
     };
@@ -1649,6 +1788,10 @@ fn extract(
 
     let output = journal.output.clone();
     let count = job.item_count();
+    // What to say if the run stops at a damaged entry: whether going past
+    // it is possible at all, and whether this run was already allowed to.
+    let can_skip =
+        !job.skips_damaged() && job.skip_refusal().is_none() && journal.replace.is_none();
     // Every file this run may write, before the job moves into the run. Only
     // these are candidates for --nested: a folder scan would find archives
     // the person already had there.
@@ -1675,8 +1818,8 @@ fn extract(
     bar.finish_and_clear();
 
     match outcome {
-        Ok(Outcome::Finished(warning)) => {
-            if let Some(warning) = warning {
+        Ok(Outcome::Finished(done)) => {
+            if let Some(warning) = &done.warning {
                 eprintln!("warning: {warning}");
             }
             let archive = if keep {
@@ -1684,17 +1827,30 @@ fn extract(
             } else {
                 "The archive was removed."
             };
-            say!(
-                "{GOOD}Extraction complete:{GOOD:#} {} in {}. {archive}",
-                entries(count),
-                output.display()
-            );
+            if done.damaged.is_empty() {
+                say!(
+                    "{GOOD}Extraction complete:{GOOD:#} {} in {}. {archive}",
+                    entries(count),
+                    output.display()
+                );
+            } else {
+                report_damaged(&done.damaged, keep);
+                say!(
+                    "Extraction complete except for the damaged entries: the others are in {}. \
+                     {archive}",
+                    output.display()
+                );
+            }
             let written = candidates
                 .into_iter()
                 .filter(|p| !kept.contains(p))
                 .filter_map(|p| std::path::absolute(output.join(p)).ok())
                 .collect();
-            Ok(Ended::Extracted { output, written })
+            Ok(Ended::Extracted {
+                output,
+                written,
+                damaged: !done.damaged.is_empty(),
+            })
         }
         Ok(Outcome::Paused) => {
             if !opts.several {
@@ -1707,7 +1863,10 @@ fn extract(
         }
         Err(e) => {
             eprintln!("{ERROR}error:{ERROR:#} {e:#}");
-            if !opts.several {
+            if engine::is_damage(&e) && can_skip {
+                // Running the same command again would only stop here again.
+                damaged_advice(archive, keep);
+            } else if !opts.several {
                 eprintln!("Progress is saved. Run the same command to resume.");
             }
             // A file whose password differs from the one proven at the
@@ -1721,19 +1880,120 @@ fn extract(
     }
 }
 
-fn verify(job: &Job) -> Result<()> {
+/// Reads every entry before anything is changed. With `skip_damaged`,
+/// damage the run is going to go past is listed instead of refused, so the
+/// person sees it before confirming; anything the run would stop at is still
+/// an error here.
+fn verify(job: &Job, skip_damaged: bool) -> Result<()> {
     let bar = progress_bar(job.remaining_size(), "Verifying");
     let b = bar.clone();
-    let result = job.verify(&move |n| b.inc(n));
+    let result = if skip_damaged {
+        job.verify_skipping(&move |n| b.inc(n))
+    } else {
+        job.verify(&move |n| b.inc(n)).map(|()| Vec::new())
+    };
     bar.finish_and_clear();
-    result.context("the archive is damaged; no files were extracted")
+    let damaged = result.context("the archive is damaged; no files were extracted")?;
+    if !damaged.is_empty() {
+        eprintln!(
+            "{ERROR}Damage found before extracting:{ERROR:#} {} {}. With --skip-damaged, what \
+             decodes is saved as NAME.damaged, and in a solid block the entries after a \
+             damaged one are lost with it:",
+            damaged.len(),
+            if damaged.len() == 1 {
+                "entry or block does not verify"
+            } else {
+                "entries or blocks do not verify"
+            }
+        );
+        for d in damaged.iter().take(50) {
+            eprintln!("  {d}");
+        }
+        if damaged.len() > 50 {
+            eprintln!("  and {} more", damaged.len() - 50);
+        }
+    }
+    Ok(())
 }
 
-fn confirm(archive: &str, output: &Path) -> Result<()> {
+/// What to do about an extraction that stopped at a damaged entry and would
+/// stop there again. `--skip-damaged` is named with what it costs, since it
+/// is never applied unasked.
+fn damaged_advice(archive: &Path, keep: bool) {
+    let archive = archive.display();
+    eprintln!(
+        "This entry is damaged in the archive, so running the same command again stops here \
+         again. Progress is saved, and the entry is still in the archive."
+    );
+    if keep {
+        eprintln!(
+            "  To go on without it, run the command again with --skip-damaged: what decodes of \
+             a damaged entry is saved as NAME.damaged. The archive is kept, so nothing is \
+             removed from it."
+        );
+        eprintln!(
+            "  To stop instead, run `hatchzip restore {archive}`, which discards the progress \
+             and leaves the archive as it is."
+        );
+    } else {
+        eprintln!(
+            "  To go on without it, run the command again with --skip-damaged: what decodes of \
+             a damaged entry is saved as NAME.damaged, and its data is then removed from the \
+             archive like every other entry's, so no other program can try to read it again."
+        );
+        eprintln!(
+            "  To stop instead, run `hatchzip restore {archive}`: the entries not yet \
+             extracted, this one included, become a standard archive again that other programs \
+             can open."
+        );
+        eprintln!(
+            "  With --keep-archive from the start, an extraction never removes anything from \
+             the archive."
+        );
+    }
+}
+
+/// Asked when an extraction already under way is allowed to go past
+/// damaged entries: from here on their data is removed from the archive.
+fn confirm_skip_damaged() -> Result<()> {
     if !io::stdin().is_terminal() {
+        bail!(
+            "--skip-damaged removes the data of damaged entries from the archive after saving \
+             what decodes of them; pass --yes to confirm. The extraction was not continued"
+        );
+    }
+    print!(
+        "\nContinue, saving what decodes of damaged entries as NAME.damaged and removing their \
+         data from the archive, so no other program can try them again? [y/N] "
+    );
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        bail!("the extraction was not continued. Progress is saved as it was");
+    }
+    Ok(())
+}
+
+fn confirm(archive: &str, output: &Path, skip_damaged: bool) -> Result<()> {
+    if !io::stdin().is_terminal() {
+        if skip_damaged {
+            bail!(
+                "HatchZip removes the archive during extraction, and with --skip-damaged the \
+                 data of damaged entries with it once what decodes of them is saved; pass \
+                 --yes to confirm, or --keep-archive to keep it"
+            );
+        }
         bail!(
             "HatchZip removes the archive during extraction; pass --yes to confirm, or \
              --keep-archive to keep it"
+        );
+    }
+    if skip_damaged {
+        println!(
+            "\nWith --skip-damaged, what decodes of a damaged entry is saved as NAME.damaged and \
+             its data is removed from the archive like the rest, so no other program can try \
+             to read it again."
         );
     }
     print!(

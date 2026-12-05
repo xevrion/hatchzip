@@ -372,7 +372,9 @@ fn extract(
     )?;
     let (job, journal) = match opened {
         State::Orphan(mut journal) => {
-            let warning = engine::finish_orphaned(&mut journal, &paths)?;
+            // With entries an earlier run went past as damaged, the notice
+            // says so: this window has no list of its own for them.
+            let warning = engine::finish_orphaned(&mut journal, &paths)?.notice();
             send(Update::Extracted {
                 selected: journal.only.is_some(),
                 output: journal.output,
@@ -517,7 +519,8 @@ fn extract(
         keep_free,
     };
     match run.execute()? {
-        Outcome::Finished(warning) => {
+        Outcome::Finished(done) => {
+            let warning = done.notice();
             counters.archive.store(0, Ordering::Relaxed);
             let parent_primary = session::locate(archive).ok().map(|(p, _)| p);
             let written: HashSet<PathBuf> = candidates

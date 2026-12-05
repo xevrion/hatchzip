@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchzip_core::archive::{BlockRestarts, Item, Kind, Restarts, Unmapped};
+use hatchzip_core::journal::{Damage, DamagedEntry};
 use serde::Serialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -101,7 +102,37 @@ pub struct CheckArchive {
     /// one, `null` when the archive was not read or is kept, which is when
     /// the blocks are not looked at.
     pub solid_blocks: Option<Vec<CheckSolidBlock>>,
+    /// For a partially extracted archive, the entries an earlier run with
+    /// `--skip-damaged` went past: empty when there are none, `null` for an
+    /// archive nothing was extracted from, or one that could not be read.
+    pub damaged_entries: Option<Vec<DamagedJson>>,
     pub error: Option<String>,
+}
+
+/// An entry that was damaged in the archive and was not extracted whole.
+#[derive(Serialize)]
+pub struct DamagedJson {
+    pub path: String,
+    pub size_bytes: u64,
+    /// How many bytes decoded and were saved. Zero when nothing was.
+    pub saved_bytes: u64,
+    /// Where they were saved, relative to the destination folder: the path
+    /// plus `.damaged`. `null` when nothing was saved.
+    pub saved_path: Option<String>,
+    pub reason: Damage,
+}
+
+impl From<&DamagedEntry> for DamagedJson {
+    fn from(d: &DamagedEntry) -> Self {
+        Self {
+            path: member_path(&d.path),
+            size_bytes: d.size,
+            saved_bytes: d.saved,
+            saved_path: (d.saved > 0)
+                .then(|| member_path(&hatchzip_core::engine::damaged_path(&d.path))),
+            reason: d.why,
+        }
+    }
 }
 
 /// What a solid block's data says about decoding it from the middle. It

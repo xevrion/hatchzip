@@ -63,6 +63,7 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_CRASH_AT=stream-after-sync`, `stream-after-journal` or `stream-after-punch` | Abort at that step of a resume point while a large file is streamed |
 | `HATCHZIP_CRASH_AFTER=<n>` | Let that point pass `n` times before aborting |
 | `HATCHZIP_STREAM_STEP=<bytes>` | Make a resume point every `<bytes>` of output instead of 256 MiB, and stream every file of at least twice that, even when it would fit whole |
+| `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, as a failing drive or cable might |
 | `HATCHZIP_NO_PUNCH=1` | Act as if the filesystem couldn't punch holes, as on FAT32 and exFAT |
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |
 | `HATCHZIP_IGNORE_CASE_AT=<path>` | Act so for that one folder, whatever the ones inside it do |
@@ -102,6 +103,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/cli/tests/formats.rs` | 7z, tar and split archives through the same checks |
 | `crates/cli/tests/streaming.rs`, `crates/cli/tests/targz.rs` | Freeing space inside a large file and inside a `.tar.gz`, killed at every step of a resume point |
 | `crates/cli/tests/cli.rs` | Exit codes, quiet mode, listing, completions and man page |
+| `crates/cli/tests/damaged.rs` | `--skip-damaged`: archives damaged at chosen offsets, with and without the flag, crashed and resumed |
 | `crates/cli/tests/restore.rs` | `restore` for every format, checked by independent readers and the real `unzip`, `7z` and `tar` |
 | `docs/` | [How it works](docs/how-it-works.md), [format notes](docs/formats.md) |
 
