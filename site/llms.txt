@@ -2,7 +2,7 @@
 
 > HatchZip is a free, open-source archive extractor for Windows, macOS and Linux that extracts ZIP, 7z, RAR, tar and split archives in place, so it needs free space for the extracted files only, not for the files and the archive together.
 
-Site: https://hatchzip.dev. Source: https://github.com/xevrion/hatchzip (MIT OR Apache-2.0). Current version 0.1.13. A desktop app and a command line tool, `hatchzip` (short name `hz`).
+Site: https://hatchzip.dev. Source: https://github.com/xevrion/hatchzip (MIT OR Apache-2.0). Current version 0.1.14. A desktop app and a command line tool, `hatchzip` (short name `hz`).
 
 How it works: it extracts from the end of the archive and cuts each finished part off the archive file (a compressed tar from the front, freeing the compressed bytes already used). When the run finishes, only the extracted files are left. It checks that the extraction fits before it changes anything, and an interrupted run resumes when it is started again.
 
@@ -16,7 +16,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - Chocolatey: `choco install hatchzip` (the app and the CLI, through the same setup as the download)
 - Cargo: `cargo binstall hatchzip` downloads the release build (with RAR); `cargo install hatchzip` builds from source (without RAR; `--features rar` adds it and needs a C++ compiler). Every other install method includes RAR
 - pip: `pipx install hatchzip` or `uv tool install hatchzip` installs the CLI from PyPI, with RAR, on Linux (x64 and Arm), macOS and Windows (x64)
-- Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.13` pins the release
+- Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.14` pins the release
 - winget (`Xevrion.HatchZip`) is in review and the AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
 
 ## Formats
