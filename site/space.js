@@ -1,0 +1,985 @@
+// How much space an archive needs to extract. The page reads only the
+// archive's headers, with File.slice, in the browser. It has no network code,
+// and the page's Content-Security-Policy (connect-src 'none') would block any.
+//
+// HatchZip's figure replays the extraction the way Job::space_needed in
+// crates/core/src/engine.rs does: units from the last to the first, each one
+// costing its files (rounded up to 4 KiB) and giving back its bytes of the
+// archive once it is done.
+'use strict';
+
+(() => {
+  const zh = (document.documentElement.lang || '').startsWith('zh');
+
+  const KiB = 1024;
+  const MiB = 1024 * KiB;
+  const GiB = 1024 * MiB;
+  // The engine's constants: STREAM_STEP, BUF_SIZE, stream_threshold().
+  const STEP = 256 * MiB;
+  const BUF = MiB;
+  const THRESHOLD = 2 * STEP;
+  // The margin each filesystem keeps around a freed range, as
+  // platform::punch_margin gives it. FAT32 and exFAT can't free part of a
+  // file at all.
+  const MARGINS = { ntfs: MiB, apfs: 64 * KiB, ext4: 64 * KiB, btrfs: 128 * MiB };
+  // `--keep-free` default.
+  const RESERVE = 2e9;
+  // Largest file FAT32 holds is 4 GiB minus one byte.
+  const FAT32_MAX = 4 * GiB;
+  const WINDOW = 256 * KiB;
+  const MAX_INDEX = 512 * MiB;
+  const MAX_ENTRIES = 5e6;
+
+  const S = zh ? {
+    reading: '正在读取文件头……',
+    readingN: (n) => `正在读取文件头……已读取 ${n} 个条目`,
+    notSet: '这些文件不属于同一组分卷。请选择一个压缩包，或同一组分卷的全部文件。',
+    duplicate: (n) => `${n} 被选择了两次。`,
+    missing: (list) => `缺少分卷：${list}。请把所有分卷一起选上；HatchZip 解压时也需要全部分卷。`,
+    missingLater: '最后一个分卷表示后面还有分卷。请把所有分卷一起选上。',
+    onlyOne: (n) => `只选择了 ${n}。如果还有其他分卷（.002 等），请一次全部选上。`,
+    truncated: (want, have) => `压缩包的结尾记录表示它应有 ${want}，但所选文件只有 ${have}。可能缺少分卷，或下载不完整。`,
+    unknown: '无法识别这个文件的格式。本页可读取 ZIP、RAR、7z 和 tar。',
+    damaged: (why) => `无法读取压缩包的文件头（${why}）。文件可能已损坏或下载不完整。`,
+    tooBig: '压缩包的文件列表太大，本页无法读取。请使用 hatchzip check。',
+    tooMany: '条目太多，本页无法读完。请使用 hatchzip check。',
+    readError: '浏览器无法读取这个文件。',
+    encNames: '这个 RAR 的文件名已加密，没有密码就无法读取大小。请输入解压后的大小，或使用 hatchzip check（它会询问密码）。',
+    sevenZ: '本页只读取 7z 的起始头。你可以输入 7-Zip 的“属性”中显示的解压后大小，让估算更准确，但总大小无法反映每个文件实际占用的磁盘空间。',
+    sevenZVerdict: '这些数字仅供估算。请运行 hatchzip check 确认空间是否足够。',
+    compressedTar: '这是压缩的 tar（或其他压缩文件）。不解压就无法知道里面有多少数据。',
+    solidRar: '这是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，所以它需要的空间与普通解压相同。',
+    linksRar: '这个 RAR 包含链接。HatchZip 会在改动任何内容之前拒绝它。',
+    encrypted: '有加密的条目。HatchZip 会询问密码；这不影响所需空间。',
+    fat32: (n) => `${n} 个文件为 4 GiB 或更大，FAT32 无法存放。请把磁盘格式化为 exFAT 或 NTFS。`,
+    format: { zip: 'ZIP', rar5: 'RAR 5', rar4: 'RAR 4', tar: 'tar', '7z': '7z', ctar: '压缩的 tar' },
+    summary: (f, n, c, a, parts) => `${f}，${parts > 1 ? `${parts} 个分卷，` : ''}${n === null ? '' : `${n} 个条目，`}解压后 ${c}，压缩包 ${a}。`,
+    summaryNoSize: (f, a, parts) => `${f}，${parts > 1 ? `${parts} 个分卷，` : ''}压缩包 ${a}。`,
+    estimated: '（根据文件大小估算）',
+    readBytes: (b) => `本页只读取了文件头：共 ${b}。没有上传任何内容。`,
+    normal: '普通解压（保留压缩包）',
+    temp: '先解压到临时文件夹的工具',
+    hz: 'HatchZip 就地解压',
+    needs: (x) => `需要 ${x} 可用空间`,
+    about: (x) => `约需 ${x} 可用空间`,
+    sparseTar: '这个 tar 包含稀疏文件，HatchZip 不支持稀疏文件。请运行 hatchzip check 查看它的结果。',
+    peakNormal: (a, c) => `磁盘峰值占用：压缩包 ${a} + 解压出的文件 ${c}。`,
+    peakTemp: (a, c) => `磁盘峰值占用约为：压缩包 ${a} + 两倍的解压内容 ${c}。前提是临时文件夹在同一块磁盘上，并且文件是从那里复制出来的。临时文件夹在其他磁盘上时，那块磁盘也需要放得下解压内容。`,
+    peakHz: '磁盘峰值占用约为解压内容加上 HatchZip 一次释放的最大部分，因为它从压缩包末尾开始解压，每完成一部分就把它从压缩包上截掉。',
+    hz7z: '本页无法读取固实块的分布，因此按整个压缩包为一个固实块估算。',
+    hzCtar: '压缩的 tar 取决于压缩数据的分布，只有 hatchzip check 能算出来。',
+    hzCtarFat: '在 FAT32 和 exFAT 上，压缩的 tar 需要同时放下压缩包和文件。',
+    hzOther: '压缩包和解压目标不在同一块磁盘上时，就地解压无法节省目标磁盘的空间。',
+    hzStream: (x) => `如果磁盘不能释放文件中间的部分（FAT32、exFAT），约需 ${x}。`,
+    reserve: 'HatchZip 默认还会保留 2 GB 可用空间（--keep-free）。',
+    fits: (x) => `放得下，还剩 ${x}。`,
+    fitsHz: (x) => `放得下，保留 2 GB 后还剩 ${x}。`,
+    tightHz: (x) => `只有把保留空间降到 ${x} 以下（--keep-free）才放得下。`,
+    short: (x) => `还差 ${x}。`,
+    noFree: '输入磁盘的可用空间，即可看到每种方式是否放得下。',
+    typeSize: '请在下方输入解压后的大小。',
+    exact: '想要确切数字，请运行 hatchzip check，它什么都不会改动。',
+    units: ['字节', 'KB', 'MB', 'GB', 'TB', 'PB'],
+  } : {
+    reading: 'Reading the headers...',
+    readingN: (n) => `Reading the headers... ${n} entries so far`,
+    notSet: 'These files are not parts of one set. Pick one archive, or every part of one split archive.',
+    duplicate: (n) => `${n} is picked twice.`,
+    missing: (list) => `Missing parts: ${list}. Pick every part at once; HatchZip needs all of them to extract it too.`,
+    missingLater: 'The last part says more parts follow. Pick every part at once.',
+    onlyOne: (n) => `Only ${n} is picked. If there are more parts (.002 and so on), pick them all at once.`,
+    truncated: (want, have) => `The archive's end record says it is ${want}, but the files picked add up to ${have}. A part may be missing, or the download is incomplete.`,
+    unknown: 'The format of this file is not one the page recognizes. It reads ZIP, RAR, 7z and tar.',
+    damaged: (why) => `The archive's headers could not be read (${why}). The file may be damaged or not fully downloaded.`,
+    tooBig: 'The file list of this archive is too large for the page. Use hatchzip check.',
+    tooMany: 'This archive has too many entries for the page to read. Use hatchzip check.',
+    readError: 'The browser could not read this file.',
+    encNames: 'This RAR has encrypted file names, so the sizes cannot be read without the password. Type the unpacked size below, or use hatchzip check, which asks for the password.',
+    sevenZ: 'The page reads only the 7z start header. Enter the unpacked size from 7-Zip Properties for a better estimate. The total alone cannot show how much disk space each file uses.',
+    sevenZVerdict: 'These are estimates. Run hatchzip check to find out whether it fits.',
+    compressedTar: 'This is a compressed tar (or another compressed file). How much it holds cannot be known without decompressing it.',
+    solidRar: 'This is a solid RAR. HatchZip extracts it only while keeping the archive, so it needs as much space as a normal extraction.',
+    linksRar: 'This RAR holds links. HatchZip refuses it before changing anything.',
+    encrypted: 'Some entries are encrypted. HatchZip asks for the password; the space needed is the same.',
+    fat32: (n) => `${n} ${n === 1 ? 'file is' : 'files are'} 4 GiB or larger, which FAT32 cannot hold. Format the drive as exFAT or NTFS.`,
+    format: { zip: 'ZIP', rar5: 'RAR 5', rar4: 'RAR 4', tar: 'tar', '7z': '7z', ctar: 'compressed tar' },
+    summary: (f, n, c, a, parts) => `${f}${parts > 1 ? `, ${parts} parts` : ''}${n === null ? '' : `, ${n} ${n === 1 ? 'entry' : 'entries'}`}, contents ${c}, archive ${a}.`,
+    summaryNoSize: (f, a, parts) => `${f}${parts > 1 ? `, ${parts} parts` : ''}, archive ${a}.`,
+    estimated: ' (size estimate from file size)',
+    readBytes: (b) => `The page read only the headers: ${b} in all. Nothing was uploaded.`,
+    normal: 'Normal extraction (keep the archive)',
+    temp: 'A tool that extracts to a temp folder first',
+    hz: 'HatchZip in place',
+    needs: (x) => `Needs ${x} free`,
+    about: (x) => `Needs about ${x} free`,
+    sparseTar: 'This tar holds a sparse file, which HatchZip does not support. Run hatchzip check to see what it reports.',
+    peakNormal: (a, c) => `At the peak the drive holds the archive (${a}) plus the contents (${c}).`,
+    peakTemp: (a, c) => `At the peak the drive holds about the archive (${a}) plus twice the contents (${c}), when the temporary folder is on this drive and the files are copied out of it. When the temporary folder is on another drive, that drive needs room for the contents too.`,
+    peakHz: 'At the peak the drive holds about the contents plus the largest part HatchZip frees at once, since it extracts from the end of the archive and cuts each finished part off the archive file.',
+    hz7z: 'The page cannot read how the files are grouped into solid blocks, so it estimates using one block for the whole archive.',
+    hzCtar: 'For a compressed tar this depends on how the compressed data is laid out, which only hatchzip check works out.',
+    hzCtarFat: 'On FAT32 and exFAT a compressed tar needs room for the archive and the files at once.',
+    hzOther: 'With the archive on another drive, extracting in place saves nothing on the destination drive.',
+    hzStream: (x) => `On a drive that cannot free part of a file (FAT32, exFAT), about ${x}.`,
+    reserve: 'HatchZip also keeps 2 GB free by default (--keep-free).',
+    fits: (x) => `Fits, with ${x} to spare.`,
+    fitsHz: (x) => `Fits, with ${x} to spare after the 2 GB it keeps free.`,
+    tightHz: (x) => `Fits only with less than 2 GB kept free: --keep-free ${x} or lower.`,
+    short: (x) => `Short by ${x}.`,
+    noFree: 'Type the free space on the drive to see which of these fit.',
+    typeSize: 'Type the unpacked size below.',
+    exact: 'For the exact figure, run hatchzip check, which changes nothing.',
+    units: ['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'],
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const form = $('space-form');
+  if (!form) return;
+  const filesIn = $('space-files');
+  const freeIn = $('space-free');
+  const unitIn = $('space-unit');
+  const fsIn = $('space-fs');
+  const sameIn = $('space-same');
+  const sizeRow = $('space-size-row');
+  const sizeIn = $('space-size');
+  const sizeUnitIn = $('space-size-unit');
+  const out = $('space-result');
+  const status = $('space-status');
+
+  $('space-nojs').hidden = true;
+  form.hidden = false;
+
+  // Windows counts a GB as 1024^3 bytes; macOS and HatchZip as 10^9. Linux
+  // tools differ (df -h uses 1024^3), so Linux keeps the decimal default.
+  const ua = navigator.userAgent;
+  if (/Windows/.test(ua)) {
+    unitIn.value = 'win-gb';
+    sizeUnitIn.value = 'win-gb';
+    fsIn.value = 'ntfs';
+  } else if (/Mac OS X|Macintosh/.test(ua)) {
+    fsIn.value = 'apfs';
+  } else if (/Linux|CrOS/.test(ua)) {
+    fsIn.value = 'ext4';
+  }
+
+  const unitScale = (v) => ({
+    'win-gb': GiB, 'win-tb': GiB * 1024, gb: 1e9, tb: 1e12,
+  })[v];
+  const binary = () => unitIn.value.startsWith('win');
+
+  const num = new Intl.NumberFormat(zh ? 'zh-CN' : 'en', { maximumFractionDigits: 1 });
+  const count = new Intl.NumberFormat(zh ? 'zh-CN' : 'en');
+  function size(n) {
+    const k = binary() ? 1024 : 1000;
+    let i = 0;
+    let v = Math.max(0, n);
+    while (v >= k && i < S.units.length - 1) {
+      v /= k;
+      i++;
+    }
+    return i === 0 ? `${count.format(v)} ${S.units[0]}` : `${num.format(v)} ${S.units[i]}`;
+  }
+
+  // ---- Reading ------------------------------------------------------------
+
+  class Fail extends Error {}
+
+  // The parts of a set read as one run of bytes, the way storage.rs joins
+  // them, through a small window so walking many small headers stays fast.
+  class Source {
+    constructor(parts) {
+      this.parts = parts;
+      let at = 0;
+      for (const p of parts) {
+        p.start = at;
+        at += p.file.size;
+      }
+      this.size = at;
+      this.win = null;
+      this.winAt = 0;
+      this.bytes = 0;
+    }
+
+    async raw(off, len) {
+      len = Math.max(0, Math.min(len, this.size - off));
+      const bytes = new Uint8Array(len);
+      for (const p of this.parts) {
+        const a = Math.max(off, p.start);
+        const b = Math.min(off + len, p.start + p.file.size);
+        if (a >= b) continue;
+        let buf;
+        try {
+          buf = await p.file.slice(a - p.start, b - p.start).arrayBuffer();
+        } catch {
+          throw new Fail(S.readError);
+        }
+        bytes.set(new Uint8Array(buf), a - off);
+      }
+      this.bytes += len;
+      return bytes;
+    }
+
+    async read(off, len) {
+      const w = this.win;
+      if (w && off >= this.winAt && off + len <= this.winAt + w.length) {
+        return w.subarray(off - this.winAt, off - this.winAt + len);
+      }
+      if (len > WINDOW) return this.raw(off, len);
+      this.win = await this.raw(off, WINDOW);
+      this.winAt = off;
+      return this.win.subarray(0, Math.min(len, this.win.length));
+    }
+  }
+
+  const u16 = (b, o) => b[o] | (b[o + 1] << 8);
+  const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 0x1000000;
+  const u64 = (b, o) => u32(b, o) + u32(b, o + 4) * 0x100000000;
+  const starts = (b, sig, at = 0) => sig.every((x, i) => b[at + i] === x);
+
+  // RAR 5's variable-length integers: 7 bits a byte, low bits first.
+  function vint(b, o) {
+    let v = 0;
+    let mul = 1;
+    for (let i = 0; i < 10; i++) {
+      if (o + i >= b.length) throw new Fail(S.damaged('RAR header'));
+      const x = b[o + i];
+      v += (x & 0x7f) * mul;
+      mul *= 128;
+      if (!(x & 0x80)) return [v, o + i + 1];
+    }
+    throw new Fail(S.damaged('RAR header'));
+  }
+
+  // ---- Split sets -----------------------------------------------------------
+
+  // Volume numbers as storage.rs names them: `.001`, `.part1.rar`, `.rar`
+  // then `.r00` to `.r99` and `.s00` on, and a native split ZIP's `.z01`, ...,
+  // `.zip`.
+  function partOf(name) {
+    let m;
+    if ((m = /^(.*)\.(\d{3,})$/.exec(name))) return { set: 'num', stem: m[1], n: +m[2], width: m[2].length };
+    if ((m = /^(.*)\.part(\d+)\.rar$/i.exec(name))) return { set: 'part', stem: m[1], n: +m[2], width: m[2].length };
+    if ((m = /^(.*)\.z(\d{2,})$/i.exec(name))) return { set: 'zip', stem: m[1], n: +m[2] };
+    if ((m = /^(.*)\.zip$/i.exec(name))) return { set: 'zip', stem: m[1], n: Infinity };
+    if ((m = /^(.*)\.([r-y])(\d{2})$/i.exec(name))) {
+      const letter = m[2].toLowerCase().charCodeAt(0) - 114;
+      return { set: 'rar', stem: m[1], n: letter * 100 + +m[3] + 2 };
+    }
+    if ((m = /^(.*)\.rar$/i.exec(name))) return { set: 'rar', stem: m[1], n: 1 };
+    return { set: 'single', stem: name, n: 1 };
+  }
+
+  // `width` is the zero padding the picked names use (.part01.rar, .0001).
+  function partName(set, stem, n, width = 1) {
+    switch (set) {
+      case 'num': return `${stem}.${String(n).padStart(Math.max(3, width), '0')}`;
+      case 'part': return `${stem}.part${String(n).padStart(width, '0')}.rar`;
+      case 'zip': return n === Infinity ? `${stem}.zip` : `${stem}.z${String(n).padStart(2, '0')}`;
+      case 'rar': {
+        if (n === 1) return `${stem}.rar`;
+        const k = n - 2;
+        return `${stem}.${String.fromCharCode(114 + Math.floor(k / 100))}${String(k % 100).padStart(2, '0')}`;
+      }
+      default: return stem;
+    }
+  }
+
+  // Orders the picked files into one set and lists the parts missing from
+  // it. Returns { parts, kind, notes }; throws when they aren't one set.
+  function buildSet(files) {
+    const info = files.map((f) => ({ file: f, ...partOf(f.name) }));
+    const notes = [];
+    if (info.length === 1) {
+      const p = info[0];
+      // A lone name like clip.1080 is a file, not part 1080 of a set.
+      if (p.set === 'num' && p.width > 3) Object.assign(p, { set: 'single', stem: p.file.name, n: 1 });
+      if (p.set === 'zip' && p.n !== Infinity) {
+        throw new Fail(S.missing(partName('zip', p.stem, Infinity)));
+      }
+      if (p.set === 'num') notes.push(S.onlyOne(p.file.name));
+      if ((p.set === 'part' || p.set === 'num' || p.set === 'rar') && p.n > 1) {
+        const want = [];
+        for (let n = 1; n < p.n && want.length < 10; n++) want.push(partName(p.set, p.stem, n, p.width));
+        throw new Fail(S.missing(want.join(', ')));
+      }
+      return { parts: [p], kind: p.set === 'zip' ? 'single' : p.set, notes };
+    }
+    const first = info[0];
+    const key = (p) => `${p.set}\u0000${p.stem.toLowerCase()}`;
+    if (first.set === 'single' || info.some((p) => key(p) !== key(first))) throw new Fail(S.notSet);
+    info.sort((a, b) => a.n - b.n);
+    for (let i = 1; i < info.length; i++) {
+      if (info[i].n === info[i - 1].n) throw new Fail(S.duplicate(info[i].file.name));
+    }
+    const have = new Set(info.map((p) => p.n));
+    const missing = [];
+    const finite = info.filter((p) => p.n !== Infinity);
+    const top = finite.length ? finite[finite.length - 1].n : 0;
+    for (let n = 1; n <= top; n++) {
+      if (!have.has(n)) missing.push(partName(first.set, first.stem, n, info[0].width));
+    }
+    if (first.set === 'zip' && !have.has(Infinity)) missing.push(partName('zip', first.stem, Infinity));
+    if (missing.length) {
+      const shown = missing.slice(0, 10).join(', ') + (missing.length > 10 ? ', ...' : '');
+      throw new Fail(S.missing(shown));
+    }
+    return { parts: info, kind: first.set, notes };
+  }
+
+  // ---- Formats --------------------------------------------------------------
+
+  async function sniff(src) {
+    const h = await src.raw(0, 512);
+    if (starts(h, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) return '7z';
+    if (starts(h, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00])) return 'rar5';
+    if (starts(h, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00])) return 'rar4';
+    if (starts(h, [0x1f, 0x8b]) || starts(h, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])
+      || starts(h, [0x28, 0xb5, 0x2f, 0xfd]) || starts(h, [0x42, 0x5a, 0x68])) return 'ctar';
+    if (h.length === 512 && tarHeaderOk(h)) return 'tar';
+    // ZIP, including self-extracting files, is found by its end record.
+    return 'zip';
+  }
+
+  // Each unit: { start, size, file, stream, codec, packed, dataStart }.
+  // `file` is false for folders and links; `stream` whether the engine may
+  // free its bytes while it is extracted.
+
+  async function readZip(src, set) {
+    const last = set.parts[set.parts.length - 1];
+    const lastLen = last.file.size;
+    const back = Math.min(lastLen, 22 + 65535 + 20);
+    const tailBytes = await src.raw(last.start + lastLen - back, back);
+    let e = -1;
+    for (let i = tailBytes.length - 22; i >= 0; i--) {
+      if (u32(tailBytes, i) === 0x06054b50 && i + 22 + u16(tailBytes, i + 20) <= tailBytes.length) {
+        e = i;
+        break;
+      }
+    }
+    if (e < 0) throw new Fail(set.parts.length > 1 || set.kind === 'num' ? S.missingLater : S.unknown);
+    const eocdAt = last.start + lastLen - back + e;
+    let disk = u16(tailBytes, e + 4);
+    let cdDisk = u16(tailBytes, e + 6);
+    let total = u16(tailBytes, e + 10);
+    let cdSize = u32(tailBytes, e + 12);
+    let cdOff = u32(tailBytes, e + 16);
+    let recordAt = eocdAt;
+    const split = set.kind === 'zip';
+    const diskStart = (d) => (split ? (set.parts[d] ? set.parts[d].start : NaN) : 0);
+
+    if (split && disk + 1 !== set.parts.length) {
+      const want = [];
+      for (let n = 1; n <= disk; n++) {
+        if (!set.parts.some((p) => p.n === n)) want.push(partName('zip', set.parts[0].stem, n));
+      }
+      throw new Fail(want.length ? S.missing(want.join(', ')) : S.notSet);
+    }
+
+    if (total === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff || disk === 0xffff) {
+      if (e >= 20 && u32(tailBytes, e - 20) === 0x07064b50) {
+        const z64Disk = u32(tailBytes, e - 16);
+        const z64Off = u64(tailBytes, e - 12);
+        let at = diskStart(z64Disk) + z64Off;
+        let r = await src.raw(at, 56);
+        if (u32(r, 0) !== 0x06064b50 && !split) {
+          // Data in front of the archive (a self-extracting stub) shifts
+          // every offset by the same amount.
+          at = eocdAt - 20 - 56;
+          r = await src.raw(at, 56);
+        }
+        if (u32(r, 0) !== 0x06064b50) throw new Fail(S.damaged('ZIP64 end record'));
+        recordAt = at;
+        disk = u32(r, 16);
+        cdDisk = u32(r, 20);
+        total = u64(r, 32);
+        cdSize = u64(r, 40);
+        cdOff = u64(r, 48);
+      }
+    }
+    if (cdSize > MAX_INDEX) throw new Fail(S.tooBig);
+
+    let shift = 0;
+    let cdAt = diskStart(cdDisk) + cdOff;
+    let sig = await src.raw(cdAt, 4);
+    if (total > 0 && (sig.length < 4 || u32(sig, 0) !== 0x02014b50) && !split) {
+      shift = recordAt - cdSize - cdOff;
+      cdAt += shift;
+      sig = await src.raw(cdAt, 4);
+    }
+    if (total > 0 && (sig.length < 4 || u32(sig, 0) !== 0x02014b50)) {
+      throw new Fail(S.damaged('central directory'));
+    }
+    const cd = await src.raw(cdAt, cdSize);
+    const units = [];
+    const notes = [];
+    let encrypted = false;
+    let p = 0;
+    while (p + 46 <= cd.length && units.length < total) {
+      if (u32(cd, p) !== 0x02014b50) throw new Fail(S.damaged('central directory'));
+      const flags = u16(cd, p + 8);
+      const method = u16(cd, p + 10);
+      let packed = u32(cd, p + 20);
+      let unpacked = u32(cd, p + 24);
+      const nameLen = u16(cd, p + 28);
+      const extraLen = u16(cd, p + 30);
+      const commentLen = u16(cd, p + 32);
+      let entryDisk = u16(cd, p + 34);
+      const external = u32(cd, p + 38);
+      let local = u32(cd, p + 42);
+      const name = cd.subarray(p + 46, p + 46 + nameLen);
+      let x = p + 46 + nameLen;
+      const xEnd = x + extraLen;
+      while (x + 4 <= xEnd) {
+        const id = u16(cd, x);
+        const len = u16(cd, x + 2);
+        if (id === 0x0001) {
+          let f = x + 4;
+          if (unpacked === 0xffffffff) { unpacked = u64(cd, f); f += 8; }
+          if (packed === 0xffffffff) { packed = u64(cd, f); f += 8; }
+          if (local === 0xffffffff) { local = u64(cd, f); f += 8; }
+          if (entryDisk === 0xffff) { entryDisk = u32(cd, f); }
+        }
+        x += 4 + len;
+      }
+      const end = name[name.length - 1];
+      const dir = end === 0x2f || end === 0x5c || (external & 0x10) !== 0;
+      const link = ((external >>> 16) & 0o170000) === 0o120000;
+      if (flags & 1) encrypted = true;
+      const start = diskStart(entryDisk) + local + shift;
+      units.push({
+        start,
+        size: dir ? 0 : unpacked,
+        file: !dir && !link,
+        stream: !dir && !link && !(flags & 1) && (method === 0 || method === 8),
+        codec: method === 0 ? 'stored' : 'deflate',
+        packed,
+        // The local header usually repeats the central one's name and extra.
+        dataStart: start + 30 + nameLen + extraLen,
+      });
+      p = xEnd + commentLen;
+    }
+    if (encrypted) notes.push(S.encrypted);
+    units.sort((a, b) => a.start - b.start);
+    return { format: 'zip', units, top: src.size, tailStart: cdAt, notes };
+  }
+
+  function tarHeaderOk(h) {
+    const stored = octal(h, 148, 8);
+    if (stored === null) return false;
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+    return sum === stored;
+  }
+
+  function octal(b, o, len) {
+    let s = '';
+    for (let i = o; i < o + len; i++) {
+      const c = b[i];
+      if (c === 0 || c === 32) {
+        if (s) break;
+        continue;
+      }
+      if (c < 48 || c > 55) return null;
+      s += String.fromCharCode(c);
+    }
+    return s ? parseInt(s, 8) : 0;
+  }
+
+  // Sizes too large for octal are base-256: the high bit set, big endian.
+  function tarNumber(b, o, len) {
+    if (b[o] & 0x80) {
+      let v = b[o] & 0x3f;
+      for (let i = o + 1; i < o + len; i++) v = v * 256 + b[i];
+      return v;
+    }
+    const v = octal(b, o, len);
+    if (v === null) throw new Fail(S.damaged('tar header'));
+    return v;
+  }
+
+  async function readTar(src, progress) {
+    const units = [];
+    // As in tar.rs: a unit starts where the previous entry ended, so long
+    // name and pax records belong to the entry they describe.
+    let end = 0;
+    let pos = 0;
+    let paxSize = null;
+    let paxReal = null;
+    let paxSparse = false;
+    let sparse = false;
+    while (pos + 512 <= src.size) {
+      const h = await src.read(pos, 512);
+      if (h.every((x) => x === 0)) break;
+      if (!tarHeaderOk(h)) throw new Fail(S.damaged('tar header'));
+      const type = String.fromCharCode(h[156]);
+      const stored = tarNumber(h, 124, 12);
+      if (type === 'x' || type === 'g' || type === 'L' || type === 'K') {
+        if (type === 'x' && stored <= MiB) {
+          const text = new TextDecoder().decode(await src.read(pos + 512, stored));
+          const m = /(?:^|\n)\d+ size=(\d+)\n/.exec(text);
+          if (m) paxSize = +m[1];
+          // A pax sparse file: size= is what is stored, the file is larger.
+          const r = /(?:^|\n)\d+ GNU\.sparse\.(?:realsize|size)=(\d+)\n/.exec(text);
+          if (r) paxReal = +r[1];
+          if (/(?:^|\n)\d+ GNU\.sparse\./.test(text)) paxSparse = true;
+        }
+        pos += 512 + Math.ceil(stored / 512) * 512;
+        continue;
+      }
+      const dataLen = type === 'S' ? stored : paxSize ?? stored;
+      let real = paxReal ?? dataLen;
+      if (type === 'S') real = tarNumber(h, 483, 12);
+      const file = type === '0' || type === '\0' || type === '7' || type === 'S';
+      if (file && (type === 'S' || paxSparse)) sparse = true;
+      const start = end;
+      pos += 512;
+      // An old GNU sparse header with more map entries than fit is followed
+      // by extension blocks, each saying in byte 504 whether another follows.
+      if (type === 'S' && h[482]) {
+        let more = 1;
+        while (more && pos + 512 <= src.size) {
+          more = (await src.read(pos, 512))[504];
+          pos += 512;
+        }
+      }
+      end = pos + Math.ceil(dataLen / 512) * 512;
+      units.push({
+        start,
+        size: file ? real : 0,
+        file,
+        stream: file && type !== 'S',
+        codec: 'stored',
+        packed: dataLen,
+        dataStart: pos,
+      });
+      pos = end;
+      paxSize = null;
+      paxReal = null;
+      paxSparse = false;
+      if (units.length > MAX_ENTRIES) throw new Fail(S.tooMany);
+      if (units.length % 5000 === 0) progress(units.length);
+    }
+    return { format: 'tar', units, top: src.size, tailStart: end, refuse: sparse ? 'sparse' : null, notes: [] };
+  }
+
+  async function readRar5(src, set, progress) {
+    const vols = set.kind === 'part' || set.kind === 'rar' ? set.parts : [{ start: 0, file: { size: src.size } }];
+    const files = [];
+    const st = { solid: false, links: false, encrypted: false, more: false, sizeUnknown: false };
+    for (const v of vols) {
+      const len = v.file.size;
+      let pos = 8;
+      st.more = false;
+      while (pos < len) {
+        const pre = await src.read(v.start + pos, 7);
+        const [hsize, after] = vint(pre, 4);
+        if (hsize < 2 || hsize > 2 * MiB) throw new Fail(S.damaged('RAR header'));
+        const hAt = v.start + pos + after;
+        const h = await src.read(hAt, hsize);
+        if (h.length < hsize) throw new Fail(S.missingLater);
+        let o = 0;
+        let type; let flags; let extra = 0; let data = 0;
+        [type, o] = vint(h, o);
+        [flags, o] = vint(h, o);
+        if (flags & 1) [extra, o] = vint(h, o);
+        if (flags & 2) [data, o] = vint(h, o);
+        if (type === 4) return { format: 'rar5', units: null, encNames: true, top: src.size, notes: [] };
+        if (type === 1) {
+          let arch;
+          [arch, o] = vint(h, o);
+          if (arch & 4) st.solid = true;
+        } else if (type === 2) {
+          let fflags; let unp; let comp;
+          [fflags, o] = vint(h, o);
+          [unp, o] = vint(h, o);
+          [, o] = vint(h, o);
+          if (fflags & 2) o += 4;
+          if (fflags & 4) o += 4;
+          [comp, o] = vint(h, o);
+          let enc = false;
+          let link = false;
+          for (let r = hsize - extra; r < hsize;) {
+            const [rsize, ro] = vint(h, r);
+            const [rtype] = vint(h, ro);
+            if (rtype === 1) enc = true;
+            if (rtype === 5) link = true;
+            r = ro + rsize;
+          }
+          const dir = (fflags & 1) !== 0;
+          if (fflags & 8) st.sizeUnknown = true;
+          if (link) st.links = true;
+          if (enc) st.encrypted = true;
+          if (comp & 0x40) st.solid = true;
+          if (flags & 8 && files.length) {
+            // The rest of a file that began in an earlier volume.
+            files[files.length - 1].pieces++;
+          } else {
+            files.push({
+              start: v.start + pos,
+              size: dir ? 0 : unp,
+              dir,
+              link,
+              enc,
+              stored: ((comp >> 7) & 7) === 0,
+              crc: (fflags & 4) !== 0,
+              packed: data,
+              dataStart: hAt + hsize,
+              pieces: 1,
+            });
+          }
+        } else if (type === 5) {
+          let end;
+          [end, o] = vint(h, o);
+          st.more = (end & 1) !== 0;
+          break;
+        }
+        pos += after + hsize + data;
+        if (files.length % 5000 === 0) progress(files.length);
+        if (files.length > MAX_ENTRIES) throw new Fail(S.tooMany);
+      }
+    }
+    return rarResult('rar5', files, st, src);
+  }
+
+  async function readRar4(src, set, progress) {
+    const vols = set.kind === 'part' || set.kind === 'rar' ? set.parts : [{ start: 0, file: { size: src.size } }];
+    const files = [];
+    const st = { solid: false, links: false, encrypted: false, more: false, sizeUnknown: false };
+    for (const v of vols) {
+      const len = v.file.size;
+      let pos = 7;
+      st.more = false;
+      while (pos + 7 <= len) {
+        const h0 = await src.read(v.start + pos, 7);
+        const type = h0[2];
+        const flags = u16(h0, 3);
+        const hsize = u16(h0, 5);
+        if (hsize < 7) throw new Fail(S.damaged('RAR header'));
+        const h = await src.read(v.start + pos, hsize);
+        let add = 0;
+        if (type === 0x74 || type === 0x7a) {
+          if (hsize < 32) throw new Fail(S.damaged('RAR header'));
+          add = u32(h, 7) + (flags & 0x100 ? u32(h, 32) * 0x100000000 : 0);
+        } else if (flags & 0x8000) {
+          add = u32(h, 7);
+        }
+        if (type === 0x73) {
+          if (flags & 0x80) return { format: 'rar4', units: null, encNames: true, top: src.size, notes: [] };
+          if (flags & 0x08) st.solid = true;
+        } else if (type === 0x74) {
+          const unp = u32(h, 11) + (flags & 0x100 ? u32(h, 36) * 0x100000000 : 0);
+          const dir = (flags & 0xe0) === 0xe0;
+          const host = h[15];
+          const attr = u32(h, 28);
+          const link = host === 3 && (attr & 0o170000) === 0o120000;
+          if (flags & 0x04) st.encrypted = true;
+          if (flags & 0x10) st.solid = true;
+          if (link) st.links = true;
+          if (flags & 0x01 && files.length) {
+            files[files.length - 1].pieces++;
+          } else {
+            files.push({
+              start: v.start + pos,
+              size: dir ? 0 : unp,
+              dir,
+              link,
+              enc: (flags & 0x04) !== 0,
+              stored: h[25] === 0x30,
+              crc: true,
+              packed: add,
+              dataStart: v.start + pos + hsize,
+              pieces: 1,
+            });
+          }
+        } else if (type === 0x7b) {
+          st.more = (flags & 1) !== 0;
+          break;
+        }
+        pos += hsize + add;
+        if (files.length % 5000 === 0) progress(files.length);
+        if (files.length > MAX_ENTRIES) throw new Fail(S.tooMany);
+      }
+    }
+    return rarResult('rar4', files, st, src);
+  }
+
+  function rarResult(format, files, st, src) {
+    if (st.more) throw new Fail(S.missingLater);
+    const notes = [];
+    if (st.encrypted) notes.push(S.encrypted);
+    const units = files.map((f) => ({
+      start: f.start,
+      size: f.size,
+      file: !f.dir && !f.link,
+      // As rar.rs streams: stored, unencrypted, in one piece, with a CRC.
+      stream: !f.dir && !f.link && !f.enc && f.stored && f.pieces === 1 && f.crc && f.packed === f.size,
+      codec: 'stored',
+      packed: f.packed,
+      dataStart: f.dataStart,
+    }));
+    return {
+      format,
+      units,
+      top: src.size,
+      // RAR has no central index; nothing is saved first.
+      tailStart: src.size,
+      refuse: st.solid ? 'solid' : st.links ? 'links' : null,
+      notes,
+    };
+  }
+
+  async function read7z(src) {
+    const h = await src.raw(0, 32);
+    const next = u64(h, 12);
+    const nextSize = u64(h, 20);
+    const want = 32 + next + nextSize;
+    if (want > src.size) throw new Fail(S.truncated(size(want), size(src.size)));
+    return { format: '7z', units: null, top: src.size, tailStart: 32 + next, notes: [S.sevenZ] };
+  }
+
+  // ---- The three figures ------------------------------------------------------
+
+  const onDisk = (n) => Math.ceil(n / 4096) * 4096;
+
+  // Job::space_needed with the archive freed on the output's drive: the most
+  // free space the run consumes beyond what is free when it starts.
+  function inPlace(a, margin) {
+    const units = a.units;
+    const tail = a.top - a.tailStart;
+    let extra = Math.max(0, tail);
+    let peak = extra;
+    for (let i = units.length - 1; i >= 0; i--) {
+      const u = units[i];
+      const end = i === units.length - 1 ? a.top : units[i + 1].start;
+      const span = end - u.start;
+      const out = onDisk(u.size);
+      if (margin !== null && u.stream && u.size >= THRESHOLD) {
+        const dataLeft = u.packed;
+        const slack = u.codec === 'deflate' ? Math.floor(out / 1024) : 0;
+        const step = STEP + BUF + 2 * margin;
+        const rise = Math.min(out, Math.max(0, out - dataLeft) + slack + step);
+        peak = Math.max(peak, extra + rise);
+      } else {
+        peak = Math.max(peak, extra + out);
+      }
+      extra += out - span;
+    }
+    return peak;
+  }
+
+  // ---- State and rendering ------------------------------------------------
+
+  let analysis = null;
+  let token = 0;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // `say` is the short text for screen readers; the results themselves are
+  // not a live region, so typing doesn't re-announce them.
+  function show(nodes, say) {
+    out.replaceChildren(...nodes);
+    if (say !== undefined && status.textContent !== say) status.textContent = say;
+  }
+
+  function parseAmount(input, unit) {
+    let t = String(input.value).trim().replace(/\s/g, '');
+    // 1,500 or 1,500.5 is thousands; a lone comma is a decimal point (1,5).
+    t = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(t) ? t.replace(/,/g, '') : t.replace(',', '.');
+    const v = parseFloat(t);
+    if (!Number.isFinite(v) || v < 0) return null;
+    return v * unitScale(unit.value);
+  }
+
+  function render() {
+    if (!analysis) return;
+    const a = analysis;
+    const typed = parseAmount(sizeIn, sizeUnitIn);
+    const free = parseAmount(freeIn, unitIn);
+    const margin = MARGINS[fsIn.value] ?? null;
+    const punch = margin !== null;
+    const same = sameIn.checked;
+    const nodes = [];
+    const notes = [...a.notes];
+
+    const known = a.units !== null && a.units !== undefined;
+    const is7z = a.format === '7z';
+    sizeRow.hidden = known;
+    let contents;
+    let estimated = false;
+    if (known) {
+      contents = a.units.reduce((s, u) => s + u.size, 0);
+    } else if (typed !== null) {
+      contents = typed;
+    } else if (is7z) {
+      contents = a.top;
+      estimated = true;
+    } else {
+      contents = null;
+    }
+
+    const fname = S.format[a.format] || a.format;
+    nodes.push(el('p', 'space-summary', contents === null
+      ? S.summaryNoSize(fname, size(a.top), a.parts)
+      : S.summary(fname, known ? a.units.length : null, size(contents) + (estimated ? S.estimated : ''), size(a.top), a.parts)));
+
+    if (known && fsIn.value === 'fat32') {
+      const big = a.units.filter((u) => u.file && u.size >= FAT32_MAX).length;
+      if (big) notes.push(S.fat32(big));
+    }
+    if (a.encNames) notes.push(S.encNames);
+    if (a.format === 'ctar') notes.push(S.compressedTar);
+    if (notes.length) {
+      const ul = el('ul', 'space-notes');
+      for (const n of notes) ul.append(el('li', '', n));
+      nodes.push(ul);
+    }
+
+    if (contents === null) {
+      nodes.push(el('p', '', S.typeSize));
+      nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
+      show(nodes, `${nodes[0].textContent} ${S.typeSize}`);
+      return;
+    }
+
+    const normal = known ? a.units.reduce((s, u) => s + onDisk(u.size), 0) : contents;
+    const temp = 2 * normal;
+    let hz = null;
+    const hzNotes = [];
+    if (a.refuse === 'links') {
+      hzNotes.push(S.linksRar);
+    } else if (a.refuse === 'sparse') {
+      hzNotes.push(S.sparseTar);
+    } else if (!same) {
+      hz = known ? normal + Math.max(0, a.top - a.tailStart) : normal;
+      hzNotes.push(S.hzOther);
+    } else if (a.format === 'ctar') {
+      if (!punch) {
+        hz = contents;
+        hzNotes.push(S.hzCtarFat);
+      } else {
+        hzNotes.push(S.hzCtar);
+      }
+    } else if (is7z) {
+      hz = contents + Math.max(0, a.top - a.tailStart);
+      hzNotes.push(S.hz7z);
+    } else if (!known) {
+      hzNotes.push(S.exact);
+    } else if (a.refuse === 'solid') {
+      hz = normal;
+      hzNotes.push(S.solidRar);
+    } else {
+      hz = inPlace(a, margin);
+      hzNotes.push(S.peakHz);
+      if (punch) {
+        const whole = inPlace(a, null);
+        if (whole > hz) hzNotes.push(S.hzStream(size(whole)));
+      }
+    }
+    hzNotes.push(S.reserve);
+
+    const scale = Math.max(normal, temp, hz || 0, free || 0, 1);
+    // Even an exact 7z total leaves per-file allocation and solid blocks unknown.
+    const showVerdict = !is7z;
+    const normalBar = bar(S.normal, normal, is7z ? S.about : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', showVerdict);
+    const tempBar = bar(S.temp, temp, S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp', showVerdict);
+    const hzBar = bar(S.hz, hz, S.about, hzNotes, free, scale, true, 'hz', showVerdict);
+    const bars = el('div', 'space-bars');
+    bars.append(normalBar, tempBar, hzBar);
+    nodes.push(bars);
+    if (showVerdict && free === null) nodes.push(el('p', '', S.noFree));
+    nodes.push(el('p', '', is7z ? S.sevenZVerdict : S.exact));
+    nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
+    // The live region gets one short line: the summary and HatchZip's figure.
+    const hzLine = hzBar.querySelector('.space-need');
+    const summary = `${nodes[0].textContent} ${S.hz}${zh ? '：' : ': '}${hzLine ? hzLine.textContent : hzNotes[0]}`;
+    show(nodes, is7z ? `${summary}${zh ? '。' : '. '}${S.sevenZVerdict}` : summary);
+  }
+
+  function bar(label, need, phrase, notes, free, scale, isHz, cls, showVerdict) {
+    const box = el('div', `space-bar space-${cls}`);
+    box.append(el('h3', '', label));
+    if (need !== null) {
+      const track = el('div', 'space-track');
+      track.setAttribute('aria-hidden', 'true');
+      const fill = el('span', 'space-fill');
+      fill.style.width = `${(need / scale) * 100}%`;
+      track.append(fill);
+      if (free !== null) {
+        const mark = el('span', 'space-mark');
+        mark.style.left = `${Math.min(100, (free / scale) * 100)}%`;
+        track.append(mark);
+      }
+      box.append(track);
+      const line = el('p', 'space-need');
+      line.append(el('strong', '', phrase(size(need))));
+      if (free !== null && showVerdict) {
+        let verdict;
+        if (!isHz) {
+          verdict = free >= need ? S.fits(size(free - need)) : S.short(size(need - free));
+        } else if (free >= need + RESERVE) {
+          verdict = S.fitsHz(size(free - need - RESERVE));
+        } else if (free >= need) {
+          verdict = S.tightHz(size(free - need));
+        } else {
+          verdict = S.short(size(need + RESERVE - free));
+        }
+        line.append(' ', el('span', free >= need ? 'space-ok' : 'space-no', verdict));
+      }
+      box.append(line);
+    }
+    for (const n of notes) box.append(el('p', 'note', n));
+    return box;
+  }
+
+  async function analyze() {
+    const files = Array.from(filesIn.files || []);
+    const mine = ++token;
+    analysis = null;
+    if (!files.length) {
+      show([], '');
+      return;
+    }
+    show([el('p', '', S.reading)], S.reading);
+    const progress = (n) => {
+      if (mine === token) show([el('p', '', S.readingN(count.format(n)))]);
+    };
+    try {
+      const set = buildSet(files);
+      const src = new Source(set.parts);
+      const kind = await sniff(src);
+      let a;
+      if (kind === 'zip') a = await readZip(src, set);
+      else if (kind === 'tar') a = await readTar(src, progress);
+      else if (kind === 'rar5') a = await readRar5(src, set, progress);
+      else if (kind === 'rar4') a = await readRar4(src, set, progress);
+      else if (kind === '7z') a = await read7z(src);
+      else a = { format: 'ctar', units: null, top: src.size, tailStart: src.size, notes: [] };
+      if (mine !== token) return;
+      a.notes = [...set.notes, ...a.notes];
+      a.parts = set.parts.length;
+      a.bytes = src.bytes;
+      analysis = a;
+      render();
+    } catch (err) {
+      if (mine !== token) return;
+      const msg = err instanceof Fail ? err.message : S.damaged(String(err && err.message));
+      show([el('p', 'space-no', msg)], msg);
+    }
+  }
+
+  form.addEventListener('submit', (e) => e.preventDefault());
+  filesIn.addEventListener('change', analyze);
+  let typing = 0;
+  const later = () => {
+    clearTimeout(typing);
+    typing = setTimeout(render, 300);
+  };
+  for (const input of [freeIn, sizeIn]) input.addEventListener('input', later);
+  for (const input of [unitIn, fsIn, sameIn, sizeUnitIn]) input.addEventListener('change', render);
+  if (filesIn.files && filesIn.files.length) analyze();
+})();

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::archive::storage::{Reads, Storage};
+use crate::archive::storage::{Reads, Storage, split_zip_last};
 
 /// An entry parsed from an `.sfv` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,9 @@ pub(crate) fn parse_sfv(content: &str) -> Vec<SfvEntry> {
             continue;
         };
         let crc_str = crc_part.trim();
+        if crc_str.len() != 8 || !crc_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
         let Ok(crc32) = u32::from_str_radix(crc_str, 16) else {
             continue;
         };
@@ -91,6 +94,11 @@ pub(crate) fn find_sfv(storage: &Storage) -> Option<(PathBuf, Vec<SfvEntry>)> {
         candidates.push(dir.join(format!("{}.sfv", name.to_string_lossy())));
     }
     candidates.push(primary.with_extension("sfv"));
+    if let Some(last) = split_zip_last(primary)
+        && let Some(name) = last.file_name()
+    {
+        candidates.push(dir.join(format!("{}.sfv", name.to_string_lossy())));
+    }
 
     if let Some(stem) = primary.file_name().and_then(|n| n.to_str())
         && let Some((base, _)) = stem.rsplit_once('.')
@@ -234,10 +242,17 @@ fn same_volume_set(primary: &str, candidate: &str) -> bool {
     let Some((stem, ext)) = primary.rsplit_once('.') else {
         return false;
     };
-    if ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) {
+    if ext.len() >= 3 && ext.bytes().all(|b| b.is_ascii_digit()) && stem.contains('.') {
         return candidate.rsplit_once('.').is_some_and(|(s, e)| {
-            s == stem && e.len() == 3 && e.bytes().all(|b| b.is_ascii_digit())
+            s == stem
+                && e.bytes().all(|b| b.is_ascii_digit())
+                && (e.len() == ext.len() || (e.len() > ext.len() && !e.starts_with('0')))
         });
+    }
+    if ext == "z01" && !stem.is_empty() {
+        return candidate
+            .rsplit_once('.')
+            .is_some_and(|(s, e)| s == stem && (e == "zip" || is_split_zip_part(e)));
     }
     if ext == "rar" {
         if let Some((base, digits)) = stem.rsplit_once(".part")
@@ -260,6 +275,16 @@ fn same_volume_set(primary: &str, candidate: &str) -> bool {
         });
     }
     false
+}
+
+fn is_split_zip_part(ext: &str) -> bool {
+    let Some(digits) = ext.strip_prefix('z') else {
+        return false;
+    };
+    digits.len() >= 2
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && !(digits.len() > 2 && digits.starts_with('0'))
+        && digits.bytes().any(|b| b != b'0')
 }
 
 #[cfg(test)]
@@ -412,17 +437,90 @@ game.7z.002 4F3D612A
     fn volume_names_match_only_the_same_set() {
         for (first, next) in [
             ("game.7z.001", "game.7z.003"),
+            ("game.7z.0001", "game.7z.0002"),
+            ("game.7z.001", "game.7z.1000"),
+            ("game.z01", "game.z02"),
+            ("game.z01", "game.z100"),
+            ("game.z01", "game.zip"),
+            ("GAME.Z01", "GAME.ZIP"),
             ("game.part01.rar", "game.part02.rar"),
             ("game.rar", "game.r00"),
         ] {
-            assert!(same_volume_set(first, next));
+            assert!(same_volume_set(first, next), "{first} vs {next}");
         }
         for (first, other) in [
             ("game.zip", "game-notes.txt"),
+            ("game.zip", "game.z01"),
             ("game.7z.001", "game.7z.notes"),
+            ("game.7z.001", "game.7z.0002"),
+            ("notes.001", "notes.002"),
+            ("game.z01", "game.z00"),
+            ("game.z01", "game.z001"),
+            ("game.z01", "game-other.zip"),
             ("game.rar", "game-extra.r00"),
         ] {
-            assert!(!same_volume_set(first, other));
+            assert!(!same_volume_set(first, other), "{first} vs {other}");
         }
+    }
+
+    #[test]
+    fn ignores_non_eight_digit_or_signed_crc_tokens() {
+        let content = "\
+game.zip 1234
+game.zip +1234567
+Archive version 2
+game.zip 123456789
+valid.zip 0A1B2C3D
+";
+        assert_eq!(
+            parse_sfv(content),
+            vec![SfvEntry {
+                file_name: "valid.zip".into(),
+                crc32: 0x0A1B2C3D,
+            }]
+        );
+    }
+
+    #[test]
+    fn missing_split_zip_part_in_zip_sfv_is_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.z01");
+        let last = dir.path().join("game.zip");
+        fs::write(&first, b"part1").unwrap();
+        fs::write(&last, b"index").unwrap();
+        fs::write(
+            dir.path().join("game.zip.sfv"),
+            format!(
+                "game.z01 {:08X}\ngame.z02 12345678\ngame.zip {:08X}\n",
+                crc32fast::hash(b"part1"),
+                crc32fast::hash(b"index")
+            ),
+        )
+        .unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let error = check_volumes(&storage).unwrap_err().to_string();
+        assert!(error.contains("game.z02 listed in game.zip.sfv is missing"));
+        assert!(!storage.sfv_checked());
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn missing_four_digit_numbered_part_is_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.7z.0001");
+        fs::write(&first, b"part1").unwrap();
+        fs::write(
+            dir.path().join("game.7z.sfv"),
+            format!(
+                "game.7z.0001 {:08X}\ngame.7z.0002 12345678\n",
+                crc32fast::hash(b"part1")
+            ),
+        )
+        .unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let error = check_volumes(&storage).unwrap_err().to_string();
+        assert!(error.contains("game.7z.0002 listed in game.7z.sfv is missing"));
+        assert!(!storage.sfv_checked());
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 0);
     }
 }

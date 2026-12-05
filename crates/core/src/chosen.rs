@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
+use crate::platform;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -50,15 +51,37 @@ fn dir() -> Option<PathBuf> {
 
 /// One file per archive, named after its path. Two paths sharing a name
 /// only cost one of them its record, since each file says whose it is.
-fn file(archive: &Path) -> Option<PathBuf> {
-    let hash = crc32fast::hash(archive.as_os_str().as_encoded_bytes());
+fn hash(archive: &Path) -> u32 {
+    crc32fast::hash(&platform::path_key(archive))
+}
+
+fn legacy_hash(archive: &Path) -> u32 {
+    crc32fast::hash(archive.as_os_str().as_encoded_bytes())
+}
+
+fn file_for(hash: u32) -> Option<PathBuf> {
     Some(dir()?.join(format!("{hash:08x}.json")))
 }
 
-fn read(archive: &Path) -> Option<(PathBuf, Record)> {
-    let file = file(archive)?;
+fn file(archive: &Path) -> Option<PathBuf> {
+    file_for(hash(archive))
+}
+
+fn read_at(file: PathBuf, archive: &Path) -> Option<(PathBuf, Record)> {
     let record: Record = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
     fsutil::same_path(&record.archive, archive).then_some((file, record))
+}
+
+fn read(archive: &Path) -> Option<(PathBuf, Record)> {
+    let primary = hash(archive);
+    if let Some(found) = read_at(file_for(primary)?, archive) {
+        return Some(found);
+    }
+    let legacy = legacy_hash(archive);
+    if legacy != primary {
+        return read_at(file_for(legacy)?, archive);
+    }
+    None
 }
 
 /// Notes that the person chose `output` for `archive`. An extraction that
@@ -94,7 +117,69 @@ pub(crate) fn chose(archive: &Path, output: &Path) -> bool {
 }
 
 pub(crate) fn forget(archive: &Path) {
-    if let Some((file, _)) = read(archive) {
-        let _ = fs::remove_file(file);
+    let primary = hash(archive);
+    let legacy = legacy_hash(archive);
+    for h in [Some(primary), (legacy != primary).then_some(legacy)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(file) = file_for(h)
+            && let Some((path, _)) = read_at(file, archive)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chosen_record_follows_folder_case_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("MixedCase.zip");
+        let output = tmp.path().join("OutDir");
+        let alt_archive = tmp.path().join("mixedcase.zip");
+        let alt_output = tmp.path().join("outdir");
+
+        if platform::ignores_case(tmp.path()) {
+            remember(&archive, &output).unwrap();
+            assert!(chose(&archive, &output));
+            assert!(chose(&alt_archive, &alt_output));
+            forget(&alt_archive);
+            assert!(!chose(&archive, &output));
+
+            // Legacy 0.1.11/0.1.12 records were hashed from raw path bytes.
+            let legacy_file = file_for(legacy_hash(&archive)).unwrap();
+            assert_ne!(legacy_file, file(&archive).unwrap());
+            let parent = legacy_file.parent().unwrap();
+            fs::create_dir_all(parent).unwrap();
+            let bytes = serde_json::to_vec(&Record {
+                archive: archive.clone(),
+                output: output.clone(),
+            })
+            .unwrap();
+            fs::write(&legacy_file, bytes).unwrap();
+
+            assert!(chose(&archive, &output));
+            forget(&archive);
+            assert!(!legacy_file.exists());
+        } else {
+            remember(&archive, &output).unwrap();
+            assert!(chose(&archive, &output));
+            assert!(!chose(&alt_archive, &output));
+            assert!(!chose(&archive, &alt_output));
+
+            remember(&alt_archive, &alt_output).unwrap();
+            assert!(chose(&archive, &output));
+            assert!(chose(&alt_archive, &alt_output));
+
+            forget(&alt_archive);
+            assert!(chose(&archive, &output));
+            assert!(!chose(&alt_archive, &alt_output));
+            forget(&archive);
+            assert!(!chose(&archive, &output));
+        }
     }
 }

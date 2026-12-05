@@ -1,3 +1,6 @@
 /target
 # Agent worktrees and local tool state.
 /.claude/
+/result
+/result-*
+.DS_Store

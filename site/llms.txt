@@ -2,7 +2,7 @@
 
 > HatchZip is a free, open-source archive extractor for Windows, macOS and Linux that extracts ZIP, 7z, RAR, tar and split archives in place, so it needs free space for the extracted files only, not for the files and the archive together.
 
-Site: https://hatchzip.dev. Source: https://github.com/xevrion/hatchzip (MIT OR Apache-2.0). Current version 0.1.12. A desktop app and a command line tool, `hatchzip` (short name `hz`).
+Site: https://hatchzip.dev. Source: https://github.com/xevrion/hatchzip (MIT OR Apache-2.0). Current version 0.1.13. A desktop app and a command line tool, `hatchzip` (short name `hz`).
 
 How it works: it extracts from the end of the archive and cuts each finished part off the archive file (a compressed tar from the front, freeing the compressed bytes already used). When the run finishes, only the extracted files are left. It checks that the extraction fits before it changes anything, and an interrupted run resumes when it is started again.
 
@@ -15,6 +15,8 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - Scoop: `scoop bucket add xevrion https://github.com/xevrion/scoop-bucket`, then `scoop install xevrion/hatchzip` (CLI)
 - Chocolatey: `choco install hatchzip` (the app and the CLI, through the same setup as the download)
 - Cargo: `cargo binstall hatchzip` downloads the release build (with RAR); `cargo install hatchzip` builds from source (without RAR; `--features rar` adds it and needs a C++ compiler). Every other install method includes RAR
+- pip: `pipx install hatchzip` or `uv tool install hatchzip` installs the CLI from PyPI, with RAR, on Linux (x64 and Arm), macOS and Windows (x64)
+- Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.13` pins the release
 - winget (`Xevrion.HatchZip`) is in review and the AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
 
 ## Formats
@@ -28,14 +30,15 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - `hatchzip check game.zip`: shows whether it fits, changes nothing (exit 3 if it doesn't fit)
 - `hatchzip extract game.zip`: extracts into `game/` next to the archive and removes the archive as it goes; `-y` skips the confirmation, `-o DIR` extracts elsewhere
 - `hatchzip extract game.zip --verify-first`: read everything once before deleting anything
-- `hatchzip extract game.zip --keep-archive`: a normal extraction that keeps the archive unchanged and needs space for all extracted files. In the app: clear "Remove the archive during extraction"; in the right-click menu: "Extract here (keep archive)"
+- `hatchzip extract game.zip --keep-archive`: a normal extraction that keeps the archive unchanged and needs space for all extracted files. In the app: clear "Remove the archive during extraction"; in the right-click menu: "Extract here (keep archive)"; on macOS the right-click entries are Finder Quick Actions, turned on in Settings, Integration and ticked once under Quick Actions, Customise…
 - `hatchzip extract a.zip b.7z c.tar.gz`: several archives one after another, each checked for space just before it starts
 - `hatchzip extract bundle.zip --nested`: after extracting, also extracts the archives among the files it wrote, one level deep, each into a folder next to it. An archive is recognized by its extension and its signature, so a .jar or .docx is left alone. It asks once for all of them; `--yes` skips the question. The desktop app offers the same on the screen shown when an extraction finishes
-- `hatchzip extract game.zip --only game/saves --only readme.txt`: extracts only those entries (a folder includes everything inside it) and always keeps the archive. In the app: choose rows in the contents list (Ctrl or Command-click, Shift-click, Space), then Extract selected
+- `hatchzip extract game.zip --only game/saves --only readme.txt`: extracts only those entries (a folder includes everything inside it) and always keeps the archive. In the app: choose rows in the contents list (Ctrl or Command-click, Shift-click, Space), then Extract selected, or drag them into a folder in Explorer or the Finder (Windows and macOS; on Windows up to 1 GB per drag)
 - `hatchzip restore game.zip`: turn a half-extracted archive back into a normal archive
 - `hatchzip list`, `hatchzip test`: list or verify without changing anything
 - `hatchzip list --json`, `hatchzip check --json`: one JSON document for scripts (`{"version": 1, "archives": [...]}`), with each archive's entries or disk-space plan; see the README for the fields
-- Desktop app: in English, Spanish, Hindi, Russian, Simplified Chinese and Turkish, following the system language; Settings, Language picks another. Every option is in the Settings window (File menu or the gear, Ctrl+, or Command+, on a Mac): General (language, appearance, after extracting, close the progress window), Extraction (remove the archive, verify first, reserved space, default destination, when a file already exists), Integration (the right-click menu), Advanced (settings file, reset)
+- Agent skill: https://github.com/xevrion/hatchzip/blob/main/skills/hatchzip/SKILL.md tells an AI agent when to use HatchZip, to run `check --json` first, and to ask the user before extracting in place (which removes the archive). Claude Code: `/plugin install hatchzip --marketplace xevrion/hatchzip`
+- Desktop app: in English, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish, following the system language; Settings, Language picks another. Every option is in the Settings window (File menu or the gear, Ctrl+, or Command+, on a Mac): General (language, appearance, after extracting, close the progress window), Extraction (remove the archive, verify first, reserved space, default destination, when a file already exists), Integration (the right-click menu), Advanced (settings file, reset)
 - Exit codes: 0 done, 1 error, 2 usage, 3 not enough space, 4 damaged archive, 5 password needed or wrong, 130 stopped (run again to resume)
 
 ## Limits
@@ -49,7 +52,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 ## Common questions
 
 - Is it safe? A file is written and flushed to disk before the part of the archive holding it is cut off, so a crash leaves each file either extracted or still in the archive. Every file's CRC-32 is checked; a damaged file stops the run.
-- Does it need internet? No. No networking code or library, no telemetry, no accounts, and it never checks for updates itself; Help, Check for updates in the app opens the latest release in the browser. CI fails if an HTTP, TLS or socket library enters the dependencies.
+- Does it need internet? No. No networking code or library, no telemetry, no accounts, and it never checks for updates itself; Help, Check for updates in the app opens the latest release in the browser. CI fails if an HTTP, TLS or socket library enters the dependencies. To extract from a URL, HatchZip Link (https://github.com/xevrion/hatchzip-link, `cargo install hatchzip-link`) is a separate tool: it checks the fit before downloading, resumes, and extracts in place with hatchzip-core.
 - How much space does it need? About the size of the extracted files plus the largest part it can free at once (one file for ZIP, tar and RAR; one solid block for 7z), and 2 GB kept free by default (`--keep-free`). A 180 GB archive that unpacks to 200 GB needs a little over 200 GB, not 380 GB.
 - What if it crashes? Progress is saved in small files next to the archive; run the same command, or open the archive in the app, again to continue.
 - Does it work on FAT32 or exFAT? Yes, for ZIP, 7z, tar and RAR. A compressed tar there needs room for the archive and the files at once.
@@ -58,6 +61,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 
 ## Guides
 
+- [How much space do I need to extract this?](https://hatchzip.dev/space.html): pick an archive (or every part of a split one) and see the free space a normal extraction, a tool that extracts to a temporary folder first, and HatchZip in place need. It reads only the headers in the browser and uploads nothing. ZIP, RAR and tar sizes are exact. The page estimates 7z space from the archive size or a supplied unpacked size. Use `hatchzip check` for a 7z fit verdict. Compressed tar needs the size typed in.
 - [Not enough disk space to extract a ZIP, RAR or 7z: how to fix it](https://hatchzip.dev/not-enough-space-to-extract.html): why extraction needs room for the archive and the files at once, the fixes, and a measured test on a nearly full disk
 - [WinRAR says not enough space on disk when there is: the causes](https://hatchzip.dev/winrar-not-enough-space.html): WinRAR's temporary folder on drag and drop, the FAT32 4 GiB file limit, disk quotas, and archives that really don't fit
 - [7-Zip says there is not enough space on the disk: the causes](https://hatchzip.dev/7zip-not-enough-space.html): drag and drop through the Windows temp folder, the FAT32 4 GiB file limit, and solid blocks
@@ -65,6 +69,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 ## In Simplified Chinese
 
 - [HatchZip 中文主页](https://hatchzip.dev/zh.html): the homepage in Simplified Chinese
+- [解压需要多少空间](https://hatchzip.dev/zh-space.html): the space calculator in Simplified Chinese
 - [磁盘空间不足无法解压](https://hatchzip.dev/zh-not-enough-space-to-extract.html): the not-enough-space guide in Simplified Chinese
 - [WinRAR 提示磁盘空间不足](https://hatchzip.dev/zh-winrar-not-enough-space.html): the WinRAR guide in Simplified Chinese
 - [7-Zip 提示磁盘空间不足](https://hatchzip.dev/zh-7zip-not-enough-space.html): the 7-Zip guide in Simplified Chinese

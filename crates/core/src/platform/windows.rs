@@ -194,18 +194,64 @@ pub fn set_len_now(file: &File, len: u64) -> io::Result<()> {
     Ok(())
 }
 
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
+    match fs4::available_space(path) {
+        // GetVolumePathNameW rejects subst drive roots. The resolved directory
+        // gives fs4 the backing volume and preserves its quota-aware result.
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            fs4::available_space(fs::canonicalize(path)?)
+        }
+        result => result,
+    }
+}
+
+/// Compares backing volume GUIDs (DOS share prefixes on network paths).
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    };
+
     let volume = |p: &Path| {
-        fs::canonicalize(p)
-            .ok()
-            .and_then(|p| match p.components().next() {
-                Some(Component::Prefix(prefix)) => {
-                    Some(prefix.as_os_str().to_string_lossy().to_lowercase())
-                }
-                _ => None,
-            })
+        let f = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(p)
+            .ok()?;
+        let path = final_path_with(&f, VOLUME_NAME_GUID)
+            .or_else(|| final_path_with(&f, VOLUME_NAME_DOS))?;
+        volume_prefix(&path)
     };
     volume(a).is_some_and(|v| Some(v) == volume(b))
+}
+
+fn volume_prefix(path: &str) -> Option<String> {
+    match Path::new(path).components().next() {
+        Some(Component::Prefix(prefix)) => {
+            Some(prefix.as_os_str().to_string_lossy().to_lowercase())
+        }
+        _ => None,
+    }
+}
+
+fn final_path_with(file: &File, flags: u32) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let handle = file.as_raw_handle();
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let len =
+        unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) };
+    if len == 0 || len >= buf.len() as u32 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
@@ -277,24 +323,12 @@ fn punch_unit(path: &Path) -> u64 {
 /// The same, for the archive itself: the volume is taken from its handle,
 /// since the caller has no path to give.
 fn punch_unit_of(file: &File) -> u64 {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_DOS};
+    use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
 
-    let handle = file.as_raw_handle();
-    let needed =
-        unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
-    if needed == 0 {
+    let Some(path) = final_path_with(file, VOLUME_NAME_DOS) else {
         return PUNCH_UNIT_FALLBACK;
-    }
-    let mut buf = vec![0u16; needed as usize];
-    let len = unsafe {
-        GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, VOLUME_NAME_DOS)
     };
-    if len == 0 || len >= buf.len() as u32 {
-        return PUNCH_UNIT_FALLBACK;
-    }
-    let name = plain_path(&String::from_utf16_lossy(&buf[..len as usize]));
-    punch_unit(Path::new(&name))
+    punch_unit(Path::new(&plain_path(&path)))
 }
 
 /// A path from `GetFinalPathNameByHandleW` without the verbatim prefix the
@@ -414,6 +448,72 @@ pub fn case_sensitive(_dir: &Path) -> bool {
     false
 }
 
+/// Whether `dir` is known to ignore case. Unknown filesystems answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FileCaseSensitiveInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+
+    let Ok(f) = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+    else {
+        return false;
+    };
+    if !f.metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+
+    let handle = f.as_raw_handle();
+    let mut fs_name = [0u16; 64];
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
+    let fs = String::from_utf16_lossy(&fs_name[..len]);
+    if fs.eq_ignore_ascii_case("FAT")
+        || fs.eq_ignore_ascii_case("FAT32")
+        || fs.eq_ignore_ascii_case("exFAT")
+    {
+        return true;
+    }
+    if !fs.eq_ignore_ascii_case("NTFS") && !fs.eq_ignore_ascii_case("ReFS") {
+        return false;
+    }
+
+    let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileCaseSensitiveInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    ok != 0 && info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR == 0
+}
+
 /// The moment a wall-clock time names in the local zone, with the offset in
 /// effect at that date rather than today's.
 pub fn local_time(
@@ -498,10 +598,75 @@ impl RarName {
 #[link(name = "advapi32")]
 unsafe extern "C" {}
 
+/// `s` in the ANSI code page, or `None` when that is the same as UTF-8 or
+/// some character has no exact form there (no best-fit substitutes).
+pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+
+    // SAFETY: GetACP takes no arguments and only reads a setting.
+    if s.is_ascii() || unsafe { GetACP() } == CP_UTF8 {
+        return None;
+    }
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let len = i32::try_from(wide.len()).ok()?;
+    let mut lossy = 0;
+    // SAFETY: the buffers and their lengths match; a null output asks for the size.
+    let need = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if need <= 0 || lossy != 0 {
+        return None;
+    }
+    let mut out = vec![0u8; need as usize];
+    // SAFETY: as above, with `out` sized from the first call.
+    let n = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            out.as_mut_ptr(),
+            need,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if n != need || lossy != 0 || out == s.as_bytes() {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File};
     use std::io::Write;
+
+    #[test]
+    fn ansi_bytes_only_differs_from_utf8_outside_ascii() {
+        use windows_sys::Win32::Globalization::GetACP;
+
+        assert_eq!(super::ansi_bytes("plain ascii"), None);
+        let e_acute = super::ansi_bytes("\u{e9}");
+        if let Some(bytes) = &e_acute {
+            assert_ne!(bytes.as_slice(), "\u{e9}".as_bytes());
+        }
+        // SAFETY: GetACP takes no arguments and only reads a setting.
+        if unsafe { GetACP() } == 1252 {
+            assert_eq!(e_acute, Some(vec![0xE9]));
+        }
+    }
 
     /// The ZIP fallback for names zip 9.5 reads as drive prefixes relies on
     /// this list being at least as strict as zip's own Windows check.
@@ -562,5 +727,48 @@ mod tests {
             after >= before + (16 << 20),
             "free space stayed at {before} (now {after}) until the handle closed"
         );
+    }
+
+    #[test]
+    fn ignores_case_matches_folder_behavior() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Probe.txt");
+        fs::write(&upper, b"x").unwrap();
+        assert_eq!(
+            super::ignores_case(tmp.path()),
+            tmp.path().join("probe.txt").exists()
+        );
+    }
+
+    #[test]
+    fn same_filesystem_identifies_volume_even_while_archive_is_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("archive.bin");
+        let out = tmp.path().join("out");
+        fs::write(&archive, b"data").unwrap();
+        fs::create_dir(&out).unwrap();
+
+        assert!(super::same_filesystem(&archive, &out));
+        let _lock = super::open_exclusive(&archive).unwrap();
+        assert!(super::same_filesystem(&archive, &out));
+        assert!(!super::same_filesystem(
+            &archive,
+            &tmp.path().join("missing")
+        ));
+    }
+
+    #[test]
+    fn volume_prefix_distinguishes_volume_guids_and_unc_shares() {
+        let a = super::volume_prefix(r"\\?\Volume{AAAA}\a");
+        assert!(a.is_some());
+        assert_eq!(a, super::volume_prefix(r"\\?\Volume{aaaa}\b"));
+        assert_ne!(a, super::volume_prefix(r"\\?\Volume{bbbb}\a"));
+
+        let share = super::volume_prefix(r"\\?\UNC\Host\Share\a");
+        assert!(share.is_some());
+        assert_eq!(share, super::volume_prefix(r"\\?\UNC\host\share\b"));
+        assert_ne!(share, super::volume_prefix(r"\\?\UNC\host\other\a"));
+
+        assert_eq!(super::volume_prefix(r"relative\path"), None);
     }
 }

@@ -871,6 +871,7 @@ impl Job {
             // the archive is partly gone.
             PasswordCheck::WholeUnit => u64::MAX,
         };
+        self.format.settle_password(unit, ENOUGH);
         let mut worker = self.format.worker(1)?;
         let mut sink = ProbeSink {
             left,
@@ -1402,13 +1403,25 @@ impl Run<'_> {
         platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
             // Links are only recorded here and made at the end, so their
-            // folders may not exist yet.
-            let dirs: HashSet<PathBuf> = batch
+            // folders may not exist yet. A folder the batch created through
+            // its files' paths was itself made inside another one, whose
+            // entry for it must reach the disk too: a power cut would
+            // otherwise lose the folder with every file the journal is
+            // about to claim. Walk up to the output folder, as the
+            // streaming points already do.
+            let mut dirs: HashSet<PathBuf> = HashSet::new();
+            for it in batch
                 .iter()
                 .flat_map(|u| &u.items)
                 .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
-                .filter_map(|it| out.join(&it.path).parent().map(Path::to_path_buf))
-                .collect();
+            {
+                for parent in out.join(&it.path).ancestors().skip(1) {
+                    dirs.insert(parent.to_path_buf());
+                    if parent == out {
+                        break;
+                    }
+                }
+            }
             for d in &dirs {
                 fsutil::sync_dir(d)?;
             }
@@ -2539,7 +2552,9 @@ pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = bytes as f64;
     let mut unit = 0;
-    while v >= 1000.0 && unit < UNITS.len() - 1 {
+    // Step up from 999.95, not 1000: the value is printed with one decimal,
+    // so anything from there would show as "1000.0" of the smaller unit.
+    while v >= 999.95 && unit < UNITS.len() - 1 {
         v /= 1000.0;
         unit += 1;
     }
@@ -2561,6 +2576,25 @@ mod tests {
     impl Format for NoFormat {
         fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
             bail!("nothing is decoded in these tests")
+        }
+    }
+
+    /// A size that rounds up to 1000 of a unit is shown as 1 of the next one.
+    #[test]
+    fn human_rounds_into_the_next_unit() {
+        for (bytes, shown) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1.0 KB"),
+            (999_949, "999.9 KB"),
+            (999_950, "1.0 MB"),
+            (999_999, "1.0 MB"),
+            (1_000_000, "1.0 MB"),
+            (999_960_000, "1.0 GB"),
+            (1_500_000_000_000, "1.5 TB"),
+            (2_000_000_000_000_000, "2000.0 TB"),
+        ] {
+            assert_eq!(human(bytes), shown, "{bytes} bytes");
         }
     }
 

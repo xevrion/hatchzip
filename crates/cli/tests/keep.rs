@@ -479,3 +479,19 @@ fn the_space_plan_for_keeping_counts_every_file() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// A `--keep-free` too large to count is refused as a value. Added to the
+/// space checks it overflowed, which made a debug build crash and a
+/// release one wrap into a plan that said the archive fit.
+#[test]
+fn an_absurd_keep_free_is_refused_as_a_value() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "game.zip", &sample_files());
+    let a = archive.to_str().unwrap();
+    for absurd in ["18446744073709551615", "99999999999999999999999"] {
+        let run = hatchzip(&["check", a, "--keep-free", absurd], &[]);
+        assert!(!run.status.success(), "{absurd}");
+        let text = String::from_utf8_lossy(&run.stderr);
+        assert!(text.contains("too large"), "{absurd}: {text}");
+    }
+}

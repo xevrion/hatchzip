@@ -1,0 +1,14 @@
+{
+  "name": "hatchzip",
+  "version": "0.1.13",
+  "icon": "assets/icon/png/hatchzip-1024.png",
+  "description": "Extract ZIP, 7z, RAR and tar archives on a nearly full disk: check the fit first, keep the archive when there is room, and ask before extracting in place.",
+  "author": {
+    "name": "Yash Bavadiya",
+    "url": "https://github.com/xevrion"
+  },
+  "homepage": "https://hatchzip.dev",
+  "repository": "https://github.com/xevrion/hatchzip",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["archive", "zip", "7z", "rar", "tar", "extract", "disk-space", "in-place"]
+}

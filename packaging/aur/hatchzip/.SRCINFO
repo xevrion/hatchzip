@@ -1,6 +1,6 @@
 pkgbase = hatchzip
 	pkgdesc = Extract huge archives in place, without needing room for both the archive and its contents
-	pkgver = 0.1.12
+	pkgver = 0.1.13
 	pkgrel = 1
 	url = https://hatchzip.dev
 	arch = x86_64
@@ -21,7 +21,7 @@ pkgbase = hatchzip
 	optdepends = libglvnd: OpenGL drawing in the desktop app
 	conflicts = hatchzip-bin
 	options = !lto
-	source = hatchzip-0.1.12.tar.gz::https://github.com/xevrion/hatchzip/archive/refs/tags/v0.1.12.tar.gz
-	sha256sums = 6e36dbe4cf2aaa17c9292fc62e0de2f893599e04f51c532c600fa0bbc58405d6
+	source = hatchzip-0.1.13.tar.gz::https://github.com/xevrion/hatchzip/archive/refs/tags/v0.1.13.tar.gz
+	sha256sums = a0e38656e5a87866a1e73bac8881aa72184cf50267dc48b2da6304e70688eee9
 
 pkgname = hatchzip

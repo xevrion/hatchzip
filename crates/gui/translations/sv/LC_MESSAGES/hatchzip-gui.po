@@ -1,0 +1,626 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: sv\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Name"
+msgstr "Namn"
+
+msgid "Size"
+msgstr "Storlek"
+
+msgid "File"
+msgstr "Fil"
+
+msgid "Open…"
+msgstr "Öppna…"
+
+msgid "Quit"
+msgstr "Avsluta"
+
+msgid "Settings"
+msgstr "Inställningar"
+
+msgid "Verify archive before extracting"
+msgstr "Kontrollera arkivet före uppackning"
+
+msgid "Remove the archive during extraction"
+msgstr "Ta bort arkivet under uppackningen"
+
+msgid "Close the progress window when extraction completes"
+msgstr "Stäng förloppsfönstret när uppackningen är klar"
+
+msgid "Language"
+msgstr "Språk"
+
+msgid "Use the system language"
+msgstr "Använd systemspråket"
+
+msgid "Help"
+msgstr "Hjälp"
+
+msgid "Check for updates"
+msgstr "Sök efter uppdateringar"
+
+msgid "About HatchZip"
+msgstr "Om HatchZip"
+
+msgid "Version {}"
+msgstr "Version {}"
+
+msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
+msgstr "Packar upp stora arkiv på plats. Arkivet tas bort stegvis under uppackningen, så det behövs bara ledigt utrymme för de uppackade filerna."
+
+msgid "Licensed under MIT or Apache-2.0"
+msgstr "Licensierat under MIT eller Apache-2.0"
+
+msgid "Drop the archive to open it"
+msgstr "Släpp arkivet här för att öppna det"
+
+msgid "No archive open"
+msgstr "Inget arkiv är öppet"
+
+msgid "The archive is removed progressively during extraction, so only the space for the extracted files is required."
+msgstr "Arkivet tas bort stegvis under uppackningen, så det behövs bara ledigt utrymme för de uppackade filerna."
+
+msgid "Open archive…"
+msgstr "Öppna arkiv…"
+
+msgid "Open another archive…"
+msgstr "Öppna ett annat arkiv…"
+
+msgid "All entries have been extracted."
+msgstr "Alla poster har packats upp."
+
+msgid "This archive is empty."
+msgstr "Arkivet är tomt."
+
+msgid "Extract to"
+msgstr "Packa upp till"
+
+msgid "Browse…"
+msgstr "Bläddra…"
+
+msgid "Reserved space"
+msgstr "Utrymme i reserv"
+
+msgid "GB. Enter a number, such as 2 or 0.5."
+msgstr "GB. Ange ett tal, till exempel 2 eller 0,5."
+
+msgid "The archive is removed progressively during extraction. An interrupted extraction can be resumed."
+msgstr "Arkivet tas bort stegvis under uppackningen. Du kan återuppta uppackningen om den avbryts."
+
+msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
+msgstr "Arkivet behålls oförändrat, så det behövs ledigt utrymme för alla uppackade filer. Du kan återuppta uppackningen om den avbryts."
+
+msgid "Test"
+msgstr "Testa"
+
+msgid "Restore archive"
+msgstr "Återställ arkivet"
+
+msgid "Extract"
+msgstr "Packa upp"
+
+msgid "Resume extraction"
+msgstr "Återuppta uppackningen"
+
+msgid "Finish"
+msgstr "Slutför"
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Du kan också dra ett arkiv till fönstret. Format som stöds: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst och delade arkiv."
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Du kan också dra ett arkiv till fönstret. Format som stöds: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR och delade arkiv."
+
+msgid "Opening {}…"
+msgstr "Öppnar {}…"
+
+msgid "Unable to open {}"
+msgstr "Det gick inte att öppna {}"
+
+msgid "This archive is partially extracted to {}."
+msgstr "Arkivet har delvis packats upp till {}."
+
+msgid " The archive is kept."
+msgstr " Arkivet behålls."
+
+msgid "All entries have been extracted to {}. Select Finish to remove the remaining temporary files."
+msgstr "Alla poster har packats upp till {}. Välj Slutför för att ta bort de tillfälliga filer som finns kvar."
+
+msgid "Show in the Explorer context menu"
+msgstr "Visa i Utforskarens högerklicksmeny"
+
+msgid "Show in the file manager's context menu"
+msgstr "Visa i filhanterarens högerklicksmeny"
+
+msgid "Show in the Finder context menu"
+msgstr "Visa i Finders högerklicksmeny"
+
+msgid "Open archive"
+msgstr "Öppna arkiv"
+
+msgid "Archives"
+msgstr "Arkiv"
+
+msgid "All files"
+msgstr "Alla filer"
+
+msgid "Select destination folder"
+msgstr "Välj målmapp"
+
+msgid "Context menu entries added."
+msgstr "Alternativen har lagts till i högerklicksmenyn."
+
+msgid "Context menu entries removed."
+msgstr "Alternativen har tagits bort från högerklicksmenyn."
+
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "Flytta HatchZip till mappen Program och öppna det därifrån. Aktivera sedan alternativet igen."
+
+msgid "No entries remaining"
+msgstr "Inga poster kvar"
+
+msgid "Reading archive… {}%"
+msgstr "Läser arkivet… {} %"
+
+msgid "{} archive"
+msgstr "{}-arkiv"
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} post"
+msgstr[1] "{} poster"
+
+msgid "{} in {} remaining"
+msgstr "Kvar: {} i {}"
+
+msgid "{} uncompressed"
+msgstr "{} okomprimerat"
+
+msgid "Disk space"
+msgstr "Diskutrymme"
+
+msgid "Calculating…"
+msgstr "Beräknar…"
+
+msgid "Back"
+msgstr "Tillbaka"
+
+msgid "Cancel"
+msgstr "Avbryt"
+
+msgid "Close"
+msgstr "Stäng"
+
+msgid "Pausing…"
+msgstr "Pausar…"
+
+msgid "Pause"
+msgstr "Pausa"
+
+msgid "Resume"
+msgstr "Återuppta"
+
+msgid "Check again"
+msgstr "Kontrollera igen"
+
+msgid "Retry"
+msgstr "Försök igen"
+
+msgid "Open folder"
+msgstr "Öppna mapp"
+
+msgid "Password required"
+msgstr "Lösenord krävs"
+
+msgid "Password"
+msgstr "Lösenord"
+
+msgid "Incorrect password."
+msgstr "Fel lösenord."
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Replace or skip files"
+msgstr "Ersätt eller hoppa över filer"
+
+msgid "Keep both"
+msgstr "Behåll båda"
+
+msgid "Skip"
+msgstr "Hoppa över"
+
+msgid "Replace"
+msgstr "Ersätt"
+
+msgid "Enter the password for {}."
+msgstr "Ange lösenordet för {}."
+
+msgid "Available"
+msgstr "Tillgängligt"
+
+msgid "Required, archive removed"
+msgstr "Behövs om arkivet tas bort"
+
+msgid "Required, archive kept"
+msgstr "Behövs om arkivet behålls"
+
+msgid "Reserved"
+msgstr "Reserverat"
+
+msgid "Available after extraction"
+msgstr "Ledigt efter uppackningen"
+
+msgid "Not enough"
+msgstr "Räcker inte"
+
+msgid "Restore complete"
+msgstr "Återställningen är klar"
+
+msgid "Restore failed"
+msgstr "Återställningen misslyckades"
+
+msgid "Restoring {}"
+msgstr "Återställer {}"
+
+msgid "Test complete"
+msgstr "Testet är klart"
+
+msgid "Test failed"
+msgstr "Testet misslyckades"
+
+msgid "Testing {}"
+msgstr "Testar {}"
+
+msgid "Extraction complete"
+msgstr "Uppackningen är klar"
+
+msgid "Extraction paused"
+msgstr "Uppackningen har pausats"
+
+msgid "Extraction failed"
+msgstr "Uppackningen misslyckades"
+
+msgid "Insufficient disk space"
+msgstr "För lite ledigt diskutrymme"
+
+msgid "Extracting {}"
+msgstr "Packar upp {}"
+
+msgid "Checking disk space…"
+msgstr "Kontrollerar diskutrymmet…"
+
+msgid "Converting it back to a standard archive. Extracted files are kept."
+msgstr "Återställer standardformatet. De uppackade filerna behålls."
+
+msgid "Verifying every entry. No files are written."
+msgstr "Kontrollerar alla poster. Inga filer skrivs."
+
+msgid "Pausing after the current batch…"
+msgstr "Pausar när den aktuella omgången är klar…"
+
+msgid "Verifying archive before extracting…"
+msgstr "Kontrollerar arkivet före uppackningen…"
+
+msgid "Progress is saved. The extraction can be resumed now or later."
+msgstr "Förloppet har sparats. Du kan återuppta uppackningen nu eller senare."
+
+msgid "All entries were extracted. The archive was kept."
+msgstr "Alla poster har packats upp. Arkivet finns kvar."
+
+msgid "All entries were extracted. The archive was removed."
+msgstr "Alla poster har packats upp. Arkivet har tagits bort."
+
+msgid "Test passed: 1 entry verified."
+msgid_plural "Test passed: {} entries verified."
+msgstr[0] "Testet lyckades. En post har verifierats."
+msgstr[1] "Testet lyckades. {} poster har verifierats."
+
+msgid "'{}' already exists in {}."
+msgstr "”{}” finns redan i {}."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "Med Ersätt tas den befintliga filen bort när uppackningen är klar. Med Hoppa över behålls den befintliga filen och arkivets kopia går förlorad. Med Behåll båda sparas även arkivets kopia, med ett nummer efter namnet."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "Med Ersätt tas den befintliga filen bort när uppackningen är klar. Med Hoppa över behålls den befintliga filen. Med Behåll båda sparas även arkivets kopia, med ett nummer efter namnet."
+
+msgid "Do the same for the next file"
+msgid_plural "Do the same for the next {} files"
+msgstr[0] "Gör likadant för nästa fil"
+msgstr[1] "Gör likadant för de följande {} filerna"
+
+msgid "Destination: {}"
+msgstr "Målmapp: {}"
+
+msgid "{} of {}"
+msgstr "{} av {}"
+
+msgid "Archive remaining: {}"
+msgstr "Kvar av arkivet: {}"
+
+msgid "Waiting for disk"
+msgstr "Väntar på disken"
+
+msgid "{}/s, {} remaining"
+msgstr "{}/s, {} kvar"
+
+msgid "less than 5 seconds"
+msgstr "mindre än 5 sekunder"
+
+msgid "{} second"
+msgid_plural "{} seconds"
+msgstr[0] "{} sekund"
+msgstr[1] "{} sekunder"
+
+msgid "{} minute"
+msgid_plural "{} minutes"
+msgstr[0] "{} minut"
+msgstr[1] "{} minuter"
+
+msgid "{} hour"
+msgid_plural "{} hours"
+msgstr[0] "{} timme"
+msgstr[1] "{} timmar"
+
+msgid "the 1 entry"
+msgid_plural "the {} entries"
+msgstr[0] "den post"
+msgstr[1] "de {} poster"
+
+msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
+msgstr "Det sparade uppackningsförloppet har tagits bort. Arkivet har inte ändrats. De uppackade filerna finns kvar i {}."
+
+msgid "Archive restored. It contains {} not yet extracted. Extracted files remain in {}."
+msgstr "Arkivet har återställts. Det innehåller {} som ännu inte har packats upp. De uppackade filerna finns kvar i {}."
+
+msgid "1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
+msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen som packades upp i dess ställe inte längre finns i arkivet."
+msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna som packades upp i deras ställe inte längre finns i arkivet."
+
+msgid "link"
+msgstr "länk"
+
+msgid "Progress is saved; the extraction can be resumed."
+msgstr "Förloppet har sparats. Du kan återuppta uppackningen."
+
+msgid "Folder"
+msgstr "Mapp"
+
+msgid "Link"
+msgstr "Länk"
+
+msgid "{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive."
+msgstr "{}. Stäng av ”Ta bort arkivet under uppackningen” om du vill packa upp arkivet och behålla det."
+
+msgid "Sufficient disk space"
+msgstr "Diskutrymmet räcker"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "För lite ledigt diskutrymme. Det behövs ytterligare {}."
+
+msgid "Removing the archive during extraction requires only {}."
+msgstr "Om arkivet tas bort under uppackningen behövs bara {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Utrymmet räcker också för att behålla arkivet."
+
+msgid "Most of the required space is one solid block, which can only be released after it is fully extracted."
+msgstr "Större delen av utrymmet behövs för ett enda sammanhängande komprimerat block. Utrymmet kan frigöras först när hela blocket har packats upp."
+
+msgid "The destination is on another drive, so removing the archive does not free space there."
+msgstr "Målmappen ligger på en annan enhet. Att ta bort arkivet frigör därför inget utrymme där."
+
+msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
+msgstr "Den här enheten kan inte frigöra utrymme inuti en fil. Det komprimerade arkivet ligger därför kvar i sin helhet tills uppackningen är klar."
+
+msgid "Extract with {} reserved"
+msgstr "Packa upp med {} i reserv"
+
+msgid "Extract without a reserve"
+msgstr "Packa upp utan reserv"
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run with {} reserved, with {} left once it finishes."
+msgstr "Bara reserven hindrar uppackningen. Det behövs {} och det finns {} ledigt. Du kan packa upp med {} i reserv. Efteråt finns {} kvar."
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run without one, with {} left once it finishes."
+msgstr "Bara reserven hindrar uppackningen. Det behövs {} och det finns {} ledigt. Du kan packa upp utan reserv. Efteråt finns {} kvar."
+
+msgid "Available: {}. Required: {}, plus {} reserved."
+msgstr "Tillgängligt utrymme: {}. Det behövs {} plus {} i reserv."
+
+msgid "Settings…"
+msgstr "Inställningar…"
+
+msgid "General"
+msgstr "Allmänt"
+
+msgid "Extraction"
+msgstr "Uppackning"
+
+msgid "Integration"
+msgstr "Integration"
+
+msgid "Advanced"
+msgstr "Avancerat"
+
+msgid "Appearance"
+msgstr "Utseende"
+
+msgid "System follows the light or dark setting of the operating system."
+msgstr "Välj System om HatchZip ska följa operativsystemets inställning för ljust eller mörkt läge."
+
+msgid "System"
+msgstr "System"
+
+msgid "Light"
+msgstr "Ljust"
+
+msgid "Dark"
+msgstr "Mörkt"
+
+msgid "After extracting"
+msgstr "Efter uppackning"
+
+msgid "The destination folder opens in the file manager when an extraction completes."
+msgstr "Målmappen öppnas i filhanteraren när uppackningen är klar."
+
+msgid "The result is shown in the window and nothing else is opened."
+msgstr "Resultatet visas i fönstret utan att något annat öppnas."
+
+msgid "Do nothing"
+msgstr "Gör ingenting"
+
+msgid "Open the folder"
+msgstr "Öppna mappen"
+
+msgid "Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open."
+msgstr "Gäller fönstret som öppnas via högerklicksmenyn. Det förblir öppet vid ett test, en paus eller ett fel."
+
+msgid "Every entry is read and checked before anything is extracted or removed, which takes longer."
+msgstr "Varje post läses och kontrolleras innan något packas upp eller tas bort. Det tar längre tid."
+
+msgid "Free space left untouched on the destination drive, so the system and other programs keep room to work."
+msgstr "Det här utrymmet lämnas ledigt på målenheten så att systemet och andra program har plats att arbeta."
+
+msgid "Default destination"
+msgstr "Förvald målmapp"
+
+msgid "Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive."
+msgstr "Varje arkiv får en egen undermapp med arkivets namn i den valda mappen. Med ”Extract here” i högerklicksmenyn packas filerna fortfarande upp bredvid arkivfilen."
+
+msgid "Each archive is extracted into a folder named after it, next to the archive."
+msgstr "Varje arkiv packas upp i en egen mapp bredvid arkivfilen. Mappen får arkivets namn."
+
+msgid "Next to the archive"
+msgstr "Bredvid arkivfilen"
+
+msgid "Always in a folder"
+msgstr "Alltid i en vald mapp"
+
+msgid "No folder chosen"
+msgstr "Ingen mapp har valts"
+
+msgid "When a file already exists"
+msgstr "Om en fil redan finns"
+
+msgid "Existing files are replaced. The old copies are kept until the extraction completes, then deleted."
+msgstr "Befintliga filer ersätts. De gamla kopiorna sparas tills uppackningen är klar och tas sedan bort."
+
+msgid "Existing files are kept, and the archive's copies of them are not."
+msgstr "De befintliga filerna behålls. Motsvarande filer i arkivet sparas inte."
+
+msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
+msgstr "För varje fil som redan finns i målmappen får du välja om du vill ersätta den, hoppa över den eller behålla båda."
+
+msgid "Ask"
+msgstr "Fråga"
+
+msgid "Adds HatchZip's extract and test entries to the right-click menu of archives."
+msgstr "Lägger till HatchZips kommandon för att packa upp och testa arkiv i högerklicksmenyn för arkivfiler."
+
+msgid "Settings file"
+msgstr "Inställningsfil"
+
+msgid "Settings are saved here as soon as they change."
+msgstr "Inställningarna sparas här så fort du ändrar dem."
+
+msgid "Show in Explorer"
+msgstr "Visa i Utforskaren"
+
+msgid "Show in Finder"
+msgstr "Visa i Finder"
+
+msgid "Show in the file manager"
+msgstr "Visa i filhanteraren"
+
+msgid "Every setting returns to its default, including the language and the appearance."
+msgstr "Alla inställningar återställs till sina standardvärden, även språk och utseende."
+
+msgid "Reset all settings…"
+msgstr "Återställ alla inställningar…"
+
+msgid "Reset all settings?"
+msgstr "Återställ alla inställningar?"
+
+msgid "The language, the appearance and every extraction setting return to their defaults. The right-click menu is not changed."
+msgstr "Språk, utseende och alla inställningar för uppackning återställs till sina standardvärden. Högerklicksmenyn påverkas inte."
+
+msgid "Reset"
+msgstr "Återställ"
+
+msgid "Select the default destination folder"
+msgstr "Välj standardmapp för uppackning"
+
+msgid "Archive {} of {}"
+msgstr "Arkiv {} av {}"
+
+msgid "All {} archives completed."
+msgstr "Alla {} arkiv är klara."
+
+msgid "Archive {} of {}. 1 more archive has not started."
+msgid_plural "Archive {} of {}. {} more archives have not started."
+msgstr[0] "Arkiv {} av {}. Ett arkiv till väntar i kön."
+msgstr[1] "Arkiv {} av {}. Ytterligare {} arkiv väntar i kön."
+
+msgid "Not started: {}."
+msgstr "Väntar i kön: {}."
+
+msgid "Required: {}. Available: {}."
+msgstr "Utrymme som behövs: {}. Tillgängligt: {}."
+
+msgid "Test cancelled. The archive was not modified."
+msgstr "Testet avbröts. Arkivet är oförändrat."
+
+msgid "Extraction cancelled. The archive was not modified."
+msgstr "Uppackningen avbröts. Arkivet är oförändrat."
+
+msgid "{} {}"
+msgstr "{} {}"
+
+msgid "{} {}."
+msgstr "{} {}."
+
+msgid "Extract selected…"
+msgstr "Packa upp markerade…"
+
+msgid "{} item selected. Extracting the selection keeps the archive unchanged."
+msgid_plural "{} items selected. Extracting the selection keeps the archive unchanged."
+msgstr[0] "{} objekt är markerat. Om du packar upp det behålls arkivet oförändrat."
+msgstr[1] "{} objekt är markerade. Om du packar upp dem behålls arkivet oförändrat."
+
+msgid "The selected entries were extracted. The archive was kept."
+msgstr "De markerade posterna har packats upp. Arkivet finns kvar."
+
+msgid "Extract all"
+msgstr "Packa upp alla"
+
+msgid "Extract {} archive inside"
+msgid_plural "Extract {} archives inside"
+msgstr[0] "Packa upp {} inbäddat arkiv"
+msgstr[1] "Packa upp {} inbäddade arkiv"
+
+msgid "Extract and remove {} archive inside"
+msgid_plural "Extract and remove {} archives inside"
+msgstr[0] "Packa upp och ta bort {} inbäddat arkiv"
+msgstr[1] "Packa upp och ta bort {} inbäddade arkiv"
+
+msgid "Only the files this run wrote were checked for archives."
+msgstr "HatchZip sökte efter arkiv enbart bland de filer som skrevs vid den här uppackningen."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "Du kan dra ut högst {} åt gången. Använd ”Packa upp markerade…” om du vill packa upp mer."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "Poster som du har dragit ut ur arkivet håller på att packas upp. Försök igen när de är klara."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgstr "I macOS är åtgärderna avstängda när de läggs till. Högerklicka på ett arkiv i Finder, välj Snabbåtgärder och sedan Anpassa… och markera åtgärderna för HatchZip. Det behöver du bara göra en gång."
+
+msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgstr "Välj Snabbåtgärder och sedan Anpassa… i Finder. Markera HatchZip-åtgärderna för att visa dem. Det behöver du bara göra en gång."

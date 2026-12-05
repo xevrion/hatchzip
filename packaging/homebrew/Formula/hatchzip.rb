@@ -12,23 +12,23 @@ class Hatchzip < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.12/hatchzip-aarch64-macos.tar.gz"
-      sha256 "94225d985236d329e3b0e83e7ba9c8f4360363a8f817a8555501eea4ba32ae48"
+      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.13/hatchzip-aarch64-macos.tar.gz"
+      sha256 "9f1e69e54997e720c31de2edea9ac86312cfe44393081df0bee38c6c285efe39"
     end
     on_intel do
-      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.12/hatchzip-x86_64-macos.tar.gz"
-      sha256 "281912cfc2246be9eae6abc3ffe2dd7ab379ebb5548bbb949413a310de6cb33d"
+      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.13/hatchzip-x86_64-macos.tar.gz"
+      sha256 "03452bbf00d95c1511a001a684e7d1cbde2cb815c41faa34cd5557b3cad5c5df"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.12/hatchzip-aarch64-linux.tar.gz"
-      sha256 "25dc5cdd1221128645c598fd358106afbad8c99f86c9310507449e42c154b567"
+      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.13/hatchzip-aarch64-linux.tar.gz"
+      sha256 "86fa98ece4c1336180c5f188cc207f4a7e7407494e434e354ae3cc0fae171b3e"
     end
     on_intel do
-      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.12/hatchzip-x86_64-linux.tar.gz"
-      sha256 "105f07cd83a0356fc6b84bd2949bbd82084c9cc7e31d9fb04ae3b909addb4783"
+      url "https://github.com/xevrion/hatchzip/releases/download/v0.1.13/hatchzip-x86_64-linux.tar.gz"
+      sha256 "fefc5b1d895112a988251af66c172662eda36ac31d820de5d5cc80893faae994"
     end
   end
 
