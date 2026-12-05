@@ -1,6 +1,6 @@
 {
   "name": "hatchzip",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "icon": "assets/icon/png/hatchzip-1024.png",
   "description": "Extract ZIP, 7z, RAR and tar archives on a nearly full disk: check the fit first, keep the archive when there is room, and ask before extracting in place.",
   "author": {
