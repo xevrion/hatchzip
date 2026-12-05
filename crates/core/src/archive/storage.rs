@@ -39,7 +39,6 @@ pub struct Storage {
     whole: AtomicBool,
     reads: Arc<Reads>,
     sfv_checked: AtomicBool,
-    #[cfg(feature = "rar")]
     selected_rar: bool,
 }
 
@@ -75,7 +74,11 @@ impl Storage {
     }
 
     #[cfg(feature = "rar")]
-    pub(crate) fn open_selected_rar(primary: &Path, selected: &[PathBuf]) -> Result<Self> {
+    pub(crate) fn open_selected_rar(
+        primary: &Path,
+        selected: &[PathBuf],
+        writable: bool,
+    ) -> Result<Self> {
         use std::collections::HashMap;
 
         let primary = std::path::absolute(primary)?;
@@ -128,15 +131,17 @@ impl Storage {
         if !choices.is_empty() {
             bail!("The selected RAR volumes do not belong to this set");
         }
-        let mut storage = Self::open_paths(paths, false)?;
-        storage.protect();
-        storage.selected_rar = true;
-        Ok(storage)
+        Ok(Self::open_paths(paths, writable)?.with_rar_selection())
     }
 
-    #[cfg(feature = "rar")]
     pub(crate) fn selected_rar(&self) -> bool {
         self.selected_rar
+    }
+
+    pub(crate) fn with_rar_selection(mut self) -> Self {
+        self.protect();
+        self.selected_rar = true;
+        self
     }
 
     fn open_paths(paths: Vec<PathBuf>, writable: bool) -> Result<Self> {
@@ -209,7 +214,6 @@ impl Storage {
             whole: AtomicBool::new(false),
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
-            #[cfg(feature = "rar")]
             selected_rar: false,
         })
     }
