@@ -7,6 +7,11 @@ const FILE_SHARE_DELETE: u32 = 0x4;
 const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_LOCK_VIOLATION: i32 = 33;
 
+/// `%LOCALAPPDATA%\HatchZip`.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    Some(super::absolute_env("LOCALAPPDATA")?.join("HatchZip"))
+}
+
 /// Whether a read failed because another handle holds a lock on the bytes.
 /// Locks on Windows are mandatory, even between two handles of one process.
 pub fn is_locked(e: &io::Error) -> bool {

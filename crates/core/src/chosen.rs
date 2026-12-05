@@ -32,21 +32,7 @@ fn dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(d));
     }
-    let var = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        var("LOCALAPPDATA")?.join("HatchZip")
-    } else if cfg!(target_os = "macos") {
-        var("HOME")?.join("Library/Application Support/HatchZip")
-    } else {
-        var("XDG_STATE_HOME")
-            .or_else(|| Some(var("HOME")?.join(".local/state")))?
-            .join("hatchzip")
-    };
-    Some(base.join("outputs"))
+    Some(platform::state_dir()?.join("outputs"))
 }
 
 /// One file per archive, named after its path. Two paths sharing a name
