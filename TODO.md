@@ -30,7 +30,7 @@ Ticked when it is merged and tested, not when it is started.
 - [x] `.tar.zst` and `.tar.xz` (see Formats)
 - [x] RAR, single files and volume sets (`.part1.rar`, `.rar` with `.r00`, ...): freed file by file, volumes deleted as they empty, a big stored file freed while it is written; solid RAR only with `--keep-archive`; behind the `rar` cargo feature, on in the release builds; encrypted file names (`-hp`) with the password, but no `restore` for them; no links; see Formats
 - [x] Native split ZIP (`.z01`, ...) (see Formats)
-- [ ] Check the volumes against an `.sfv` file next to the archive before starting, and stop if one doesn't match
+- [x] Check the volumes against an `.sfv` file next to the archive before starting, and stop if one doesn't match
 - [x] Extract several archives one after another from one command or one right-click, checking the space for each: `extract`, `check`, `test` and `list` take several archives, `extract` stops at the first that does not complete with a summary and its exit code; the right-click task window queues several on Linux, where Dolphin, GNOME Files and Nemo now hand over the whole selection. Explorer still starts one window per file, so queueing there needs a single-instance app
 - [ ] Android app (the engine is a library; Android's storage access rules are the open question)
 - [ ] The other direction: compress in place when there is no room for a copy. A folder: delete each file once its compressed copy is safely on disk. One huge file: free its start with hole punching as it is compressed, with resume points like extraction has. Phase 1 is done: `hatchzip pack` writes a new ZIP, stored or deflate, ZIP64 where needed, with HatchZip's own writer, and keeps the source folder
@@ -39,9 +39,9 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Nested archives: offer to extract the archives found inside, in place too (CLI `--nested`, and the app offers it)
 - [ ] Extract while downloading: read the archive from a URL and never store it (for formats that can be read front to back)
 - [ ] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish)
-- [ ] Packages: winget, Homebrew, AUR (`pacman -S hatchzip`), Gentoo GURU, Flatpak; Steam Deck notes (the AppImage runs in desktop mode)
+- [ ] Packages: winget (in review), AUR (`pacman -S hatchzip`), Gentoo GURU, Flatpak; Steam Deck notes (the AppImage runs in desktop mode). Done: Homebrew tap, Scoop bucket, PyPI
 - [ ] File-manager menus: Windows 11 top-level menu, COSMIC Files (Thunar done)
-- [ ] Antivirus false positives: signed Windows builds, a notarized macOS app (unsigned builds get flagged by VirusTotal engines and moved to the Trash by macOS), and an FAQ until then
+- [ ] Antivirus false positives: signed Windows builds (unsigned builds get flagged by VirusTotal engines), and an FAQ until then. The macOS app is signed and notarized
 - [ ] Android (several requests); iOS is out of reach for in-place work
 - [ ] `.dmg` disk images (requested): read-only UDIF images (zlib, bzip2, LZFSE, LZMA chunks) holding HFS+ or APFS; extracting the files means reading the file system inside, so first check whether a Rust reader exists
 
@@ -79,8 +79,8 @@ Ticked when it is merged and tested, not when it is started.
 - [x] macOS `HatchZip-<arch>.dmg` (ad hoc signed, "Open With" for zip, 7z and tar, CLI and man page inside): built for both architectures; the arm64 one opened, verified and run on a real Mac runner
 - [x] Linux `.deb`, `.rpm` (CLI, `hz`, app, man pages, completions, menu entry, icons) and AppImage: installed, run and removed in clean containers in the release dry run
 - [ ] Click through the installed apps by hand on real Windows and macOS desktops
-- [ ] winget, Homebrew, AUR, Flatpak
-- [ ] Code signing for Windows SmartScreen and macOS notarization (paid certificates)
+- [ ] winget (in review), AUR, Flatpak (Homebrew tap and Scoop bucket are done)
+- [ ] Code signing for Windows SmartScreen (macOS is signed with a Developer ID and notarized)
 
 ## Formats
 
@@ -107,9 +107,9 @@ Ticked when it is merged and tested, not when it is started.
 ## Website
 
 - [x] Plain static page in the spirit of 7-zip.org: downloads, what it does, measured results, limits (`site/`, about 11 KB, no JavaScript, strict CSP)
-- [ ] Pick and buy the domain, then fill in the canonical URL, sitemap and Open Graph URL
-- [ ] Deploy (GitHub Pages workflow is ready and manual-only; Cloudflare Pages also works)
-- [ ] Screenshots of the GUI once it exists
+- [x] Domain: hatchzip.dev, with the canonical URL, sitemap and Open Graph URL filled in
+- [x] Deploy with the GitHub Pages workflow
+- [x] Screenshots of the GUI
 
 ## Safety and polish
 
