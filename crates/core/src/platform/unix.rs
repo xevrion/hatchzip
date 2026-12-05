@@ -6,6 +6,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::SystemTime;
 
+#[cfg(feature = "rar")]
+pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
+    name.iter().map(|&c| char::from_u32(c as u32)).collect()
+}
+
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     match (fs::metadata(a), fs::metadata(b)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev(),

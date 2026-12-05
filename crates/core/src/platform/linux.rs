@@ -3,6 +3,9 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+#[cfg(feature = "rar")]
+pub(crate) use super::unix::decode_rar_path;
+
 pub use super::unix::{
     allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
     link_count, local_parts, local_time, mode_hides, name_problem, open_exclusive,

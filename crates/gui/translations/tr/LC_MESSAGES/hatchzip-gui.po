@@ -624,3 +624,11 @@ msgstr "macOS bunları kapalı olarak ekler. Bir kez açın: Finder'da bir arşi
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunları bir kez işaretleyin."
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "{} adlı RAR parçasını seçin"
+
+#: ui/main-window.slint
+msgid "Put all RAR volumes in one folder to extract."
+msgstr "Arşivi çıkarmak için tüm RAR parçalarını aynı klasöre koyun."
