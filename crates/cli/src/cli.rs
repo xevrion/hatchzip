@@ -148,21 +148,32 @@ pub enum Command {
             --keep-archive, which --only implies: the entries left out remain in it. A hard \
             link given brings its target along. An interrupted extraction resumes with the \
             same entries.\n\n\
-            An entry whose data is damaged stops the extraction where it is. With \
-            --skip-damaged it does not: what decodes of the entry is saved under its name plus \
+            An entry whose data does not decode stops the extraction where it is. With \
+            --skip-damaged it does not: what decoded of the entry is saved under its name plus \
             .damaged, never under its own name, the extraction continues, and the end of the \
-            run lists every such entry with how many bytes were saved, with exit status 6. In \
-            a solid 7z block, the entries after a damaged one are lost with it. This cannot be \
-            undone: the damaged entry's bytes are removed from the archive like every other \
-            entry's, so no other program can try to read them again, and restore cannot bring \
-            them back. It is never the default, it is asked about with the confirmation, and \
-            an interrupted extraction goes past damage only when --skip-damaged is given again. \
-            With --keep-archive nothing is removed, so nothing is lost by it. It covers ZIP \
-            entries that are stored or deflated and 7z blocks in LZMA, LZMA2, bzip2, Deflate \
-            or PPMd; a tar has no checksums to find damage \
-            with; a compressed tar, a RAR archive, an encrypted archive and an extraction that \
-            replaces existing files refuse it. Damage to the archive's index or headers is \
-            refused before anything is extracted, as without it."
+            run lists every such entry with how many bytes were saved, leaves the list in the \
+            output folder as hatchzip-damaged-entries.txt, and exits with status 6. A solid \
+            7z block goes on past a file that decodes to its end and only fails its checksum, \
+            so every other file of the block is still extracted. Where the block's decoder \
+            itself fails, nothing after that point can be decoded: the files after it in the \
+            same block are lost with nothing saved. This cannot be undone: the data of such \
+            entries is removed from the archive like every other entry's, so no other program \
+            can try to read it again, and restore cannot bring it back. It is never the \
+            default, it is asked about with the confirmation, and an interrupted extraction \
+            goes past damage only when --skip-damaged is given again. With --keep-archive \
+            nothing is removed, so nothing is lost by it.\n\n\
+            Before an entry is given up on, it is decoded a second time and has to fail at the \
+            same byte in the same way. That rules out a fault that happened once on the way. \
+            It does not rule out one that repeats: the second pass reads through the \
+            operating system's cache, which may answer with the same wrong bytes, and a \
+            failing drive can return the same wrong bytes every time.\n\n\
+            It covers ZIP entries that are stored or deflated, and 7z blocks that are stored \
+            or in LZMA, LZMA2, bzip2, Deflate or PPMd, with or without a BCJ or Delta filter. \
+            Other methods are never taken for damaged, and stop the extraction as without it. \
+            A tar has no checksums to find damage with. A compressed tar, a RAR archive and an \
+            encrypted archive refuse it, and it cannot be combined with --replace or \
+            --skip-existing. Damage to the archive's index or headers is refused before \
+            anything is extracted, as without it."
     )]
     Extract {
         #[command(flatten)]
@@ -191,7 +202,7 @@ pub enum Command {
         /// Go past damaged entries instead of stopping: save what decodes of
         /// each as NAME.damaged and continue. Their bytes are removed from the
         /// archive like the rest, so no other program can try them again
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
         skip_damaged: bool,
     },
     /// Show the space plan for an archive without modifying it

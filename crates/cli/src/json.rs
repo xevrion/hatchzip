@@ -120,6 +120,11 @@ pub struct DamagedJson {
     /// plus `.damaged`. `null` when nothing was saved.
     pub saved_path: Option<String>,
     pub reason: Damage,
+    /// An entry is decoded a second time before it is given up on. Zero
+    /// when that covered the whole entry. Otherwise only the data from this
+    /// byte of the entry on was decoded again: what came before was
+    /// extracted from archive data that was already released.
+    pub reread_from_byte: u64,
 }
 
 impl From<&DamagedEntry> for DamagedJson {
@@ -131,6 +136,7 @@ impl From<&DamagedEntry> for DamagedJson {
             saved_path: (d.saved > 0)
                 .then(|| member_path(&hatchzip_core::engine::damaged_path(&d.path))),
             reason: d.why,
+            reread_from_byte: d.reread_from,
         }
     }
 }

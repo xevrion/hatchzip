@@ -18,8 +18,8 @@ use sevenz_rust2::{
 use super::lzma2;
 use super::storage::{Reader, Storage, Tail};
 use super::{
-    BlockRestarts, Format, Item, Kind, Opened, PasswordNeeded, Restarts, Sink, Unit, Unmapped,
-    Unsupported, Worker, WrongPassword, is_symlink_mode, safe_path,
+    BlockRestarts, Format, Item, Kind, Opened, PasswordNeeded, Proof, Restarts, Sink, Unit,
+    Unmapped, Unsupported, Worker, WrongChecksum, WrongPassword, is_symlink_mode, safe_path,
 };
 
 /// Files with no data (directories, empty files) live only in the header.
@@ -34,6 +34,16 @@ struct SevenZ {
     storage: Arc<Storage>,
     archive: Archive,
     password: Password,
+    checks: Checks,
+}
+
+/// The CRC-32 checks HatchZip makes itself, taken out of `archive` so that
+/// sevenz-rust2 does not make them: see [`take_over_checks`].
+struct Checks {
+    /// By file, as the header numbers them: the CRC-32 the archive records.
+    crcs: Vec<Option<u64>>,
+    /// By block: what a failure to decode it proves, if its checks are here.
+    proofs: Vec<Option<Proof>>,
 }
 
 pub fn open(
@@ -83,11 +93,13 @@ pub fn open(
 
     let mut covered = vec![false; archive.files.len()];
     let mut units = Vec::with_capacity(archive.blocks.len() + 1);
+    let mut spans = Vec::with_capacity(archive.blocks.len());
     for (block, &start) in starts.iter().enumerate() {
         // Exactly the slice the decoder will walk, so items line up with
         // what it hands back.
         let first = archive.stream_map.block_first_file_index[block];
         let count = BlockDecoder::new(1, block, &archive, &password, &mut reader).entry_count();
+        spans.push(first..first + count);
         let files = archive
             .files
             .get(first..first + count)
@@ -131,16 +143,158 @@ pub fn open(
         });
     }
 
+    let mut archive = archive;
+    let checks = take_over_checks(&mut archive, &spans);
     Ok(Opened {
         name: "7z",
         format: Box::new(SevenZ {
             storage: storage.clone(),
             archive,
             password,
+            checks,
         }),
         units,
         tail_start,
     })
+}
+
+/// Whether a block in these methods fails to decode, once its decoder is
+/// built, only when its data is damaged, and what such a failure looks
+/// like ([`super::read_fault`]). Zstandard, Brotli and LZ4 can refuse valid
+/// data while reading it, such as a window larger than the decoder allows,
+/// and an encrypted block fails the same way with a wrong password, so
+/// those are never taken for damaged. The decoders that are vouched for
+/// can still run out of memory while reading, which they report as
+/// something else than damaged data, except the bzip2 crate, which then
+/// says its input ended early: a bzip2 block that ends early proves nothing.
+fn vouched(block: &Block) -> Option<Proof> {
+    use sevenz_rust2::EncoderMethod as Method;
+    let filters = [
+        Method::ID_DELTA,
+        Method::ID_BCJ_X86,
+        Method::ID_BCJ_PPC,
+        Method::ID_BCJ_IA64,
+        Method::ID_BCJ_ARM,
+        Method::ID_BCJ_ARM64,
+        Method::ID_BCJ_ARM_THUMB,
+        Method::ID_BCJ_SPARC,
+        Method::ID_BCJ_RISCV,
+        Method::ID_BCJ2,
+    ];
+    let codecs = [
+        Method::ID_COPY,
+        Method::ID_LZMA,
+        Method::ID_LZMA2,
+        Method::ID_BZIP2,
+        Method::ID_DEFLATE,
+        Method::ID_PPMD,
+    ];
+    let ids = || block.coders.iter().map(|c| c.encoder_method_id());
+    ids()
+        .all(|id| filters.contains(&id) || codecs.contains(&id))
+        .then(|| Proof {
+            end: !ids().any(|id| id == Method::ID_BZIP2),
+        })
+}
+
+/// Takes the CRC-32 checks of every block [`vouched`] for out of `archive`,
+/// for [`Checked`] to make. sevenz-rust2's own check answers a mismatch in
+/// place of the entry's last read, which loses the bytes of that read, and
+/// fails every read after it, so one file with a wrong checksum would end
+/// its whole block. A solid block whose decoder never faulted still decodes
+/// after such a file, and each file after it has a checksum of its own to
+/// be judged by.
+///
+/// A block is taken over only if every file with data in it has a checksum:
+/// then its files' checks cover all of its output, and the block's own,
+/// which sevenz-rust2 would report inside its last file, adds nothing. Any
+/// other block of several files is left to sevenz-rust2 and never taken for
+/// damaged. A block of one file stays with sevenz-rust2 as well, which
+/// checks it as a whole however the archive records the checksum: that
+/// check hands out every byte before it reports, and nothing follows the
+/// file. `spans` gives the files of each block.
+fn take_over_checks(archive: &mut Archive, spans: &[std::ops::Range<usize>]) -> Checks {
+    let mut crcs = vec![None; archive.files.len()];
+    let mut proofs = vec![None; archive.blocks.len()];
+    for (block, span) in spans.iter().enumerate() {
+        let Some(proof) = vouched(&archive.blocks[block]) else {
+            continue;
+        };
+        let Some(files) = archive.files.get_mut(span.clone()) else {
+            continue;
+        };
+        if files.iter().filter(|f| f.has_stream).count() == 1 {
+            proofs[block] = Some(proof);
+            continue;
+        }
+        if !files.iter().all(|f| f.has_crc || !f.has_stream) {
+            continue;
+        }
+        for (file, crc) in files.iter_mut().zip(&mut crcs[span.clone()]) {
+            if file.has_stream {
+                *crc = Some(file.crc);
+                file.has_crc = false;
+            }
+        }
+        archive.blocks[block].has_crc = false;
+        proofs[block] = Some(proof);
+    }
+    Checks { crcs, proofs }
+}
+
+/// An entry's data as the block's decoder hands it out, with its CRC-32
+/// taken on the way. A mismatch is reported once every byte has been
+/// handed on, as the error of the read that would have said the data is
+/// over, and leaves the decoder under it as it is.
+struct Checked<'a> {
+    data: &'a mut dyn Read,
+    crc: crc32fast::Hasher,
+    expected: u64,
+    /// Whether the data ended, and then whether it matched.
+    ended: Option<bool>,
+}
+
+impl<'a> Checked<'a> {
+    fn new(data: &'a mut dyn Read, expected: u64) -> Self {
+        Self {
+            data,
+            crc: crc32fast::Hasher::new(),
+            expected,
+            ended: None,
+        }
+    }
+
+    /// Reads whatever the sink left unread, so the checksum is of the whole
+    /// entry, and says whether it matched.
+    fn finish(mut self) -> io::Result<()> {
+        if self.ended.is_some() {
+            // The sink read to the end and has dealt with what it was told.
+            return Ok(());
+        }
+        let mut rest = [0u8; 8192];
+        while self.read(&mut rest)? > 0 {}
+        Ok(())
+    }
+}
+
+impl Read for Checked<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let wrong = || io::Error::new(io::ErrorKind::InvalidData, WrongChecksum);
+        match self.ended {
+            Some(true) => return Ok(0),
+            Some(false) => return Err(wrong()),
+            None if buf.is_empty() => return Ok(0),
+            None => {}
+        }
+        let n = self.data.read(buf)?;
+        if n > 0 {
+            self.crc.update(&buf[..n]);
+            return Ok(n);
+        }
+        let matched = u64::from(self.crc.clone().finalize()) == self.expected;
+        self.ended = Some(matched);
+        if matched { Ok(0) } else { Err(wrong()) }
+    }
 }
 
 fn inconsistent() -> anyhow::Error {
@@ -483,41 +637,8 @@ impl Format for SevenZ {
         }))
     }
 
-    /// A block in these methods fails to decode only when its data is
-    /// damaged: what they need in memory is settled when the decoder is
-    /// built, before any data is read. Zstandard, Brotli and LZ4 can refuse
-    /// valid data while reading it, such as a window larger than the decoder
-    /// allows, and an encrypted block fails the same way with a wrong
-    /// password, so those are never taken for damaged.
-    fn damage_proof(&self, unit: &Unit) -> bool {
-        use sevenz_rust2::EncoderMethod as Method;
-        let filters = [
-            Method::ID_DELTA,
-            Method::ID_BCJ_X86,
-            Method::ID_BCJ_PPC,
-            Method::ID_BCJ_IA64,
-            Method::ID_BCJ_ARM,
-            Method::ID_BCJ_ARM64,
-            Method::ID_BCJ_ARM_THUMB,
-            Method::ID_BCJ_SPARC,
-            Method::ID_BCJ_RISCV,
-            Method::ID_BCJ2,
-        ];
-        let codecs = [
-            Method::ID_COPY,
-            Method::ID_LZMA,
-            Method::ID_LZMA2,
-            Method::ID_BZIP2,
-            Method::ID_DEFLATE,
-            Method::ID_PPMD,
-        ];
-        !unit.encrypted
-            && self.archive.blocks.get(unit.key).is_some_and(|block| {
-                block.coders.iter().all(|c| {
-                    let id = c.encoder_method_id();
-                    filters.contains(&id) || codecs.contains(&id)
-                })
-            })
+    fn damage_proof(&self, unit: &Unit) -> Option<Proof> {
+        *self.checks.proofs.get(unit.key)?
     }
 
     fn restarts(&self, unit: &Unit, budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
@@ -594,11 +715,24 @@ impl Worker for SevenZWorker<'_> {
         // The decoder's callback can only return its own error type, so the
         // sink's real error waits here and replaces the generic one.
         let mut failed = None;
-        let mut items = unit.items.iter();
+        let first = self.fmt.archive.stream_map.block_first_file_index[unit.key];
+        let mut items = unit.items.iter().zip(first..);
         decoder
             .for_each_entries(&mut |_entry, data: &mut dyn Read| {
-                let item = items.next().expect("one item per block entry");
-                match sink.item(item, data) {
+                let (item, file) = items.next().expect("one item per block entry");
+                let handed = match self.fmt.checks.crcs.get(file).copied().flatten() {
+                    Some(crc) => {
+                        let mut data = Checked::new(data, crc);
+                        // A sink that returns without reading to the end,
+                        // as one does for a folder, has not seen the check.
+                        sink.item(item, &mut data).and_then(|()| {
+                            data.finish()
+                                .with_context(|| format!("checking '{}'", item.path.display()))
+                        })
+                    }
+                    None => sink.item(item, data),
+                };
+                match handed {
                     Ok(()) => Ok(true),
                     Err(e) => {
                         failed = Some(e);
@@ -773,6 +907,124 @@ mod tests {
 
     use super::*;
 
+    /// Every byte of an entry is handed on before a checksum that does not
+    /// match is reported, in place of the read that would have said the
+    /// data is over, and it is reported every time after. The decoder under
+    /// it is read no further than the entry.
+    #[test]
+    fn a_wrong_checksum_is_reported_after_the_last_byte() {
+        let data = b"what the block's decoder hands out for one file, then the next file";
+        let (file, rest) = data.split_at(40);
+        let is_wrong = |e: &io::Error| e.get_ref().is_some_and(|i| i.is::<WrongChecksum>());
+
+        for (crc, matches) in [
+            (crc32fast::hash(file), true),
+            (crc32fast::hash(file) ^ 1, false),
+        ] {
+            let mut block = file;
+            let mut checked = Checked::new(&mut block, u64::from(crc));
+            let mut out = Vec::new();
+            let mut buf = [0u8; 16];
+            let end = loop {
+                match checked.read(&mut buf) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => out.extend_from_slice(&buf[..n]),
+                    Err(e) => break Err(e),
+                }
+            };
+            assert_eq!(out, file, "every byte comes out either way");
+            assert_eq!(end.is_ok(), matches);
+            if let Err(e) = &end {
+                assert!(is_wrong(e), "{e:?}");
+                assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+                assert!(checked.read(&mut buf).is_err_and(|e| is_wrong(&e)));
+            } else {
+                assert_eq!(checked.read(&mut buf).unwrap(), 0);
+            }
+            // The sink has seen how it ended, so nothing more is said.
+            assert!(checked.finish().is_ok());
+        }
+
+        // A sink that returns before the end has not seen the check, which
+        // `finish` then makes over what is left.
+        for (crc, matches) in [
+            (crc32fast::hash(file), true),
+            (crc32fast::hash(file) ^ 1, false),
+        ] {
+            let mut block = file;
+            let mut checked = Checked::new(&mut block, u64::from(crc));
+            let mut some = [0u8; 10];
+            assert_eq!(checked.read(&mut some).unwrap(), 10);
+            match checked.finish() {
+                Ok(()) => assert!(matches),
+                Err(e) => assert!(!matches && is_wrong(&e), "{e:?}"),
+            }
+        }
+
+        // A read the decoder fails is passed on as it is.
+        struct Fails;
+        impl Read for Fails {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::OutOfMemory, "no memory"))
+            }
+        }
+        let mut fails = Fails;
+        let mut checked = Checked::new(&mut fails, 0);
+        let e = checked.read(&mut [0u8; 4]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(rest.len(), data.len() - 40);
+    }
+
+    /// The solid fixtures: a block of several files is checked here, file
+    /// by file, and vouched for; a block in a method that can fail for
+    /// other reasons, or that is encrypted, never is.
+    #[test]
+    fn checks_are_taken_over_for_vouched_blocks_of_several_files() {
+        let open = |name: &str, bytes: &[u8]| {
+            let tmp = TempDir::new().unwrap();
+            let path = tmp.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let storage = Arc::new(Storage::open(&path, false).unwrap());
+            let mut reader = storage.reader(None);
+            let mut archive = Archive::read(&mut reader, &Password::empty()).unwrap();
+            let spans: Vec<_> = (0..archive.blocks.len())
+                .map(|block| {
+                    let first = archive.stream_map.block_first_file_index[block];
+                    let count =
+                        BlockDecoder::new(1, block, &archive, &Password::empty(), &mut reader)
+                            .entry_count();
+                    first..first + count
+                })
+                .collect();
+            let had: Vec<bool> = archive.files.iter().map(|f| f.has_crc).collect();
+            let checks = take_over_checks(&mut archive, &spans);
+            (archive, checks, had)
+        };
+
+        for name in ["solid-lzma2", "solid-copy"] {
+            let (archive, checks, had) = open(name, fixture(name));
+            assert_eq!(archive.blocks.len(), 1, "{name}");
+            assert_eq!(checks.proofs, [Some(Proof { end: true })], "{name}");
+            let with_data = archive.files.iter().filter(|f| f.has_stream).count();
+            assert_eq!(with_data, 6, "{name}");
+            for (i, file) in archive.files.iter().enumerate() {
+                // Taken from sevenz-rust2 for every file with data, each of
+                // which had one, and for the block.
+                assert!(!file.has_crc, "{name}");
+                assert_eq!(checks.crcs[i].is_some(), file.has_stream, "{name}");
+                assert_eq!(had[i], file.has_stream, "{name}");
+            }
+            assert!(!archive.blocks[0].has_crc);
+        }
+
+        // Encrypted: never vouched for, nothing taken over.
+        let (archive, checks, had) = open("encrypted", fixture("encrypted"));
+        assert!(checks.proofs.iter().all(|p| p.is_none()));
+        assert!(checks.crcs.iter().all(|c| c.is_none()));
+        let has: Vec<bool> = archive.files.iter().map(|f| f.has_crc).collect();
+        assert_eq!(has, had);
+    }
+
     /// Archives from the real 7-Zip; see fixtures/7z/.
     fn fixture(name: &str) -> &'static [u8] {
         match name {
@@ -784,6 +1036,8 @@ mod tests {
             "filter" => include_bytes!("fixtures/7z/filter.7z"),
             "bcj2" => include_bytes!("fixtures/7z/bcj2.7z"),
             "encrypted" => include_bytes!("fixtures/7z/encrypted.7z"),
+            "solid-lzma2" => include_bytes!("fixtures/7z/solid-lzma2.7z"),
+            "solid-copy" => include_bytes!("fixtures/7z/solid-copy.7z"),
             _ => unreachable!(),
         }
     }

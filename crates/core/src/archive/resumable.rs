@@ -20,7 +20,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use libz_rs_sys as z;
 
 use super::storage::Reader;
-use super::{Codec, DamagedData, Stream};
+use super::{Codec, DamagedData, Fault, Stream};
 
 /// How much output from just before a resume point a decoder needs to start
 /// there: the deflate window.
@@ -337,7 +337,7 @@ impl Inflate {
     fn failure(&self, ret: i32) -> anyhow::Error {
         let e = anyhow!("its compressed data is damaged ({})", self.message());
         if ret == z::Z_DATA_ERROR {
-            DamagedData(e).into()
+            DamagedData::of(e, Fault::Decode)
         } else {
             e
         }

@@ -21,6 +21,9 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 /// The status of a run that went past damaged entries.
 const SKIPPED: i32 = 6;
 
+/// The list such a run leaves in the output folder.
+const LIST: &str = "hatchzip-damaged-entries.txt";
+
 const STORED: &str = "game/data/stored.bin";
 const DEFLATED: &str = "game/data/deflated.bin";
 const BZIPPED: &str = "game/data/bzipped.txt";
@@ -82,10 +85,35 @@ fn tree(out: &Path) -> Vec<String> {
 
 /// Checks a finished run: every entry of `files` not in `damaged` is there
 /// byte for byte, each damaged one exists only as `<name>.damaged` holding
-/// exactly the bytes given (or not at all, for `None`), and nothing else
-/// is in `out`.
+/// exactly the bytes given (or not at all, for `None`), the list of them is
+/// there if there are any and names each with what was saved, and nothing
+/// else is in `out`.
 fn assert_saved(out: &Path, files: &Files, damaged: &[(&str, Option<&[u8]>)]) {
-    let mut expected = Vec::new();
+    let mut lists = Vec::new();
+    if !damaged.is_empty() {
+        let list = fs::read_to_string(out.join(LIST))
+            .unwrap()
+            .replace('\\', "/");
+        for (name, saved) in damaged {
+            let line = match saved {
+                Some(bytes) if !bytes.is_empty() => {
+                    format!("bytes saved as {name}.damaged (")
+                }
+                _ => format!("{name}: nothing saved of {} bytes (", files[*name].len()),
+            };
+            assert!(list.contains(&line), "{line} is not in the list:\n{list}");
+            assert!(list.contains(&format!("\n{name}: ")), "{list}");
+        }
+        assert_eq!(list.lines().skip(4).count(), damaged.len(), "{list}");
+        lists.push(LIST);
+    }
+    assert_files(out, files, damaged, &lists);
+}
+
+/// [`assert_saved`] without looking into the list: `also` names what else
+/// is in `out`.
+fn assert_files(out: &Path, files: &Files, damaged: &[(&str, Option<&[u8]>)], also: &[&str]) {
+    let mut expected: Vec<String> = also.iter().map(|n| n.to_string()).collect();
     for (name, data) in files {
         match damaged.iter().find(|(d, _)| d == name) {
             None => {
@@ -126,7 +154,7 @@ fn zip_files() -> Files {
 /// With a stored and a deflated entry of the sizes given.
 fn zip_files_of(stored: usize, deflated: usize) -> Files {
     let mut files = Files::new();
-    files.insert("game/a-first.txt".into(), b"first\n".repeat(300));
+    files.insert("game/a-start.txt".into(), b"start\n".repeat(300));
     files.insert(STORED.into(), noise(stored, 3));
     files.insert(DEFLATED.into(), noise(deflated, 4));
     files.insert(BZIPPED.into(), b"compressible text\n".repeat(4000));
@@ -303,6 +331,13 @@ fn damage_stops_the_run_without_the_flag() {
         assert!(said.contains(STORED), "{said}");
         assert!(said.contains("--skip-damaged"), "{said}");
         assert!(said.contains("hatchzip restore"), "{said}");
+        // One failed decoding is not called damage: the message says what
+        // a second one at the same entry would show.
+        assert!(
+            said.contains("if it stops at this entry again, the entry is damaged in the archive"),
+            "{said}"
+        );
+        assert!(!said.contains("This entry is damaged"), "{said}");
         assert!(!case.out.join(STORED).exists());
         assert!(!damaged_file(&case.out, STORED).exists());
         // The run goes from the end of the archive, so it stopped at the
@@ -373,8 +408,44 @@ fn the_flag_is_confirmed_like_the_removal_of_the_archive() {
         said.contains("--yes") && said.contains("--skip-damaged"),
         "{said}"
     );
+    // A ZIP has no solid blocks, so nothing is said of them.
+    assert!(!said.contains("solid block"), "{said}");
     assert_eq!(fs::read(&case.archive).unwrap(), before);
     assert!(!case.out.exists());
+
+    // An archive with solid blocks: what is asked for includes that the
+    // files after data that cannot be decoded are lost with nothing saved.
+    let tmp = TempDir::new().unwrap();
+    let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
+    let out = tmp.path().join("out");
+    let solid_before = fs::read(&archive).unwrap();
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let solid_args = ["extract", a, "-o", o, "--keep-free", "0", "--skip-damaged"];
+    let run = hatchzip(&solid_args, &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("pass --yes to confirm")
+            && said.contains(
+                "In a solid block the files after data that cannot be decoded are lost with \
+                 nothing saved"
+            ),
+        "{said}"
+    );
+    assert_eq!(fs::read(&archive).unwrap(), solid_before);
+    let stopped = extract(&archive, &out, &[]);
+    assert_eq!(stopped.status.code(), Some(1));
+    let run = hatchzip(&solid_args, &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("pass --yes to confirm")
+            && said.contains(
+                "in a solid block the files after data that cannot be decoded are lost with \
+                 nothing saved"
+            ),
+        "{said}"
+    );
 
     // A run that stopped at damage, then asked to go past it without --yes.
     let stopped = extract(&case.archive, &case.out, &[("HATCHZIP_BATCH_ENTRIES", "1")]);
@@ -488,8 +559,8 @@ fn a_crash_in_one_large_batch_resumes_to_the_same_result() {
     }
 }
 
-/// A run that was allowed to go past damage, killed after its first damaged
-/// entry was committed, then resumed without the flag: it stops at the next
+/// A run that was allowed to go past damage, killed once a damaged entry
+/// was committed, then resumed without the flag: it stops at the next
 /// one, as any run without the flag does, and still reports the earlier one
 /// once the flag completes it.
 #[test]
@@ -531,6 +602,8 @@ fn a_resume_without_the_flag_stops_at_damage_again() {
     assert_eq!(damaged[0]["saved_bytes"], 200_000);
     assert_eq!(doc["archives"][0]["state"], "resuming");
     assert_eq!(damaged[0]["reason"], "checksum");
+    // Decoded a second time whole, not from a resume point.
+    assert_eq!(damaged[0]["reread_from_byte"], 0);
 
     let one_at_a_time = [("HATCHZIP_BATCH_ENTRIES", "1")];
     let run = extract(&case.archive, &case.out, &one_at_a_time);
@@ -538,6 +611,10 @@ fn a_resume_without_the_flag_stops_at_damage_again() {
     assert_eq!(run.status.code(), Some(1), "{said}");
     assert!(
         said.contains(DEFLATED) && said.contains("--skip-damaged"),
+        "{said}"
+    );
+    assert!(
+        said.contains("An earlier run of this extraction went past 1 damaged entry"),
         "{said}"
     );
     assert!(!damaged_file(&case.out, DEFLATED).exists());
@@ -588,31 +665,98 @@ fn restore_gives_back_what_is_left_and_says_what_is_not() {
         assert_no_side_files(&case.archive);
         let listed = text(&hatchzip(&["list", case.archive.to_str().unwrap()], &[]));
         assert!(listed.contains(DEFLATED), "{listed}");
+        let list = case.out.join(LIST);
         if committed {
             assert!(said.contains("went past 1 damaged entry"), "{said}");
+            assert!(said.contains("It is not in the restored archive"), "{said}");
             assert!(said.contains(&format!("{STORED}.damaged")), "{said}");
             assert!(!listed.contains(STORED), "{listed}");
             assert_eq!(
                 fs::read(damaged_file(&case.out, STORED)).unwrap(),
                 case.stored
             );
+            // The journal that recorded it is gone, so the list is left.
+            let listed = fs::read_to_string(&list).unwrap().replace('\\', "/");
+            assert!(listed.contains(&format!("\n{STORED}: all ")), "{listed}");
+            assert!(said.contains(LIST), "{said}");
         } else {
             assert!(!said.contains("damaged"), "{said}");
             assert!(listed.contains(STORED), "{listed}");
             assert!(!damaged_file(&case.out, STORED).exists());
+            assert!(!list.exists());
         }
         // What was restored extracts again, to the same end.
+        let list_before = fs::read(&list).ok();
         let run = skip(&case.archive, &case.out, &[]);
         assert_eq!(run.status.code(), Some(SKIPPED), "{}", text(&run));
-        assert_saved(&case.out, &case.files, &case.damaged());
+        if committed {
+            // The stored entry is no longer in the restored archive, so this
+            // extraction lists the other one only, and under another name:
+            // the list that is there is never replaced.
+            assert_eq!(fs::read(&list).ok(), list_before);
+            let second = case.out.join("hatchzip-damaged-entries-2.txt");
+            let listed = fs::read_to_string(&second).unwrap().replace('\\', "/");
+            assert!(listed.contains(&format!("\n{DEFLATED}: ")), "{listed}");
+            assert!(!listed.contains(STORED), "{listed}");
+            assert!(text(&run).contains("hatchzip-damaged-entries-2.txt"));
+            let lists = [LIST, "hatchzip-damaged-entries-2.txt"];
+            assert_files(&case.out, &case.files, &case.damaged(), &lists);
+        } else {
+            assert_saved(&case.out, &case.files, &case.damaged());
+        }
     }
+}
+
+/// Restoring an extraction that keeps the archive discards its progress
+/// and leaves the archive as it always was, so the damaged entries the run
+/// went past are still in it, and the message says that and not that they
+/// are missing from it.
+#[test]
+fn restore_of_a_kept_archive_says_it_still_holds_the_damaged_entries() {
+    let case = damaged_zip();
+    let before = fs::read(&case.archive).unwrap();
+    let names: Vec<&String> = case.files.keys().collect();
+    let past_stored = names.iter().rev().position(|n| *n == STORED).unwrap() + 1;
+    let crashed = extract_with(
+        &case.archive,
+        &case.out,
+        &["--keep-archive", "--skip-damaged"],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", &(past_stored - 1).to_string()),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert!(damaged_file(&case.out, STORED).exists());
+
+    let restored = hatchzip(&["restore", case.archive.to_str().unwrap()], &[]);
+    let said = text(&restored);
+    assert_ok(&restored);
+    assert!(said.contains("went past 1 damaged entry"), "{said}");
+    assert!(
+        said.contains("The archive was kept and still holds it as it was"),
+        "{said}"
+    );
+    assert!(!said.contains("not in the restored archive"), "{said}");
+    assert_eq!(fs::read(&case.archive).unwrap(), before);
+    assert_no_side_files(&case.archive);
+    assert_eq!(
+        fs::read(damaged_file(&case.out, STORED)).unwrap(),
+        case.stored
+    );
+    let list = fs::read_to_string(case.out.join(LIST)).unwrap();
+    assert!(
+        list.contains("The archive was kept and still holds every one of them"),
+        "{list}"
+    );
 }
 
 /// `--verify-first` finds the damage before anything is cut. With the flag
 /// it is listed before the run starts, which then goes past it. Damage the
 /// run would stop at is refused there, with the archive untouched.
 #[test]
-fn verify_first_lists_the_damage_and_goes_on() {
+fn verify_list_befores_the_damage_and_goes_on() {
     let case = damaged_zip();
     let run = extract_with(
         &case.archive,
@@ -622,7 +766,7 @@ fn verify_first_lists_the_damage_and_goes_on() {
     );
     let said = text(&run);
     assert!(said.contains("Damage found before extracting"), "{said}");
-    assert!(said.contains("2 entries or blocks do not verify"), "{said}");
+    assert!(said.contains("2 entries do not verify"), "{said}");
     assert_summary(&run, &case);
     assert_saved(&case.out, &case.files, &case.damaged());
     assert_consumed(&case.archive);
@@ -723,6 +867,54 @@ fn a_taken_damaged_name_refuses_the_flag() {
     assert!(!out.exists());
     // Without the flag it extracts like any archive.
     assert_ok(&extract(&archive, &out, &[]));
+
+    // An archive that holds the name of the list, in any case.
+    let tmp = TempDir::new().unwrap();
+    let mut files = zip_files();
+    files.insert("Hatchzip-Damaged-Entries.txt".into(), b"an entry".to_vec());
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let run = skip(&archive, &out, &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(LIST) && said.contains("cannot be saved in this extraction"),
+        "{said}"
+    );
+    assert_eq!(fs::read(&archive).unwrap(), zip);
+    assert!(!out.exists());
+    assert_no_side_files(&archive);
+    assert_ok(&extract(&archive, &out, &[]));
+}
+
+/// A file that is already at the name of the list is never replaced: the
+/// list goes under the next free name with a number, and the summary says
+/// which.
+#[test]
+fn the_list_never_replaces_a_file() {
+    let case = damaged_zip();
+    fs::create_dir_all(&case.out).unwrap();
+    fs::write(case.out.join(LIST), b"someone else's notes").unwrap();
+    let run = skip(&case.archive, &case.out, &[]);
+    assert_summary(&run, &case);
+    assert_eq!(
+        fs::read(case.out.join(LIST)).unwrap(),
+        b"someone else's notes"
+    );
+    let second = "hatchzip-damaged-entries-2.txt";
+    let list = fs::read_to_string(case.out.join(second))
+        .unwrap()
+        .replace('\\', "/");
+    assert!(list.contains(&format!("\n{STORED}: all ")), "{list}");
+    assert!(list.contains(&format!("\n{DEFLATED}: ")), "{list}");
+    assert!(
+        list.contains("removed from the archive with the rest"),
+        "{list}"
+    );
+    assert!(text(&run).contains(second), "{}", text(&run));
+    assert_files(&case.out, &case.files, &case.damaged(), &[LIST, second]);
 }
 
 /// Where the flag has nothing sound to do it is refused, with the archive
@@ -736,27 +928,31 @@ fn the_flag_is_refused_where_it_cannot_be_sound() {
     let existing = case.out.join("game/z-last.txt");
     fs::create_dir_all(existing.parent().unwrap()).unwrap();
     fs::write(&existing, b"already here").unwrap();
-    let run = extract_with(
-        &case.archive,
-        &case.out,
-        &["--replace", "--skip-damaged"],
-        &[],
-    );
+    // The two are never given together, whether or not anything is there
+    // to replace.
+    for with in ["--replace", "--skip-existing"] {
+        let run = extract_with(&case.archive, &case.out, &[with, "--skip-damaged"], &[]);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(2), "{said}");
+        assert!(
+            said.contains("cannot be used with") && said.contains("--skip-damaged"),
+            "{said}"
+        );
+        assert_eq!(fs::read(&case.archive).unwrap(), before);
+        assert_eq!(fs::read(&existing).unwrap(), b"already here");
+        assert_no_side_files(&case.archive);
+    }
+    // Nor is the flag taken by a run that was started replacing files and
+    // stopped at damage.
+    let stopped = extract_with(&case.archive, &case.out, &["--replace"], &[]);
+    assert_eq!(stopped.status.code(), Some(1), "{}", text(&stopped));
+    let left = fs::read(&case.archive).unwrap();
+    let run = skip(&case.archive, &case.out, &[]);
     let said = text(&run);
     assert_eq!(run.status.code(), Some(1), "{said}");
     assert!(said.contains("replaces existing files"), "{said}");
-    assert_eq!(fs::read(&case.archive).unwrap(), before);
-    assert_eq!(fs::read(&existing).unwrap(), b"already here");
-    assert_no_side_files(&case.archive);
-    // With nothing to replace, --replace changes nothing about it.
-    fs::remove_file(&existing).unwrap();
-    let run = extract_with(
-        &case.archive,
-        &case.out,
-        &["--replace", "--skip-damaged"],
-        &[],
-    );
-    assert_summary(&run, &case);
+    assert_eq!(fs::read(&case.archive).unwrap(), left);
+    assert!(!tree(&case.out).iter().any(|n| n.ends_with(".damaged")));
 
     // A compressed tar.
     let tmp = TempDir::new().unwrap();
@@ -872,15 +1068,117 @@ fn a_streamed_entry_is_saved_as_far_as_it_decoded() {
         assert!(said.contains("--skip-damaged"), "{said}");
         assert!(!case.out.join(STORED).exists());
         assert!(!tree(&case.out).iter().any(|n| n.ends_with(".damaged")));
+        // Part of the entry is out and its archive data released, so the
+        // message does not offer a restore, which is refused at this point.
+        assert!(
+            said.contains("`hatchzip restore` cannot give the archive back at this point"),
+            "{said}"
+        );
+        assert!(!said.contains("To stop instead, run"), "{said}");
+        let left = fs::read(&case.archive).unwrap();
+        let restore = hatchzip(&["restore", case.archive.to_str().unwrap()], &[]);
+        assert_eq!(restore.status.code(), Some(1), "{}", text(&restore));
+        assert!(
+            text(&restore).contains("already be released"),
+            "{}",
+            text(&restore)
+        );
+        assert!(fs::read(&case.archive).unwrap() == left);
     }
     // The flag then takes it from the resume point the journal holds.
     let run = skip(&case.archive, &case.out, &streamed);
     assert_summary(&run, &case);
     assert_saved(&case.out, &case.files, &case.damaged());
     assert_consumed(&case.archive);
+    // The stored entry decoded to its end both times, from its last resume
+    // point the second time: the wrong byte lies before that, in data that
+    // was released, and the line says how far the second decoding reached.
+    let said = text(&run);
+    let from = 8 * 1024 * 1024;
+    assert!(
+        said.contains(&format!(
+            "{STORED}: all 9000000 bytes saved as {STORED}.damaged (the data does not match \
+             its checksum, so part of it is wrong; only what follows byte {from} of it was \
+             decoded a second time"
+        )),
+        "{said}"
+    );
 
     let case = streamed_zip();
     let run = skip(&case.archive, &case.out, &streamed);
+    assert_summary(&run, &case);
+    assert_saved(&case.out, &case.files, &case.damaged());
+    assert_consumed(&case.archive);
+}
+
+/// What is saved of a damaged entry is read back before the entry is cut
+/// from the archive, like every file a run writes: a `.damaged` file that
+/// another program changed or removed in the meantime stops the run with
+/// nothing recorded, and the entry, which is still in the archive, is saved
+/// again by the next run.
+#[test]
+fn a_damaged_file_is_read_back_before_its_entry_is_cut() {
+    let saved = format!("{STORED}.damaged");
+    let one_at_a_time = ("HATCHZIP_BATCH_ENTRIES", "1");
+    for (how, says, keep) in [
+        ("REPLACE", "does not read back as it was written", false),
+        ("REMOVE", "disappeared", false),
+        // A kept archive is not read back, and still looks at the file.
+        (
+            "REMOVE",
+            "disappeared or changed before it was recorded",
+            true,
+        ),
+    ] {
+        let case = damaged_zip();
+        let knob = format!("HATCHZIP_{how}_AFTER_EXTRACT");
+        let mut flags = vec!["--skip-damaged"];
+        if keep {
+            flags.push("--keep-archive");
+        }
+        let env = [one_at_a_time, (knob.as_str(), saved.as_str())];
+        let run = extract_with(&case.archive, &case.out, &flags, &env);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(1), "{how}: {said}");
+        assert!(
+            said.contains(STORED) && said.contains(says),
+            "{how}: {said}"
+        );
+        // Nothing is recorded of it, and the archive still ends past its
+        // data.
+        let json = hatchzip(&["check", case.archive.to_str().unwrap(), "--json"], &[]);
+        let doc: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let recorded = doc["archives"][0]["damaged_entries"].as_array().unwrap();
+        assert!(recorded.is_empty(), "{how}: {doc}");
+        let (start, len) = data_of(&zip_bytes(&case.files), STORED);
+        assert!(fs::metadata(&case.archive).unwrap().len() >= (start + len) as u64);
+
+        let run = extract_with(&case.archive, &case.out, &flags, &[one_at_a_time]);
+        assert_summary(&run, &case);
+        assert_saved(&case.out, &case.files, &case.damaged());
+    }
+
+    // The last stretch of an entry that was streamed, which is all of it
+    // the archive still holds.
+    let case = streamed_zip();
+    let saved = format!("{DEFLATED}.damaged");
+    let streamed = ("HATCHZIP_STREAM_STEP", STEP);
+    let env = [streamed, ("HATCHZIP_REPLACE_AFTER_EXTRACT", saved.as_str())];
+    let run = skip(&case.archive, &case.out, &env);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(DEFLATED) && said.contains("does not read back as it was written"),
+        "{said}"
+    );
+    let json = hatchzip(&["check", case.archive.to_str().unwrap(), "--json"], &[]);
+    let doc: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let recorded = doc["archives"][0]["damaged_entries"].as_array().unwrap();
+    assert!(
+        recorded.iter().all(|d| d["path"] != DEFLATED),
+        "the deflated entry is not recorded: {doc}"
+    );
+    let run = skip(&case.archive, &case.out, &[streamed]);
     assert_summary(&run, &case);
     assert_saved(&case.out, &case.files, &case.damaged());
     assert_consumed(&case.archive);
@@ -981,7 +1279,12 @@ fn a_damaged_7z_file_is_saved_and_the_rest_come_out() {
         assert_eq!(saved.len(), original.len());
         let differ = saved.iter().zip(original).filter(|(a, b)| a != b).count();
         assert_eq!(differ, 1, "one byte of the file was flipped");
-        assert!(said.contains(&format!("{BIG}: all 3000000 bytes saved as {BIG}.damaged")));
+        // A block of one file is checked by the decoder as a whole, which
+        // hands out every byte of it before it says so.
+        assert!(said.contains(&format!(
+            "{BIG}: all 3000000 bytes saved as {BIG}.damaged (the data does not match its \
+             checksum"
+        )));
         // Empty files and folders have no data, and come out as always.
         assert!(out.join(EMPTY_DIR).is_dir());
         assert_saved(out, files, &[(BIG, Some(&saved))]);
@@ -1024,12 +1327,12 @@ fn a_damaged_7z_file_is_saved_and_the_rest_come_out() {
     }
 }
 
-/// A solid 7z block decodes only in order. The files before the damage come
-/// out whole, the one it is in is saved as far as it decoded, and the files
-/// after it in that block are lost with it and listed so. The other blocks
-/// are untouched by it.
+/// A file in a solid 7z block that decodes to its end but fails its checksum
+/// does not end the block: the decoder never faulted, so every file after
+/// it is decoded and judged by its own checksum. The large file here does
+/// not compress, so a flipped byte of the block is a flipped byte of it.
 #[test]
-fn a_damaged_solid_block_loses_what_follows_the_damage() {
+fn a_solid_block_goes_on_past_a_file_that_fails_its_checksum() {
     let build = |dir: &Path| {
         let files = sample_files();
         let archive = sevenz_of(dir, "game.7z", &files, true);
@@ -1043,49 +1346,39 @@ fn a_damaged_solid_block_loses_what_follows_the_damage() {
         (archive, files)
     };
     // `sevenz_of` puts the files into three blocks in name order, and the
-    // large file is in the one that is damaged.
-    let all: Vec<String> = sample_files()
-        .iter()
-        .filter(|(_, data)| !data.is_empty())
-        .map(|(name, _)| name.clone())
-        .collect();
-    let per_block = sample_files().len().div_ceil(3);
+    // large file is in the one that is damaged, with files after it.
     let names: Vec<String> = sample_files().keys().cloned().collect();
-    let block: Vec<&String> = names
-        .chunks(per_block)
+    let block = names
+        .chunks(names.len().div_ceil(3))
         .find(|c| c.iter().any(|n| n == BIG))
-        .unwrap()
-        .iter()
-        .filter(|n| all.contains(n))
-        .collect();
-    let at = block.iter().position(|n| *n == BIG).unwrap();
-    let (before, after) = (&block[..at], &block[at + 1..]);
-    assert!(!before.is_empty() && !after.is_empty());
+        .unwrap();
+    let at = block.iter().position(|n| n == BIG).unwrap();
+    assert!(
+        at > 0
+            && block[at + 1..]
+                .iter()
+                .any(|n| !sample_files()[n].is_empty())
+    );
 
     let check = |run: &Output, out: &Path, files: &Files, archive: &Path| {
         let said = text(run);
         assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
-        // The damage lies halfway into the block, in the large file, whose
-        // beginning decoded before it.
+        // All of the large file came out, with the one byte that is wrong.
         let saved = fs::read(damaged_file(out, BIG)).unwrap();
         let original = &files[BIG];
-        assert!(saved.len() > 1_000_000 && saved.len() <= original.len());
-        assert_eq!(&saved[..1_000_000], &original[..1_000_000]);
-        assert!(saved != *original);
-        let mut damaged: Vec<(&str, Option<&[u8]>)> = vec![(BIG, Some(&saved))];
-        for name in after {
-            damaged.push((name.as_str(), None));
-            assert!(
-                said.contains(&format!("{name}: nothing saved of")),
-                "{name}: {said}"
-            );
-        }
-        assert!(said.contains("follows a damaged entry in the same solid block"));
+        assert_eq!(saved.len(), original.len());
+        let differ = saved.iter().zip(original).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 1, "one byte of the file was flipped");
         assert!(
-            said.contains(&format!("{} entries are damaged", after.len() + 1)),
+            said.contains("1 entry is damaged in the archive and was not extracted whole"),
             "{said}"
         );
-        assert_saved(out, files, &damaged);
+        assert!(said.contains(&format!("{BIG}: all 3000000 bytes saved as {BIG}.damaged")));
+        assert!(said.contains("does not match its checksum"), "{said}");
+        assert!(!said.contains("nothing saved of"), "{said}");
+        // Every other file, the ones after it in its block included, is
+        // there byte for byte.
+        assert_saved(out, files, &[(BIG, Some(&saved))]);
         assert_consumed(archive);
     };
 
@@ -1127,20 +1420,17 @@ fn a_damaged_solid_block_loses_what_follows_the_damage() {
     let run = extract_with(&archive, &out, &["--keep-archive", "--skip-damaged"], &[]);
     assert_eq!(run.status.code(), Some(SKIPPED), "{}", text(&run));
     assert_eq!(fs::read(&archive).unwrap(), before_bytes);
-    for name in before {
-        assert_eq!(
-            &fs::read(out.join(name.as_str())).unwrap(),
-            &files[name.as_str()]
-        );
-    }
-    assert!(damaged_file(&out, BIG).exists());
+    let saved = fs::read(damaged_file(&out, BIG)).unwrap();
+    assert_saved(&out, &files, &[(BIG, Some(&saved))]);
 }
 
-/// `--only` extracts a selection while the archive is kept. In a solid
-/// block, an entry left out that is damaged still takes the selected ones
-/// after it with it; the ones before it come out.
+/// `--only` extracts a selection while the archive is kept. An entry left
+/// out of it that fails its checksum costs the selection nothing, in its
+/// own solid block either: the block is decoded on, the selected entries
+/// after it come out whole, and since nothing selected is missing the run
+/// ends as any other.
 #[test]
-fn a_selection_loses_what_follows_damage_in_its_block() {
+fn a_selection_is_not_touched_by_a_checksum_failure_outside_it() {
     let tmp = TempDir::new().unwrap();
     let files = sample_files();
     let archive = sevenz_of(tmp.path(), "game.7z", &files, true);
@@ -1174,16 +1464,370 @@ fn a_selection_loses_what_follows_damage_in_its_block() {
         &[],
     );
     let said = text(&run);
-    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert_ok(&run);
+    assert!(!said.contains(&format!("{BIG}:")), "{said}");
+    for name in [ahead, behind, apart] {
+        assert_eq!(fs::read(out.join(name)).unwrap(), files[name], "{name}");
+    }
+    assert_eq!(tree(&out), [ahead, behind, apart]);
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}
+
+/// A 7z archive made by the real 7-Zip (`crates/core/src/archive/fixtures/7z`),
+/// copied so the file in the repository is never the one opened, with the
+/// byte at `at` changed by `xor`.
+fn damaged_fixture(dir: &Path, name: &str, at: usize, xor: u8) -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/archive/fixtures/7z")
+        .join(name);
+    let mut bytes = fs::read(from).unwrap();
+    bytes[at] ^= xor;
+    let archive = dir.join(name);
+    fs::write(&archive, bytes).unwrap();
+    archive
+}
+
+/// `noise` of the fixtures' `generate.py`.
+fn fixture_noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed;
+    (0..len)
+        .map(|_| {
+            x = (x * 1_103_515_245 + 12_345) & 0x7FFF_FFFF;
+            (x >> 16) as u8
+        })
+        .collect()
+}
+
+/// `text` of the fixtures' `generate.py`.
+fn fixture_text(len: usize, seed: u64) -> Vec<u8> {
+    let words: Vec<String> = (0..32)
+        .map(|i| {
+            let word = fixture_noise(2 + i % 5, 1000 + i as u64);
+            word.iter().map(|b| format!("{b:02x}")).collect()
+        })
+        .collect();
+    let (mut x, mut out, mut line) = (seed, Vec::new(), 0);
+    while out.len() < len {
+        let mut picked = Vec::new();
+        for _ in 0..3 {
+            x = (x * 1_103_515_245 + 12_345) & 0x7FFF_FFFF;
+            picked.push(words[(x >> 16) as usize % words.len()].as_str());
+        }
+        let picked = picked.join(" ");
+        out.extend(format!("{line:06} {picked} loads the level and its textures\n").bytes());
+        line += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+/// What `solid-lzma2.7z` and `solid-copy.7z` hold: six files in one solid
+/// block, in this order, random ones between text.
+fn solid_files() -> Files {
+    let mut files = Files::new();
+    files.insert("game/a.bin".into(), fixture_noise(3_000, 11));
+    files.insert("game/b.bin".into(), fixture_noise(12_000, 12));
+    files.insert("game/c.txt".into(), fixture_text(10_000, 13));
+    files.insert("game/d.txt".into(), fixture_text(14_000, 14));
+    files.insert("game/e.bin".into(), fixture_noise(2_000, 15));
+    files.insert("game/f.txt".into(), fixture_text(8_000, 16));
+    files
+}
+
+/// Where the damage goes in the fixtures, as offsets into the archive.
+/// Their README says what lies at each.
+mod at {
+    /// `solid-lzma2.7z`: byte 1,596 of `b.bin`, inside a chunk that is
+    /// stored, so only that byte of the output changes.
+    pub const LZMA2_B: usize = 4_634;
+    /// `solid-lzma2.7z`: the control byte of the chunk that begins 7,768
+    /// bytes into `d.txt`. Changed by `NO_CHUNK` it is no chunk at all.
+    pub const LZMA2_D: usize = 18_320;
+    /// `solid-lzma2.7z`: the control byte of the last chunk, which begins
+    /// 4,056 bytes into `f.txt`, the last file.
+    pub const LZMA2_F: usize = 22_267;
+    pub const NO_CHUNK: u8 = 0xE3;
+    /// `solid-copy.7z`: byte 500 of `b.bin` and byte 100 of `f.txt`. The
+    /// block is stored from byte 32 on.
+    pub const COPY_B: usize = 32 + 3_000 + 500;
+    pub const COPY_F: usize = 32 + 41_000 + 100;
+}
+
+/// The fixtures hold what the tests below compare with.
+#[test]
+fn the_solid_fixtures_extract_whole_when_nothing_is_damaged() {
+    for name in ["solid-lzma2.7z", "solid-copy.7z"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = damaged_fixture(tmp.path(), name, 0, 0);
+        let out = tmp.path().join("out");
+        let run = skip(&archive, &out, &[]);
+        assert_ok(&run);
+        assert_saved(&out, &solid_files(), &[]);
+        assert_consumed(&archive);
+    }
+}
+
+/// Archives from the real 7-Zip with one file of a solid block failing its
+/// checksum and nothing else wrong: in the middle of an LZMA2 block, in the
+/// middle of a stored block, and in the last file of one. `7zz x` gives
+/// every other file whole and this one with its wrong byte, and so does the
+/// run: the file is saved whole as `.damaged`, all the others byte for byte.
+#[test]
+fn a_checksum_failure_in_a_7zip_solid_block_costs_that_file_only() {
+    for (fixture, at, name, byte) in [
+        ("solid-lzma2.7z", at::LZMA2_B, "game/b.bin", 1_596),
+        ("solid-copy.7z", at::COPY_B, "game/b.bin", 500),
+        ("solid-copy.7z", at::COPY_F, "game/f.txt", 100),
+    ] {
+        let files = solid_files();
+        let mut wrong = files[name].clone();
+        wrong[byte] ^= 0x01;
+        let what = format!("{fixture} at {at}");
+
+        let tmp = TempDir::new().unwrap();
+        let archive = damaged_fixture(tmp.path(), fixture, at, 0x01);
+        let out = tmp.path().join("out");
+        let stopped = extract(&archive, &out, &[]);
+        let said = text(&stopped);
+        assert_eq!(stopped.status.code(), Some(1), "{what}: {said}");
+        assert!(
+            said.contains(name) && said.contains("--skip-damaged"),
+            "{said}"
+        );
+        assert!(!out.join(name).exists() && !damaged_file(&out, name).exists());
+
+        let run = skip(&archive, &out, &[]);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(SKIPPED), "{what}: {said}");
+        assert!(
+            said.contains("1 entry is damaged in the archive and was not extracted whole"),
+            "{what}: {said}"
+        );
+        let size = wrong.len();
+        assert!(
+            said.contains(&format!("{name}: all {size} bytes saved as {name}.damaged")),
+            "{what}: {said}"
+        );
+        assert!(
+            said.contains("does not match its checksum"),
+            "{what}: {said}"
+        );
+        assert_saved(&out, &files, &[(name, Some(&wrong))]);
+        assert_consumed(&archive);
+
+        // Kept, the archive is byte for byte what it was.
+        let tmp = TempDir::new().unwrap();
+        let archive = damaged_fixture(tmp.path(), fixture, at, 0x01);
+        let before = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract_with(&archive, &out, &["--keep-archive", "--skip-damaged"], &[]);
+        assert_eq!(run.status.code(), Some(SKIPPED), "{what}: {}", text(&run));
+        assert_saved(&out, &files, &[(name, Some(&wrong))]);
+        assert_eq!(fs::read(&archive).unwrap(), before);
+    }
+}
+
+/// How much of `name` was saved, which has to be the start of the file up
+/// to less than a kilobyte before `decodes`, where its data stops decoding:
+/// a decoder is asked for a kilobyte at a time, and returns nothing of the
+/// read it fails in.
+fn saved_up_to(out: &Path, files: &Files, name: &str, decodes: usize) -> Vec<u8> {
+    let saved = fs::read(damaged_file(out, name)).unwrap();
     assert!(
-        said.contains(&format!("{behind}: nothing saved of")),
+        saved.len() <= decodes && saved.len() + 1024 > decodes,
+        "{} bytes of {name} saved, with {decodes} that decode",
+        saved.len()
+    );
+    assert!(saved == files[name][..saved.len()], "{name}.damaged");
+    saved
+}
+
+/// An archive from the real 7-Zip whose solid block stops decoding in its
+/// fourth file of six. `7zz x` gives the three before it whole, the start
+/// of the fourth and nothing of the last two; so does the run, which says
+/// that the two are lost with nothing saved. Killed around its commits too.
+#[test]
+fn a_7zip_solid_block_ends_where_its_decoder_fails() {
+    let files = solid_files();
+    let build = |dir: &Path| damaged_fixture(dir, "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
+    let check = |run: &Output, out: &Path, kept: bool| {
+        let said = text(run);
+        assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+        let saved = saved_up_to(out, &files, "game/d.txt", 7_768);
+        assert!(
+            said.contains("3 entries are damaged in the archive and were not extracted whole"),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!(
+                "game/d.txt: {} of 14000 bytes saved as game/d.txt.damaged (its data could \
+                 not be decoded past that point)",
+                saved.len()
+            )),
+            "{said}"
+        );
+        for lost in [
+            "game/e.bin: nothing saved of 2000 bytes",
+            "game/f.txt: nothing saved of 8000 bytes",
+        ] {
+            assert!(
+                said.contains(&format!(
+                    "{lost} (it follows a damaged entry in the same solid block)"
+                )),
+                "{said}"
+            );
+        }
+        let left = match kept {
+            true => "The archive was kept and still holds them as they are",
+            false => "nothing is left of the 2 with nothing saved",
+        };
+        assert!(said.contains(left), "{said}");
+        assert_saved(
+            out,
+            &files,
+            &[
+                ("game/d.txt", Some(&saved)),
+                ("game/e.bin", None),
+                ("game/f.txt", None),
+            ],
+        );
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let out = tmp.path().join("out");
+    // Without the flag the run stops in the block. It may be decoded on
+    // several threads there, which stop as soon as any of them meets a
+    // failure, so the message does not pin the damage on the entry it names.
+    let stopped = extract(&archive, &out, &[]);
+    let said = text(&stopped);
+    assert_eq!(stopped.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("or of one after it in the same solid block")
+            && said.contains("--skip-damaged"),
         "{said}"
     );
-    assert!(!said.contains(&format!("{BIG}:")), "{said}");
+    // Nothing of the block is committed or saved as damaged.
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+    assert!(!out.join("game/d.txt").exists());
+    let run = skip(&archive, &out, &[]);
+    check(&run, &out, false);
+    assert_consumed(&archive);
+
+    for point in ["after-extract", "after-journal"] {
+        for after in 0..2 {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path());
+            let out = tmp.path().join("out");
+            let crashed = skip(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+                ],
+            );
+            assert!(!crashed.status.success(), "{point}#{after}");
+            assert_ne!(crashed.status.code(), Some(SKIPPED), "{point}#{after}");
+            let run = skip(&archive, &out, &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+            check(&run, &out, false);
+            assert_consumed(&archive);
+        }
+    }
+
+    // Kept, the archive is byte for byte what it was.
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract_with(&archive, &out, &["--keep-archive", "--skip-damaged"], &[]);
+    check(&run, &out, true);
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}
+
+/// The same in the last file of the block: there is nothing after it to
+/// lose, so it is the one entry listed.
+#[test]
+fn a_decoder_failure_in_the_last_file_of_a_7zip_block_costs_that_file_only() {
+    let files = solid_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_F, at::NO_CHUNK);
+    let out = tmp.path().join("out");
+    let run = skip(&archive, &out, &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    let saved = saved_up_to(&out, &files, "game/f.txt", 4_056);
+    assert!(
+        said.contains("1 entry is damaged in the archive and was not extracted whole"),
+        "{said}"
+    );
+    assert!(!said.contains("nothing saved of"), "{said}");
+    assert_saved(&out, &files, &[("game/f.txt", Some(&saved))]);
+    assert_consumed(&archive);
+}
+
+/// `--only` on a block whose decoder fails in an entry left out: the
+/// selected entry before it comes out, the one after it is lost and listed,
+/// and nothing is said of the entry that was not selected.
+#[test]
+fn a_selection_loses_what_follows_a_decoder_failure_in_its_block() {
+    let files = solid_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let (ahead, behind) = ("game/c.txt", "game/e.bin");
+    let run = extract_with(
+        &archive,
+        &out,
+        &["--skip-damaged", "--only", ahead, "--only", behind],
+        &[],
+    );
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(
+        said.contains(&format!("{behind}: nothing saved of 2000 bytes")),
+        "{said}"
+    );
+    assert!(!said.contains("game/d.txt:"), "{said}");
     assert_eq!(fs::read(out.join(ahead)).unwrap(), files[ahead]);
-    assert_eq!(fs::read(out.join(apart)).unwrap(), files[apart]);
-    assert_eq!(tree(&out), [ahead, apart]);
-    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    assert_eq!(tree(&out), [ahead, LIST]);
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}
+
+/// `--verify-first` reads a solid block the way the run does: on past a
+/// checksum failure, and no further than a decoder failure, where it says
+/// how many entries are lost behind it.
+#[test]
+fn verify_first_says_what_a_solid_block_loses() {
+    let tmp = TempDir::new().unwrap();
+    let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
+    let out = tmp.path().join("out");
+    let run = extract_with(&archive, &out, &["--verify-first", "--skip-damaged"], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(
+        said.contains("Damage found before extracting: 1 entry does not verify"),
+        "{said}"
+    );
+    assert!(
+        said.contains("'game/d.txt'")
+            && said.contains("(the 2 entries after it in its block cannot be decoded either)"),
+        "{said}"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_B, 0x01);
+    let out = tmp.path().join("out");
+    let run = extract_with(&archive, &out, &["--verify-first", "--skip-damaged"], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(
+        said.contains("1 entry does not verify") && said.contains("'game/b.bin'"),
+        "{said}"
+    );
+    assert!(!said.contains("cannot be decoded either"), "{said}");
 }
 
 /// A local header that no longer reads as one is damage to the archive's
@@ -1213,11 +1857,12 @@ fn an_unreadable_local_header_is_refused_before_anything_is_touched() {
     }
 }
 
-/// A drive or a cable that returns a wrong byte for one read fails a
-/// checksum exactly as damage does. An entry is taken for damaged only if it
-/// fails again when it is read again, so such a misread costs nothing: the
-/// run stops with nothing saved as damaged, and the archive, which is whole,
-/// extracts in full afterwards.
+/// A read that returns a wrong byte once fails a checksum exactly as damage
+/// does. An entry is taken for damaged only if it fails the same way when
+/// it is decoded a second time, so such a misread costs nothing: the run
+/// stops with nothing saved as damaged, and the archive, which is whole,
+/// extracts in full afterwards. A wrong byte the system keeps returning is
+/// not told from damage this way, and nothing here claims it is.
 #[test]
 fn an_entry_that_decodes_when_read_again_is_not_damaged() {
     let tmp = TempDir::new().unwrap();
@@ -1233,10 +1878,12 @@ fn an_entry_that_decodes_when_read_again_is_not_damaged() {
     let said = text(&run);
     assert_eq!(run.status.code(), Some(1), "{said}");
     assert!(
-        said.contains("decoded without a fault when it was read again")
-            && said.contains("Nothing was saved as damaged"),
+        said.contains("decoded without a fault when it was decoded a second time")
+            && said.contains("nothing was saved as damaged"),
         "{said}"
     );
+    // Not damage, so nothing here suggests going past it.
+    assert!(!said.contains("--skip-damaged"), "{said}");
     assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
     assert!(!out.join(STORED).exists());
     // Nothing of the batch was committed, so the archive is as it was.

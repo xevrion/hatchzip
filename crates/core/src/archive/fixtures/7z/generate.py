@@ -60,6 +60,18 @@ PLAIN = {
     "game/readme.txt": b"7z restart point fixture\n",
 }
 
+# Six files for one solid block, in the order 7-Zip packs them: random
+# files, which a compressor can only store, between text files. Their output
+# lies at 0, 3,000, 15,000, 25,000, 39,000 and 41,000 of the block.
+SOLID = {
+    "game/a.bin": noise(3_000, 11),
+    "game/b.bin": noise(12_000, 12),
+    "game/c.txt": text(10_000, 13),
+    "game/d.txt": text(14_000, 14),
+    "game/e.bin": noise(2_000, 15),
+    "game/f.txt": text(8_000, 16),
+}
+
 # What the method fixtures hold, a few KiB.
 TINY = {
     "game/text.txt": text(20_000, 8),
@@ -98,3 +110,7 @@ make("ppmd.7z", TINY, "-m0=ppmd")
 make("filter.7z", TINY, "-m0=bcj", "-m1=lzma2")
 make("bcj2.7z", TINY, "-m0=bcj2", "-m1=lzma2", "-m2=lzma", "-m3=lzma", "-mb0:1", "-mb0s1:2", "-mb0s2:3")
 make("encrypted.7z", TINY, "-mx=1", "-pfixture")
+# 4 KiB LZMA2 blocks, so the random files lie in chunks of their own. Without
+# `-ms=100f1g`, 7-Zip gives every stored file a block to itself.
+make("solid-lzma2.7z", SOLID, "-m0=lzma2:d=4k:c=4k", "-mmt=2", "-ms=on")
+make("solid-copy.7z", SOLID, "-m0=copy", "-ms=100f1g")
