@@ -1615,7 +1615,7 @@ impl Found {
     /// other, so only a file's bytes are compared.
     fn of(index: usize, item: &Item, fault: Fault, tally: &Tally) -> Self {
         let (bytes, crc) = match item.kind {
-            Kind::File => (tally.bytes, tally.crc.clone().finalize()),
+            Kind::File => (tally.bytes, tally.sum()),
             _ => (0, 0),
         };
         Self {
@@ -1669,17 +1669,33 @@ fn fill(data: &mut dyn Read, buf: &mut [u8], piece: usize) -> Filled {
     filled
 }
 
-/// How much a sink has read of an entry, and the CRC-32 of it.
+/// How much a sink has read of an entry, and the CRC-32 of it where that
+/// is needed: for the read back, and for comparing two passes over a unit.
+/// An extraction that does neither sums nothing, as before.
 #[derive(Default)]
 struct Tally {
     bytes: u64,
-    crc: crc32fast::Hasher,
+    crc: Option<crc32fast::Hasher>,
 }
 
 impl Tally {
+    fn new(summed: bool) -> Self {
+        Self {
+            bytes: 0,
+            crc: summed.then(crc32fast::Hasher::new),
+        }
+    }
+
     fn add(&mut self, data: &[u8]) {
         self.bytes += data.len() as u64;
-        self.crc.update(data);
+        if let Some(crc) = &mut self.crc {
+            crc.update(data);
+        }
+    }
+
+    /// The CRC-32 so far, or 0 where none is taken.
+    fn sum(&self) -> u32 {
+        self.crc.clone().map_or(0, crc32fast::Hasher::finalize)
     }
 }
 
@@ -3988,7 +4004,7 @@ impl Sink for DiskSink<'_> {
         let index = self.watch.handed;
         self.watch.handed += 1;
         if self.only.is_some_and(|o| !picks(o, &item.path)) {
-            let mut tally = Tally::default();
+            let mut tally = Tally::new(self.watch.job.skip);
             return match self.skip(data, &mut tally) {
                 Ok(()) => Ok(()),
                 // Nothing of an entry left out is saved or listed, but it
@@ -4100,7 +4116,7 @@ impl DiskSink<'_> {
         let part = part_path(&dest);
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
-        let mut tally = Tally::default();
+        let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &mut tally) {
             // Damaged data is kept as far as it decoded, as
             // `<name>.damaged` and never as the entry itself. Any other
@@ -4121,7 +4137,7 @@ impl DiskSink<'_> {
                     at: At::Damaged,
                     from: 0,
                     len: tally.bytes,
-                    crc: tally.crc.finalize(),
+                    crc: tally.sum(),
                     head: None,
                     unreadable: false,
                 }),
@@ -4136,7 +4152,7 @@ impl DiskSink<'_> {
                 at: At::Final,
                 from: 0,
                 len: item.size,
-                crc: tally.crc.finalize(),
+                crc: tally.sum(),
                 head: None,
                 unreadable: owner_cannot_read(item),
             });
@@ -4304,7 +4320,7 @@ impl Sink for VerifySink<'_> {
     fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
         let index = self.handed;
         self.handed += 1;
-        let mut tally = Tally::default();
+        let mut tally = Tally::new(self.found.is_some());
         let Err(e) = self.read(item, data, &mut tally) else {
             return Ok(());
         };
