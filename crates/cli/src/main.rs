@@ -1111,6 +1111,13 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             }
         }
     }
+    // The switch is easy to leave set in a profile, so every run says so.
+    if std::env::var_os("HATCHZIP_NO_READ_BACK").is_some_and(|v| v == "1") {
+        eprintln!(
+            "warning: HATCHZIP_NO_READ_BACK=1 is set, so files are not read back before \
+             the archive is cut"
+        );
+    }
     // Installed once: a second handler can't be set in the same process.
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::Relaxed) {

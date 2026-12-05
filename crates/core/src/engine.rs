@@ -1649,7 +1649,9 @@ impl Run<'_> {
                      another program changed the file, or the disk did not store it correctly. \
                      The archive data behind them is already released, so they cannot be \
                      extracted again, and nothing more was cut. Put the file back as it was at \
-                     {}, then run the same command again",
+                     {}, then run the same command again. If it cannot be put back, running \
+                     with HATCHZIP_NO_READ_BACK=1 set finishes the entry with the changed \
+                     bytes left in it",
                     at.written,
                     part.display()
                 ),
