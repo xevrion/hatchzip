@@ -341,15 +341,149 @@ These are refused while the archive is still untouched:
 
 ## Packing
 
-`hatchzip pack` (`crates/core/src/pack/`) is the other half of the round trip: it makes a ZIP from a folder, which HatchZip later extracts in place. This release keeps the folder unchanged and requires `--keep-source`, so it needs free space for the whole archive; one archive on the same disk as its files is not a backup. Removing each source file once it is safely in the archive is the next phase, and plain `pack` is left free for it.
+`hatchzip pack` (`crates/core/src/pack/`) is the other half of the round trip: it makes a ZIP from a folder, which HatchZip later extracts in place. It has two modes, and one of them must be named. With `--keep-source` the folder is left unchanged, so the run needs free space for the whole archive. With `--remove-sources` each file is removed once it is safely in the archive, so a folder larger than the free space can be packed; see [Removing sources](#removing-sources). Either way, an archive on the same disk as its files is a single copy of them.
 
 `pack::plan` walks the folder and refuses whatever it can before a byte is written: an archive inside the folder or one that already exists, a drive root, a mount point, system folders and the home folder taken whole (`platform::system_folders`), another drive mounted inside, devices, pipes and sockets, junctions and reparse points other than symbolic links, cloud placeholders (`platform::special_file`), non-UTF-8 names, names ending in a HatchZip suffix that extraction refuses, and names that would not come back under the same name. HatchZip's reader, like the zip crate and Windows tools, takes `\` for a separator and `:` for a drive, so a file named `a\b.txt` would come back as a folder and `..\x` would be refused as a traversal; names that `platform::name_problem` rejects on this system are refused as well. Symbolic links are stored as their target text and never followed; those that point outside the folder are stored too and listed. The plan counts the most space the archive can take: every file stored, or at deflate's worst. zlib's bound covers levels 2 to 9; level 1 is zlib-rs's fast encoder, which grows noise by about 5.5% (33,554,432 bytes came out as 35,389,397), so its bound adds an eighth.
 
-`pack::writer` is HatchZip's own ZIP writer rather than `zip::ZipWriter`, because removing sources will need to write entries at offsets it controls, cut back to a committed length after a crash, and write the central directory from a journal. Each local header is written first and its CRC and sizes patched in once the data is written, so no entry has a data descriptor and every size is where in-place extraction looks first. A file whose deflate output is larger than itself is written again stored. ZIP64 sizes go into the local header whenever the file's worst case could pass 4 GiB, and the end records switch to ZIP64 by size, offset or entry count. The modification time goes in the extended timestamp for 1970 to January 2038, which other readers take as signed 32 bits, and in the NTFS field outside that, besides the MS-DOS time.
+`pack::writer` is HatchZip's own ZIP writer rather than `zip::ZipWriter`, because removing sources needs to write entries at offsets it controls, cut back to a committed length after a crash, and write the central directory from a journal. Each local header is written first and its CRC and sizes patched in once the data is written, so no entry has a data descriptor and every size is where in-place extraction looks first. A file whose deflate output is larger than itself is written again stored. ZIP64 sizes go into the local header whenever the file's worst case could pass 4 GiB, and the end records switch to ZIP64 by size, offset or entry count. The modification time goes in the extended timestamp for 1970 to January 2038, which other readers take as signed 32 bits, and in the NTFS field outside that, besides the MS-DOS time.
 
-`pack::pack` writes to `<archive>.hatchzip-pack-part`, locked with `File::try_lock` from creation until the archive has its name, so a second run on the same output refuses instead of removing it. When the entries and the central directory are written, the file is flushed and read back twice through the same handle: the zip crate must list every entry under its name, and `archive::read_back_zip`, the listing extraction uses, must give every entry the path and kind it was packed from. Only then is it renamed with `platform::rename_no_replace` (`renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, and a hard link where the file system has none of them), so a file that appeared at the archive's name in the meantime is never replaced. Any failure, a full disk or Ctrl+C removes the temporary file. A leftover from a run that crashed is removed by the next run, under the same lock, only if it is empty or starts with a ZIP local header; anything else at that name refuses the run. Extraction refuses entries ending in `.hatchzip-pack-part`, and `.hatchzip-pack` is kept among the progress suffixes for the journal of a pack that removes its sources.
+`pack::pack` writes to `<archive>.hatchzip-pack-part`, locked with `File::try_lock` from creation until the archive has its name, so a second run on the same output refuses instead of removing it. When the entries and the central directory are written, the file is flushed and read back twice through the same handle: the zip crate must list every entry under its name, and `archive::read_back_zip`, the listing extraction uses, must give every entry the path and kind it was packed from. Only then is it renamed with `platform::rename_no_replace` (`renameat2` with `RENAME_NOREPLACE` on Linux, `renamex_np` with `RENAME_EXCL` on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, and a hard link where the file system has none of them), so a file that appeared at the archive's name in the meantime is never replaced. Any failure, a full disk or Ctrl+C removes the temporary file. A leftover from a run that crashed is removed by the next run, under the same lock, only if it is empty or starts with a ZIP local header; anything else at that name refuses the run. Extraction refuses entries ending in `.hatchzip-pack-part` or `.hatchzip-packing`, and `.hatchzip-pack` is among the progress suffixes, as the journal of a pack that removes its sources.
 
 `crates/cli/tests/pack.rs` packs a sample tree (unicode names, empty files and folders, odd modes, links, times before 1980) stored, at levels 6 and 9, and with every ZIP64 field forced by the debug knob `HATCHZIP_PACK_ZIP64`, extracts each archive in place and compares SHA-256, mode and time of every file, every folder and every link. It packs 65,536 entries to check ZIP64 by count, kills a run with `HATCHZIP_PACK_CRASH_AFTER` and checks no archive has the final name, and checks each refusal writes nothing. A file over 4 GiB is covered by an ignored test run by hand.
+
+### Removing sources
+
+`pack --remove-sources` (`crates/core/src/pack/remove.rs`) removes the person's own files, which may exist nowhere else. So it is never the default, it asks before it starts (`--yes` answers for a script), and everything below leans towards refusing, stopping and keeping the file. The rule:
+
+**A source file is removed only after its compressed bytes are in the archive and flushed to disk, read back, decoded and compared byte for byte with the file, and the journal that records them is flushed too. At any crash, every file is still in the folder unchanged, or committed in the archive, or both.**
+
+This mirrors extraction's rule with removing a source in the place of truncating the archive.
+
+#### Files
+
+| File | Holds |
+|---|---|
+| `<archive>.hatchzip-packing` | The archive while it is packed. Created only where nothing exists, never through a link, and locked with `File::try_lock` for the run. It gets the archive's name once it is complete. |
+| `<archive>.hatchzip-pack` | The journal, JSON, replaced atomically as the extraction journal is (`.tmp`, flush, rename, flush the folder). |
+| A record in the person's profile | The archive and the folder, in `packs/` next to the extraction records (`crates/core/src/chosen.rs`). |
+
+The archive is not written under its own name: without its index it is not a ZIP yet, and a reader that searches from the end could take a ZIP stored inside it for the whole archive. It is not written under `.hatchzip-pack-part` either, the name a pack that keeps its sources uses, since the next such run removes a leftover there. `session::locate` refuses a path ending in `.hatchzip-packing`, so `extract`, `check`, `list` and `test` never open one, and a pack that keeps its sources refuses an archive with a journal or an unfinished file next to it.
+
+A resume removes files, so it follows a journal only when the profile record names the same archive and folder, for the reason in [Whose journal it is](#whose-journal-it-is). A journal without the record is refused and nothing is removed. A pack record and an extraction record are kept apart, so neither vouches for a journal of the other kind.
+
+#### The journal
+
+| Field | Meaning |
+|---|---|
+| `kind`, `version` | `hatchzip-pack` and 1. A journal of another kind or a later version is refused |
+| `source`, `archive` | The folder, canonical, and the archive's name once it is complete |
+| `method`, `level` | Compression, which a resume goes on with whatever it is asked |
+| `committed_len` | The archive's length after the latest commit. Everything past it is an uncommitted batch, whose sources were never touched |
+| `entries` | Per committed file or link: name, local header offset, method, compressed size, size, CRC-32, mode, modified time, whether the header holds ZIP64 sizes, and the source's identity when it was read (size, modified and change time, file ID, volume). The identity is a record only |
+| `folders` | Every folder with its mode and modified time as they were before anything was removed, since removing a file changes its folder's time. Their entries are written at the end |
+| `kept` | Committed entries whose source was left in the folder, with why, and whether the source held the entry's bytes when it was compared |
+| `done`, `final_len` | The folder entries and the central directory are written and flushed, and the archive is this long. Only its name, the emptied folders and the journal are left |
+| `restoring` | `pack --restore` was started. From then on the pack is only ever undone |
+
+When it is loaded, every name must be a path below the folder, the entries must not overlap, and none may reach past `committed_len`.
+
+The journal is rewritten whole at every commit, and holds one record per entry, so the bytes written for it grow with the square of the number of files. That is the cost of the simple format; an entry log that is only appended to is not built.
+
+#### One batch
+
+1. **Choose the batch.** From the next file in the order the folder was walked, take files while their worst-case size in the archive (stored, or deflate's bound, with headers) fits in the space free right now, minus `--keep-free` and minus the room kept for the folder entries, the central directory and the journal. A batch holds at most 512 files and 2 GiB.
+2. **Open each source** without following a link. On Windows the share mode lets others only read, so nothing can write to the file, rename it or delete it while it is open. Its identity must be what the walk recorded.
+3. **Compress it into the archive** at the archive's end, as a pack that keeps its sources does.
+4. **Check the source did not change**: the open file and the name must both still have the identity recorded at step 2. A file that changed, or that could not be read, is dropped: the archive is wound back to where its entry began, the file is left alone, and the run reports it at the end.
+5. **Flush the archive**: `fsync` on Linux, `F_FULLFSYNC` on macOS, `FlushFileBuffers` on Windows.
+6. **Compare.** For every entry of the batch, the local header is read back from the archive and must say what was written; the data is decoded and its length and CRC-32 checked; and the decoded bytes are compared one by one with the source, opened and read again. If the archive does not read back, the batch is dropped and nothing of it is removed. If the source differs, its entry stays and the source is kept and listed.
+7. **Commit.** The journal is saved with the batch's entries and the new `committed_len`.
+8. **Remove the sources**, each only if the name still has the identity the comparison saw, and every folder from the source folder down to it is a folder and not a link. Files are unlinked, not moved to the trash, which would free nothing. Then the folders are flushed: one `syncfs` on Linux, each folder elsewhere.
+
+When every file is packed:
+
+9. The folder entries, the central directory and the end records are written after `committed_len` from the journal, flushed, and read back: the zip crate must list every entry under its name, and `archive::read_back_zip` must give every entry the path and kind it was packed from. Then the journal records `done`.
+10. The archive is renamed to its name with `platform::rename_no_replace`, and its folder flushed.
+11. The folders the run emptied are removed, from the deepest up, then the folder that was packed, each only if it is empty. A folder that holds anything stays.
+12. The journal is deleted, then the record.
+
+Symbolic links are packed in the batches like files, their target text compared with the entry before the link is removed. On Windows, extraction writes a link back as a small text file, so a pack that removes sources refuses a folder that holds one.
+
+#### What the comparison proves
+
+- That the writer, the offsets and the decoder agree, and that the bytes the system holds for the archive decode to exactly the bytes the source holds now. It is a comparison of contents, not of checksums, so it does not rest on CRC-32.
+- Not that the drive holds them. A read right after a flush may be answered from memory. There is no `--verify-from-disk`: a read that goes around the cache is `O_DIRECT` on Linux, which some file systems refuse, `F_NOCACHE` on macOS, which still serves pages already in memory, and `FILE_FLAG_NO_BUFFERING` on Windows through a second handle, which the run's own lock refuses. No test could show on all three that such a read came from the drive, so it is left out rather than claimed.
+- The cost: every file is read twice, once to compress it and once to compare it, and the archive is read once.
+
+#### Resume
+
+Running the same command again resumes.
+
+1. The journal is loaded and checked, and the profile record must name its archive and folder. Then the folder is walked and checked again as for a new run, except that what is left of committed entries is not checked: it is compared instead.
+2. The archive is cut back to `committed_len`. It must not be shorter.
+3. For every committed entry whose source is still in the folder, the entry is read back and **compared byte for byte with the source**, whatever the journal says about it. Equal: the source is removed, unless it has another hard link. Different: it is kept and listed. So the worst a wrong journal can do is have a file removed that the archive holds byte for byte. An entry that does not read back from the archive stops the run before anything more is removed.
+4. The files still to pack go on in batches.
+
+| Interrupted during | State on disk | What a resume does |
+|---|---|---|
+| Choosing, opening, compressing | Bytes past `committed_len`; sources untouched | Cuts the archive back, packs the batch again |
+| Flushing, comparing | Same | Same |
+| Committing | The atomic rename happened or not | The row above or the row below |
+| Removing sources | Some committed files removed, some still in the folder | Compares each one still there with the archive, removes it if equal, goes on |
+| Writing the index | `done` not set; bytes past `committed_len` | Cuts them off, writes the index again |
+| Renaming, removing folders | `done` set | Renames if that is still to do, removes the folders that are empty, finishes. The folder that was packed may already be gone, and the run is then found by its journal alone |
+| The disk filling in a batch | A write fails | The batch is dropped, the archive cut back, the run stops with status 3 and says how much to free |
+
+`Ctrl+C` drops the batch being packed in the same way, and the run exits with status 130.
+
+#### Restore
+
+`hatchzip pack --restore <archive>` stops a pack for good and puts the files back:
+
+1. The journal records `restoring`. From here the pack command refuses to go on, so a restore that was begun is never undone by packing more.
+2. The archive is cut back to `committed_len`, and every committed source still in the folder is compared and removed as in a resume: it is about to come back from the archive.
+3. The archive is finished as it is, exactly as step 9 does, and given its name. It is now an ordinary ZIP of what was packed.
+4. It is extracted in place into the folder it was packed from by the ordinary engine (`session::open`, `session::begin`, `engine::Run`), with its journal, its record and its resume. A file that is still in the folder at the path of an entry was kept by the pack. If it held the entry's bytes, as a file with a second hard link does, it stays as it is and the archive's copy is dropped ("Skip" in [Replacing existing files](#replacing-existing-files)). If it had changed, both stay: the folder's own under its name, the archive's copy next to it as `name (2).ext` ("Keep both"). Nothing of the person's is replaced.
+5. Every folder gets the mode and time the journal recorded, then the pack's journal and record are deleted.
+
+If the archive and its extraction journal are both gone when a restore is run again, the extraction either completed or the archive was moved away. The two are told apart by looking for every packed file in the folder: if any is missing, the restore stops and asks for the archive.
+
+Its space need is that of extracting the archive in place.
+
+#### Refused before anything is touched
+
+Besides what every pack refuses:
+
+- An archive on another drive than the folder: the archive has to grow where the files leave.
+- A folder on a network file system or a FUSE mount, where a flush may not mean what it says. On Windows a network share is recognised; a user-space file system is not.
+- A folder inside iCloud Drive or `~/Library/CloudStorage` on macOS, or inside a OneDrive folder on Windows, where removing a file can remove it from the cloud. Other sync clients are not recognised; see below.
+- A file with another hard link: removing one name frees nothing, and the names would come back as separate files. `--keep-hard-links` packs it and keeps it.
+- Anything with metadata a ZIP made here does not hold: extended attributes (on macOS these include resource forks, Finder tags and the quarantine mark; on Linux, access control lists and capabilities), a macOS access control list, the macOS flags for hidden, locked and append-only, and on Windows alternate data streams, permissions of the file's own rather than inherited ones, and the read-only, hidden, system and encrypted attributes. `--drop-metadata` packs them without. Three macOS attributes are not counted, since the system attaches them for its own bookkeeping and every file an app touched has one: `com.apple.provenance`, `com.apple.macl` and `com.apple.lastuseddate#PS`. Nor is the SELinux label on Linux.
+- A file of 1 MiB or more whose space on disk is less than its size by a quarter and by more than 1 MiB: a sparse file, or one the file system compresses, extracts back in full, so the way back may not fit. `--allow-sparse` packs it.
+- Names in one folder that differ only in case, unless the folder is known to keep them apart: extraction would refuse them here, and the pack could not be undone.
+- A path longer than extraction can write on this system.
+- A symbolic link, on Windows.
+- An archive that could pass 4 GiB on FAT.
+- Too little free space for the largest file's worst case, the index, the journal and `--keep-free`.
+- A journal without the profile record, a folder already being packed into another archive, an archive or an unfinished file already at the names the run would use, and a pack whose restore has begun.
+
+#### Space
+
+At any moment the disk holds the files not yet removed and the archive so far, and a batch adds its compressed size before it frees its sources. The least that can work is a batch of one file: the largest file's worst-case size in the archive, plus the folder entries and central directory (about 110 bytes and the name for each entry at the most), plus twice the journal, plus `--keep-free`. `pack --remove-sources --check` reports that number and writes nothing. The worst case is used rather than a guess at the ratio, since media does not compress and a check that promised and then failed would be worse than one that asks for more. A batch is sized against the space free at that moment, so a run with more room takes larger batches.
+
+Snapshots (APFS local snapshots, Time Machine, Volume Shadow Copy, btrfs, ZFS) keep removed files, so the free space may not grow. The run is safe then: it stops when the next file does not fit and says so.
+
+#### What is not guaranteed
+
+- **A change another program makes to a file while it is packed, on Linux and macOS.** Nothing keeps a program from writing there. A change that alters the file's size, modified time or change time is noticed and the file kept. One that alters none of them, such as a write through a memory mapping whose time is not yet updated, is not noticed between the comparison and the removal.
+- **A file another program has open.** On Windows it is left in the folder and listed. On Linux and macOS it is removed if it compares equal; its space stays in use until the program closes it, and what the program writes afterwards is lost.
+- **That the drive kept what it was told to.** A flush is as good as the drive's promise. A drive that acknowledges a flush it did not do can lose data on power loss; killing the process cannot show this, and no power cut test is run.
+- **Sync clients that are not recognised**, such as Dropbox or Google Drive in a folder of their own.
+- **Metadata**: creation times and owners are never kept, and setuid, setgid and sticky bits are not set again, as for any extraction. `--check` counts the files of another owner and those with such bits.
+
+#### Tests
+
+`crates/cli/tests/pack_remove.rs` kills a run with `HATCHZIP_CRASH_AT` after the record, the creation of the archive and the journal's start, after every entry, after a batch is compressed, flushed, compared and committed, after every single removal, after the folders are flushed, after the index, after `done`, after the rename and after every folder is removed, at several counts each. After each kill it checks, against the contents taken before the run, that every file is in the folder unchanged or decodes from the archive below `committed_len` to exactly its bytes, and that nothing next to the folder changed. The same command then has to finish, the archive has to equal the one an uninterrupted run makes entry for entry (name, kind, method, sizes, CRC-32, mode, offset, and a file's time), `unzip -t` has to pass where Info-ZIP is installed, and extracting it in place has to give back the tree with every file's SHA-256, mode and time, every link and every empty folder. It kills one run again and again until it finishes; restores after kills at ten of those points, and kills the restore at each of its own steps and at both commit points of its extraction; changes a source (grown, shrunk, replaced by another file, deleted) with the debug knob `HATCHZIP_PACK_TOUCH` before it is opened, while it is read, before it is compared, after it is compared and after the commit, and checks that what the file holds afterwards is never removed; edits the journal to claim a wrong CRC, another entry's name, a wrong offset and a path outside the folder, and cuts the archive short, with nothing removed; plants a journal without a record; and checks each refusal changes nothing. A file over 4 GiB is an ignored test run by hand.
 
 ## Checking a listing
 

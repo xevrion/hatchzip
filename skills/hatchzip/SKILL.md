@@ -1,6 +1,6 @@
 ---
 name: hatchzip
-description: Use this BEFORE extracting any ZIP, 7z, RAR or tar archive when free disk space is low or might be ("disk is almost full", "not enough space", "No space left on device" from unzip, tar, 7z or unrar). HatchZip checks the fit first and can extract in place, freeing the archive's space as files come out, with crash-safe resume. Do not write your own script that truncates or deletes an archive while extracting, and do not move the archive to another drive without asking.
+description: Use this BEFORE extracting any ZIP, 7z, RAR or tar archive when free disk space is low or might be ("disk is almost full", "not enough space", "No space left on device" from unzip, tar, 7z or unrar), and before zipping a folder there is no room to copy. HatchZip checks the fit before it changes anything and can extract in place, freeing the archive's space as files come out, or pack a folder while removing each file once it is safely in the archive, with crash-safe resume. Do not write your own script that truncates or deletes an archive while extracting or deletes files while zipping, and do not move the archive to another drive without asking.
 ---
 
 # HatchZip: extract when there isn't room for both
@@ -51,6 +51,23 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 - **Never delete files named `*.hatchzip*`** next to the archive or in the output folder. They are HatchZip's progress record.
 - **To continue,** run exactly the same command again. It resumes where it stopped.
 - **To undo a started extraction,** `hatchzip restore ARCHIVE` puts the extracted files back into a normal archive.
+
+## 5. Packing a folder
+
+`hatchzip pack FOLDER --keep-source -o ARCHIVE.zip` writes a ZIP and leaves the folder as it is. Use this whenever the archive fits; `hatchzip pack FOLDER --keep-source --check` says whether it does (exit status 3 when it may not).
+
+`hatchzip pack FOLDER --remove-sources` is for a folder there is no room to copy. **It deletes the user's files** as they go into the archive, directly and not to the trash, and afterwards the archive is the only copy. Never write a script of your own that zips a folder and deletes files as it goes. And never run this one unasked:
+
+1. **Always run the check before anything else.** It changes nothing:
+   `hatchzip pack FOLDER --remove-sources --check -o ARCHIVE.zip`
+   Read what it prints: the space required, what it refuses and why, and what would not come back (owners, special permission bits, links pointing outside the folder).
+2. **Ask the user, every time, before `--remove-sources`.** Say plainly: "This removes each file from FOLDER once it is in ARCHIVE.zip. Afterwards the archive is the only copy, on the same disk. Do you have another copy of anything you can't replace? Go ahead?" Only after a clear yes, for this folder:
+   `hatchzip pack FOLDER --remove-sources -o ARCHIVE.zip --yes`
+3. **Do not add `--drop-metadata`, `--allow-sparse` or `--keep-hard-links` on your own.** Each one accepts a loss the check refused. Tell the user what the check said and let them decide.
+4. **If it stops,** run exactly the same command again; it resumes. Never delete `ARCHIVE.zip.hatchzip-pack` or `ARCHIVE.zip.hatchzip-packing`: the second holds the files already removed from the folder. Exit status 1 after a finished pack means some files were left in the folder; show the user the list.
+5. **To undo,** `hatchzip pack --restore ARCHIVE.zip` puts the packed files back into the folder.
+
+Do not use it inside a folder a cloud service syncs (Dropbox, Google Drive, OneDrive, iCloud): removing a file there can remove it everywhere.
 
 ## Exit status
 

@@ -382,7 +382,7 @@ Plain tar has no checksums for file contents, so `test` on a tar only proves eve
 
 ### Pack a folder into a ZIP
 
-`pack` writes a new ZIP from a folder and keeps the folder unchanged, so free space is required for the whole archive. An archive on the same disk as its files is not a backup. Packing in place, removing each file once it is safely in the archive, is planned and not part of this release, so every run needs `--keep-source`; plain `pack` is kept free for that.
+`pack` writes a new ZIP from a folder. Every run names one of two modes. `--keep-source` keeps the folder unchanged, so free space is required for the whole archive. `--remove-sources` removes each file once it is safely in the archive, for a folder there is no room to copy; see [Pack a folder there is no room to copy](#pack-a-folder-there-is-no-room-to-copy). Either way, an archive on the same disk as its files is a single copy of them.
 
 ```sh
 hatchzip pack old-site --keep-source --check            # what would be packed, and the space it needs
@@ -404,9 +404,50 @@ Refused before anything is written:
 - devices, pipes and sockets, names that are not valid Unicode, and files named like HatchZip's progress files;
 - names that would not come back under the same name: a backslash, which ZIP readers take for a folder separator, a colon (a `/` in a Finder name), which they take for a drive, and names extraction refuses on this system.
 
-A symbolic link is stored as a link and never followed. Links whose targets are outside the folder, such as `/etc/hosts` or `../../elsewhere`, are stored as they are and listed, since the archive does not hold what they point to. Hard links are packed as separate files.
+A symbolic link is stored as a link and never followed. Links whose targets are outside the folder, such as `/etc/hosts` or `../../elsewhere`, are stored as they are and listed, since the archive does not hold what they point to. With `--keep-source`, hard links are packed as separate files.
 
 `--check` lists the counts, the free space, and the most space the archive can take, which is the files' total size plus headers, since files that are already compressed don't shrink (at level 1, up to an eighth more, the most its fast encoder can grow incompressible data). It writes nothing, and exits with status 3 when that most does not fit.
+
+### Pack a folder there is no room to copy
+
+`pack --remove-sources` removes each file from the folder once it is safely in the archive, so the folder and its archive never have to exist in full at the same time. Free space is required for the largest file, the archive's index and the journal, not for the whole archive. **It removes your files**, directly and not to the trash, and when it is done the archive is the only copy. Keep another copy of anything you cannot replace.
+
+```sh
+hatchzip pack old-site --remove-sources --check    # what it would do and need; changes nothing
+hatchzip pack old-site --remove-sources            # asks, then packs and removes
+hatchzip pack --restore old-site.zip               # stop for good and put the files back
+```
+
+It works in batches sized to the free space:
+
+1. A batch of files is compressed into `old-site.zip.hatchzip-packing` and flushed to disk.
+2. Every entry of the batch is read back from the archive, decoded, and compared byte for byte with its file, read again.
+3. The journal `old-site.zip.hatchzip-pack` records the batch and is flushed.
+4. Only then are the batch's files removed, each only if it is still the file that was compared.
+
+When everything is packed, the index is written and read back, the archive gets its name, and the folders left empty are removed. After `Ctrl+C`, a crash or a full disk, run the same command again: it resumes from the journal, and compares every file an interrupted batch had not yet removed with the archive before removing it. Do not delete the two `old-site.zip.hatchzip-pack*` files while a pack is incomplete; the one ending in `-packing` holds the files already removed. `pack --restore old-site.zip` stops instead: the archive is completed with what was packed so far and extracted in place back into the folder. A file that changed in the folder after it was packed is kept, with the archive's copy next to it.
+
+Every file is read twice, once to compress it and once to compare it, and the archive is read back once. A file that changes while it is packed, cannot be read, or is in use on Windows is left in the folder and listed at the end, and the exit status is then 1.
+
+Refused before anything is touched, besides what every pack refuses:
+
+- an archive on another drive than the folder, a folder on a network or FUSE file system, and a folder inside iCloud Drive, `~/Library/CloudStorage` or a OneDrive folder, where removing a file can remove it from the cloud;
+- files with other hard links, unless `--keep-hard-links`, which packs them and keeps them;
+- anything with extended attributes, access control lists, file flags, Windows attributes such as hidden or read-only, or alternate data streams, which a ZIP does not hold, unless `--drop-metadata`, which packs it without them;
+- files that take much less room on disk than they hold (sparse files, or ones the file system compresses), since they extract back in full, unless `--allow-sparse`;
+- names in one folder that differ only in case where extraction would refuse them, symbolic links on Windows (extraction writes them back as text files there), and an archive that could pass 4 GiB on FAT;
+- too little free space for the largest file.
+
+Not kept, and said by `--check` where it applies: creation times, owners, and setuid, setgid and sticky bits. `--keep-free` (2 GB unless given) is the space the run never uses.
+
+What it cannot guarantee:
+
+- On Linux and macOS, nothing keeps another program from writing to a file while it is packed. A change that alters the file's size or its times is noticed and the file kept. A change that alters neither is not.
+- A flush is as good as the drive's own promise that the data is on it. The comparison reads the archive back through the system, which may answer from memory.
+- Sync folders of clients other than iCloud Drive, File Provider apps and OneDrive are not recognised. Do not pack inside one.
+- Snapshots (Time Machine, APFS, Volume Shadow Copy, btrfs, ZFS) keep removed files, so space may not be freed. The run then stops when the next file does not fit, with everything packed so far kept.
+
+[How it works](docs/how-it-works.md#removing-sources) has the journal, the order of every step and what the tests kill.
 
 ### Machine-readable output (JSON)
 
