@@ -74,6 +74,105 @@ pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens a file pack is about to read and then remove. Unix has no way to
+/// keep other programs from writing to it meanwhile, so this is
+/// [`open_read_no_follow`]; pack compares the file's identity instead.
+pub fn open_source(path: &Path) -> io::Result<File> {
+    open_read_no_follow(path)
+}
+
+fn identity_of(meta: &fs::Metadata) -> super::Identity {
+    super::Identity {
+        size: meta.len(),
+        mtime: (meta.mtime(), meta.mtime_nsec() as u32),
+        ctime: (meta.ctime(), meta.ctime_nsec() as u32),
+        file: meta.ino(),
+        volume: meta.dev(),
+    }
+}
+
+/// The identity of an open file.
+pub fn file_identity(file: &File) -> io::Result<super::Identity> {
+    file.metadata().map(|m| identity_of(&m))
+}
+
+/// The identity of whatever is at `path`, a link itself and never what it
+/// points to.
+pub fn path_identity(path: &Path) -> io::Result<super::Identity> {
+    fs::symlink_metadata(path).map(|m| identity_of(&m))
+}
+
+/// [`path_identity`] from metadata already read without following a link.
+pub fn meta_identity(_path: &Path, meta: &fs::Metadata) -> io::Result<super::Identity> {
+    Ok(identity_of(meta))
+}
+
+/// How many names a regular file has, from metadata already read.
+pub fn names(_path: &Path, meta: &fs::Metadata) -> io::Result<u64> {
+    Ok(meta.nlink())
+}
+
+/// Whether the file belongs to someone other than whoever runs this, in
+/// which case extraction gives it back to the wrong owner.
+pub fn foreign_owner(meta: &fs::Metadata) -> bool {
+    // SAFETY: reads the process's own user ID.
+    meta.uid() != unsafe { libc::geteuid() }
+}
+
+/// Extraction makes symbolic links again here, so a link packed and removed
+/// comes back as a link.
+pub const LINKS_COME_BACK: bool = true;
+
+/// The names of the extended attributes of the item at `path`, a link's own
+/// and never its target's. Empty where the file system has none.
+pub fn xattr_names(
+    path: &Path,
+    list: fn(*const libc::c_char, *mut libc::c_char, usize) -> isize,
+) -> io::Result<Vec<String>> {
+    let c = c_path(path)?;
+    loop {
+        // A null buffer of length zero asks for the size needed.
+        let need = list(c.as_ptr(), std::ptr::null_mut(), 0);
+        if need < 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                // The file system keeps no attributes, or not for this kind
+                // of file.
+                Some(libc::ENOTSUP | libc::EPERM) => Ok(Vec::new()),
+                _ => Err(e),
+            };
+        }
+        if need == 0 {
+            return Ok(Vec::new());
+        }
+        let mut buf = vec![0u8; need as usize];
+        let got = list(c.as_ptr(), buf.as_mut_ptr().cast(), buf.len());
+        if got < 0 {
+            // The list grew between the two calls.
+            if io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
+                continue;
+            }
+            return Err(io::Error::last_os_error());
+        }
+        buf.truncate(got as usize);
+        return Ok(buf
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect());
+    }
+}
+
+/// "extended attributes (a, b and 2 more)", for a refusal.
+pub fn describe_xattrs(names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().take(2).map(String::as_str).collect();
+    let more = match names.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("extended attributes ({}{more})", shown.join(", "))
+}
+
 /// Opens an existing folder to set its mode and time, failing if `path` is
 /// a link or anything but a folder.
 pub fn open_folder_no_follow(path: &Path) -> io::Result<File> {

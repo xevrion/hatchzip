@@ -4,10 +4,11 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
-    link_count, local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
-    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
-    unlock_folder, zip_link_target, zip_mode,
+    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device,
+    file_identity, foreign_owner, is_locked, link_count, local_parts, local_time, meta_identity,
+    name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
+    open_read_no_follow, open_source, path_identity, path_len, same_filesystem, set_len_now,
+    sync_dir, unlock_folder, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -52,6 +53,62 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
 /// Why pack can't read this item faithfully, when it is a file whose data
 /// is somewhere else. Linux has nothing of the kind pack can tell.
 pub fn special_file(_path: &Path, _meta: &std::fs::Metadata) -> Option<&'static str> {
+    None
+}
+
+/// What the item at `path` carries that a ZIP made by pack does not bring
+/// back: extended attributes, which on Linux include access control lists
+/// and file capabilities. The SELinux label is left out: the system gives
+/// every file one and gives it again when the file is extracted.
+pub fn lost_metadata(path: &Path, _meta: &std::fs::Metadata) -> io::Result<Option<String>> {
+    fn list(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
+        // SAFETY: the caller passes a terminated path and a buffer of `len`.
+        unsafe { libc::llistxattr(p, buf, len) }
+    }
+    let mut names = super::unix::xattr_names(path, list)?;
+    names.retain(|n| n != "security.selinux");
+    if names.is_empty() {
+        return Ok(None);
+    }
+    if names.iter().all(|n| n.starts_with("system.posix_acl_")) {
+        return Ok(Some("an access control list".into()));
+    }
+    Ok(Some(super::unix::describe_xattrs(&names)))
+}
+
+/// Why pack does not remove files from the file system `dir` is on: one
+/// whose flush it cannot rely on, a network or FUSE mount.
+pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+    // From statfs(2).
+    const NETWORK: [u32; 9] = [
+        0x6969,      // NFS
+        0xFF53_4D42, // CIFS
+        0xFE53_4D42, // SMB2
+        0x517B,      // SMB
+        0x564C,      // NCP
+        0x0102_1997, // 9p, which WSL mounts Windows drives with
+        0x00C3_6400, // Ceph
+        0x5346_414F, // AFS
+        0x7375_7245, // Coda
+    ];
+    const FUSE: u32 = 0x6573_5546;
+    match filesystem(dir)?.0 as u32 {
+        FUSE => Some("a FUSE file system"),
+        magic if NETWORK.contains(&magic) => Some("a network file system"),
+        _ => None,
+    }
+}
+
+/// The largest file `dir`'s file system holds, when that is less than any
+/// archive may need: 4 GiB less one byte on FAT.
+pub fn max_file_size(dir: &Path) -> Option<u64> {
+    const MSDOS: u32 = 0x4D44;
+    (filesystem(dir)?.0 as u32 == MSDOS).then_some(u32::MAX as u64)
+}
+
+/// The folder of a cloud sync client that `path` is inside, if one can be
+/// told. Linux has no common place or flag for them.
+pub fn sync_root(_path: &Path) -> Option<String> {
     None
 }
 

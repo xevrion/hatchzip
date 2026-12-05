@@ -37,6 +37,23 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
+/// What tells whether a file is still the one that was read: its size, its
+/// modification and change times, and which file on which volume it is.
+/// Pack compares it before it removes anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Identity {
+    pub size: u64,
+    /// Seconds and nanoseconds from 1970 on Unix; 100 ns ticks since 1601
+    /// and zero on Windows. Only ever compared with another one made here.
+    pub mtime: (i64, u32),
+    /// The time of the last change to the file or its attributes.
+    pub ctime: (i64, u32),
+    /// The inode number, or the file ID on Windows.
+    pub file: u64,
+    /// The device, or the volume's serial number on Windows.
+    pub volume: u64,
+}
+
 /// An absolute environment variable as a path. Relative values are ignored,
 /// so a crafted variable cannot send profile state into the archive's folder.
 pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {

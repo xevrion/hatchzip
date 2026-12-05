@@ -4,10 +4,11 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
-    link_count, local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
-    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
-    unlock_folder, zip_link_target, zip_mode,
+    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device,
+    file_identity, foreign_owner, is_locked, link_count, local_parts, local_time, meta_identity,
+    name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
+    open_read_no_follow, open_source, path_identity, path_len, same_filesystem, set_len_now,
+    sync_dir, unlock_folder, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -44,6 +45,128 @@ pub fn special_file(_path: &Path, meta: &std::fs::Metadata) -> Option<&'static s
         "a cloud placeholder whose data is not on this Mac; download it first, or move it out \
          of the folder",
     )
+}
+
+/// Attributes macOS attaches for its own bookkeeping on this Mac, which say
+/// nothing the person put there and which it gives a file again on its own:
+/// which app wrote the file, which apps may open it, and when it was last
+/// opened. Every file an app touches has some of them, so counting them
+/// would refuse every folder.
+const SYSTEM_XATTRS: [&str; 3] = [
+    "com.apple.provenance",
+    "com.apple.macl",
+    "com.apple.lastuseddate#PS",
+];
+
+/// The flags a ZIP has no place for: hidden, and the ones that keep a file
+/// from being changed or removed. `UF_COMPRESSED` and the like only say how
+/// the system stores the file.
+const LOST_FLAGS: u32 = libc::UF_NODUMP
+    | libc::UF_IMMUTABLE
+    | libc::UF_APPEND
+    | libc::UF_OPAQUE
+    | libc::UF_HIDDEN
+    | libc::SF_IMMUTABLE
+    | libc::SF_APPEND;
+
+const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+const ACL_FIRST_ENTRY: libc::c_int = 0;
+
+unsafe extern "C" {
+    fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+    fn acl_get_entry(
+        acl: *mut libc::c_void,
+        entry_id: libc::c_int,
+        entry: *mut *mut libc::c_void,
+    ) -> libc::c_int;
+    fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+}
+
+fn has_acl(path: &Path) -> io::Result<bool> {
+    let c = super::unix::c_path(path)?;
+    // SAFETY: the path is terminated; the list returned is freed below.
+    let acl = unsafe { acl_get_link_np(c.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return Ok(false);
+    }
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: `acl` is a list this call returned and not yet freed.
+    let any = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+    // SAFETY: freed once.
+    unsafe { acl_free(acl) };
+    Ok(any)
+}
+
+/// What the item at `path` carries that a ZIP made by pack does not bring
+/// back: extended attributes (a resource fork, Finder tags and the
+/// quarantine mark are stored as such), an access control list, and file
+/// flags. `meta` is the item's own, not followed.
+pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String>> {
+    use std::os::macos::fs::MetadataExt;
+
+    fn list(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
+        // SAFETY: the caller passes a terminated path and a buffer of `len`.
+        unsafe { libc::listxattr(p, buf, len, libc::XATTR_NOFOLLOW) }
+    }
+    let mut names = super::unix::xattr_names(path, list)?;
+    names.retain(|n| !SYSTEM_XATTRS.contains(&n.as_str()));
+    let mut lost = Vec::new();
+    if !names.is_empty() {
+        lost.push(super::unix::describe_xattrs(&names));
+    }
+    if has_acl(path)? {
+        lost.push("an access control list".into());
+    }
+    if meta.st_flags() & LOST_FLAGS != 0 {
+        lost.push("file flags, such as hidden or locked".into());
+    }
+    Ok((!lost.is_empty()).then(|| lost.join(", ")))
+}
+
+/// Why pack does not remove files from the file system `dir` is on: one
+/// whose flush it cannot rely on, a network or FUSE mount.
+pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+    let f = File::open(dir).ok()?;
+    // SAFETY: all zeros is a valid `statfs`, which the call fills.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
+        return None;
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    let kind = kind.to_string_lossy();
+    if kind.contains("fuse") {
+        return Some("a FUSE file system");
+    }
+    (st.f_flags & libc::MNT_LOCAL as u32 == 0).then_some("a network file system")
+}
+
+/// The largest file `dir`'s file system holds, when that is less than any
+/// archive may need: 4 GiB less one byte on FAT.
+pub fn max_file_size(dir: &Path) -> Option<u64> {
+    let f = File::open(dir).ok()?;
+    // SAFETY: as above.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    (kind.to_bytes() == b"msdos").then_some(u32::MAX as u64)
+}
+
+/// The folder of a cloud sync client that `path` is inside, if one can be
+/// told: iCloud Drive, and the File Provider folders OneDrive, Dropbox,
+/// Google Drive and Box are given under `~/Library/CloudStorage`. Removing
+/// a file there can remove it from the cloud and every other device.
+pub fn sync_root(path: &Path) -> Option<String> {
+    let home = std::env::home_dir()?;
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    ["Library/Mobile Documents", "Library/CloudStorage"]
+        .into_iter()
+        .map(|dir| home.join(dir))
+        .find(|root| path.starts_with(root))
+        .map(|root| root.display().to_string())
 }
 
 /// `PATH_MAX` is 1024 bytes on macOS, including the terminating NUL;
