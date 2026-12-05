@@ -1,11 +1,10 @@
 //! A small ZIP writer: stored and deflate entries, ZIP64 where a size, an
 //! offset or the entry count needs it.
 //!
-//! It is HatchZip's own rather than `zip::ZipWriter` because removing
-//! sources, the next phase of pack, has to write entries at offsets it
-//! controls, truncate back to a committed length after a crash and write
-//! the central directory from a journal at the end. This phase only needs
-//! the format, but the format is what has to be right first.
+//! It is HatchZip's own rather than `zip::ZipWriter` because a pack that
+//! removes its sources (`remove.rs`) has to write entries at offsets it
+//! controls, cut back to a committed length after a crash and write the
+//! central directory from a journal at the end.
 //!
 //! Sizes are patched into each local header once the entry is written, so
 //! no entry has a data descriptor: a reader that walks local headers, and

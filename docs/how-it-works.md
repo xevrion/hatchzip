@@ -436,6 +436,8 @@ Running the same command again resumes.
 
 `Ctrl+C` drops the batch being packed in the same way, and the run exits with status 130.
 
+Cutting the archive back does not always give the space back at once. Measured on macOS 27.0 with a 700 MB APFS disk image: after a write failed because the volume was full, `ftruncate` shortened the file to 0 bytes and left its 440,320 blocks (225.4 MB) allocated, with 15.4 MB reported free, and a second truncation to the same length changed nothing. With 2 MiB freed elsewhere, extending the file to the size of its allocation and truncating it again released the blocks. So wherever the archive is cut (`remove::cut`), a file that still holds more than 1 MiB past its length is extended over those blocks and cut again; nothing past `committed_len` is ever read. The plan counts that space as free, and a run that finds the drive still too full says how much is held and that a few megabytes have to be freed.
+
 #### Restore
 
 `hatchzip pack --restore <archive>` stops a pack for good and puts the files back:

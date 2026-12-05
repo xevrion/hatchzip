@@ -1,14 +1,18 @@
 //! Packing a folder into a new ZIP, the other half of the round trip.
 //!
-//! This phase never removes or changes anything in the source folder: it
-//! writes a new archive next to it, and only under a temporary name until
-//! the archive is complete, flushed and read back, so a crash never leaves
-//! a half-written archive under the name asked for. Everything it writes is
-//! a ZIP HatchZip extracts in place: one entry per file, folder and link,
-//! sizes in the local headers, the central directory at the end.
+//! [`plan`] and [`pack`] never remove or change anything in the source
+//! folder: they write a new archive next to it, and only under a temporary
+//! name until the archive is complete, flushed and read back, so a crash
+//! never leaves a half-written archive under the name asked for. [`plan`]
+//! walks the folder and refuses whatever it can before a byte is written;
+//! [`pack`] writes the plan.
 //!
-//! [`plan`] walks the folder and refuses whatever it can before a byte is
-//! written; [`pack`] writes the plan.
+//! [`remove`] packs a folder there is no room to copy, removing each file
+//! once it is safely in the archive, with a journal and a resume.
+//!
+//! Everything either one writes is a ZIP HatchZip extracts in place: one
+//! entry per file, folder and link, sizes in the local headers, the central
+//! directory at the end.
 
 mod journal;
 pub mod remove;
