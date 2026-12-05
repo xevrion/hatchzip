@@ -370,9 +370,22 @@ fn extract(
         counters,
         send,
     )?;
+    // An extraction that was allowed to go past damaged entries is finished
+    // from the command line, which lists them and ends with a status that
+    // says so. This window has neither, and would show it as done.
+    if let State::Orphan(journal) | State::Resume(_, journal) = &opened
+        && journal.skip_damaged
+    {
+        anyhow::bail!(
+            "this extraction was continued from the command line with --skip-damaged, which goes \
+             past damaged entries and lists them when it ends. Complete it there, with \
+             `hatchzip extract` and the same archive, or stop it with `hatchzip restore`. \
+             It was not continued here"
+        );
+    }
     let (job, journal) = match opened {
         State::Orphan(mut journal) => {
-            let warning = engine::finish_orphaned(&mut journal, &paths)?;
+            let warning = engine::finish_orphaned(&mut journal, &paths)?.notice();
             send(Update::Extracted {
                 selected: journal.only.is_some(),
                 output: journal.output,
@@ -517,7 +530,8 @@ fn extract(
         keep_free,
     };
     match run.execute()? {
-        Outcome::Finished(warning) => {
+        Outcome::Finished(done) => {
+            let warning = done.notice();
             counters.archive.store(0, Ordering::Relaxed);
             let parent_primary = session::locate(archive).ok().map(|(p, _)| p);
             let written: HashSet<PathBuf> = candidates
@@ -591,6 +605,20 @@ fn test(
 
 fn restore(archive: &Path, send: &dyn Fn(Update)) -> Result<()> {
     send(Update::Checking);
+    // As with extracting it: the damaged entries such an extraction went
+    // past, and what is lost of them, are said only on the command line.
+    // This window would show the restore as an ordinary one.
+    if let Ok((_, paths)) = session::locate(archive)
+        && paths.exists()
+        && Journal::load(&paths).is_ok_and(|(journal, _)| journal.skip_damaged)
+    {
+        bail!(
+            "this extraction was continued from the command line with --skip-damaged, which goes \
+             past damaged entries and lists them when it ends. Stop it there, with \
+             `hatchzip restore` and the same archive, or complete it with `hatchzip extract`. \
+             Nothing was changed here"
+        );
+    }
     let r = hatchzip_core::restore::restore(archive, None)?;
     send(Update::Restored {
         entries: r.entries,
@@ -1436,6 +1464,97 @@ mod tests {
         assert_eq!(counters.archive.load(Ordering::Relaxed), 0);
         assert_eq!(std::fs::read_dir(out.join("data")).unwrap().count(), 20);
         assert!(!session::locate(&archive).unwrap().1.exists());
+    }
+
+    /// An extraction that a command line run allowed to go past damaged
+    /// entries is never continued here, where it would end as "extracted"
+    /// with no list of what did not come out: it fails with a message that
+    /// names the command line, and stays as it was.
+    #[test]
+    fn an_extraction_that_goes_past_damage_is_left_to_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path(), None);
+        let before = std::fs::read(&archive).unwrap();
+        let out = dir.path().join("out");
+        let counters = Arc::new(Counters::default());
+
+        counters.stop.store(true, Ordering::Relaxed);
+        let paused = collect(&keep(&archive, Some(out.clone())), &counters);
+        assert_eq!(paused.last().map(String::as_str), Some("paused"));
+        let (primary, paths) = session::locate(&archive).unwrap();
+        {
+            let reads = Arc::default();
+            let opened = session::open(&primary, &paths, Output::Default, None, true, None, &reads);
+            let State::Resume(mut job, mut journal) = opened.unwrap() else {
+                panic!("a paused extraction resumes");
+            };
+            session::skip_damaged(&mut job, &mut journal, &paths).unwrap();
+        }
+
+        counters.reset();
+        let updates = collect(&extract(&archive, None, false), &counters);
+        let [checking, failed] = &updates[..] else {
+            panic!("{updates:?}");
+        };
+        assert_eq!(checking, "checking");
+        assert!(
+            failed.starts_with("failed: ")
+                && failed.contains("--skip-damaged")
+                && failed.contains("hatchzip extract"),
+            "{failed}"
+        );
+        assert!(!updates.iter().any(|u| u.starts_with("extracted")));
+        assert_eq!(std::fs::read(&archive).unwrap(), before);
+        assert!(paths.exists(), "the progress is kept for the command line");
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.skip_damaged);
+    }
+
+    /// Nor is such an extraction stopped here, where the restore would end
+    /// as an ordinary one without a word about the damaged entries: it
+    /// fails with a message that names `hatchzip restore`, and stays as it
+    /// was.
+    #[test]
+    fn an_extraction_that_goes_past_damage_is_restored_from_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path(), None);
+        let counters = Arc::new(Counters::default());
+
+        counters.stop.store(true, Ordering::Relaxed);
+        let paused = collect(&extract(&archive, None, false), &counters);
+        assert_eq!(paused.last().map(String::as_str), Some("paused"));
+        let (primary, paths) = session::locate(&archive).unwrap();
+        {
+            let reads = Arc::default();
+            let opened = session::open(&primary, &paths, Output::Default, None, true, None, &reads);
+            let State::Resume(mut job, mut journal) = opened.unwrap() else {
+                panic!("a paused extraction resumes");
+            };
+            session::skip_damaged(&mut job, &mut journal, &paths).unwrap();
+        }
+        let before = std::fs::read(&archive).unwrap();
+        let journal_before = std::fs::read(&paths.journal).unwrap();
+
+        counters.reset();
+        let restore = Request::Restore {
+            archive: archive.clone(),
+        };
+        let updates = collect(&restore, &counters);
+        let [checking, failed] = &updates[..] else {
+            panic!("{updates:?}");
+        };
+        assert_eq!(checking, "checking");
+        assert!(
+            failed.starts_with("failed: ")
+                && failed.contains("--skip-damaged")
+                && failed.contains("hatchzip restore"),
+            "{failed}"
+        );
+        assert!(!updates.iter().any(|u| u.starts_with("restored")));
+        assert_eq!(std::fs::read(&archive).unwrap(), before);
+        assert_eq!(std::fs::read(&paths.journal).unwrap(), journal_before);
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.skip_damaged);
     }
 
     /// Paused while keeping the archive, then stopped for good: nothing to

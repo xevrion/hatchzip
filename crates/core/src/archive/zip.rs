@@ -14,8 +14,8 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use super::storage::{self, Part, Reader, Storage, Tail};
 use super::{
-    Codec, Damaged, Format, Item, Kind, Opened, PasswordNeeded, Sink, Stream, Unit, Unsupported,
-    Worker, WrongPassword, safe_path,
+    Codec, Damaged, Format, Item, Kind, Opened, PasswordNeeded, Proof, Sink, Stream, Unit,
+    Unsupported, Worker, WrongPassword, safe_path,
 };
 use crate::fsutil;
 
@@ -246,6 +246,24 @@ impl Format for Zip {
         if let Some(right) = right_password(&mut zip, unit.key, passwords, unit.size() <= limit) {
             let _ = self.known.set(right);
         }
+    }
+
+    /// Stored and deflated data fail to decode only when damaged. The other
+    /// methods have variants a decoder can refuse, such as a zstd window
+    /// larger than it allows, which reads like damage but is not. This is
+    /// about the data alone: a local header that does not read as one fails
+    /// before any data is decoded, and is never taken for damaged data.
+    fn damage_proof(&self, unit: &Unit) -> Option<Proof> {
+        let vouched = !unit.encrypted
+            && self.meta.entry(unit.key).is_ok_and(|e| {
+                !e.encrypted()
+                    && matches!(
+                        e.compression(),
+                        CompressionMethod::Stored | CompressionMethod::Deflated
+                    )
+            });
+        // Inflate asks for more input only when the stream is not over.
+        vouched.then_some(Proof { end: true })
     }
 
     fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
