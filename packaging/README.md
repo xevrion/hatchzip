@@ -11,22 +11,24 @@ runs, so any step can be repeated by hand.
 | `HatchZip-x64.msi` | The same as the setup | [WiX Toolset 5](https://wixtoolset.org) | Windows |
 | `HatchZip-x64-portable.zip` | The setup's files, nothing to install; the app adds the right-click menu from Settings | `7z` | Windows |
 | `HatchZip-aarch64.dmg`, `HatchZip-x86_64.dmg` | `HatchZip.app`, with the CLI and man page inside | `hdiutil`, `codesign`, [dmgbuild](https://dmgbuild.readthedocs.io) | macOS |
-| `hatchzip_amd64.deb`, `hatchzip-x86_64.rpm` | App, CLI, `hz` link, man pages, completions, menu entry, icons | [nfpm](https://nfpm.goreleaser.com) | Ubuntu 22.04 |
+| `hatchzip_amd64.deb`, `hatchzip_arm64.deb`, `hatchzip-x86_64.rpm` | App, CLI, `hz` link, man pages, completions, menu entry, icons | [nfpm](https://nfpm.goreleaser.com) | Ubuntu 22.04 (x86_64 and arm64) |
 | `HatchZip-x86_64.AppImage` | App | [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy), [appimagetool](https://github.com/AppImage/appimagetool) | Ubuntu 22.04 |
 | PyPI `hatchzip` wheels and sdist (not on the releases page) | The CLI | [maturin](https://www.maturin.rs); see [PyPI](#pypi) | Each OS |
 
 Every file gets a `.sha256` next to it. Every package is installed and run
-before anything is published: in clean Ubuntu 22.04 and Fedora containers
-for the .deb and .rpm, by a silent install and uninstall of the setup and
-of the MSI on the Windows runner, and by opening the dmg on the Mac runner.
+before anything is published: in clean Ubuntu 22.04, Debian 12 (Bookworm),
+Debian 13 (Trixie) and Fedora containers for the .deb and .rpm, by a silent
+install and uninstall of the setup and of the MSI on the Windows runner, and
+by opening the dmg on the Mac runner.
 
 The AUR, winget, Homebrew, Scoop, Chocolatey, Flathub and Snap manifests
 are in this folder too: see [Package managers](#package-managers).
 
 The Windows and macOS jobs build the app next to the CLI and package both.
-The Linux packages have a job of their own on Ubuntu 22.04: the app links
-the C library and fontconfig, so it's built on the oldest system it should
-run on, while the CLI inside is the static musl build from the tarball.
+The Linux packages have a job of their own on Ubuntu 22.04 (on both x86_64
+and arm64 runners): the app links the C library and fontconfig, so it's
+built on the oldest system it should run on, while the CLI inside is the
+static musl build from the tarball.
 
 ## Why these tools
 
@@ -76,27 +78,37 @@ dist/pkg/hatchzip man | gzip -9n > dist/pkg/hatchzip.1.gz
 dist/pkg/hatchzip completions bash > dist/pkg/completions/hatchzip.bash
 dist/pkg/hatchzip completions zsh > dist/pkg/completions/_hatchzip
 dist/pkg/hatchzip completions fish > dist/pkg/completions/hatchzip.fish
-HATCHZIP_VERSION=0.1.0 nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_amd64.deb
-HATCHZIP_VERSION=0.1.0 nfpm package -f packaging/linux/nfpm.yaml -p rpm -t dist/hatchzip-x86_64.rpm
-sh packaging/linux/test-packages.sh   # docker; DOCKER=podman works too
+ln -s hatchzip dist/pkg/hz
+dist/pkg/hz completions bash > dist/pkg/completions/hz.bash
+dist/pkg/hz completions zsh > dist/pkg/completions/_hz
+dist/pkg/hz completions fish > dist/pkg/completions/hz.fish
+rm dist/pkg/hz
+HATCHZIP_VERSION=0.1.0 HATCHZIP_ARCH=amd64 nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_amd64.deb
+HATCHZIP_VERSION=0.1.0 HATCHZIP_ARCH=arm64 nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_arm64.deb
+HATCHZIP_VERSION=0.1.0 HATCHZIP_ARCH=amd64 nfpm package -f packaging/linux/nfpm.yaml -p rpm -t dist/hatchzip-x86_64.rpm
+sh packaging/linux/test-packages.sh   # optional amd64|arm64 arg; docker or DOCKER=podman
 ```
 
 The CLI is the static musl build from the
 tarball, so the packages' only real dependency is the app's C library.
-`linux/check-installed.sh` is what the container test checks.
+`linux/check-installed.sh` is what the container test checks, and
+`test-packages.sh` runs it across `ubuntu:22.04`, `debian:bookworm`, and
+`debian:trixie` (plus `fedora:latest` and the AppImage on `amd64`). On
+Debian Trixie it also validates the installed desktop entry, AppStream
+metadata and `lintian` checks after installing test tools.
 
 Both packages install to `/usr`: `hatchzip`, `hz` (a link to it) and
 `hatchzip-gui` in `/usr/bin`, `hatchzip.1.gz` and `hz.1.gz` so
-`man hatchzip` and `man hz` work, bash, zsh and fish completions, the desktop
-entry, AppStream metadata and icons. They don't add the right-click menu:
-that lives in each user's home, and a package runs as root, so the app turns
-it on.
+`man hatchzip` and `man hz` work, bash, zsh and fish completions for both
+`hatchzip` and `hz`, the desktop entry, AppStream metadata and icons. They
+don't add the right-click menu: that lives in each user's home, and a
+package runs as root, so the app turns it on.
 
 Desktop entry and metadata checks:
 
 ```sh
 desktop-file-validate packaging/linux/io.github.xevrion.hatchzip.desktop
-appstreamcli validate --no-net packaging/linux/io.github.xevrion.hatchzip.metainfo.xml
+appstreamcli validate --no-net --pedantic packaging/linux/io.github.xevrion.hatchzip.metainfo.xml
 ```
 
 ## Linux: AppImage
