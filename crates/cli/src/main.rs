@@ -485,10 +485,12 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                 };
 
                 let refusal = job.in_place_refusal();
-                let blocks = solid_blocks(&job);
 
                 match session::plan(&job, &out, false, space.keep_free, keep) {
                     Ok(plan) => {
+                        // Only once there is a plan to report with it: the
+                        // walk reads a header per chunk of every large block.
+                        let blocks = solid_blocks(&job);
                         let code = match in_place_possible(&job, keep) {
                             Err(error) => fail(&error),
                             Ok(()) if plan.fits => 0,
@@ -531,7 +533,6 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                 };
 
                 let refusal = job.in_place_refusal();
-                let blocks = solid_blocks(&job);
 
                 match session::keeps_archive(&journal, keep) {
                     Err(error) => check_json_failure(metadata, error),
@@ -540,6 +541,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                         match session::plan(&job, &journal.output, true, space.keep_free, keep) {
                             Ok(plan) => {
                                 let code = if plan.fits { 0 } else { EXIT_NO_SPACE };
+                                let blocks = solid_blocks(&job);
 
                                 (
                                     json::CheckArchive {

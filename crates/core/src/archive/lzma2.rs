@@ -16,9 +16,10 @@ use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// The most chunk headers one [`Budget`] covers. A chunk holds at most 2 MiB
-/// of output and 64 KiB packed, so data that hardly compresses takes a chunk
-/// per 64 KiB and this covers 256 GiB of it. A stream of the smallest chunks
-/// the format allows reaches it in 16 MiB, which is what it is for.
+/// of output and 64 KiB packed, so this covers at most 256 GiB of packed
+/// data; 7-Zip 26.05 wrote a chunk per 48 KB of data that does not compress,
+/// about 200 GB in all. A stream of the smallest chunks the format allows
+/// reaches it in 16 MiB, which is what it is for.
 pub const MAX_CHUNKS: u64 = 1 << 22;
 
 /// The most restart points kept for one stream: 16 MiB of them. Left to
@@ -480,6 +481,17 @@ mod tests {
             s.push(0x00);
             assert!(refused(&s, 14).contains("no properties"));
         }
+        // A reset stays owed across stored chunks until properties arrive.
+        let mut owed = stored(true, &[0; 4]);
+        owed.extend(stored(false, &[0; 4]));
+        owed.extend(lzma(0x80, 10, 10));
+        owed.push(0x00);
+        assert!(refused(&owed, 18).contains("no properties"));
+        let mut paid = stored(true, &[0; 4]);
+        paid.extend(stored(false, &[0; 4]));
+        paid.extend(lzma(0xC0, 10, 10));
+        paid.push(0x00);
+        assert!(walk(&paid, 18).unwrap().points.is_empty());
         let mut bad_props = lzma(0xE0, 10, 10);
         bad_props[5] = 225;
         bad_props.push(0x00);
