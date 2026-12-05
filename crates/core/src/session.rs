@@ -56,8 +56,7 @@ pub fn inspect_rar(
             "this archive is partially extracted and cannot be tested. Resume or restore it first"
         );
     }
-    Job::open_selected_rar(primary, selected, false, true, password, reads.clone())
-        .map(RarInspection)
+    Job::open_selected_rar(primary, selected, false, password, reads.clone()).map(RarInspection)
 }
 
 /// Opens the selected set and checks the password required to read it.
@@ -309,6 +308,20 @@ pub fn open(
                     paths.journal.display()
                 );
             }
+            // The first part is only ever shortened, and deleted with the
+            // rest once everything is out, so a run that never journaled
+            // its last commit did not delete it: the person took it, and
+            // the entries still in it can be extracted once it is back.
+            // Finishing here instead would delete the saved index those
+            // entries need and call the extraction complete.
+            if !journal.done {
+                bail!(
+                    "{} was moved or deleted before the extraction finished. Put it back to \
+                     resume, or delete {} to discard the progress",
+                    journal.parts[0].0.display(),
+                    paths.journal.display()
+                );
+            }
             return Ok(State::Orphan(journal));
         }
         // The final commit was journaled: every unit is extracted, and only
@@ -328,16 +341,6 @@ pub fn open(
     open_fresh(job, paths, output, only, writable)
 }
 
-/// How to open a set with explicitly selected RAR volumes.
-#[cfg(feature = "rar")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RarOpenMode {
-    /// Read-only, with a plan for each mode the filesystem can support.
-    Preview,
-    Keep,
-    InPlace,
-}
-
 /// Opens a fresh extraction of selected RAR volumes. The files remain
 /// intact. Reopen the first volume through [`open`] to resume a saved run.
 #[cfg(feature = "rar")]
@@ -349,59 +352,33 @@ pub fn open_kept_rar(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    open_selected_rar(
-        paths,
-        selected,
-        output,
-        only,
-        RarOpenMode::Keep,
-        password,
-        reads,
-    )
+    open_selected_rar(paths, selected, output, only, true, password, reads)
 }
 
-/// Opens a fresh in-place extraction of a RAR set with explicitly located
-/// volumes. Resume a started run from its first volume with [`open`].
-#[cfg(feature = "rar")]
-pub fn open_in_place_rar(
-    paths: &Paths,
-    selected: &[PathBuf],
-    output: Output,
-    password: Option<&str>,
-    reads: &Arc<Reads>,
-) -> Result<State> {
-    let state = open_selected_rar(
-        paths,
-        selected,
-        output,
-        None,
-        RarOpenMode::InPlace,
-        password,
-        reads,
-    )?;
-    if let State::Fresh(job, _) = &state {
-        job.check_password()?;
-    }
-    Ok(state)
-}
-
-/// Opens or previews a fresh extraction of selected RAR volumes, asking
+/// Opens or previews a fresh kept extraction of selected RAR volumes, asking
 /// for a password as needed. Reopen the first volume through [`open`] to resume.
 #[cfg(feature = "rar")]
 #[allow(clippy::too_many_arguments)]
-pub fn open_selected_rar_encrypted(
+pub fn open_kept_rar_encrypted(
     paths: &Paths,
     selected: &[PathBuf],
     output: Output,
     only: Option<&[PathBuf]>,
-    mode: RarOpenMode,
+    writable: bool,
     password: &mut Option<String>,
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<State> {
     with_rar_password(password, ask, |password| {
-        let state =
-            open_selected_rar(paths, selected, output.clone(), only, mode, password, reads)?;
+        let state = open_selected_rar(
+            paths,
+            selected,
+            output.clone(),
+            only,
+            writable,
+            password,
+            reads,
+        )?;
         if let State::Fresh(job, _) = &state {
             job.check_password()?;
         }
@@ -415,33 +392,28 @@ fn open_selected_rar(
     selected: &[PathBuf],
     output: Output,
     only: Option<&[PathBuf]>,
-    mode: RarOpenMode,
+    writable: bool,
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    if selected.is_empty() {
+        return open(
+            &paths.archive,
+            paths,
+            output,
+            only,
+            writable,
+            password,
+            reads,
+        );
+    }
     if paths.exists() {
         bail!("Open the first RAR volume to continue its existing extraction");
     }
     if !paths.beside_archive() {
         bail!("The progress files for this RAR set must be next to its first volume");
     }
-    let writable = mode != RarOpenMode::Preview;
-    let job = Job::open_selected_rar(
-        &paths.archive,
-        selected,
-        writable,
-        mode == RarOpenMode::Keep,
-        password,
-        reads.clone(),
-    )?;
-    if mode == RarOpenMode::InPlace {
-        if only.is_some() {
-            bail!("Only some entries were selected. Keep the archive to extract them");
-        }
-        if let Some(why) = job.in_place_refusal() {
-            bail!("{why}. It can be extracted while keeping the archive");
-        }
-    }
+    let job = Job::open_selected_rar(&paths.archive, selected, writable, password, reads.clone())?;
     open_fresh(job, paths, output, only, writable)
 }
 
@@ -491,12 +463,6 @@ fn open_fresh(
 pub(crate) fn check_first_part_gone(journal: &Journal) -> Result<()> {
     if journal.done || journal.keep {
         return Ok(());
-    }
-    if journal.selected_rar() {
-        bail!(
-            "{} is missing and the RAR extraction has work left. Put the first volume back to resume. Nothing was modified",
-            journal.parts[0].0.display()
-        );
     }
     let mut start = 0u64;
     for (i, (part, len)) in journal.parts.iter().enumerate() {
@@ -563,7 +529,7 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
     }
     let named = matches!(given, Output::Named(_));
     let chosen = if journal.selected_rar() {
-        journal.chosen_rar(primary)
+        crate::chosen::chose_rar_parts(primary, &journal.output, &journal.parts)
     } else {
         crate::chosen::chose(primary, &journal.output)
     };
@@ -1073,28 +1039,22 @@ pub fn plan(
     keep_archive: bool,
 ) -> Result<SpacePlan> {
     let selected_rar = job.storage.selected_rar();
-    let must_keep_selected = job.selected_rar_requires_keep();
-    if must_keep_selected && !keep_archive {
+    if selected_rar && !keep_archive {
         bail!("RAR volumes selected in separate locations are kept during extraction");
     }
     job.check_case(out)?;
     check_destination(out, resuming)?;
+    let reclaims = !selected_rar && fsutil::same_filesystem(job.storage.primary(), out);
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
     let (normal_needs, normal_end) = job.space_needed(!resuming, false);
-    let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
-        (
-            (normal_needs, normal_end),
-            !selected_rar && fsutil::same_filesystem(job.storage.primary(), out),
-        )
-    } else if selected_rar {
-        job.selected_rar_space(out)
+    let (in_place_needs, in_place_end) = if keep_archive && resuming {
+        (normal_needs, normal_end)
     } else {
-        let reclaims = fsutil::same_filesystem(job.storage.primary(), out);
-        (job.space_needed(!resuming, reclaims), reclaims)
+        job.space_needed(!resuming, reclaims)
     };
     // The saved index is deleted at the end, when the archive is kept too.
     let tail = job.storage.original_len().saturating_sub(job.tail_start) as i128;
@@ -1116,7 +1076,7 @@ pub fn plan(
         keep_archive,
         normal_needs,
         in_place_needs,
-        either: !resuming && !must_keep_selected,
+        either: !resuming && !selected_rar,
         reclaims,
         solid_block_bound: !fits
             && !keep_archive
@@ -1184,13 +1144,7 @@ pub fn begin(
     // archive's (see [`Paths::beside_archive`]).
     if paths.beside_archive() {
         let selected = job.storage.selected_rar().then(|| job.storage.record());
-        let ids = if keep_archive {
-            None
-        } else {
-            job.storage.check_rar_prefix(job.storage.original_len())?;
-            job.storage.rar_bindings()
-        };
-        crate::chosen::remember(&paths.archive, &output, selected, ids)?;
+        crate::chosen::remember(&paths.archive, &output, selected)?;
     }
     // A choice for a file that has gone since it was made has nothing to
     // keep.

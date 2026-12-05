@@ -628,3 +628,6 @@ msgstr "Välj Snabbåtgärder och sedan Anpassa… i Finder. Markera HatchZip-å
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "Välj RAR-volym {}"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "RAR-volymen {} saknas fortfarande. Öppna arkivet igen för att försöka på nytt."

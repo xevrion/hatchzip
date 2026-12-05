@@ -92,12 +92,12 @@ impl RarSelection {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let state = session::open_selected_rar_encrypted(
+        let state = session::open_kept_rar_encrypted(
             &paths,
             &self.selected,
             Output::Default,
             None,
-            session::RarOpenMode::Preview,
+            false,
             &mut self.password,
             reads,
             |wrong| crate::password::ask(&name, wrong),
@@ -698,7 +698,7 @@ impl App {
                     error.downcast_ref::<hatchzip_core::archive::MissingRarVolume>()
                 {
                     self.loading_timer.stop();
-                    self.pick_rar_volume(generation, selection, missing.expected.clone(), error);
+                    self.pick_rar_volume(generation, selection, missing.expected.clone());
                 } else {
                     self.loaded(generation, Err(error));
                 }
@@ -711,16 +711,10 @@ impl App {
     }
 
     #[cfg(feature = "rar")]
-    fn pick_rar_volume(
-        &self,
-        generation: u64,
-        selection: RarSelection,
-        expected: PathBuf,
-        error: anyhow::Error,
-    ) {
+    fn pick_rar_volume(&self, generation: u64, selection: RarSelection, expected: PathBuf) {
         let answer = PICKED_RAR.with(|p| p.borrow().as_ref().map(|answer| answer(&expected)));
         if let Some(answer) = answer {
-            self.rar_picked(generation, selection, answer, error);
+            self.rar_picked(generation, selection, expected, answer);
             return;
         }
         let ui = self.ui();
@@ -733,7 +727,12 @@ impl App {
             .set_title(title.as_str())
             .set_file_name(name.as_ref())
             .set_parent(&ui.window().window_handle());
-        if let Some(dir) = expected.parent() {
+        if let Some(dir) = selection
+            .selected
+            .last()
+            .and_then(|path| path.parent())
+            .or_else(|| expected.parent())
+        {
             dialog = dialog.set_directory(dir);
         }
         let _ = slint::spawn_local(async move {
@@ -742,7 +741,7 @@ impl App {
                 .await
                 .map(|file| file.path().to_path_buf());
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
-                app.rar_picked(generation, selection, answer, error);
+                app.rar_picked(generation, selection, expected, answer);
             }
         });
     }
@@ -752,19 +751,29 @@ impl App {
         &self,
         generation: u64,
         mut selection: RarSelection,
+        expected: PathBuf,
         answer: Option<PathBuf>,
-        error: anyhow::Error,
     ) {
         if generation != self.generation.get() {
             return;
         }
-        let Some(path) = answer else {
-            self.loaded(generation, Err(error));
+        // Keep the earlier picks if the next choice is cancelled or fails to open.
+        self.rar_volumes
+            .borrow_mut()
+            .clone_from(&selection.selected);
+        let Some(path) =
+            answer.filter(|path| path.is_file() && path.file_name() == expected.file_name())
+        else {
+            let ui = self.ui();
+            ui.set_loading_detail("".into());
+            let name = expected.file_name().unwrap_or_default().to_string_lossy();
+            ui.set_error_text(
+                ui.global::<Messages>()
+                    .invoke_rar_volume_needed(name.as_ref().into()),
+            );
+            ui.set_screen(Screen::Error);
             return;
         };
-        selection
-            .selected
-            .retain(|p| p.file_name() != path.file_name());
         selection.selected.push(path);
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
@@ -806,14 +815,7 @@ impl App {
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
-        ui.set_relocated_rar(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
-        ui.set_kept_only(
-            loaded.mode == Mode::Fresh
-                && loaded
-                    .job
-                    .as_ref()
-                    .is_some_and(Job::selected_rar_requires_keep),
-        );
+        ui.set_kept_only(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
         self.selected_run.set(loaded.selected);
@@ -1483,8 +1485,7 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_relocated_rar()
-        {
+        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_kept_only() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {

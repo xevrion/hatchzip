@@ -708,6 +708,49 @@ fn missing_volume_in_sfv_stopped_before_modifying_anything() {
     assert_no_side_files(&first);
 }
 
+/// A volume listed in an `.sfv` that sits past a gap in the set is never
+/// read, since volume discovery stops at the first missing one. The run
+/// used to go on and claim every checksum matched; it is refused instead.
+#[test]
+fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let whole = tar_of(tmp.path(), "game.tar", &files);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    // The whole tar in `.001`, so it opens as the volumes that are there,
+    // and `.003` on disk with `.002` gone.
+    let first = tmp.path().join("game.tar.001");
+    fs::write(&first, &bytes).unwrap();
+    let later = tmp.path().join("game.tar.003");
+    let junk = bytes[bytes.len() - 4096..].to_vec();
+    fs::write(&later, &junk).unwrap();
+
+    let crc1 = crc32fast::hash(&bytes);
+    let crc3 = crc32fast::hash(&junk);
+    fs::write(
+        tmp.path().join("game.tar.sfv"),
+        format!("; Generated SFV\r\ngame.tar.001 {crc1:08X}\r\ngame.tar.003 {crc3:08X}\r\n"),
+    )
+    .unwrap();
+
+    let before = snapshot(&first);
+    let out = tmp.path().join("out");
+    let run = extract(&first, &out, &[]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains(
+            "game.tar.003 listed in game.tar.sfv comes after game.tar.002, which is missing"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+}
+
 /// `:` is a normal name character outside Windows, like in a file named
 /// after a time. zip 9.5 reads a later `c:` component, as in Wine's
 /// `dosdevices/c:`, as a drive on every system, so ZIP gets that name too.
@@ -1126,6 +1169,63 @@ fn assert_split_refused(given: &Path, first: &Path, says: &str) {
     assert_unchanged(&before);
     assert_no_side_files(first);
     assert!(!stub_of(first).exists());
+}
+
+/// A split set whose first part goes missing while entries are still in it
+/// is refused rather than finished: the run only ever shortens that part,
+/// so the person took it, and putting it back resumes. Finishing as though
+/// the extraction were done would delete the saved index the rest needs.
+#[test]
+fn a_missing_first_part_with_entries_left_is_refused() {
+    // Six stored entries whose sizes place the 200_000-byte boundary of
+    // `Split::default` inside the fifth, so the first four sit in `.z01`.
+    let mut files = Files::new();
+    for (i, size) in [40_000, 40_000, 40_000, 40_000, 100_000, 10_000]
+        .into_iter()
+        .enumerate()
+    {
+        files.insert(format!("game/a{i}"), noise(size, i as u64));
+    }
+    let tmp = TempDir::new().unwrap();
+    let whole = zip_of_stored(tmp.path(), "whole.zip", &files);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    let first = write_split_zip(
+        tmp.path(),
+        "game",
+        &split_zip_segments(&bytes, &Split::default()),
+        false,
+    );
+    let out = tmp.path().join("out");
+
+    // Three one-entry commits from the end: the cuts delete `.z02`, and
+    // the crash lands before the third cut.
+    let crashed = extract(
+        &first,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "3"),
+        ],
+    );
+    assert!(!crashed.status.success());
+
+    let saved = fs::read(&first).unwrap();
+    fs::remove_file(&first).unwrap();
+    let run = extract(&first, &out, &[]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{text}");
+    assert!(text.contains("before the extraction finished"), "{text}");
+    for p in side_files(&first) {
+        assert!(p.exists(), "{} was removed", p.display());
+    }
+
+    // The first part back, and the same command finishes the set.
+    fs::write(&first, saved).unwrap();
+    assert_ok(&extract(&first, &out, &[]));
+    assert_tree(&out, &files);
+    assert_split_gone(&first);
 }
 
 #[test]

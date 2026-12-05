@@ -1,6 +1,6 @@
 # Fuzzing
 
-These targets feed mutated archives to the parsers and decoders in `crates/core` with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer. Each input is written to a file in a temporary folder of its own per process, then taken through the read-only path of `hatchzip test`: `session::open` without write access, the space check's replay of every unit (`Job::space_needed`), then `Job::verify`, which decodes every unit and writes nothing. Nothing is extracted, since extraction deletes its input.
+These targets feed mutated archives to the parsers and decoders in `crates/core` with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer. Each input is written to a file in a temporary folder of its own per process, then taken through the read-only path of `hatchzip test`: `session::open` without write access, the space check's replay of every unit (`Job::space_needed`), the restart point report of `hatchzip check` for blocks of any size (`Job::block_restarts`), then `Job::verify`, which decodes every unit and writes nothing. Nothing is extracted, since extraction deletes its input.
 
 An error is the expected result for a damaged archive. Only a panic, a crash, a hang or running out of memory is a finding.
 
@@ -36,7 +36,7 @@ Each target writes its input under a fixed name. The format is still recognized 
 | Target | File name | Covers |
 |---|---|---|
 | `zip` | `a.zip` | The ZIP reader and its layout checks (central directory, duplicate names, overlapping entries, self-extractor stubs, ZIP64), and the zip crate's decoders: stored, deflate, deflate64, bzip2, LZMA, XZ and PPMd. |
-| `sevenz` | `a.7z` | The 7z header parser and layout checks (block offsets, empty blocks, headers inside packed data), and the sevenz-rust2 decoders: LZMA, LZMA2, BCJ, deflate, bzip2, PPMd and zstd. |
+| `sevenz` | `a.7z` | The 7z header parser and layout checks (block offsets, empty blocks, headers inside packed data), the LZMA2 chunk header walk behind `check`'s restart point report (`archive/lzma2.rs`), and the sevenz-rust2 decoders: LZMA, LZMA2, BCJ, deflate, bzip2, PPMd and zstd. |
 | `tar` | `a.tar` | The tar reader: GNU long names, pax records and global headers, links, hard links listed before their file, and entries that run past the end of the file. |
 | `targz` | `a.tar.gz` | The gzip header and member reader, the resumable deflate decoder and the tar parser that runs inside it, all of which `targz::open` drives over the whole stream while it opens. |
 | `sniff` | `archive` | Format detection from the content alone, then whichever reader it picks. |
@@ -54,4 +54,4 @@ These keep the fuzzer from reporting a slow or large archive as a finding:
 
 ## Seeds
 
-The seeds in `corpus/` are small archives of 16 KiB at most. The codec samples come from `crates/cli/tests/fixtures/codecs`, and the RAR seeds are single volumes from `crates/cli/tests/fixtures/rar`. The rest were written by Python 3.14's `zipfile`, `tarfile` and `zlib` modules, Info-ZIP 3.0, 7-Zip 25.01 (with uncompressed headers, so mutations reach the header parser rather than an LZMA stream around it), GNU tar 1.35 and pigz 2.8.
+The seeds in `corpus/` are small archives of 16 KiB at most. The codec samples come from `crates/cli/tests/fixtures/codecs`, and the RAR seeds are single volumes from `crates/cli/tests/fixtures/rar`. The rest were written by Python 3.14's `zipfile`, `tarfile` and `zlib` modules, Info-ZIP 3.0, 7-Zip 25.01 (with uncompressed headers, so mutations reach the header parser rather than an LZMA stream around it), GNU tar 1.35 and pigz 2.8. `sevenz/lzma2-resets.7z` is from 7-Zip 26.05 (`-mhc=off -m0=lzma2:d=64k:c=64k -mmt=4`), which makes its one block restart the dictionary every 64 KiB of output.

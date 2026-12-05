@@ -72,6 +72,10 @@ pub fn hatchzip(args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
     cmd.args(args);
     cmd.env("HATCHZIP_STATE_DIR", state_dir());
+    // `check` searches a large 7z block for one second at most. No test may
+    // depend on a clock, so here the search ends after a number of reads
+    // instead: more than any fixture takes, unless a test sets its own.
+    cmd.env("HATCHZIP_RESTART_READS", "4000000000");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -247,6 +251,29 @@ pub fn zip_of(dir: &Path, name: &str, files: &Files) -> PathBuf {
     for (i, (n, data)) in files.iter().enumerate() {
         let opts = SimpleFileOptions::default().compression_method(methods[i % methods.len()]);
         w.start_file(n, opts).unwrap();
+        w.write_all(data).unwrap();
+    }
+    let path = dir.join(name);
+    fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
+    path
+}
+
+/// A ZIP of `files` with every entry stored, so the byte layout is exactly
+/// the sizes written. Used where a test needs to know where a cut lands.
+pub fn zip_of_stored(dir: &Path, name: &str, files: &Files) -> PathBuf {
+    use std::io::Write;
+    use zip::CompressionMethod;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.add_directory(format!("{EMPTY_DIR}/"), SimpleFileOptions::default())
+        .unwrap();
+    for (n, data) in files {
+        w.start_file(
+            n,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
         w.write_all(data).unwrap();
     }
     let path = dir.join(name);

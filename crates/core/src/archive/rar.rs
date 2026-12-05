@@ -697,15 +697,18 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         match kind {
             1 => {
                 let archive = vint(body, &mut p)?;
-                if archive & 2 != 0 {
-                    let number = vint(body, &mut p)?;
-                    if number != v as u64 {
-                        bail!(
-                            "this is volume {} of its set, found in position {}",
-                            number + 1,
-                            v + 1
-                        );
-                    }
+                // The first volume omits its number, which is zero.
+                let number = if archive & 2 != 0 {
+                    vint(&body[..extra_at], &mut p)?
+                } else {
+                    0
+                };
+                if number != v as u64 {
+                    bail!(
+                        "this is volume {} of its set, found in position {}",
+                        u128::from(number) + 1,
+                        v + 1
+                    );
                 }
                 saw_main = true;
                 out.solid |= archive & 4 != 0;

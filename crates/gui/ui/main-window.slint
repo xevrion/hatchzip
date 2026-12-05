@@ -321,7 +321,6 @@ export component MainWindow inherits Window {
     // The half-extracted run being resumed keeps its archive.
     in property <bool> kept-run;
     in property <bool> kept-only;
-    in property <bool> relocated-rar;
     in property <TaskView> task;
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
@@ -610,7 +609,7 @@ export component MainWindow inherits Window {
                 choose(row, mode) => { root.choose-entry(row, mode); }
                 // Like "Extract selected…": only before anything was
                 // extracted, while nothing runs.
-                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-rar && root.task.phase == Phase.idle;
+                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.kept-only && root.task.phase == Phase.idle;
                 drag-row: root.drag-row;
                 drag-chosen: root.drag-chosen;
                 drag(row) => { root.drag-entries(row); }

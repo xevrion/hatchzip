@@ -34,6 +34,8 @@ It changes nothing. Read `archives[0].space_plan`:
 
 `archives[0].error` holds a message when the archive can't be read. Tell the user the numbers in plain words before doing anything.
 
+`archives[0].solid_blocks` describes the large solid blocks of a 7z archive (their restart points, or why there are none). It is information about the archive and changes nothing about what fits: decide from `space_plan`. The search for restart points is limited to one second per archive. When a block has `restart_points_complete: false`, `restart_points` is a lower bound for the part given by `searched_uncompressed_size_bytes`, and `max_restart_spacing_bytes` is `null`: report it as "at least", never as the block's total. The list is `null` with `--keep-archive`.
+
 ## 3. Choose, and ask before removing anything
 
 - **`fits_with_archive_kept` is true:** extract and keep the archive. Nothing is deleted:
@@ -48,7 +50,8 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 
 - **Never delete files named `*.hatchzip*`** next to the archive or in the output folder. They are HatchZip's progress record.
 - **To continue,** run exactly the same command again. It resumes where it stopped.
-- **To undo a started extraction,** `hatchzip restore ARCHIVE` puts the extracted files back into a normal archive.
+- **To undo a started extraction,** `hatchzip restore ARCHIVE` makes what is left of the archive a normal archive again. Files already extracted stay in the output folder.
+- **If the message mentions antivirus software or a file that disappeared,** stop and show the user the whole message. Never change antivirus settings, add an exclusion or take a file out of quarantine yourself: whether the archive can be trusted is the user's decision.
 
 ## Exit status
 

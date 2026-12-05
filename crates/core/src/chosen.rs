@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::archive::bound_volume::VolumeBinding;
 use crate::fsutil;
 use crate::platform;
 
@@ -21,8 +20,6 @@ struct Record {
     output: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rar_parts: Option<Vec<(PathBuf, u64)>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rar_bindings: Option<Vec<VolumeBinding>>,
 }
 
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
@@ -37,21 +34,7 @@ fn dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(d));
     }
-    let var = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        var("LOCALAPPDATA")?.join("HatchZip")
-    } else if cfg!(target_os = "macos") {
-        var("HOME")?.join("Library/Application Support/HatchZip")
-    } else {
-        var("XDG_STATE_HOME")
-            .or_else(|| Some(var("HOME")?.join(".local/state")))?
-            .join("hatchzip")
-    };
-    Some(base.join("outputs"))
+    Some(platform::state_dir()?.join("outputs"))
 }
 
 /// One file per archive, named after its path. Two paths sharing a name
@@ -96,7 +79,6 @@ pub(crate) fn remember(
     archive: &Path,
     output: &Path,
     rar_parts: Option<Vec<(PathBuf, u64)>>,
-    rar_bindings: Option<&[VolumeBinding]>,
 ) -> Result<()> {
     let file = file(archive).ok_or_else(|| {
         anyhow!(
@@ -108,7 +90,6 @@ pub(crate) fn remember(
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),
         rar_parts,
-        rar_bindings: rar_bindings.map(<[VolumeBinding]>::to_vec),
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -129,24 +110,10 @@ pub(crate) fn chose(archive: &Path, output: &Path) -> bool {
         .is_some_and(|(_, r)| r.rar_parts.is_none() && fsutil::same_path(&r.output, output))
 }
 
-fn rar_record(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> Option<Record> {
-    read(archive)
-        .map(|(_, r)| r)
-        .filter(|r| fsutil::same_path(&r.output, output) && r.rar_parts.as_deref() == Some(parts))
-}
-
 pub(crate) fn chose_rar_parts(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> bool {
-    rar_record(archive, output, parts).is_some_and(|r| r.rar_bindings.is_none())
-}
-
-pub(crate) fn rar_bindings(
-    archive: &Path,
-    output: &Path,
-    parts: &[(PathBuf, u64)],
-) -> Option<Vec<VolumeBinding>> {
-    rar_record(archive, output, parts)?
-        .rar_bindings
-        .filter(|ids| ids.len() == parts.len())
+    read(archive).is_some_and(|(_, r)| {
+        fsutil::same_path(&r.output, output) && r.rar_parts.as_deref() == Some(parts)
+    })
 }
 
 pub(crate) fn forget(archive: &Path) {
@@ -177,7 +144,7 @@ mod tests {
         let alt_output = tmp.path().join("outdir");
 
         if platform::ignores_case(tmp.path()) {
-            remember(&archive, &output, None, None).unwrap();
+            remember(&archive, &output, None).unwrap();
             assert!(chose(&archive, &output));
             assert!(chose(&alt_archive, &alt_output));
             forget(&alt_archive);
@@ -192,7 +159,6 @@ mod tests {
                 archive: archive.clone(),
                 output: output.clone(),
                 rar_parts: None,
-                rar_bindings: None,
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();
@@ -201,12 +167,12 @@ mod tests {
             forget(&archive);
             assert!(!legacy_file.exists());
         } else {
-            remember(&archive, &output, None, None).unwrap();
+            remember(&archive, &output, None).unwrap();
             assert!(chose(&archive, &output));
             assert!(!chose(&alt_archive, &output));
             assert!(!chose(&archive, &alt_output));
 
-            remember(&alt_archive, &alt_output, None, None).unwrap();
+            remember(&alt_archive, &alt_output, None).unwrap();
             assert!(chose(&archive, &output));
             assert!(chose(&alt_archive, &alt_output));
 

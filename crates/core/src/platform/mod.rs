@@ -3,8 +3,6 @@
 
 use std::path::Path;
 
-pub(crate) type FileId = [u64; 2];
-
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]
@@ -38,6 +36,57 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
+
+/// An absolute environment variable as a path. Relative values are ignored,
+/// so a crafted variable cannot send profile state into the archive's folder.
+pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// Why a file a run wrote and flushed could not be opened or read again,
+/// just before the archive bytes it came from are freed. Each system's
+/// `unread_cause` tells them apart by the error it got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Only Windows has an error for each of them.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Unread {
+    /// The system says antivirus software refused the read or deleted the
+    /// file.
+    Blocked,
+    /// The file went, or is being deleted, between being looked at and
+    /// being opened.
+    Removed,
+    /// Another program still had it open or locked after every try.
+    Held,
+    /// Anything else; the system's own text has to say what.
+    Other,
+}
+
+/// How long a read back waits, try after try, for a file another program
+/// has open or locked: 2 s in all. A scanner, an indexer or a sync client
+/// that opens a new file lets go of it within moments.
+#[cfg(any(windows, test))]
+const HELD_WAITS_MS: [u64; 5] = [100, 200, 400, 600, 700];
+
+/// Runs `op` again while it fails with an error `held` takes for another
+/// program holding the file, waiting through `HELD_WAITS_MS`. The last
+/// failure is returned as it is.
+#[cfg(any(windows, test))]
+fn retry_held<T>(
+    held: impl Fn(&std::io::Error) -> bool,
+    mut wait: impl FnMut(std::time::Duration),
+    mut op: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    for ms in HELD_WAITS_MS {
+        match op() {
+            Err(e) if held(&e) => wait(std::time::Duration::from_millis(ms)),
+            done => return done,
+        }
+    }
+    op()
+}
 
 /// Path bytes for record hashing and comparison; folds case only when the folder ignores it.
 pub fn path_key(path: &Path) -> Vec<u8> {
@@ -75,6 +124,77 @@ mod punch_tests {
         let p = super::Path::new("/tmp/Game.zip");
         assert_eq!(super::path_key_with(p, true), b"/tmp/game.zip");
         assert_eq!(super::path_key_with(p, false), b"/tmp/Game.zip");
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::{HELD_WAITS_MS, retry_held};
+    use std::io;
+    use std::time::Duration;
+
+    fn held(e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::WouldBlock
+    }
+
+    /// A file that is let go of after a moment is read on a later try, and
+    /// the waits before it are the short ones.
+    #[test]
+    fn a_file_held_for_a_moment_is_tried_again() {
+        let mut waits = Vec::new();
+        let mut tries = 0;
+        let got = retry_held(
+            held,
+            |d| waits.push(d),
+            || {
+                tries += 1;
+                match tries {
+                    1..=3 => Err(io::ErrorKind::WouldBlock.into()),
+                    _ => Ok(tries),
+                }
+            },
+        );
+        assert_eq!(got.unwrap(), 4);
+        let expected: Vec<_> = HELD_WAITS_MS[..3]
+            .iter()
+            .map(|ms| Duration::from_millis(*ms))
+            .collect();
+        assert_eq!(waits, expected);
+    }
+
+    /// One that stays held is given up on after every wait, about 2 s, and
+    /// the error comes back as the system gave it.
+    #[test]
+    fn a_file_that_stays_held_is_reported_after_the_last_try() {
+        let mut waited = Duration::ZERO;
+        let mut tries = 0;
+        let got: io::Result<()> = retry_held(
+            held,
+            |d| waited += d,
+            || {
+                tries += 1;
+                Err(io::ErrorKind::WouldBlock.into())
+            },
+        );
+        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(tries, HELD_WAITS_MS.len() + 1);
+        assert_eq!(waited, Duration::from_millis(2000));
+    }
+
+    /// Any other failure is no reason to wait.
+    #[test]
+    fn another_error_is_not_tried_again() {
+        let mut tries = 0;
+        let got: io::Result<()> = retry_held(
+            held,
+            |_| panic!("waited for an error that is not a held file"),
+            || {
+                tries += 1;
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+        );
+        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tries, 1);
     }
 }
 

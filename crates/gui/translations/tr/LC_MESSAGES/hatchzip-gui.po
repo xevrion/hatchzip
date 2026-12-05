@@ -628,3 +628,6 @@ msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunla
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "{} adlı RAR parçasını seçin"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "{} RAR parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."

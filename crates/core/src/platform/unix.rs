@@ -94,6 +94,47 @@ pub fn is_locked(_e: &io::Error) -> bool {
     false
 }
 
+/// Opens a file a run wrote, to read it back before its archive bytes are
+/// freed. Nothing here refuses an open because another program has the file
+/// open too, so there is nothing to wait for.
+pub fn read_back_open(path: &Path) -> io::Result<File> {
+    open_read_no_follow(path)
+}
+
+/// One read of a file opened by [`read_back_open`].
+pub fn read_back_read(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    use std::io::Read;
+    file.read(buf)
+}
+
+/// Why a file a run wrote could not be opened or read again. These systems
+/// have no error of their own for a scanner's refusal, so all that can be
+/// told is a file that went between being looked at and being opened.
+pub fn unread_cause(e: &io::Error) -> super::Unread {
+    match e.kind() {
+        io::ErrorKind::NotFound => super::Unread::Removed,
+        _ => super::Unread::Other,
+    }
+}
+
+/// Whether a file given this mode from an archive, as [`apply_mode`] sets
+/// it, can't be opened for reading by its owner.
+pub fn mode_hides(mode: Option<u32>) -> bool {
+    mode.is_some_and(|m| m & 0o400 == 0)
+}
+
+/// Gives the owner read and write access to a file that already has its
+/// mode from the archive, so a run that stopped before committing it can
+/// take it back and go on writing; finishing the file sets the mode again.
+/// The caller has just checked that `path` is no link.
+pub fn unlock_file(path: &Path) -> io::Result<()> {
+    let mode = fs::symlink_metadata(path)?.permissions().mode();
+    if mode & 0o600 == 0o600 {
+        return Ok(());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777 | 0o600))
+}
+
 /// Gives the owner full access to a folder that an earlier, interrupted run
 /// already set, so it can be opened and looked into to be set again. The
 /// caller has just checked that `path` is no link.
@@ -151,15 +192,6 @@ pub fn local_time(
 /// How many names the file has on its filesystem.
 pub fn link_count(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.nlink())
-}
-
-pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
-    Ok(file.metadata()?.nlink())
-}
-
-pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
-    let meta = file.metadata()?;
-    Ok([meta.dev(), meta.ino()])
 }
 
 /// Unix filesystems take any name without `/` or NUL, which path parsing
