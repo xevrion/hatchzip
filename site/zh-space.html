@@ -165,7 +165,7 @@
 <tr><th scope="row">ZIP、ZIP64、自解压 <code>.exe</code>、分卷 <code>.z01</code> 到 <code>.zip</code> 以及 <code>.zip.001</code></th><td data-label="读取的内容">结尾记录和中央目录</td><td data-label="解压后的大小">准确</td><td data-label="HatchZip 的数字">约，与 <code>hatchzip check</code> 算法相同</td></tr>
 <tr><th scope="row">RAR 5 和 RAR 4，单个文件和分卷</th><td data-label="读取的内容">每个分卷中的每个文件头</td><td data-label="解压后的大小">准确，文件名加密的除外</td><td data-label="HatchZip 的数字">约；固实 RAR 只能在保留压缩包的情况下解压</td></tr>
 <tr><th scope="row">普通 tar，以及 <code>.tar.001</code> 分卷</th><td data-label="读取的内容">每个条目的文件头，跳过数据</td><td data-label="解压后的大小">准确</td><td data-label="HatchZip 的数字">约，与 <code>hatchzip check</code> 算法相同</td></tr>
-<tr><th scope="row">7z，以及 <code>.7z.001</code> 分卷</th><td data-label="读取的内容">起始头，用来检查分卷是否齐全</td><td data-label="解压后的大小">根据文件大小估算，或使用你输入的大小</td><td data-label="HatchZip 的数字">只有最坏情况：整个压缩包是一个固实块</td></tr>
+<tr><th scope="row">7z，以及 <code>.7z.001</code> 分卷</th><td data-label="读取的内容">起始头，用来检查分卷是否齐全</td><td data-label="解压后的大小">根据文件大小估算，或使用你输入的大小</td><td data-label="HatchZip 的数字">按一个固实块估算。请运行 <code>hatchzip check</code> 确认空间是否足够。</td></tr>
 <tr><th scope="row"><code>.tar.gz</code>、<code>.tgz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code>、<code>.tar.zst</code></th><td data-label="读取的内容">开头几个字节，用来识别格式</td><td data-label="解压后的大小">不解压就无法知道，请输入</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
 </tbody>
 </table>
@@ -181,7 +181,7 @@
 <section aria-labelledby="limits">
 <h2 id="limits">本页无法知道什么？</h2>
 <ul>
-<li>你的可用空间。网页看不到你的磁盘，所以只有输入可用空间后，这些数字才能给出放得下或放不下的结论。</li>
+<li>你的可用空间。网页看不到你的磁盘，请输入可用空间，与这些数字进行比较。</li>
 <li>7z 或压缩的 tar 里面有什么。7z 把文件列表压缩保存，压缩的 tar 根本没有文件列表，所以本页需要你提供大小，而且只有 <code>hatchzip check</code> 知道 7z 的固实块或压缩 tar 的数据是如何分布的。</li>
 <li>没有密码时，文件名加密的 RAR 中的大小。</li>
 <li>文件系统的确切行为。块大小各不相同；本页像 HatchZip 自己的估算一样，把文件取整到 4 KiB。</li>
@@ -209,6 +209,6 @@
 </footer>
 </div>
 </div>
-<script src="space.js?v=2"></script>
+<script src="space.js?v=3"></script>
 </body>
 </html>
