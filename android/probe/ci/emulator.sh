@@ -148,13 +148,35 @@ tap_file() {
     adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2 - ${1:-0}))
 }
 
+# Android 11's picker shows the file and ignores taps sent with `input tap`.
+# It does follow the keyboard: move the focus until it is on the file's
+# tile, then press Enter.
+key_file() {
+    local window presses=0
+    window="$(dirname "$results")/window.xml"
+    while [ "$presses" -lt 30 ]; do
+        adb shell uiautomator dump /data/local/tmp/hatchzip-window.xml >/dev/null 2>&1 || return 1
+        adb shell cat /data/local/tmp/hatchzip-window.xml >"$window" 2>/dev/null || return 1
+        # A focused tile with the file's name inside it, before the next tile.
+        if grep -Pq "item_root\"[^>]*focused=\"true\"[^>]*>(?:(?!item_root).)*text=\"$pick\"" "$window"; then
+            echo "picker: Enter on the focused file after $presses key presses" >&2
+            adb shell input keyevent KEYCODE_ENTER
+            return 0
+        fi
+        adb shell input keyevent KEYCODE_TAB
+        presses=$((presses + 1))
+    done
+    echo "picker: the focus never reached $pick" >&2
+    return 1
+}
+
 picker() {
     adb shell am force-stop "$package"
     adb logcat -c
     adb shell am start -W -n "$package/.MainActivity" --es auto_pick "$pick" \
         --ez auto_grants true --ei large_mb "$large" >/dev/null
     local tries=0
-    while [ "$tries" -lt 30 ]; do
+    while [ "$tries" -lt 10 ]; do
         if app_lines | grep -q '"check":"picked'; then
             break
         fi
@@ -162,6 +184,10 @@ picker() {
         sleep 3
         tries=$((tries + 1))
     done
+    if ! app_lines | grep -q '"check":"picked'; then
+        key_file || true
+        sleep 5
+    fi
     if ! app_lines | grep -q '"check":"picked'; then
         # What the picker looked like, for whoever reads the artifact.
         adb exec-out screencap -p >"$(dirname "$results")/picker.png" 2>/dev/null || true
