@@ -708,6 +708,49 @@ fn missing_volume_in_sfv_stopped_before_modifying_anything() {
     assert_no_side_files(&first);
 }
 
+/// A volume listed in an `.sfv` that sits past a gap in the set is never
+/// read, since volume discovery stops at the first missing one. The run
+/// used to go on and claim every checksum matched; it is refused instead.
+#[test]
+fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let whole = tar_of(tmp.path(), "game.tar", &files);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    // The whole tar in `.001`, so it opens as the volumes that are there,
+    // and `.003` on disk with `.002` gone.
+    let first = tmp.path().join("game.tar.001");
+    fs::write(&first, &bytes).unwrap();
+    let later = tmp.path().join("game.tar.003");
+    let junk = bytes[bytes.len() - 4096..].to_vec();
+    fs::write(&later, &junk).unwrap();
+
+    let crc1 = crc32fast::hash(&bytes);
+    let crc3 = crc32fast::hash(&junk);
+    fs::write(
+        tmp.path().join("game.tar.sfv"),
+        format!("; Generated SFV\r\ngame.tar.001 {crc1:08X}\r\ngame.tar.003 {crc3:08X}\r\n"),
+    )
+    .unwrap();
+
+    let before = snapshot(&first);
+    let out = tmp.path().join("out");
+    let run = extract(&first, &out, &[]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains(
+            "game.tar.003 listed in game.tar.sfv comes after game.tar.002, which is missing"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+}
+
 /// `:` is a normal name character outside Windows, like in a file named
 /// after a time. zip 9.5 reads a later `c:` component, as in Wine's
 /// `dosdevices/c:`, as a drive on every system, so ZIP gets that name too.

@@ -187,6 +187,25 @@ pub(crate) fn check_volumes_cancellable(
                     sfv_display
                 );
             }
+            // On disk but out of reach: a volume before it is gone, since
+            // discovery stops at the first gap. Going on would claim every
+            // checksum matched without reading this one.
+            let missing =
+                crate::archive::storage::missing_volume(storage.primary(), storage.parts().len())
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            match missing {
+                Some(missing) => bail!(
+                    "{} listed in {} comes after {}, which is missing. Nothing was modified",
+                    entry.file_name,
+                    sfv_display,
+                    missing
+                ),
+                None => bail!(
+                    "{} listed in {} comes after a missing volume. Nothing was modified",
+                    entry.file_name,
+                    sfv_display
+                ),
+            }
         }
     }
 
@@ -520,6 +539,35 @@ valid.zip 0A1B2C3D
         let storage = Storage::open(&first, false).unwrap();
         let error = check_volumes(&storage).unwrap_err().to_string();
         assert!(error.contains("game.7z.0002 listed in game.7z.sfv is missing"));
+        assert!(!storage.sfv_checked());
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 0);
+    }
+    #[test]
+    fn a_split_zip_volume_after_a_gap_names_the_segment_not_the_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.z01");
+        let later = dir.path().join("game.z03");
+        let last = dir.path().join("game.zip");
+        fs::write(&first, b"part1").unwrap();
+        fs::write(&later, b"part3").unwrap();
+        fs::write(&last, b"index").unwrap();
+        fs::write(
+            dir.path().join("game.zip.sfv"),
+            format!(
+                "game.z01 {:08X}\ngame.z03 {:08X}\ngame.zip {:08X}\n",
+                crc32fast::hash(b"part1"),
+                crc32fast::hash(b"part3"),
+                crc32fast::hash(b"index")
+            ),
+        )
+        .unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let error = check_volumes(&storage).unwrap_err().to_string();
+        assert!(
+            error
+                .contains("game.z03 listed in game.zip.sfv comes after game.z02, which is missing"),
+            "{error}"
+        );
         assert!(!storage.sfv_checked());
         assert_eq!(storage.reads().done.load(Ordering::Relaxed), 0);
     }
