@@ -315,7 +315,7 @@ struct Walk {
 }
 
 impl Walk {
-    /// Fails with the first few items that can't be packed, if any.
+    /// Fails with up to ten of the items that can't be packed, if any.
     fn refuse(&self, so: &str) -> Result<()> {
         let n = self.refused.len();
         if n == 0 {

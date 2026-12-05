@@ -141,7 +141,7 @@ fn pack_file(archive: &Path) -> Option<PathBuf> {
 /// Notes that the person started packing `source` into `archive` and
 /// removing its files. A resume removes files, so one that can't be noted
 /// is not started. The record is on disk when this returns, wherever the
-/// system has a way to say so: the first file is removed only after it.
+/// system has a way to say so: no file is removed before it.
 pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<()> {
     let file = pack_file(archive).ok_or_else(|| {
         anyhow!(

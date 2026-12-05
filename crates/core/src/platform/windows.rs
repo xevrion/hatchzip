@@ -355,8 +355,9 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-/// The first alternate data stream of the item at `path`, by name. Every
-/// file's own data is the stream `::$DATA`.
+/// An alternate data stream of the item at `path`, by name, if it has any:
+/// the one the system lists ahead of the others. Every file's own data is
+/// the stream `::$DATA`.
 fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
     use windows_sys::Win32::Foundation::{
         ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE,
@@ -623,17 +624,38 @@ pub fn max_file_size(dir: &Path) -> Option<u64> {
 /// The folder of a cloud sync client that `path` is inside, if one can be
 /// told: OneDrive names its folders in the environment. Removing a file
 /// there can remove it from the cloud and every other device.
+///
+/// Besides those names, the folder and every folder above it are looked at
+/// for the attributes cloud files carry, the ones [`special_file`] refuses
+/// a file for and the two that say "always keep on this device" and "free
+/// up space". A synced folder that has none of them, of a client that sets
+/// no such variable, is not recognised: Windows does not show a program
+/// that asks the usual way which folders a client keeps in sync.
 pub fn sync_root(path: &Path) -> Option<String> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_PINNED: u32 = 0x8_0000;
+    const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
+    const CLOUD: u32 = FILE_ATTRIBUTE_PINNED
+        | FILE_ATTRIBUTE_UNPINNED
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-    let path = lower(path);
-    ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+    let folded = lower(path);
+    let named = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
         .into_iter()
         .filter_map(std::env::var_os)
         .map(std::path::PathBuf::from)
         .filter(|root| root.is_absolute())
         .map(|root| fs::canonicalize(&root).unwrap_or(root))
-        .find(|root| Path::new(&path).starts_with(lower(root)))
-        .map(|root| root.display().to_string())
+        .find(|root| Path::new(&folded).starts_with(lower(root)))
+        .map(|root| root.display().to_string());
+    named.or_else(|| {
+        path.ancestors()
+            .find(|dir| fs::symlink_metadata(dir).is_ok_and(|m| m.file_attributes() & CLOUD != 0))
+            .map(|root| root.display().to_string())
+    })
 }
 
 /// Opens an existing folder to set its time, failing if `path` is a link, a

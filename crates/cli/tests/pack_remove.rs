@@ -713,7 +713,7 @@ fn restore_takes_the_archive_by_any_of_its_names() {
 fn restore_keeps_a_file_that_changed_and_brings_its_copy_back_beside_it() {
     let t = tree();
     crashed(&t, "pack-after-journal", 0);
-    // Committed in the first batch and not yet removed.
+    // Committed in the opening batch and not yet removed.
     let name = "empty.txt";
     assert!(t.src.join(name).is_file());
     fs::write(t.src.join(name), b"written after it was packed").unwrap();
@@ -849,7 +849,7 @@ fn a_restore_killed_while_it_moves_files_aside_keeps_every_one() {
         ("settle", 1),
     ] {
         let t = tree();
-        // The first batch is committed and its three files are still here.
+        // One batch is committed, and its three files are still here.
         crashed(&t, "pack-after-journal", 0);
         let (a, b, c) = (
             "empty.txt",
@@ -924,7 +924,7 @@ fn touched(how: &str, was: &[u8]) -> Option<Vec<u8>> {
 /// what it holds now is removed, every other file is packed and removed,
 /// and the run says which file it left.
 fn source_changes_at(moment: &str, packed: bool) {
-    // The first file of the first batch.
+    // The file the opening batch starts with.
     let name = "deep/a/b/c/d/e/f/leaf.txt";
     for how in ["grow", "shrink", "replace", "delete"] {
         let when = format!("{how} at {moment}");
@@ -1511,9 +1511,9 @@ fn a_journal_that_does_not_match_the_archive_removes_nothing() {
         // Another file's bytes under an entry's path.
         ("name", |j| {
             let other = j["entries"][1]["name"].clone();
-            let first = j["entries"][0]["name"].clone();
+            let name = j["entries"][0]["name"].clone();
             j["entries"][0]["name"] = other;
-            j["entries"][1]["name"] = first;
+            j["entries"][1]["name"] = name;
         }),
         ("no entry starts there", |j| {
             let at = j["entries"][0]["offset"].as_u64().unwrap();
@@ -2057,6 +2057,43 @@ mod unix {
         assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
         assert_eq!(manifest(&src), before);
         assert!(!archive.exists());
+
+        // A folder elsewhere in the home folder that iCloud Drive's own
+        // folder links to, as Desktop and Documents kept in iCloud are
+        // expected to be. This only shows what a link there leads to; no
+        // Mac with that setting on was at hand.
+        let documents = home.join("Documents");
+        let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+        fs::create_dir_all(&documents).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        std::os::unix::fs::symlink(&documents, drive.join("Documents")).unwrap();
+        let src = sample(&documents);
+        let before = manifest(&src);
+        let archive = documents.join("site.zip");
+        let run = |home: &Path| {
+            hatchzip(
+                &[
+                    "pack",
+                    s(&src),
+                    "-o",
+                    s(&archive),
+                    "--remove-sources",
+                    "--yes",
+                    "--check",
+                ],
+                &[("HOME", s(home))],
+            )
+        };
+        let out = run(&home);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
+        assert!(text(&out.stderr).contains("iCloud Drive"), "{out:?}");
+        assert_eq!(manifest(&src), before);
+        // The same folder under a home whose iCloud Drive has no such link
+        // is an ordinary one.
+        let other = tmp.path().join("other-home");
+        fs::create_dir_all(&other).unwrap();
+        assert_ok(&run(&other));
     }
 
     /// A real file past 4 GiB, all hole: about 4.3 GB is written when it
@@ -2319,6 +2356,33 @@ mod windows {
     fn a_onedrive_folder_is_refused() {
         let t = tree();
         let out = pack(&t, &[], &[("OneDrive", s(t.tmp.path()))]);
+        assert_refused(&t, &out, "cloud service");
+    }
+
+    /// So is a folder below one that carries a mark cloud files carry, here
+    /// "free up space", whatever its path. `attrib` sets it on an ordinary
+    /// folder where the system allows; no sync client is at hand to set it.
+    #[test]
+    fn a_folder_below_one_marked_as_cloud_files_is_refused() {
+        let t = tree();
+        let set = std::process::Command::new("attrib")
+            .arg("+u")
+            .arg(t.tmp.path())
+            .output();
+        let marked = {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
+            fs::metadata(t.tmp.path()).unwrap().file_attributes() & FILE_ATTRIBUTE_UNPINNED != 0
+        };
+        if !marked {
+            skipped(
+                "a_folder_below_one_marked_as_cloud_files_is_refused",
+                &format!("attrib +u did not mark the folder ({set:?})"),
+                false,
+            );
+            return;
+        }
+        let out = pack(&t, &[], &[]);
         assert_refused(&t, &out, "cloud service");
     }
 }

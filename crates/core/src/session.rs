@@ -20,9 +20,19 @@ pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
     // A pack that removes its sources writes the archive under this name
     // until it is complete. It has no index yet, and whatever a reader made
     // of it would not be the folder that was packed.
-    let name = archive.to_string_lossy().to_lowercase();
-    if let Some(stem) = name.strip_suffix(crate::pack::remove::WORK_SUFFIX) {
-        let stem = &archive.to_string_lossy()[..stem.len()];
+    // The suffix is looked for in the name as it is: a lowercased copy can
+    // be longer or shorter in bytes (the Kelvin sign becomes a `k`), so its
+    // lengths say nothing about where to cut this one.
+    let name = archive.to_string_lossy();
+    let suffix = crate::pack::remove::WORK_SUFFIX;
+    let cut = name
+        .len()
+        .checked_sub(suffix.len())
+        .filter(|at| name.is_char_boundary(*at));
+    if let Some(at) = cut
+        && name[at..].eq_ignore_ascii_case(suffix)
+    {
+        let stem = &name[..at];
         bail!(
             "{} is an archive `hatchzip pack` has not finished. Run that pack command again to \
              finish it, or `hatchzip pack --restore {stem}` to put its files back",
@@ -1220,6 +1230,35 @@ mod tests {
     use ::zip::write::{SimpleFileOptions, ZipWriter};
 
     use super::*;
+
+    /// An archive a pack has not finished is refused by its name, in any
+    /// case, and the message names the archive it will become. A name whose
+    /// lowercase form has another length in bytes used to be cut at the
+    /// wrong place, in the middle of a character.
+    #[test]
+    fn an_unfinished_pack_is_refused_whatever_its_name_holds() {
+        for (given, stem) in [
+            ("site.zip.hatchzip-packing", "site.zip"),
+            ("SITE.ZIP.HATCHZIP-PACKING", "SITE.ZIP"),
+            ("\u{212A}日.hatchzip-packing", "\u{212A}日"),
+            (
+                "\u{130}\u{130}\u{130}.Hatchzip-Packing",
+                "\u{130}\u{130}\u{130}",
+            ),
+            (".hatchzip-packing", ""),
+        ] {
+            let err = locate(Path::new(given)).err().unwrap().to_string();
+            assert!(err.contains("has not finished"), "{given}: {err}");
+            assert!(
+                err.contains(&format!("pack --restore {stem}` ")),
+                "{given}: {err}"
+            );
+        }
+        // Not that suffix: too short, or one that only ends alike.
+        for given in ["g", "日", "site.hatchzip-packin", "\u{212A}.zip"] {
+            assert!(locate(Path::new(given)).is_ok(), "{given}");
+        }
+    }
 
     /// A resume only deletes what is spelled as its entry: a `Makefile` on
     /// disk isn't `makefile`'s, even where the filesystem would find it.

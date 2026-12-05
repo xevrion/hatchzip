@@ -894,7 +894,7 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
         }
         at = next;
     }
-    let Some(one) = missing.first() else {
+    let [one, ..] = missing.as_slice() else {
         return Ok(());
     };
     bail!(
@@ -1731,7 +1731,7 @@ fn name_archive(places: &Places, len: u64) -> Result<()> {
     fsutil::sync_dir(places.folder())
 }
 
-/// Removes the folders the run emptied, deepest first, and the folder
+/// Removes the folders the run emptied, from the deepest up, and the folder
 /// itself if nothing is left in it. A folder that holds anything stays, and
 /// so does anything that is no longer a folder.
 fn remove_folders(source: &Path, folders: &[Folder]) -> bool {

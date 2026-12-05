@@ -269,8 +269,8 @@ impl Writer {
         }
     }
 
-    /// Goes on with an archive whose first `pos` bytes hold `records`, as a
-    /// journal lists them.
+    /// Goes on with an archive that holds `records` in the `pos` bytes it
+    /// starts with, as a journal lists them.
     pub(super) fn resume(
         mut file: File,
         pos: u64,

@@ -1266,7 +1266,7 @@ impl Job {
             .format
             .worker(1)
             .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
-        // Lowest first, so the archive is read front to back.
+        // From the lowest up, so the archive is read front to back.
         for unit in self.units.iter().rev() {
             if unit.items.iter().any(|i| rels.contains(&i.path)) {
                 worker.extract(self.decodable(unit), &mut sink)?;

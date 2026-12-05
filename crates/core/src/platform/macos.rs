@@ -192,13 +192,43 @@ pub fn max_file_size(dir: &Path) -> Option<u64> {
 /// told: iCloud Drive, and the File Provider folders OneDrive, Dropbox,
 /// Google Drive and Box are given under `~/Library/CloudStorage`. Removing
 /// a file there can remove it from the cloud and every other device.
+///
+/// Two more signs are looked for that do not depend on those two paths.
+/// Neither could be tried on a Mac that keeps its Desktop and Documents in
+/// iCloud, so neither is promised:
+///
+/// - A link inside iCloud Drive's own folder to a folder elsewhere, which
+///   is how folders kept in iCloud while they stay in the home folder are
+///   expected to be tied to it. A folder inside what such a link points to
+///   is refused.
+/// - The dataless flag on the folder or one above it, which marks a folder
+///   whose contents are in the cloud and not on this Mac. Files with that
+///   flag are refused one by one in any case ([`special_file`]).
 pub fn sync_root(path: &Path) -> Option<String> {
+    use std::os::macos::fs::MetadataExt;
+
     let home = std::env::home_dir()?;
     let home = std::fs::canonicalize(&home).unwrap_or(home);
-    ["Library/Mobile Documents", "Library/CloudStorage"]
+    let known = ["Library/Mobile Documents", "Library/CloudStorage"]
         .into_iter()
         .map(|dir| home.join(dir))
-        .find(|root| path.starts_with(root))
+        .find(|root| path.starts_with(root));
+    if let Some(root) = known {
+        return Some(root.display().to_string());
+    }
+    let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    let linked = std::fs::read_dir(drive)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+        .find(|target| target.is_dir() && path.starts_with(target));
+    if let Some(root) = linked {
+        return Some(format!("{} (linked from iCloud Drive)", root.display()));
+    }
+    path.ancestors()
+        .find(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.st_flags() & SF_DATALESS != 0))
         .map(|root| root.display().to_string())
 }
 
