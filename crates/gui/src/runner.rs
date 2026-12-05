@@ -72,6 +72,12 @@ impl Runner {
             .map(|r| r.archive().to_path_buf())
     }
 
+    /// Forgets the last request, so the window that opens another archive
+    /// does not answer for the one before it.
+    pub fn forget_request(&self) {
+        *self.request.borrow_mut() = None;
+    }
+
     /// Forgets the archives still queued after the current one. A run that
     /// is not a step of the queue calls this before it starts.
     pub fn clear_queue(&self) {

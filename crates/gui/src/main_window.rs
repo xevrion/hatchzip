@@ -552,6 +552,7 @@ impl App {
             return;
         }
         self.runner.clear_queue();
+        self.runner.forget_request();
         let ui = self.ui();
         let generation = self.next_generation();
         self.next_plan_generation();
