@@ -37,6 +37,14 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
+/// An absolute environment variable as a path. Relative values are ignored,
+/// so a crafted variable cannot send profile state into the archive's folder.
+pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
 /// Path bytes for record hashing and comparison; folds case only when the folder ignores it.
 pub fn path_key(path: &Path) -> Vec<u8> {
     let dir = path

@@ -27,6 +27,14 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// `~/Library/Application Support/HatchZip`.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    Some(
+        super::absolute_env("HOME")?
+            .join("Library/Application Support/HatchZip"),
+    )
+}
+
 /// `SF_DATALESS`: an iCloud Drive or File Provider placeholder whose data
 /// is in the cloud. Reading it downloads it. libc does not have the name.
 const SF_DATALESS: u32 = 0x4000_0000;
