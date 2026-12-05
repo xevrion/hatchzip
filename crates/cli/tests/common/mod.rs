@@ -371,6 +371,29 @@ pub fn zip_of(dir: &Path, name: &str, files: &Files) -> PathBuf {
     path
 }
 
+/// A ZIP of `files` with every entry stored, so the byte layout is exactly
+/// the sizes written. Used where a test needs to know where a cut lands.
+pub fn zip_of_stored(dir: &Path, name: &str, files: &Files) -> PathBuf {
+    use std::io::Write;
+    use zip::CompressionMethod;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.add_directory(format!("{EMPTY_DIR}/"), SimpleFileOptions::default())
+        .unwrap();
+    for (n, data) in files {
+        w.start_file(
+            n,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        w.write_all(data).unwrap();
+    }
+    let path = dir.join(name);
+    fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
+    path
+}
+
 /// A 7z at `<dir>/<name>`. Solid ones get three blocks, so there is
 /// something to commit between them.
 pub fn sevenz_of(dir: &Path, name: &str, files: &Files, solid: bool) -> PathBuf {

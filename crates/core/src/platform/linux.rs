@@ -6,9 +6,10 @@ use std::path::Path;
 pub use super::unix::{
     LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device,
     file_identity, foreign_owner, is_locked, link_count, local_parts, local_time, meta_identity,
-    name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, path_identity, path_len, same_filesystem, set_len_now,
-    sync_dir, unlock_folder, zip_link_target, zip_mode,
+    mode_hides, name_problem, names, open_exclusive, open_existing_no_follow,
+    open_folder_no_follow, open_read_no_follow, open_source, path_identity, path_len,
+    read_back_open, read_back_read, same_filesystem, set_len_now, sync_dir, unlock_file,
+    unlock_folder, unread_cause, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of

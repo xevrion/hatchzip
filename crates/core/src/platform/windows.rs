@@ -18,6 +18,83 @@ pub fn is_locked(e: &io::Error) -> bool {
     e.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
 }
 
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_VIRUS_INFECTED: i32 = 225;
+const ERROR_VIRUS_DELETED: i32 = 226;
+const ERROR_DELETE_PENDING: i32 = 303;
+const STATUS_DELETE_PENDING: i32 = 0xC000_0056_u32 as i32;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// The status behind the calling thread's last failed system call,
+    /// before it was folded into a Win32 error code.
+    fn RtlGetLastNtStatus() -> i32;
+}
+
+/// Whether an open or a read failed because another program has the file
+/// open without sharing it, or holds a lock on its bytes.
+fn is_held(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+    )
+}
+
+/// `CreateFileW` reports a file that is deleted but still open somewhere as
+/// access denied, the same as a file the user may not read. The status
+/// underneath tells them apart, and `ERROR_DELETE_PENDING` is the code
+/// Windows has for it. Called right after the open failed, on its thread.
+fn noting_delete(e: io::Error) -> io::Error {
+    // SAFETY: takes nothing and returns a value kept for this thread.
+    if e.raw_os_error() == Some(ERROR_ACCESS_DENIED)
+        && unsafe { RtlGetLastNtStatus() } == STATUS_DELETE_PENDING
+    {
+        return io::Error::from_raw_os_error(ERROR_DELETE_PENDING);
+    }
+    e
+}
+
+/// Opens a file a run wrote, to read it back before its archive bytes are
+/// freed. A scanner, an indexer or a sync client that opened the new file
+/// without sharing it makes the open fail for a moment, so it is tried
+/// again for about 2 s before the failure is returned.
+pub fn read_back_open(path: &Path) -> io::Result<File> {
+    super::retry_held(is_held, std::thread::sleep, || {
+        open_read_no_follow(path).map_err(noting_delete)
+    })
+}
+
+/// One read of a file opened by [`read_back_open`], tried again the same
+/// way while another program holds a lock on the bytes. A read that failed
+/// has not moved the position.
+pub fn read_back_read(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    use std::io::Read;
+    super::retry_held(is_held, std::thread::sleep, || file.read(buf))
+}
+
+/// Why a file a run wrote could not be opened or read again, from the error
+/// [`read_back_open`] or [`read_back_read`] returned.
+pub fn unread_cause(e: &io::Error) -> super::Unread {
+    match e.raw_os_error() {
+        Some(ERROR_VIRUS_INFECTED | ERROR_VIRUS_DELETED) => super::Unread::Blocked,
+        Some(ERROR_DELETE_PENDING) => super::Unread::Removed,
+        _ if e.kind() == io::ErrorKind::NotFound => super::Unread::Removed,
+        _ if is_held(e) => super::Unread::Held,
+        _ => super::Unread::Other,
+    }
+}
+
+/// [`apply_mode`] sets nothing here, so no archive mode keeps a file's
+/// owner from reading it.
+pub fn mode_hides(_mode: Option<u32>) -> bool {
+    false
+}
+
+/// No archive mode is applied here, so there is none to take back.
+pub fn unlock_file(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Opens the archive for writing so that nobody else can write to it. A
 /// byte-range lock would be mandatory here and block our own readers, so the
 /// share mode does the job instead: other handles may read, never write.
@@ -1264,6 +1341,136 @@ mod tests {
             &archive,
             &tmp.path().join("missing")
         ));
+    }
+
+    /// A file another program opened without sharing it can't be opened
+    /// until that program lets go: within the waits it is read, and one
+    /// that stays held comes back as held after about 2 s.
+    #[test]
+    fn a_file_another_program_has_open_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("held.bin");
+        fs::write(&path, b"data").unwrap();
+        let hold = || {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap()
+        };
+
+        let held = hold();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        let mut file = super::read_back_open(&path).unwrap();
+        let mut buf = [0; 8];
+        assert_eq!(super::read_back_read(&mut file, &mut buf).unwrap(), 4);
+        release.join().unwrap();
+        drop(file);
+
+        let held = hold();
+        let started = Instant::now();
+        let e = super::read_back_open(&path).unwrap_err();
+        assert!(started.elapsed() >= Duration::from_millis(2000));
+        assert_eq!(e.raw_os_error(), Some(super::ERROR_SHARING_VIOLATION));
+        assert_eq!(super::unread_cause(&e), crate::platform::Unread::Held);
+        drop(held);
+        assert!(super::read_back_open(&path).is_ok());
+    }
+
+    /// The same for bytes another handle has locked, which fail the read
+    /// and not the open.
+    #[test]
+    fn locked_bytes_are_waited_for() {
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("locked.bin");
+        fs::write(&path, b"data").unwrap();
+        let locker = || fs::OpenOptions::new().read(true).write(true).open(&path);
+
+        let lock = locker().unwrap();
+        lock.lock().unwrap();
+        let mut file = super::read_back_open(&path).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(lock);
+        });
+        let mut buf = [0; 8];
+        assert_eq!(super::read_back_read(&mut file, &mut buf).unwrap(), 4);
+        release.join().unwrap();
+        drop(file);
+
+        let lock = locker().unwrap();
+        lock.lock().unwrap();
+        let mut file = super::read_back_open(&path).unwrap();
+        let e = super::read_back_read(&mut file, &mut buf).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(super::ERROR_LOCK_VIOLATION));
+        assert_eq!(super::unread_cause(&e), crate::platform::Unread::Held);
+    }
+
+    /// A file deleted while another program still has it open stays listed
+    /// and refuses every open with access denied. That is told from a file
+    /// the user may not read, and once the name is gone it reads the same.
+    #[test]
+    fn a_file_being_deleted_counts_as_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("going.bin");
+        fs::write(&path, b"data").unwrap();
+        let open = File::open(&path).unwrap();
+        let deleter = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .open(&path)
+            .unwrap();
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open with delete access, and the buffer is
+        // the structure this information class takes.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                deleter.as_raw_handle() as HANDLE,
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        drop(deleter);
+
+        let e = super::read_back_open(&path).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(super::ERROR_DELETE_PENDING), "{e}");
+        assert_eq!(super::unread_cause(&e), crate::platform::Unread::Removed);
+
+        drop(open);
+        let e = super::read_back_open(&path).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+        assert_eq!(super::unread_cause(&e), crate::platform::Unread::Removed);
+    }
+
+    /// The codes Windows has for a scanner's refusal. Microsoft Defender
+    /// gave 225 for a read back and for a file being finished when it was
+    /// tried.
+    #[test]
+    fn a_scanner_refusal_is_told_from_other_errors() {
+        use crate::platform::Unread;
+        let cause = |code| super::unread_cause(&std::io::Error::from_raw_os_error(code));
+        assert_eq!(cause(super::ERROR_VIRUS_INFECTED), Unread::Blocked);
+        assert_eq!(cause(super::ERROR_VIRUS_DELETED), Unread::Blocked);
+        assert_eq!(cause(super::ERROR_DELETE_PENDING), Unread::Removed);
+        assert_eq!(cause(2), Unread::Removed);
+        assert_eq!(cause(3), Unread::Removed);
+        assert_eq!(cause(super::ERROR_SHARING_VIOLATION), Unread::Held);
+        assert_eq!(cause(super::ERROR_LOCK_VIOLATION), Unread::Held);
+        assert_eq!(cause(super::ERROR_ACCESS_DENIED), Unread::Other);
+        assert!(!super::mode_hides(Some(0o200)));
     }
 
     #[test]

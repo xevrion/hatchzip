@@ -235,6 +235,20 @@ pub fn open(
                     paths.journal.display()
                 );
             }
+            // The first part is only ever shortened, and deleted with the
+            // rest once everything is out, so a run that never journaled
+            // its last commit did not delete it: the person took it, and
+            // the entries still in it can be extracted once it is back.
+            // Finishing here instead would delete the saved index those
+            // entries need and call the extraction complete.
+            if !journal.done {
+                bail!(
+                    "{} was moved or deleted before the extraction finished. Put it back to \
+                     resume, or delete {} to discard the progress",
+                    journal.parts[0].0.display(),
+                    paths.journal.display()
+                );
+            }
             return Ok(State::Orphan(journal));
         }
         // The final commit was journaled: every unit is extracted, and only
