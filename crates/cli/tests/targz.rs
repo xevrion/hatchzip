@@ -324,6 +324,90 @@ fn crashes_around_the_final_commit_of_a_tar_gz() {
     }
 }
 
+/// Every file finished since the last resume point, and the stretch of the
+/// open one, is read back before the next point is journaled and the
+/// compressed bytes behind it are freed. One that was removed, cut short or
+/// replaced by then stops the run with the last good point in force, and
+/// the next run writes it again from there.
+#[test]
+fn a_file_changed_before_a_tar_gz_point_frees_nothing_past_the_last_one() {
+    let files = files();
+    let part = format!("{HUGE}.hatchzip-part");
+    let last = "game/naïve résumé/日本語.txt";
+    let cases = [
+        // Finished before any point, so none is in force yet.
+        (
+            "HATCHZIP_REPLACE_AFTER_EXTRACT",
+            "game/config/settings.ini",
+            "0",
+            "does not read back",
+        ),
+        (
+            "HATCHZIP_REMOVE_AFTER_EXTRACT",
+            "game/config/settings.ini",
+            "0",
+            "disappeared",
+        ),
+        // Open across several points: only its last stretch is redone.
+        (
+            "HATCHZIP_TRUNCATE_AFTER_EXTRACT",
+            part.as_str(),
+            "2",
+            "changed while it was extracted",
+        ),
+        (
+            "HATCHZIP_REPLACE_AFTER_EXTRACT",
+            part.as_str(),
+            "2",
+            "does not read back",
+        ),
+        // The last file of the stream, checked at the final commit or at
+        // the point just before it.
+        ("HATCHZIP_REMOVE_AFTER_EXTRACT", last, "0", "disappeared"),
+        (
+            "HATCHZIP_REPLACE_AFTER_EXTRACT",
+            last,
+            "0",
+            "does not read back",
+        ),
+    ];
+    for (knob, on_disk, after, says) in cases {
+        let what = format!("{knob}={on_disk}#{after}");
+        let name = on_disk.trim_end_matches(".hatchzip-part");
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+
+        let run = extract(
+            &archive,
+            &out,
+            &stream_env(&[(knob, on_disk), ("HATCHZIP_CHANGE_AFTER", after)]),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(!run.status.success(), "{what}: the run should have stopped");
+        assert!(stderr.contains(name), "{what}: {stderr}");
+        assert!(stderr.contains(says), "{what}: {stderr}");
+        check_crashed(
+            &archive,
+            &original,
+            false,
+            &what,
+            &punch_probe_log(&run),
+            None,
+        );
+        assert_eq!(
+            resume_byte(&archive).is_some(),
+            name != "game/config/settings.ini",
+            "{what}: the wrong point is in force"
+        );
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
 #[test]
 fn crashing_again_and_again_inside_one_tar_gz_entry_is_harmless() {
     let files = files();

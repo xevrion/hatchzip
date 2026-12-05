@@ -158,6 +158,89 @@ fn an_output_file_that_disappears_mid_run_is_extracted_again() {
     }
 }
 
+/// Where the entry `name` ends in the archive: a cut below this would have
+/// taken some of it.
+fn entry_end(archive: &Path, name: &str) -> u64 {
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let entry = zip.by_name(name).unwrap();
+    entry.data_start().unwrap() + entry.compressed_size()
+}
+
+/// A file that is removed, cut short or replaced by another of the same
+/// length after its batch reached the disk stops the run before the journal
+/// claims it, with its entry still whole in the archive, and the next run
+/// extracts it again.
+#[test]
+fn a_file_changed_before_its_bytes_are_cut_stops_the_run_and_is_extracted_again() {
+    let cases = [
+        ("HATCHZIP_REMOVE_AFTER_EXTRACT", "disappeared"),
+        (
+            "HATCHZIP_TRUNCATE_AFTER_EXTRACT",
+            "changed while it was extracted",
+        ),
+        ("HATCHZIP_REPLACE_AFTER_EXTRACT", "does not read back"),
+    ];
+    // Stored, deflated and bzip2 entries, the last one in a folder whose
+    // name has spaces and goes beyond ASCII.
+    let names = [
+        "game/data/big.pak",
+        "game/many/file07.txt",
+        "game/naïve résumé/日本語.txt",
+    ];
+    for (knob, says) in cases {
+        for name in names {
+            // One entry a batch, so the entries after this one are cut off
+            // before its turn comes, and all in one batch, so nothing is.
+            for one_by_one in [true, false] {
+                let what = format!("{knob}={name}, one by one: {one_by_one}");
+                let tmp = TempDir::new().unwrap();
+                let files = sample_files();
+                let archive = build_zip(tmp.path(), &files);
+                let original = fs::read(&archive).unwrap();
+                let end = entry_end(&archive, name);
+                let out = tmp.path().join("out");
+                let mut env = vec![(knob, name)];
+                if one_by_one {
+                    env.push(("HATCHZIP_BATCH_ENTRIES", "1"));
+                }
+
+                let run = extract(&archive, &out, &env);
+                let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+                assert!(!run.status.success(), "{what}: the run should have stopped");
+                assert!(stderr.contains(name), "{what}: {stderr}");
+                assert!(stderr.contains(says), "{what}: {stderr}");
+                for p in side_files(&archive) {
+                    assert!(p.exists(), "{what}: {} is missing", p.display());
+                }
+                let left = fs::read(&archive).unwrap();
+                assert!(
+                    left.len() as u64 >= end,
+                    "{what}: the archive was cut to {}, into an entry that ends at {end}",
+                    left.len()
+                );
+                assert!(
+                    left == original[..left.len()],
+                    "{what}: what is left of the archive changed"
+                );
+                let journal: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+                let committed = journal["committed_len"].as_u64().unwrap();
+                assert!(
+                    committed >= end,
+                    "{what}: the journal claims the archive down to {committed}"
+                );
+                if !one_by_one {
+                    assert_eq!(left.len(), original.len(), "{what}: the archive was cut");
+                }
+
+                assert_ok(&extract(&archive, &out, &[]));
+                assert_tree(&out, &files);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
 #[test]
 fn resuming_twice_in_a_row_is_harmless() {
     let tmp = TempDir::new().unwrap();

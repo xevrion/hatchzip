@@ -12,6 +12,12 @@
 //! punched out. The archive's length stays the same until the unit commits
 //! through the ordinary path.
 //!
+//! Before any archive bytes are freed, at a commit or at a resume point, the
+//! output they were decoded to is read back from its path and compared with
+//! a checksum of what was written (see [`Written`]), so a file that another
+//! program removed or changed in the meantime stops the run while the
+//! archive still holds it.
+//!
 //! A compressed tar is one stream that decodes only from the front, so it is
 //! one unit holding every entry, always streamed, front to back, with resume
 //! points between the files as well as inside them (see
@@ -1279,9 +1285,25 @@ struct OpenFile {
     part: PathBuf,
     file: File,
     written: u64,
+    /// Where the stretch not yet read back begins, and its checksum so far,
+    /// when the run reads its files back.
+    unread: Option<(u64, crc32fast::Hasher)>,
 }
 
 impl OpenFile {
+    /// The stretch written since the last resume point, for the read back.
+    fn unread(&self, part: bool) -> Option<Written> {
+        let (from, crc) = self.unread.as_ref()?;
+        Some(Written {
+            path: self.item.path.clone(),
+            part,
+            from: *from,
+            len: self.written,
+            crc: crc.clone().finalize(),
+            unreadable: !part && owner_cannot_read(&self.item),
+        })
+    }
+
     /// Gives the finished file its metadata and its real name.
     fn finish(self) -> Result<()> {
         if self.written != self.item.size {
@@ -1368,25 +1390,25 @@ impl Run<'_> {
             if let Some(solid) = self.job.format.solid() {
                 let walk = solid.walk(self.job.resumed(next))?;
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
-                let Some(links) = self
+                let Some(extracted) = self
                     .stream_solid(next, walk, reclaims, &out)
                     .map_err(|e| out_of_space(e, &what))?
                 else {
                     return Ok(Outcome::Paused);
                 };
-                self.commit(next, next + 1, links, &out)?;
+                self.commit(next, next + 1, extracted, &out)?;
                 next += 1;
                 continue;
             }
             if let Some(stream) = self.stream_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
-                if !self
+                let Some(extracted) = self
                     .stream_unit(next, &stream, &out)
                     .map_err(|e| out_of_space(e, &what))?
-                {
+                else {
                     return Ok(Outcome::Paused);
-                }
-                self.commit(next, next + 1, Vec::new(), &out)?;
+                };
+                self.commit(next, next + 1, extracted, &out)?;
                 next += 1;
                 continue;
             }
@@ -1394,22 +1416,30 @@ impl Run<'_> {
             let batch = &self.job.units[next..end];
             let what = describe(batch);
 
-            let Some(links) = self
+            let Some(extracted) = self
                 .extract_batch(batch, &out)
                 .map_err(|e| out_of_space(e, &what))?
             else {
                 return Ok(Outcome::Paused);
             };
-            self.commit(next, end, links, &out)?;
+            self.commit(next, end, extracted, &out)?;
             next = end;
         }
 
         Ok(Outcome::Finished(self.finish(&out)?))
     }
 
+    /// Whether the files this run writes are read back before the archive
+    /// bytes they came from are freed. A kept archive frees nothing, so it
+    /// still holds whatever a file turns out not to.
+    fn reads_back(&self) -> bool {
+        !self.journal.keep
+    }
+
     /// Commits `units[start..end]`, all extracted, and truncates the archive
     /// behind them.
-    fn commit(&mut self, start: usize, end: usize, links: Vec<Link>, out: &Path) -> Result<()> {
+    fn commit(&mut self, start: usize, end: usize, extracted: Extracted, out: &Path) -> Result<()> {
+        let Extracted { links, written } = extracted;
         let batch = &self.job.units[start..end];
         // The journal must never claim a file that a power cut could still
         // take back, since its archive bytes are about to be truncated.
@@ -1447,10 +1477,24 @@ impl Run<'_> {
         // unit with a resume point is skipped: some of its archive is
         // already freed, so some of its output may have no other copy, and
         // a rerun resumes past it.
+        for w in &written {
+            meddle(out, &w.on_disk());
+        }
         if self.journal.resume.is_none() {
-            remove_after_extract(batch, out);
+            // A kept archive is not read back, so there the knob goes by
+            // the batch. Never both: twice would undo a replacement.
+            let files = batch.iter().flat_map(|u| &u.items);
+            for item in files.filter(|i| i.kind == Kind::File && written.is_empty()) {
+                meddle(out, &item.path);
+            }
             verify_extracted(batch, out)?;
         }
+        // What this run wrote and has not read back yet: every file of an
+        // ordinary batch, and of a streamed unit whatever came after its
+        // last resume point, which is all of it the archive still holds.
+        // This is the last step before the journal claims the batch and the
+        // archive is cut behind it.
+        read_back(&written, out)?;
 
         let new_len = batch.last().expect("batches are never empty").start;
         self.journal.committed_len = new_len;
@@ -1499,15 +1543,16 @@ impl Run<'_> {
     }
 
     /// Extracts the one file of `units[i]` while freeing the archive bytes
-    /// behind it. Returns false if a stop request interrupted it; the last
+    /// behind it. Returns `None` if a stop request interrupted it; the last
     /// resume point stays in the journal and the next run continues there.
     ///
     /// The order at every point is what makes a crash harmless: the output
-    /// up to the point is flushed, then the point is journaled, and only then
-    /// is the archive punched, never past the byte the point restarts in. A
-    /// crash before the journal write leaves the previous point in force,
-    /// and everything it needs is still in the archive.
-    fn stream_unit(&mut self, i: usize, stream: &Stream, out: &Path) -> Result<bool> {
+    /// up to the point is flushed and read back, then the point is
+    /// journaled, and only then is the archive punched, never past the byte
+    /// the point restarts in. A crash before the journal write leaves the
+    /// previous point in force, and everything it needs is still in the
+    /// archive.
+    fn stream_unit(&mut self, i: usize, stream: &Stream, out: &Path) -> Result<Option<Extracted>> {
         let unit_start = self.job.units[i].start;
         let item = self.job.units[i].items[0].clone();
         let dest = out.join(&item.path);
@@ -1547,7 +1592,7 @@ impl Run<'_> {
         dest: &Path,
         part: &Path,
         out: &Path,
-    ) -> Result<bool> {
+    ) -> Result<Option<Extracted>> {
         let window = match stream.codec {
             Codec::Stored => Vec::new(),
             Codec::Deflate => read_window(&mut file, at.written)?,
@@ -1555,6 +1600,11 @@ impl Run<'_> {
         let mut decoder = Decoder::new(self.job.storage.reader(None), stream, at.bit, &window)?;
         let mut crc = crc32fast::Hasher::new_with_initial(at.crc);
         let mut written = at.written;
+        // The stretch since the last point, which is what the archive still
+        // holds of this file and so what the next point reads back.
+        let mut unread = self
+            .reads_back()
+            .then(|| (at.written, crc32fast::Hasher::new()));
         let mut since_point = 0;
         let step = stream_step();
         let mut punching = self.job.punch_support();
@@ -1564,7 +1614,7 @@ impl Run<'_> {
         let mut buf = vec![0; BUF_SIZE];
         loop {
             if self.stop.load(Ordering::Relaxed) {
-                return Ok(false);
+                return Ok(None);
             }
             let n = decoder.read(&mut buf)?;
             if n == 0 {
@@ -1576,6 +1626,9 @@ impl Run<'_> {
             }
             file.write_all(&buf[..n])?;
             crc.update(&buf[..n]);
+            if let Some((_, crc)) = &mut unread {
+                crc.update(&buf[..n]);
+            }
             (self.progress.on_bytes)(n as u64);
             since_point += n as u64;
 
@@ -1591,7 +1644,20 @@ impl Run<'_> {
                         crc: crc.clone().finalize(),
                         stream: None,
                     };
-                    punching = self.save_point(&file, part, out, point, stream, punching)?;
+                    let stretch = unread.as_mut().map(|unread| {
+                        let next = (written, crc32fast::Hasher::new());
+                        let (from, crc) = std::mem::replace(unread, next);
+                        Written {
+                            path: item.path.clone(),
+                            part: true,
+                            from,
+                            len: written,
+                            crc: crc.finalize(),
+                            unreadable: false,
+                        }
+                    });
+                    punching =
+                        self.save_point(&file, part, out, point, stream, punching, stretch)?;
                     since_point = 0;
                     self.ensure_room(out, &what, item.size - written, punching)?;
                 }
@@ -1632,11 +1698,25 @@ impl Run<'_> {
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
         fs::rename(part, dest)?;
-        Ok(true)
+        let written = unread.map(|(from, crc)| Written {
+            path: item.path.clone(),
+            part: false,
+            from,
+            len: item.size,
+            crc: crc.finalize(),
+            unreadable: owner_cannot_read(item),
+        });
+        Ok(Some(Extracted {
+            links: Vec::new(),
+            written: written.into_iter().collect(),
+        }))
     }
 
     /// Makes `point` the one a crash resumes from, then frees the archive
-    /// bytes it no longer needs. Returns whether to keep punching.
+    /// bytes it no longer needs. Returns whether to keep punching. `stretch`
+    /// is the output written since the last point, which those bytes decode
+    /// to: it is read back before the point claims it.
+    #[allow(clippy::too_many_arguments)]
     fn save_point(
         &mut self,
         file: &File,
@@ -1645,6 +1725,7 @@ impl Run<'_> {
         point: Resume,
         stream: &Stream,
         punching: Option<Punch>,
+        stretch: Option<Written>,
     ) -> Result<Option<Punch>> {
         file.sync_all()
             .context("flushing the extracted file to disk")?;
@@ -1659,6 +1740,11 @@ impl Run<'_> {
             dir = d.parent();
         }
         crash_point("stream-after-sync");
+
+        if let Some(w) = &stretch {
+            meddle(out, &w.on_disk());
+            w.read_back(out, &mut vec![0; BUF_SIZE])?;
+        }
 
         self.journal.resume = Some(point.clone());
         self.journal.save(&self.paths)?;
@@ -1700,9 +1786,12 @@ impl Run<'_> {
         mut walk: Box<dyn SolidWalker>,
         reclaims: bool,
         out: &Path,
-    ) -> Result<Option<Vec<Link>>> {
+    ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
         let step = stream_step();
+        let reads_back = self.reads_back();
+        // Files finished since the last point, to read back at the next.
+        let mut written = Vec::new();
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
@@ -1771,6 +1860,7 @@ impl Run<'_> {
                                 part,
                                 file,
                                 written: done,
+                                unread: reads_back.then(|| (done, crc32fast::Hasher::new())),
                             });
                         }
                     }
@@ -1783,6 +1873,9 @@ impl Run<'_> {
                     f.file
                         .write_all(bytes)
                         .with_context(|| format!("extracting '{}'", f.item.path.display()))?;
+                    if let Some((_, crc)) = &mut f.unread {
+                        crc.update(bytes);
+                    }
                     let n = bytes.len() as u64;
                     f.written += n;
                     since_point += n;
@@ -1821,8 +1914,10 @@ impl Run<'_> {
                     let pad = f.item.size.next_multiple_of(4096) - f.item.size;
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
+                    let whole = f.unread(false);
                     f.finish()
                         .with_context(|| format!("extracting '{}'", path.display()))?;
+                    written.extend(whole);
                     dirs.extend(parent);
                     since_point += pad;
                     left = left.saturating_sub(pad);
@@ -1837,6 +1932,7 @@ impl Run<'_> {
                     }
                     let mut point = walk.point()?;
                     point.unit = unit;
+                    written.extend(open.as_ref().and_then(|f| f.unread(true)));
                     punching = self.solid_point(
                         point,
                         open.as_ref(),
@@ -1845,7 +1941,16 @@ impl Run<'_> {
                         out,
                         punching,
                         &mut punched,
+                        &written,
                     )?;
+                    // The point claims all of it, and the archive bytes
+                    // behind it are gone.
+                    written.clear();
+                    if let Some(f) = &mut open
+                        && f.unread.is_some()
+                    {
+                        f.unread = Some((f.written, crc32fast::Hasher::new()));
+                    }
                     since_point = 0;
                     checked = 0;
                     self.ensure_room(out, "the archive", left, punching)?;
@@ -1856,11 +1961,13 @@ impl Run<'_> {
         if open.is_some() {
             bail!("the tar stream ended inside a file");
         }
-        Ok(Some(links))
+        Ok(Some(Extracted { links, written }))
     }
 
     /// Makes `point` the one a crash resumes from, then frees the archive
-    /// bytes before it. Returns whether to keep punching.
+    /// bytes before it. Returns whether to keep punching. `written` is what
+    /// those bytes decode to, the output since the last point, which is read
+    /// back before the point claims it.
     #[allow(clippy::too_many_arguments)]
     fn solid_point(
         &mut self,
@@ -1871,6 +1978,7 @@ impl Run<'_> {
         out: &Path,
         punching: Option<Punch>,
         punched: &mut u64,
+        written: &[Written],
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
             f.file
@@ -1899,6 +2007,11 @@ impl Run<'_> {
         }
         dirs.clear();
         crash_point("stream-after-sync");
+
+        for w in written {
+            meddle(out, &w.on_disk());
+        }
+        read_back(written, out)?;
 
         let byte = point.bit / 8;
         self.journal.links.append(links);
@@ -1998,8 +2111,9 @@ impl Run<'_> {
 
     /// Returns `None` if a stop request interrupted the batch. Nothing in the
     /// archive has been touched at that point, so the batch simply reruns.
-    fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Vec<Link>>> {
+    fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Extracted>> {
         let on_bytes = &*self.progress.on_bytes;
+        let reads_back = self.reads_back();
         if self.job.format.serial() {
             let mut sink = DiskSink {
                 out,
@@ -2007,6 +2121,7 @@ impl Run<'_> {
                 on_bytes,
                 buf: vec![0; BUF_SIZE],
                 links: Vec::new(),
+                written: reads_back.then(Vec::new),
                 only: self.job.selection(),
             };
             let mut worker = self
@@ -2022,10 +2137,13 @@ impl Run<'_> {
                     Err(e) => return Err(e),
                 }
             }
-            return Ok(Some(sink.links));
+            return Ok(Some(Extracted {
+                links: sink.links,
+                written: sink.written.unwrap_or_default(),
+            }));
         }
         let threads = threads_per_unit(batch.len());
-        let results: Vec<Result<Vec<Link>>> = batch
+        let results: Vec<Result<Extracted>> = batch
             .par_iter()
             .map_init(
                 || {
@@ -2035,6 +2153,7 @@ impl Run<'_> {
                         on_bytes,
                         buf: vec![0; BUF_SIZE],
                         links: Vec::new(),
+                        written: reads_back.then(Vec::new),
                         only: self.job.selection(),
                     };
                     (self.job.format.worker(threads), sink)
@@ -2044,21 +2163,31 @@ impl Run<'_> {
                         .as_mut()
                         .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
                     w.extract(self.job.decodable(unit), sink)?;
-                    Ok(std::mem::take(&mut sink.links))
+                    Ok(Extracted {
+                        links: std::mem::take(&mut sink.links),
+                        written: sink
+                            .written
+                            .as_mut()
+                            .map(std::mem::take)
+                            .unwrap_or_default(),
+                    })
                 },
             )
             .collect();
 
-        let mut links = Vec::new();
+        let mut all = Extracted::default();
         let mut interrupted = false;
         for r in results {
             match r {
-                Ok(l) => links.extend(l),
+                Ok(e) => {
+                    all.links.extend(e.links);
+                    all.written.extend(e.written);
+                }
                 Err(e) if is_interrupt(&e) => interrupted = true,
                 Err(e) => return Err(e),
             }
         }
-        Ok((!interrupted).then_some(links))
+        Ok((!interrupted).then_some(all))
     }
 
     fn finish(mut self, out: &Path) -> Result<Option<String>> {
@@ -2100,61 +2229,254 @@ fn verify_extracted(batch: &[Unit], out: &Path) -> Result<()> {
         if item.kind != Kind::File {
             continue;
         }
-        let dest = out.join(&item.path);
-        // Never follows a link: what matters is what sits at the name.
-        let meta = match fs::symlink_metadata(&dest) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
-                "'{}' disappeared while it was extracted. Antivirus software sometimes removes \
-                 files as they are written. The archive still holds it ({} bytes), so running \
-                 the same command again extracts it",
-                item.path.display(),
-                item.size
-            ),
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("checking '{}' after extracting it", item.path.display())
-                });
-            }
-        };
-        if !meta.is_file() {
-            bail!(
-                "'{}' is no longer a file after it was extracted, but the archive has a file \
-                 there. The archive still holds it, so move what is in its place away and run \
-                 the same command again",
-                item.path.display()
-            );
-        }
-        if meta.len() != item.size {
-            bail!(
-                "'{}' changed while it was extracted: the archive records {} bytes, but the \
-                 file has {}. The archive still holds it, so move it away and run the same \
-                 command again",
-                item.path.display(),
-                item.size,
-                meta.len()
-            );
-        }
+        check_on_disk(&item.path, &out.join(&item.path), 0, item.size, false)?;
     }
     Ok(())
 }
 
-/// Lets the test suite remove an extracted file between the batch reaching
-/// the disk and the journal claiming it, as antivirus software might.
-fn remove_after_extract(batch: &[Unit], out: &Path) {
+/// Checks that what is at `at` is what the run wrote for the entry `name`:
+/// there, a file and not a link, and `len` bytes long. `part` says it is
+/// still being written, under its part name. `from` is where the part of it
+/// the archive still holds begins, so 0 for a file a rerun extracts whole.
+fn check_on_disk(name: &Path, at: &Path, from: u64, len: u64, part: bool) -> Result<()> {
+    let name = name.display();
+    // What came before `from` was freed at an earlier resume point, so a
+    // rerun can only continue the file, and only if it is back in place.
+    let released = || {
+        format!(
+            "The archive data behind the {from} bytes at its start is already released, so it \
+             cannot be extracted again from there. Put the file back as it was at {}, then run \
+             the same command again",
+            at.display()
+        )
+    };
+    // Never follows a link: what matters is what sits at the name.
+    let meta = match fs::symlink_metadata(at) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let cause = "Antivirus software sometimes removes or quarantines files as they are \
+                         written";
+            if from > 0 {
+                bail!(
+                    "'{name}' disappeared while it was extracted. {cause}, and a quarantine can \
+                     give it back. {}",
+                    released()
+                );
+            }
+            let held = match part {
+                true => "The archive still holds it".to_string(),
+                false => format!("The archive still holds it ({len} bytes)"),
+            };
+            bail!(
+                "'{name}' disappeared while it was extracted. {cause}. {held}: exclude the \
+                 output folder from the scan, then run the same command again to extract it"
+            );
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("checking '{name}' after extracting it"));
+        }
+    };
+    if !meta.is_file() {
+        let what = format!("'{name}' is no longer a file after it was extracted");
+        if from > 0 {
+            bail!("{what}. {}", released());
+        }
+        bail!(
+            "{what}, but the archive has a file there. The archive still holds it, so move what \
+             is in its place away and run the same command again"
+        );
+    }
+    if meta.len() != len {
+        let what = match part {
+            true => format!("{len} bytes of it were written"),
+            false => format!("the archive records {len} bytes"),
+        };
+        let what = format!(
+            "'{name}' changed while it was extracted: {what}, but the file has {}",
+            meta.len()
+        );
+        if from == 0 {
+            bail!(
+                "{what}. The archive still holds it, so move it away and run the same command again"
+            );
+        }
+        if meta.len() < from {
+            bail!("{what}. {}", released());
+        }
+        bail!(
+            "{what}. The archive still holds everything past byte {from} of it, so run the \
+             same command again to extract that part again"
+        );
+    }
+    Ok(())
+}
+
+/// What a batch or a stream hands to its commit.
+#[derive(Default)]
+struct Extracted {
+    links: Vec<Link>,
+    /// What the run wrote and has not read back yet. Empty when it doesn't
+    /// read back; see [`Run::reads_back`].
+    written: Vec<Written>,
+}
+
+/// A file as a run wrote it, or the stretch of a streamed one since its last
+/// resume point: what must still be at its path when the archive bytes it
+/// was decoded from are freed. The checksum is of the bytes handed to the
+/// file, taken as they were written, so reading them back needs nothing from
+/// the archive. CRC-32 is what the tree already has and the formats
+/// themselves rely on; it tells a file that was removed, replaced or stored
+/// wrongly from the one written, and is no defence against a file crafted to
+/// match.
+struct Written {
+    /// As the archive names it, relative to the output folder.
+    path: PathBuf,
+    /// Whether it is still under its part name, as a streamed file is at a
+    /// resume point.
+    part: bool,
+    /// Where the bytes to read back begin. What comes before was read back
+    /// at an earlier point, and its archive bytes are freed.
+    from: u64,
+    /// The file's length now.
+    len: u64,
+    /// CRC-32 of the bytes from `from` to `len`.
+    crc: u32,
+    /// The archive gives the file a mode its owner can't read with, so
+    /// opening it may be refused. Its length is still checked.
+    unreadable: bool,
+}
+
+fn owner_cannot_read(item: &Item) -> bool {
+    item.mode.is_some_and(|m| m & 0o400 == 0)
+}
+
+impl Written {
+    /// Where it is right now, relative to the output folder.
+    fn on_disk(&self) -> PathBuf {
+        match self.part {
+            true => part_path(&self.path),
+            false => self.path.clone(),
+        }
+    }
+
+    fn at(&self, out: &Path) -> PathBuf {
+        out.join(self.on_disk())
+    }
+
+    /// Reads the file from its path, not through the handle that wrote it,
+    /// which would still reach a file that was removed or replaced. Right
+    /// after the flush these bytes usually come from the system's cache, so
+    /// this shows what the system holds at that name, not what the medium
+    /// would return after a restart.
+    fn read_back(&self, out: &Path, buf: &mut [u8]) -> Result<()> {
+        let at = self.at(out);
+        let name = self.path.display();
+        check_on_disk(&self.path, &at, self.from, self.len, self.part)?;
+        let unread = |e: io::Error| {
+            anyhow::Error::new(e).context(format!(
+                "'{name}' could not be read back after it was extracted, so nothing was cut \
+                 from the archive behind it. Run the same command again to extract it again"
+            ))
+        };
+        let mut file = match platform::open_read_no_follow(&at) {
+            Ok(file) => file,
+            Err(e) if self.unreadable && e.kind() == io::ErrorKind::PermissionDenied => {
+                return Ok(());
+            }
+            Err(e) => return Err(unread(e)),
+        };
+        file.seek(SeekFrom::Start(self.from)).map_err(unread)?;
+        let mut crc = crc32fast::Hasher::new();
+        let mut read = 0u64;
+        loop {
+            match file.read(buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    read += n as u64;
+                    crc.update(&buf[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(unread(e)),
+            }
+        }
+        if read != self.len - self.from || crc.finalize() != self.crc {
+            let held = match self.from {
+                0 => "The archive still holds it, so run the same command again to extract it \
+                      again"
+                    .to_string(),
+                from => format!(
+                    "The archive still holds everything past byte {from} of it, which is where \
+                     it differs, so run the same command again to extract that part again"
+                ),
+            };
+            bail!(
+                "'{name}' does not read back as it was written: another program changed it, or \
+                 the disk did not store it correctly. {held}"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Reads back every file of `written`, several at a time. Any that fails
+/// stops the run before the journal claims it.
+fn read_back(written: &[Written], out: &Path) -> Result<()> {
+    written
+        .par_iter()
+        .try_for_each_init(|| vec![0; BUF_SIZE], |buf, w| w.read_back(out, buf))
+}
+
+/// Lets the test suite remove, shorten or replace a file the run wrote,
+/// between it reaching the disk and the check before the journal claims it,
+/// as antivirus software or a failing disk might. The file is named as it
+/// is on disk at that moment, relative to the output folder, so a streamed
+/// file has its part name at a resume point and its own at the commit.
+/// `HATCHZIP_CHANGE_AFTER` lets it pass that many checks before.
+fn meddle(out: &Path, on_disk: &Path) {
     if !cfg!(debug_assertions) {
         return;
     }
-    let Ok(rel) = std::env::var("HATCHZIP_REMOVE_AFTER_EXTRACT") else {
+    let at = &out.join(on_disk);
+    let named = |how: &&str| {
+        std::env::var_os(format!("HATCHZIP_{how}_AFTER_EXTRACT"))
+            .is_some_and(|path| Path::new(&path) == on_disk)
+    };
+    let Some(how) = ["REMOVE", "TRUNCATE", "REPLACE"].into_iter().find(named) else {
         return;
     };
-    let rel = Path::new(&rel);
-    let extracted = batch
-        .iter()
-        .flat_map(|u| &u.items)
-        .any(|item| item.kind == Kind::File && item.path == rel);
-    if extracted {
-        let _ = fs::remove_file(out.join(rel));
+    static PASSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if PASSED.fetch_add(1, Ordering::Relaxed) < test_knob("HATCHZIP_CHANGE_AFTER").unwrap_or(0) {
+        return;
+    }
+    match how {
+        "REMOVE" => {
+            let _ = fs::remove_file(at);
+        }
+        "TRUNCATE" => {
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(at)
+                && let Ok(meta) = file.metadata()
+            {
+                let _ = file.set_len(meta.len().saturating_sub(1));
+            }
+        }
+        _ => {
+            // Another file of the same length at the name, differing in
+            // its last byte only, so nothing but its content tells them
+            // apart. The run may still hold the original open, which a
+            // rename gets past on every system.
+            let Ok(mut data) = fs::read(at) else {
+                return;
+            };
+            let Some(last) = data.last_mut() else {
+                return;
+            };
+            *last = !*last;
+            let aside = at.with_extension("hatchzip-test-aside");
+            if fs::rename(at, &aside).is_ok() {
+                let _ = fs::write(at, data);
+                let _ = fs::remove_file(aside);
+            }
+        }
     }
 }
 
@@ -2331,6 +2653,9 @@ struct DiskSink<'a> {
     on_bytes: &'a (dyn Fn(u64) + Sync),
     buf: Vec<u8>,
     links: Vec<Link>,
+    /// Every file written, with its checksum, when the run reads its files
+    /// back before the commit.
+    written: Option<Vec<Written>>,
     /// The selection, if only some entries are extracted.
     only: Option<&'a [PathBuf]>,
 }
@@ -2396,16 +2721,31 @@ impl DiskSink<'_> {
         let part = part_path(&dest);
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
-        let result = self.copy(item, data, dst);
-        if result.is_err() {
-            let _ = fs::remove_file(&part);
-            return result;
-        }
+        let crc = match self.copy(item, data, dst) {
+            Ok(crc) => crc,
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                return Err(e);
+            }
+        };
         fs::rename(&part, &dest)?;
+        if let (Some(written), Some(crc)) = (&mut self.written, crc) {
+            written.push(Written {
+                path: item.path.clone(),
+                part: false,
+                from: 0,
+                len: item.size,
+                crc,
+                unreadable: owner_cannot_read(item),
+            });
+        }
         Ok(())
     }
 
-    fn copy(&mut self, item: &Item, data: &mut dyn Read, mut dst: File) -> Result<()> {
+    /// Returns the CRC-32 of what it wrote, when the run reads its files
+    /// back.
+    fn copy(&mut self, item: &Item, data: &mut dyn Read, mut dst: File) -> Result<Option<u32>> {
+        let mut crc = self.written.is_some().then(crc32fast::Hasher::new);
         let mut written = 0u64;
         loop {
             if self.stop.load(Ordering::Relaxed) {
@@ -2422,6 +2762,9 @@ impl DiskSink<'_> {
                 bail!("it is larger than the archive records");
             }
             dst.write_all(&self.buf[..n])?;
+            if let Some(crc) = &mut crc {
+                crc.update(&self.buf[..n]);
+            }
             (self.on_bytes)(n as u64);
         }
         if written != item.size {
@@ -2434,7 +2777,7 @@ impl DiskSink<'_> {
         if platform::SYNC_EACH_FILE {
             dst.sync_all()?;
         }
-        Ok(())
+        Ok(crc.map(crc32fast::Hasher::finalize))
     }
 }
 
@@ -2905,6 +3248,189 @@ mod tests {
             encrypted: false,
         };
         assert!(verify_extracted(&[batch], &out).is_ok());
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// What a sink would record for `data` written at `name`, from `from`.
+    fn written(name: &str, data: &[u8], from: usize, part: bool) -> Written {
+        Written {
+            path: name.into(),
+            part,
+            from: from as u64,
+            len: data.len() as u64,
+            crc: crc32fast::hash(&data[from..]),
+            unreadable: false,
+        }
+    }
+
+    fn reads_back(w: &Written, out: &Path) -> Result<()> {
+        // A buffer shorter than the files, so a read takes several rounds.
+        w.read_back(out, &mut [0; 7])
+    }
+
+    #[test]
+    fn a_file_as_it_was_written_reads_back() {
+        let out = scratch("read-back-whole");
+        fs::write(out.join("a"), b"hello, archive").unwrap();
+        fs::write(out.join("empty"), b"").unwrap();
+        assert!(reads_back(&written("a", b"hello, archive", 0, false), &out).is_ok());
+        assert!(reads_back(&written("empty", b"", 0, false), &out).is_ok());
+        assert!(
+            read_back(
+                &[
+                    written("a", b"hello, archive", 0, false),
+                    written("empty", b"", 0, false)
+                ],
+                &out
+            )
+            .is_ok()
+        );
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// The same length under the same name: only the content tells that this
+    /// is not the file the run wrote.
+    #[test]
+    fn another_file_of_the_same_length_does_not_read_back() {
+        let out = scratch("read-back-replaced");
+        fs::write(out.join("a"), b"hello, archivf").unwrap();
+        let w = written("a", b"hello, archive", 0, false);
+        assert!(verify_extracted(&[unit(0, "a", 14)], &out).is_ok());
+        let text = reads_back(&w, &out).err().unwrap().to_string();
+        assert!(text.contains("'a' does not read back"), "{text}");
+        assert!(text.contains("The archive still holds it"), "{text}");
+        let text = read_back(&[w], &out).err().unwrap().to_string();
+        assert!(text.contains("'a' does not read back"), "{text}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// A streamed file at a resume point: only the stretch since the last
+    /// point is compared, under the part name, and what came before it is
+    /// not read.
+    #[test]
+    fn a_stretch_reads_back_from_where_it_begins() {
+        let out = scratch("read-back-stretch");
+        let part = out.join(format!("big{PART_SUFFIX}"));
+        fs::write(&part, b"XXXXXXstretch").unwrap();
+        assert!(reads_back(&written("big", b"before stretch", 7, true), &out).is_err());
+        assert!(reads_back(&written("big", b"beforestretch", 6, true), &out).is_ok());
+
+        fs::write(&part, b"beforestretcH").unwrap();
+        let text = reads_back(&written("big", b"beforestretch", 6, true), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("past byte 6 of it"), "{text}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// Once archive bytes behind a file are freed, a rerun can't write it
+    /// again, so the message asks for the file back instead.
+    #[test]
+    fn a_missing_file_says_whether_the_archive_still_holds_it() {
+        let out = scratch("read-back-missing");
+        let whole = reads_back(&written("gone", b"hello", 0, false), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(whole.contains("'gone' disappeared"), "{whole}");
+        assert!(whole.contains("still holds it (5 bytes)"), "{whole}");
+        assert!(whole.contains("exclude the output folder"), "{whole}");
+
+        let part = reads_back(&written("gone", b"hello", 0, true), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(part.contains("The archive still holds it:"), "{part}");
+
+        let freed = reads_back(&written("gone", b"hello", 3, false), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(freed.contains("'gone' disappeared"), "{freed}");
+        assert!(
+            freed.contains("the 3 bytes at its start is already released"),
+            "{freed}"
+        );
+        assert!(freed.contains("Put the file back"), "{freed}");
+        assert!(
+            freed.contains(&out.join("gone").display().to_string()),
+            "{freed}"
+        );
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_another_length_does_not_read_back() {
+        let out = scratch("read-back-length");
+        fs::write(out.join("a"), b"hell").unwrap();
+        let text = reads_back(&written("a", b"hello", 0, false), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("records 5 bytes"), "{text}");
+        assert!(text.contains("has 4"), "{text}");
+
+        // Shorter than what was freed: nothing can write those bytes again.
+        let part = out.join(format!("big{PART_SUFFIX}"));
+        fs::write(&part, b"be").unwrap();
+        let text = reads_back(&written("big", b"beforestretch", 6, true), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("13 bytes of it were written"), "{text}");
+        assert!(text.contains("already released"), "{text}");
+
+        // Longer than that: the next run cuts it back to the point.
+        fs::write(&part, b"beforestre").unwrap();
+        let text = reads_back(&written("big", b"beforestretch", 6, true), &out)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("extract that part again"), "{text}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// The link points at a file with exactly the content written, so only a
+    /// read that never follows links can refuse it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_same_content_does_not_read_back() {
+        let out = scratch("read-back-link");
+        fs::write(out.join("real"), b"hello").unwrap();
+        std::os::unix::fs::symlink("real", out.join("link")).unwrap();
+        let err = reads_back(&written("link", b"hello", 0, false), &out)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("no longer a file"), "{err}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// An archive can give a file a mode its owner can't read with. Its
+    /// length is still checked; that it can't be opened is not a failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_archive_makes_unreadable_passes_on_its_length() {
+        use std::os::unix::fs::PermissionsExt;
+        let out = scratch("read-back-unreadable");
+        fs::write(out.join("a"), b"hello").unwrap();
+        fs::set_permissions(out.join("a"), fs::Permissions::from_mode(0o200)).unwrap();
+        let mut w = written("a", b"hello", 0, false);
+        w.unreadable = true;
+        assert!(reads_back(&w, &out).is_ok());
+        w.len = 6;
+        assert!(reads_back(&w, &out).is_err());
+
+        let item = |mode| Item {
+            path: "a".into(),
+            size: 5,
+            kind: Kind::File,
+            mode,
+            mtime: None,
+        };
+        assert!(owner_cannot_read(&item(Some(0o200))));
+        assert!(!owner_cannot_read(&item(Some(0o400))));
+        assert!(!owner_cannot_read(&item(None)));
         fs::remove_dir_all(&out).unwrap();
     }
 
