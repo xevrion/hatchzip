@@ -576,19 +576,35 @@ jobs:
           security delete-keychain "$MACOS_KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/hatchzip-signing.p12" "$RUNNER_TEMP/hatchzip-notary.p8"
 
-  # .deb, .rpm and AppImage of the desktop app, x86_64 only for now. A job of
-  # its own because the app can't be a static musl build like the CLI: it
-  # links the C library and fontconfig of the system it's built on and runs
-  # on that version or newer, so this uses the oldest Ubuntu runner. The CLI
-  # in the packages is the static one from the linux job.
+  # .deb (amd64 and arm64), and .rpm and AppImage (x86_64 only for now) of the
+  # desktop app. A job of its own because the app can't be a static musl build
+  # like the CLI: it links the C library and fontconfig of the system it's
+  # built on and runs on that version or newer, so both architectures use the
+  # oldest Ubuntu runner (22.04). The CLI in the packages is the static one
+  # from the linux job.
   linux-packages:
-    name: linux packages
+    name: linux packages (${{ matrix.deb-arch }})
     needs: linux
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+            deb-arch: amd64
+            nfpm-arch: x86_64
+            nfpm-sha256: 6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
+            rpm-and-appimage: true
+          - os: ubuntu-22.04-arm
+            arch: aarch64
+            deb-arch: arm64
+            nfpm-arch: arm64
+            nfpm-sha256: a9a75213763783b7669719e505474c748c5ad7dc66591a195619deb50f85c2f4
+            rpm-and-appimage: false
     env:
       NFPM_VERSION: 2.48.0
-      NFPM_SHA256: 6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -603,44 +619,56 @@ jobs:
         run: cargo build --release --locked -p hatchzip-gui --features rar
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-x86_64
+          name: linux-${{ matrix.arch }}
           path: cli
       - name: stage
         run: |
-          tar -xzf cli/hatchzip-x86_64-linux.tar.gz -C cli
-          cli=cli/hatchzip-x86_64-linux/hatchzip
+          tar -xzf "cli/hatchzip-${{ matrix.arch }}-linux.tar.gz" -C cli
+          cli="cli/hatchzip-${{ matrix.arch }}-linux/hatchzip"
           mkdir -p dist/pkg/completions
           cp "$cli" target/release/hatchzip-gui dist/pkg/
           "$cli" man | gzip -9n > dist/pkg/hatchzip.1.gz
           "$cli" completions bash > dist/pkg/completions/hatchzip.bash
           "$cli" completions zsh > dist/pkg/completions/_hatchzip
           "$cli" completions fish > dist/pkg/completions/hatchzip.fish
+          ln -s hatchzip dist/pkg/hz
+          dist/pkg/hz completions bash > dist/pkg/completions/hz.bash
+          dist/pkg/hz completions zsh > dist/pkg/completions/_hz
+          dist/pkg/hz completions fish > dist/pkg/completions/hz.fish
+          rm dist/pkg/hz
           echo "HATCHZIP_VERSION=$("$cli" --version | awk '{print $2}')" >> "$GITHUB_ENV"
+          echo "HATCHZIP_ARCH=${{ matrix.deb-arch }}" >> "$GITHUB_ENV"
       - name: deb and rpm
         run: |
           curl -fsSL --proto '=https' -o nfpm.tar.gz \
-            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
-          echo "$NFPM_SHA256  nfpm.tar.gz" | sha256sum -c -
+            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_${{ matrix.nfpm-arch }}.tar.gz"
+          echo "${{ matrix.nfpm-sha256 }}  nfpm.tar.gz" | sha256sum -c -
           tar -xzf nfpm.tar.gz nfpm
-          ./nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/hatchzip_amd64.deb
-          ./nfpm package -f packaging/linux/nfpm.yaml -p rpm -t dist/hatchzip-x86_64.rpm
+          ./nfpm package -f packaging/linux/nfpm.yaml -p deb -t "dist/hatchzip_${{ matrix.deb-arch }}.deb"
+          if [ "${{ matrix.rpm-and-appimage }}" = true ]; then
+            ./nfpm package -f packaging/linux/nfpm.yaml -p rpm -t dist/hatchzip-x86_64.rpm
+          fi
       - name: AppImage
+        if: matrix.rpm-and-appimage
         run: sh packaging/linux/build-appimage.sh target/release/hatchzip-gui
       - name: install and run each package
-        run: sh packaging/linux/test-packages.sh
+        run: sh packaging/linux/test-packages.sh "${{ matrix.deb-arch }}"
       - name: checksums
         run: |
           cd dist
-          for f in hatchzip_amd64.deb hatchzip-x86_64.rpm HatchZip-x86_64.AppImage; do
-            sha256sum "$f" > "$f.sha256"
-          done
+          sha256sum "hatchzip_${{ matrix.deb-arch }}.deb" > "hatchzip_${{ matrix.deb-arch }}.deb.sha256"
+          if [ "${{ matrix.rpm-and-appimage }}" = true ]; then
+            for f in hatchzip-x86_64.rpm HatchZip-x86_64.AppImage; do
+              sha256sum "$f" > "$f.sha256"
+            done
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-packages
+          name: linux-packages-${{ matrix.deb-arch }}
           path: |
-            dist/hatchzip_amd64.deb*
-            dist/hatchzip-x86_64.rpm*
-            dist/HatchZip-x86_64.AppImage*
+            dist/hatchzip_*.deb*
+            dist/hatchzip-*.rpm*
+            dist/HatchZip-*.AppImage*
           if-no-files-found: error
 
   # `pip install hatchzip`: the CLI as a wheel per platform, built by maturin
@@ -769,7 +797,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          pattern: '{linux-*,windows-*,macos,linux-packages}'
+          pattern: '{linux-*,windows-*,macos,linux-packages*}'
           merge-multiple: true
       - id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

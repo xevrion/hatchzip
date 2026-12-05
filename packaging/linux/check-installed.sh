@@ -19,7 +19,9 @@ hatchzip-gui --help >/dev/null || fail "hatchzip-gui does not start"
 for f in \
     /usr/share/man/man1/hatchzip.1.gz \
     /usr/share/bash-completion/completions/hatchzip \
+    /usr/share/bash-completion/completions/hz \
     /usr/share/fish/vendor_completions.d/hatchzip.fish \
+    /usr/share/fish/vendor_completions.d/hz.fish \
     /usr/share/applications/io.github.xevrion.hatchzip.desktop \
     /usr/share/metainfo/io.github.xevrion.hatchzip.metainfo.xml \
     /usr/share/icons/hicolor/48x48/apps/io.github.xevrion.hatchzip.png \
@@ -28,9 +30,13 @@ for f in \
 done
 [ -s /usr/share/zsh/vendor-completions/_hatchzip ] || [ -s /usr/share/zsh/site-functions/_hatchzip ] ||
     fail "no zsh completion"
+[ -s /usr/share/zsh/vendor-completions/_hz ] || [ -s /usr/share/zsh/site-functions/_hz ] ||
+    fail "no hz zsh completion"
 # UnRAR's license has to travel with the code compiled from it.
 [ -s /usr/share/doc/hatchzip/LICENSE-UNRAR ] || [ -s /usr/share/licenses/hatchzip/LICENSE-UNRAR ] ||
     fail "LICENSE-UNRAR is missing"
+[ -s /usr/share/doc/hatchzip/copyright ] || [ -s /usr/share/licenses/hatchzip/LICENSE-MIT ] ||
+    fail "package copyright or MIT license is missing"
 
 gzip -t /usr/share/man/man1/hatchzip.1.gz
 gzip -dc /usr/share/man/man1/hatchzip.1.gz | grep -q '^\.TH' || fail "hatchzip.1.gz is not a man page"
