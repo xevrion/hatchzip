@@ -592,7 +592,12 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
                 item: item.clone(),
                 data_start: *data_start,
                 left: size - written,
-                pad: size.next_multiple_of(512) - size,
+                pad: size.checked_next_multiple_of(512).ok_or_else(|| {
+                    anyhow!(
+                        "the journal's resume point names a file too large to pad; the \
+                             archive will not be modified"
+                    )
+                })? - size,
             };
             (state, Some((item, written)))
         }
@@ -688,7 +693,11 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    storage.expect_reads(storage.original_len() - from.map_or(0, |r| r.bit / 8));
+    storage.expect_reads(
+        storage
+            .original_len()
+            .saturating_sub(from.map_or(0, |r| r.bit / 8)),
+    );
     let (items, profile) = super::scan(&solid, from)
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
@@ -806,12 +815,19 @@ mod hex {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         let s = String::deserialize(d)?;
-        if !s.len().is_multiple_of(2) {
+        let b = s.as_bytes();
+        if !b.len().is_multiple_of(2) {
             return Err(D::Error::custom("odd-length hex string"));
         }
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(D::Error::custom))
+        b.chunks(2)
+            .map(|pair| {
+                let high = (pair[0] as char).to_digit(16);
+                let low = (pair[1] as char).to_digit(16);
+                match (high, low) {
+                    (Some(h), Some(l)) => Ok((h * 16 + l) as u8),
+                    _ => Err(D::Error::custom("a hex string holds 0-9 and a-f")),
+                }
+            })
             .collect()
     }
 }
@@ -819,6 +835,26 @@ mod hex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window string that cuts a multi-byte character in half is refused
+    /// with an error. Slicing by byte index panicked, and a journal is
+    /// parsed before anything proves where it came from, so anyone who can
+    /// put one next to an archive chose the crash.
+    #[test]
+    fn a_window_that_cuts_a_character_is_refused() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Window {
+            #[serde(with = "super::hex")]
+            window: Vec<u8>,
+        }
+        let err = serde_json::from_str::<Window>(r#"{"window":"a€"}"#);
+        assert!(err.is_err(), "a cut character was decoded: {err:?}");
+        let err = serde_json::from_str::<Window>(r#"{"window":"zz"}"#);
+        assert!(err.is_err(), "non-hex digits were decoded: {err:?}");
+        // The ordinary form still round-trips.
+        let w: Window = serde_json::from_str(r#"{"window":"00ff10"}"#).unwrap();
+        assert_eq!(w.window, [0x00, 0xff, 0x10]);
+    }
 
     /// 0.1.8 reads this journal structure and has no defaults for the gzip
     /// fields, so a point must write them even at their defaults. Only the
