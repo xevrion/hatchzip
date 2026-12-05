@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::fdcheck::{self, CHUNK};
-use crate::{Ctx, platform};
+use crate::{Ctx, platform, sys};
 
 const SUITE: &str = "dir";
 const BENCH: &str = "bench";
@@ -87,13 +87,17 @@ pub fn run(ctx: &mut Ctx, dir: &Path, opts: &Opts) {
 
 /// Removes what `run` leaves: the marker, run folders a killed run could not
 /// remove, and the scratch folder itself when nothing else is in it.
-pub fn clean(ctx: &mut Ctx, dir: &Path) {
+///
+/// With `keep_marker` only the run folders go. That is the sweep the shell
+/// user does after the app ran in a shared folder, where the app can be left
+/// with a file it created and can no longer see.
+pub fn clean(ctx: &mut Ctx, dir: &Path, keep_marker: bool) {
     let mut removed = 0u64;
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let ours = name == MARKER || name.starts_with(RUN_PREFIX);
+            let ours = (name == MARKER && !keep_marker) || name.starts_with(RUN_PREFIX);
             if !ours {
                 continue;
             }
@@ -106,9 +110,13 @@ pub fn clean(ctx: &mut Ctx, dir: &Path) {
             removed += u64::from(gone.is_ok());
         }
     }
-    let result = match fs::remove_dir(dir) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
+    let result = if keep_marker {
+        Ok(())
+    } else {
+        match fs::remove_dir(dir) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     };
     ctx.emit(
         ctx.line(SUITE, "clean")
@@ -302,9 +310,21 @@ fn names(ctx: &mut Ctx, work: &Path) {
         });
         let line = ctx.line(SUITE, check).outcome(&result);
         let line = match result {
-            Ok(found) => line
-                .flag("listed_as_written", found)
-                .flag("deleted_by_name", fs::remove_file(&path).is_ok()),
+            Ok(found) => {
+                let seen = fs::symlink_metadata(&path).is_ok();
+                let deleted = fs::remove_file(&path);
+                let line = line
+                    .flag("listed_as_written", found)
+                    .flag("stat_by_name", seen)
+                    .flag("deleted_by_name", deleted.is_ok());
+                match deleted {
+                    Ok(()) => line,
+                    Err(err) => line.str(
+                        "delete_errno_name",
+                        sys::errno_name(err.raw_os_error().unwrap_or(-1)),
+                    ),
+                }
+            }
             Err(_) => line,
         };
         ctx.emit(line);

@@ -66,6 +66,7 @@ The command can be used on its own: `adb shell /data/local/tmp/hatchzip-probe he
 ## What it leaves alone
 
 - The command only writes inside the folder given with `--dir`, in a `run-...` folder it creates and removes. One small `identity.marker` file stays so that a later run can be compared; `clean` removes it.
+- One of the name checks can leave the app with a file in its `Download/` folder that it created and can then neither list nor delete (a name ending in a dot, on the emulators). `run.sh` removes it as the shell user right after the app steps, and reports the app's own `cleanup` as failed, which is the finding.
 - A descriptor (`fd --fd N`) is only looked at unless `--write-probe` or `--destructive` is given.
 - The app only overwrites a document after you picked it and confirmed.
 

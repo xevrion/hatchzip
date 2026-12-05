@@ -39,8 +39,9 @@ hatchzip-probe: measures what a storage location lets an in-place extractor do.
   hatchzip-probe compare BEFORE AFTER
       Compares two result files, for example from before and after a reboot.
 
-  hatchzip-probe clean --dir FOLDER
+  hatchzip-probe clean --dir FOLDER [--keep-marker]
       Removes the marker, leftover run folders and FOLDER itself if empty.
+      With --keep-marker only the leftover run folders are removed.
 
 Defaults: --large-mb 64, --small-files 2000, --small-size 4096.
 Every result is one JSON object on its own line.
@@ -81,6 +82,7 @@ struct Args {
     small_size: Option<usize>,
     out: Option<PathBuf>,
     no_bench: bool,
+    keep_marker: bool,
     write_probe: bool,
     destructive: bool,
     rest: Vec<String>,
@@ -108,6 +110,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--small-size" => parsed.small_size = Some(number(arg, value()?)?),
             "--out" => parsed.out = Some(PathBuf::from(value()?)),
             "--no-bench" => parsed.no_bench = true,
+            "--keep-marker" => parsed.keep_marker = true,
             "--write-probe" => parsed.write_probe = true,
             "--destructive" => parsed.destructive = true,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -183,7 +186,7 @@ fn dispatch(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         "clean" => {
             let dir = args.dir.clone().ok_or("clean needs --dir FOLDER")?;
             let mut ctx = context(&args, "path", out)?;
-            dircheck::clean(&mut ctx, &dir);
+            dircheck::clean(&mut ctx, &dir, args.keep_marker);
         }
         "help" | "--help" | "-h" => {
             let _ = out.write_all(USAGE.as_bytes());
@@ -474,6 +477,17 @@ mod tests {
         // The marker existed the second time, and that is the one change.
         let summary = find(&rows, "compare", "summary");
         assert_eq!(summary["checks_before"], summary["checks_after"]);
+
+        // A run folder a killed run left behind is swept; the marker stays
+        // until the whole folder is cleaned.
+        let left = dir.join(format!("{}killed", dircheck::RUN_PREFIX));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("trailing.dot."), b"x").unwrap();
+        let (code, rows) = cli(&["clean", "--dir", dir.to_str().unwrap(), "--keep-marker"]);
+        assert_eq!(code, 0);
+        assert_eq!(find(&rows, "dir", "clean")["removed"], "1");
+        assert!(!left.exists());
+        assert!(dir.join(dircheck::MARKER).exists());
 
         let (code, rows) = cli(&["clean", "--dir", dir.to_str().unwrap()]);
         assert_eq!(code, 0);

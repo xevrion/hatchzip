@@ -183,6 +183,20 @@ run_probe() {
     adb shell "$probe $*" | tr -d '\r' | tee -a "$results"
 }
 
+# Right after a restart Android refuses new files in shared storage for a
+# while, and until the phone is unlocked it refuses everything.
+ready=/sdcard/Download/.hatchzip-probe-ready
+waited=0
+until adb shell "echo ready > $ready && rm $ready" >/dev/null 2>&1; do
+    if [ "$waited" -ge 120 ]; then
+        echo "Shared storage is not writable. Unlock the phone and run this again." >&2
+        exit 1
+    fi
+    [ "$waited" -gt 0 ] || echo "Waiting for shared storage (unlock the phone if it is locked) ..."
+    sleep 2
+    waited=$((waited + 2))
+done
+
 # Shared storage goes through Android's FUSE layer; /data/local/tmp is the
 # plain filesystem under it, as a baseline.
 run_probe run --dir "$shared" --label adb-shell --large-mb "$large" --small-files "$small"
@@ -236,6 +250,9 @@ adb logcat -d -v raw -s "$tag:I" -T "$since" | tr -d '\r' | grep '^{' >>"$result
 if ! grep -q '"label":"app"' "$results"; then
     echo "No lines from the app were found in logcat. Use \"Share log\" in the app to send them." >&2
 fi
+# The app can be left with a file in Download/ that it created and can no
+# longer list or delete (a name ending in a dot). The shell user can.
+run_probe clean --dir "$app_folder" --keep-marker --label adb-sweep >/dev/null
 
 # ---- compare with the run before the reboot ------------------------------------------
 

@@ -39,15 +39,20 @@ prop() {
     adb shell getprop "$1" | tr -d '\r"\\'
 }
 
+# Waits until a file can be created in shared storage, not only listed:
+# for a while after boot MediaProvider answers new files with EPERM.
+storage_waited=0
 wait_for_storage() {
-    for _ in $(seq 1 60); do
-        if adb shell ls /sdcard/Download >/dev/null 2>&1; then
-            return 0
-        fi
+    local ready=/sdcard/Download/.hatchzip-probe-ready
+    storage_waited=0
+    until adb shell "echo ready > $ready && rm $ready" >/dev/null 2>&1; do
         sleep 2
+        storage_waited=$((storage_waited + 2))
+        if [ "$storage_waited" -ge 180 ]; then
+            echo "Shared storage did not become writable." >&2
+            return 1
+        fi
     done
-    echo "Shared storage did not appear." >&2
-    return 1
 }
 
 app_lines() {
@@ -110,6 +115,10 @@ fi
 app_lines | tee -a "$results"
 grep -q '"label":"app-private","suite":"dir","check":"cleanup","ok":true' "$results"
 
+# The app can be left with a file in Download/ that it created and can no
+# longer list or delete (a name ending in a dot). The shell user can.
+run_probe clean --dir /sdcard/Download/hatchzip-probe-app --keep-marker --label adb-sweep
+
 # ---- the picker, driven by taps (attempted) ----------------------------------
 
 # A file the app did not create: the shell makes it.
@@ -120,15 +129,22 @@ adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
 tap_file() {
     # Finds the file's row in what is on screen and taps its middle.
     local node x1 y1 x2 y2
-    adb shell uiautomator dump /data/local/tmp/hatchzip-window.xml >/dev/null 2>&1 || return 1
+    if ! adb shell uiautomator dump /data/local/tmp/hatchzip-window.xml >&2; then
+        echo "picker: no dump of the screen" >&2
+        return 1
+    fi
     adb shell cat /data/local/tmp/hatchzip-window.xml >"$(dirname "$results")/window.xml" 2>/dev/null || return 1
     node=$(grep -o "text=\"$pick\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" \
-        "$(dirname "$results")/window.xml" | head -n 1) || return 1
-    [ -n "$node" ] || return 1
+        "$(dirname "$results")/window.xml" | head -n 1) || true
+    if [ -z "$node" ]; then
+        echo "picker: $pick is not on screen" >&2
+        return 1
+    fi
     read -r x1 y1 x2 y2 < <(echo "$node" |
         sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
     # The name, or with $1 the thumbnail above it: which of the two opens
     # the file differs between versions of the picker.
+    echo "picker: tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2 - ${1:-0}))" >&2
     adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2 - ${1:-0}))
 }
 
@@ -182,9 +198,13 @@ reboot_and_compare() {
         [ "$waited" -lt 300 ] || return 1
     done
     wait_for_storage || return 1
+    note storage_after_boot true "shared storage took new files $storage_waited s after boot completed"
 
-    adb shell "$probe run --dir $shared --label adb-shell --large-mb 1 --no-bench --out $probe-after.jsonl" >/dev/null
-    adb shell "$probe run --dir $plain --label adb-tmp --large-mb 1 --no-bench --out $probe-after.jsonl" >/dev/null
+    # The second run goes to a file of its own; the compare lines join the
+    # main results.
+    local after="${results%.jsonl}-after-reboot.jsonl"
+    adb shell "$probe run --dir $shared --label adb-shell --large-mb 1 --no-bench --out $probe-after.jsonl" | tr -d '\r' >"$after"
+    adb shell "$probe run --dir $plain --label adb-tmp --large-mb 1 --no-bench --out $probe-after.jsonl" | tr -d '\r' >>"$after"
     run_probe compare "$probe-before.jsonl" "$probe-after.jsonl"
 
     # Did the grant, and the document's identity, survive?
