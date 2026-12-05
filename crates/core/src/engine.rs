@@ -617,10 +617,11 @@ impl Job {
     pub(crate) fn open_selected_rar(
         primary: &Path,
         selected: &[PathBuf],
+        writable: bool,
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        let storage = Storage::open_selected_rar(primary, selected)?;
+        let storage = Storage::open_selected_rar(primary, selected, writable)?;
         let mut job = Self::open_storage(storage, password, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
@@ -652,6 +653,9 @@ impl Job {
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let mut storage = Storage::from_parts(&journal.parts, writable)?;
+        if journal.selected_rar() {
+            storage = storage.with_rar_selection();
+        }
         storage.count_reads(reads);
         let storage = Arc::new(storage);
         let current = storage.current_len()?;
@@ -674,7 +678,12 @@ impl Job {
             );
         }
         let point = journal.resume.as_ref();
-        let opened = archive::open(&storage, Some((&journal.format, tail, point)), password)?;
+        let opened = if journal.selected_rar() {
+            // Every original volume is present when a kept set resumes.
+            archive::open(&storage, None, password)?
+        } else {
+            archive::open(&storage, Some((&journal.format, tail, point)), password)?
+        };
         let mut job = Self::build(storage, opened, journal.committed_len)?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
@@ -934,6 +943,11 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
+        if self.storage.selected_rar() {
+            return Some(
+                "RAR volumes selected in separate locations are kept during extraction".into(),
+            );
+        }
         self.format.refuses_in_place().or_else(|| {
             self.storage.hard_linked().map(|path| {
                 format!(
@@ -1355,6 +1369,11 @@ pub struct Run<'a> {
 
 impl Run<'_> {
     pub fn execute(mut self) -> Result<Outcome> {
+        if self.job.storage.selected_rar() != self.journal.selected_rar()
+            || (self.journal.selected_rar() && !self.journal.keep)
+        {
+            bail!("The selected RAR set does not match this extraction. Nothing was modified");
+        }
         let out = self.journal.output.clone();
         fs::create_dir_all(&out)
             .with_context(|| format!("creating output folder {}", out.display()))?;

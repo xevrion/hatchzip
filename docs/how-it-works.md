@@ -97,6 +97,8 @@ The journal and the saved tail are plain files next to the archive, so whoever s
 
 Whatever a journal says, it can only name the archive's own volumes, none of them a link, and links inside the output folder.
 
+A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes the selected paths and lengths as well as the destination. Resume uses those volumes after checking the journal against that record. The same kept space plan applies, counting all output and releasing no space from the archive.
+
 ## One batch
 
 Units are processed in batches. Each batch goes through these steps, in this order:

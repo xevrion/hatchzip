@@ -18,6 +18,8 @@ use crate::platform;
 struct Record {
     archive: PathBuf,
     output: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rar_parts: Option<Vec<(PathBuf, u64)>>,
 }
 
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
@@ -87,7 +89,11 @@ fn read(archive: &Path) -> Option<(PathBuf, Record)> {
 /// Notes that the person chose `output` for `archive`. An extraction that
 /// can't be noted is not started: nothing could tell its journal from one
 /// planted next to the archive, so it could never be resumed.
-pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
+pub(crate) fn remember(
+    archive: &Path,
+    output: &Path,
+    rar_parts: Option<Vec<(PathBuf, u64)>>,
+) -> Result<()> {
     let file = file(archive).ok_or_else(|| {
         anyhow!(
             "HatchZip cannot find your profile folder to record this extraction in, which it \
@@ -97,6 +103,7 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
     let record = Record {
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),
+        rar_parts,
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -113,7 +120,14 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
 }
 
 pub(crate) fn chose(archive: &Path, output: &Path) -> bool {
-    read(archive).is_some_and(|(_, r)| fsutil::same_path(&r.output, output))
+    read(archive)
+        .is_some_and(|(_, r)| r.rar_parts.is_none() && fsutil::same_path(&r.output, output))
+}
+
+pub(crate) fn chose_rar_parts(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> bool {
+    read(archive).is_some_and(|(_, r)| {
+        fsutil::same_path(&r.output, output) && r.rar_parts.as_deref() == Some(parts)
+    })
 }
 
 pub(crate) fn forget(archive: &Path) {
@@ -144,7 +158,7 @@ mod tests {
         let alt_output = tmp.path().join("outdir");
 
         if platform::ignores_case(tmp.path()) {
-            remember(&archive, &output).unwrap();
+            remember(&archive, &output, None).unwrap();
             assert!(chose(&archive, &output));
             assert!(chose(&alt_archive, &alt_output));
             forget(&alt_archive);
@@ -158,6 +172,7 @@ mod tests {
             let bytes = serde_json::to_vec(&Record {
                 archive: archive.clone(),
                 output: output.clone(),
+                rar_parts: None,
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();
@@ -166,12 +181,12 @@ mod tests {
             forget(&archive);
             assert!(!legacy_file.exists());
         } else {
-            remember(&archive, &output).unwrap();
+            remember(&archive, &output, None).unwrap();
             assert!(chose(&archive, &output));
             assert!(!chose(&alt_archive, &output));
             assert!(!chose(&archive, &alt_output));
 
-            remember(&alt_archive, &alt_output).unwrap();
+            remember(&alt_archive, &alt_output, None).unwrap();
             assert!(chose(&archive, &output));
             assert!(chose(&alt_archive, &alt_output));
 

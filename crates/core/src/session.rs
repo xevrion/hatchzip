@@ -56,7 +56,7 @@ pub fn inspect_rar(
             "this archive is partially extracted and cannot be tested. Resume or restore it first"
         );
     }
-    Job::open_selected_rar(primary, selected, password, reads.clone()).map(RarInspection)
+    Job::open_selected_rar(primary, selected, false, password, reads.clone()).map(RarInspection)
 }
 
 /// Opens the selected set and checks the password required to read it.
@@ -313,7 +313,38 @@ pub fn open(
         check_no_links_on_the_way(&job, &journal.output)?;
         return Ok(State::Resume(job, journal));
     }
-    let mut job = Job::open(primary, writable, password, reads.clone())?;
+    let job = Job::open(primary, writable, password, reads.clone())?;
+    open_fresh(job, paths, output, only, writable)
+}
+
+/// Opens a fresh extraction of selected RAR volumes. The files remain
+/// intact. Reopen the first volume through [`open`] to resume a saved run.
+#[cfg(feature = "rar")]
+pub fn open_kept_rar(
+    paths: &Paths,
+    selected: &[PathBuf],
+    output: Output,
+    only: Option<&[PathBuf]>,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    if paths.exists() {
+        bail!("Open the first RAR volume to continue its existing extraction");
+    }
+    if !paths.beside_archive() {
+        bail!("The progress files for this RAR set must be next to its first volume");
+    }
+    let job = Job::open_selected_rar(&paths.archive, selected, true, password, reads.clone())?;
+    open_fresh(job, paths, output, only, true)
+}
+
+fn open_fresh(
+    mut job: Job,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+) -> Result<State> {
     if writable && job.format_name == crate::archive::SPLIT_ZIP {
         paths.check_stub()?;
     }
@@ -330,7 +361,7 @@ pub fn open(
             output
         }
         Output::Default => {
-            let output = default_output(primary);
+            let output = default_output(job.storage.primary());
             refuse_linked_default(&output)?;
             output
         }
@@ -418,7 +449,12 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
         );
     }
     let named = matches!(given, Output::Named(_));
-    if crate::chosen::chose(primary, &journal.output) {
+    let chosen = if journal.selected_rar() {
+        crate::chosen::chose_rar_parts(primary, &journal.output, &journal.parts)
+    } else {
+        crate::chosen::chose(primary, &journal.output)
+    };
+    if chosen {
         // A folder the person names is theirs to choose, link or not.
         if in_default && !named {
             refuse_linked_default(&default)?;
@@ -923,9 +959,13 @@ pub fn plan(
     keep_free: u64,
     keep_archive: bool,
 ) -> Result<SpacePlan> {
+    let selected_rar = job.storage.selected_rar();
+    if selected_rar && !keep_archive {
+        bail!("RAR volumes selected in separate locations are kept during extraction");
+    }
     job.check_case(out)?;
     check_destination(out, resuming)?;
-    let reclaims = fsutil::same_filesystem(job.storage.primary(), out);
+    let reclaims = !selected_rar && fsutil::same_filesystem(job.storage.primary(), out);
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
@@ -957,7 +997,7 @@ pub fn plan(
         keep_archive,
         normal_needs,
         in_place_needs,
-        either: !resuming,
+        either: !resuming && !selected_rar,
         reclaims,
         solid_block_bound: !fits
             && !keep_archive
@@ -1024,7 +1064,8 @@ pub fn begin(
     // journal elsewhere is never resumed, and its record would replace this
     // archive's (see [`Paths::beside_archive`]).
     if paths.beside_archive() {
-        crate::chosen::remember(&paths.archive, &output)?;
+        let selected = job.storage.selected_rar().then(|| job.storage.record());
+        crate::chosen::remember(&paths.archive, &output, selected)?;
     }
     // A choice for a file that has gone since it was made has nothing to
     // keep.
