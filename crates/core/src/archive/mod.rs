@@ -15,6 +15,8 @@ pub mod tarzst;
 mod xz;
 mod zip;
 
+pub(crate) use zip::read_back as read_back_zip;
+
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};

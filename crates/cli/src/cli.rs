@@ -67,6 +67,8 @@ Examples:
   hatchzip extract big.zip --verify-first --keep-free 10GB
   hatchzip test game.7z                Verify every entry without writing files
   hatchzip restore game.zip            Restore a partially extracted archive
+  hatchzip pack old-site -o old-site.zip
+                                       Pack a folder into a new ZIP; the folder is kept
 
 To resume an interrupted extraction, run the same command again. Progress is \
 stored in files next to the archive (<archive>.hatchzip, <archive>.hatchzip-tail \
@@ -222,6 +224,55 @@ pub enum Command {
         /// not the default one
         #[arg(short, long, value_name = "DIR")]
         output: Option<PathBuf>,
+    },
+    /// Pack a folder into a new ZIP archive, keeping the folder (--keep-source)
+    #[command(
+        long_about = "Pack a folder into a new ZIP archive. The folder is kept unchanged, so \
+            free space is required for the whole archive; one archive on the same disk as its \
+            files is not a backup.\n\n\
+            This release only makes archives that keep the source, and --keep-source is \
+            required: removing each file once it is safely in the archive is planned, and \
+            plain `pack` is kept free for it.\n\n\
+            Every file, folder and symbolic link inside the folder becomes an entry, with its \
+            path relative to the folder, its modification time and its Unix permissions. Files \
+            are compressed with deflate, or stored with --store; a file deflate would make \
+            larger is stored. ZIP64 is used where a file, the archive or the number of entries \
+            needs it. Before the archive gets its name it is read back with HatchZip's own \
+            reader, so it extracts in place like any other ZIP; 7-Zip, unzip and bsdtar open \
+            it too.\n\n\
+            The archive is written under its name plus .hatchzip-pack-part, flushed to disk, \
+            its index read back, and only then renamed, so an interrupted run never leaves a \
+            partial archive under the name given; the next run removes the leftover. An \
+            existing file is never overwritten.\n\n\
+            Refused before anything is written: an archive inside the folder, a drive's root, \
+            a mount point, system folders and the home folder taken whole, or a folder holding \
+            one of them, another drive mounted inside the folder, devices, pipes and sockets, \
+            junctions and other reparse points, cloud placeholders, names that are not valid \
+            Unicode, names with a backslash or a colon, names extraction would refuse on this \
+            system, and HatchZip's own progress files. A symbolic link is stored as a link, \
+            never followed; links whose targets are outside the folder are stored too and \
+            listed. Hard links are packed as separate files.\n\n\
+            --check prints what would be packed and the most space the archive can take, and \
+            writes nothing."
+    )]
+    Pack {
+        /// The folder to pack
+        folder: PathBuf,
+        /// The archive to create [default: the folder's name plus .zip, next to it]
+        #[arg(short, long, value_name = "ARCHIVE")]
+        output: Option<PathBuf>,
+        /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=9))]
+        level: Option<u32>,
+        /// Store the files without compressing them
+        #[arg(long, conflicts_with = "level")]
+        store: bool,
+        /// Show what would be packed and the space required, without writing anything
+        #[arg(long)]
+        check: bool,
+        /// Keep the folder's files. Required: this release never removes them
+        #[arg(long)]
+        keep_source: bool,
     },
     /// Print a shell completion script
     #[command(long_about = "Print a shell completion script.\n\n\

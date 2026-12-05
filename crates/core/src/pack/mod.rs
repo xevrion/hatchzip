@@ -1,0 +1,764 @@
+//! Packing a folder into a new ZIP, the other half of the round trip.
+//!
+//! This phase never removes or changes anything in the source folder: it
+//! writes a new archive next to it, and only under a temporary name until
+//! the archive is complete, flushed and read back, so a crash never leaves
+//! a half-written archive under the name asked for. Everything it writes is
+//! a ZIP HatchZip extracts in place: one entry per file, folder and link,
+//! sizes in the local headers, the central directory at the end.
+//!
+//! [`plan`] walks the folder and refuses whatever it can before a byte is
+//! written; [`pack`] writes the plan.
+
+mod writer;
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use writer::{Meta, Writer};
+pub use writer::{Method, Stopped};
+
+use crate::archive::Kind as ArchiveKind;
+use crate::{fsutil, platform};
+
+/// Added to the archive's name while it is written.
+pub const TEMP_SUFFIX: &str = ".hatchzip-pack-part";
+
+/// The disk filled while the archive was written. The partial archive was
+/// removed and the source folder is unchanged.
+#[derive(Debug)]
+pub struct NoSpace(pub anyhow::Error);
+
+impl std::fmt::Display for NoSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NoSpace {}
+
+enum Kind {
+    Dir,
+    /// With its size when the folder was walked.
+    File(u64),
+    Link(String),
+}
+
+struct Entry {
+    /// The path in the archive; a folder's without its trailing `/`.
+    name: String,
+    path: PathBuf,
+    kind: Kind,
+    mode: u32,
+    mtime: Option<SystemTime>,
+}
+
+/// A symbolic link whose target is outside the folder. It is stored as is
+/// and never followed, as every link is, and listed so the person knows the
+/// archive refers to something it does not hold.
+pub struct Outside {
+    /// As the archive names it.
+    pub name: String,
+    pub target: PathBuf,
+}
+
+/// What [`pack`] will write, worked out before anything is.
+pub struct Plan {
+    /// The folder, canonical.
+    pub source: PathBuf,
+    /// The archive to create, in its folder's canonical form.
+    pub archive: PathBuf,
+    /// Where the archive is written until it is complete.
+    pub temp: PathBuf,
+    /// A file left at [`Plan::temp`] by an earlier run that stopped: empty,
+    /// or starting as a ZIP does. [`pack`] removes it, unless a run is
+    /// still writing it.
+    pub leftover: bool,
+    entries: Vec<Entry>,
+    pub files: u64,
+    pub folders: u64,
+    pub links: u64,
+    /// The files' sizes, summed.
+    pub bytes: u64,
+    /// Links stored whose targets are outside the folder.
+    pub outside: Vec<Outside>,
+    /// The most space the archive can take with this method: every file
+    /// stored or at deflate's worst, with every header and record.
+    pub needed: u64,
+    /// Free space where the archive goes.
+    pub available: u64,
+    /// The archive goes on the disk the folder is on.
+    pub same_disk: bool,
+}
+
+impl Plan {
+    pub fn fits(&self) -> bool {
+        self.needed <= self.available
+    }
+}
+
+/// Walks `source` and checks everything that can be checked before writing
+/// `archive`. Nothing is written.
+pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
+    let source = fs::canonicalize(source)
+        .with_context(|| format!("cannot open the folder {}", source.display()))?;
+    let meta = fs::metadata(&source).with_context(|| format!("reading {}", source.display()))?;
+    if !meta.is_dir() {
+        bail!(
+            "{} is not a folder. pack takes a folder and packs everything inside it",
+            source.display()
+        );
+    }
+    check_source(&source, &meta)?;
+    let archive = archive_path(archive, &source)?;
+    let mut temp = archive.as_os_str().to_owned();
+    temp.push(TEMP_SUFFIX);
+    let temp = PathBuf::from(temp);
+    let leftover = match fs::symlink_metadata(&temp) {
+        Ok(m) if m.is_file() && left_by_another_pack(&temp)? => true,
+        Ok(_) => bail!(not_ours(&temp)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
+    };
+
+    let mut walk = Walk {
+        source: source.clone(),
+        device: platform::device(&meta),
+        entries: Vec::new(),
+        outside: Vec::new(),
+        refused: Vec::new(),
+    };
+    walk.dir(&source, &mut Vec::new())?;
+    if !walk.refused.is_empty() {
+        let n = walk.refused.len();
+        let mut msg = format!(
+            "{} cannot be packed, so nothing was written:",
+            if n == 1 {
+                "one item in this folder".to_string()
+            } else {
+                format!("{n} items in this folder")
+            }
+        );
+        for r in walk.refused.iter().take(10) {
+            msg.push_str("\n  ");
+            msg.push_str(r);
+        }
+        if n > 10 {
+            msg.push_str(&format!("\n  and {} more", n - 10));
+        }
+        bail!(msg);
+    }
+
+    let (mut files, mut folders, mut links, mut bytes) = (0, 0, 0, 0);
+    let mut needed = writer::END_RECORDS;
+    for e in &walk.entries {
+        let name = e.name.len() as u64 + 1;
+        let data = match &e.kind {
+            Kind::Dir => {
+                folders += 1;
+                0
+            }
+            Kind::Link(t) => {
+                links += 1;
+                t.len() as u64
+            }
+            Kind::File(size) => {
+                let size = *size;
+                files += 1;
+                bytes += size;
+                match method {
+                    Method::Store => size,
+                    Method::Deflate(level) => writer::deflate_bound(size, level),
+                }
+            }
+        };
+        needed +=
+            writer::LOCAL_FIXED + writer::CENTRAL_FIXED + 2 * (name + writer::EXTRA_MAX) + data;
+    }
+    let folder = archive.parent().unwrap_or(Path::new("."));
+    Ok(Plan {
+        available: fsutil::available_space(folder)?,
+        same_disk: fsutil::same_filesystem(&source, folder),
+        source,
+        archive,
+        temp,
+        leftover,
+        entries: walk.entries,
+        files,
+        folders,
+        links,
+        bytes,
+        outside: walk.outside,
+        needed,
+    })
+}
+
+/// A drive's root, a mount point, and the system's own folders are never
+/// packed, nor a folder that holds one.
+fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
+    let Some(parent) = source.parent() else {
+        bail!(
+            "{} is the root of a drive. Pack a folder on it instead",
+            source.display()
+        );
+    };
+    if let (Some(here), Ok(up)) = (platform::device(meta), fs::metadata(parent))
+        && platform::device(&up) != Some(here)
+    {
+        bail!(
+            "{} is where a drive is mounted. Pack a folder on it instead",
+            source.display()
+        );
+    }
+    for system in platform::system_folders() {
+        let system = fs::canonicalize(&system).unwrap_or(system);
+        if system.ancestors().any(|a| fsutil::same_path(a, source)) {
+            if fsutil::same_path(&system, source) {
+                bail!(
+                    "{} is a system folder or the home folder, which pack does not take whole. \
+                     Pack a folder inside it instead",
+                    source.display()
+                );
+            }
+            bail!(
+                "{} holds {}, a system folder or the home folder, which pack does not take \
+                 whole. Pack a folder inside it instead",
+                source.display(),
+                system.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The archive's path with its folder canonical, refused when it is inside
+/// the folder being packed or already exists.
+fn archive_path(archive: &Path, source: &Path) -> Result<PathBuf> {
+    let given =
+        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let (Some(name), Some(folder)) = (given.file_name(), given.parent()) else {
+        bail!("{} is not a file name for the archive", archive.display());
+    };
+    let folder = fs::canonicalize(folder).with_context(|| {
+        format!(
+            "the folder for the archive, {}, does not exist",
+            folder.display()
+        )
+    })?;
+    let archive = folder.join(name);
+    if folder.ancestors().any(|a| fsutil::same_path(a, source)) {
+        bail!(
+            "{} is inside the folder being packed. Put the archive somewhere else, such as next \
+             to the folder. Nothing was written",
+            archive.display()
+        );
+    }
+    match fs::symlink_metadata(&archive) {
+        Ok(_) => bail!(
+            "{} already exists. pack never overwrites a file; choose another name or remove it. \
+             Nothing was written",
+            archive.display()
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(archive),
+        Err(e) => Err(e).with_context(|| format!("reading {}", archive.display())),
+    }
+}
+
+struct Walk {
+    /// The folder, canonical.
+    source: PathBuf,
+    device: Option<u64>,
+    entries: Vec<Entry>,
+    outside: Vec<Outside>,
+    /// Why each item that can't be packed can't, one line each.
+    refused: Vec<String>,
+}
+
+impl Walk {
+    /// Adds what `dir` holds, sorted by name, each folder before what is
+    /// inside it. `rel` is the components from the source to `dir`.
+    fn dir(&mut self, dir: &Path, rel: &mut Vec<String>) -> Result<()> {
+        let mut children: Vec<fs::DirEntry> = fs::read_dir(dir)
+            .with_context(|| format!("reading the folder {}", dir.display()))?
+            .collect::<io::Result<_>>()
+            .with_context(|| format!("reading the folder {}", dir.display()))?;
+        children.sort_by_key(|c| c.file_name());
+        for child in children {
+            let path = child.path();
+            let Some(name) = child.file_name().to_str().map(str::to_owned) else {
+                self.refused.push(format!(
+                    "{}: the name is not valid Unicode, which ZIP cannot hold",
+                    path.display()
+                ));
+                continue;
+            };
+            rel.push(name);
+            let result = self.item(&path, rel);
+            rel.pop();
+            result?;
+        }
+        Ok(())
+    }
+
+    fn item(&mut self, path: &Path, rel: &mut Vec<String>) -> Result<()> {
+        let name = rel.join("/");
+        let last = rel.last().map(String::as_str).unwrap_or_default();
+        if let Some(why) = reserved(&last.to_lowercase()).or_else(|| unreadable_name(last)) {
+            self.refused.push(format!("{name}: {why}"));
+            return Ok(());
+        }
+        let meta =
+            fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+        if let Some(why) = platform::special_file(path, &meta) {
+            self.refused.push(format!("{name}: {why}"));
+            return Ok(());
+        }
+        let mtime = meta.modified().ok();
+        let mode = platform::zip_mode(&meta);
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            let target = fs::read_link(path)
+                .with_context(|| format!("reading the link {}", path.display()))?;
+            let Some(text) = platform::zip_link_target(&target) else {
+                self.refused.push(format!(
+                    "{name}: the link's target is not valid Unicode, which ZIP cannot hold"
+                ));
+                return Ok(());
+            };
+            if !inside(&self.source, &rel[..rel.len() - 1], &target) {
+                self.outside.push(Outside {
+                    name: name.clone(),
+                    target,
+                });
+            }
+            self.entries.push(Entry {
+                name,
+                path: path.to_owned(),
+                kind: Kind::Link(text),
+                mode,
+                mtime,
+            });
+        } else if ft.is_dir() {
+            if self.device.is_some() && platform::device(&meta) != self.device {
+                self.refused.push(format!(
+                    "{name}: another drive is mounted here, and pack does not cross into it"
+                ));
+                return Ok(());
+            }
+            self.entries.push(Entry {
+                name,
+                path: path.to_owned(),
+                kind: Kind::Dir,
+                mode,
+                mtime,
+            });
+            self.dir(path, rel)?;
+        } else if ft.is_file() {
+            self.entries.push(Entry {
+                name,
+                path: path.to_owned(),
+                kind: Kind::File(meta.len()),
+                mode,
+                mtime,
+            });
+        } else {
+            self.refused.push(format!(
+                "{name}: not a file, folder or link (a device, pipe or socket)"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Why a name can't go into an archive HatchZip has to extract in place:
+/// extraction refuses names it gives its own files.
+fn reserved(lower: &str) -> Option<String> {
+    if lower.ends_with(crate::engine::PART_SUFFIX) || lower.ends_with(TEMP_SUFFIX) {
+        return Some(
+            "HatchZip gives this name to a file while it writes it; finish or remove the run \
+             that is writing it"
+                .into(),
+        );
+    }
+    if let Some(s) = crate::engine::PROGRESS_SUFFIXES
+        .iter()
+        .find(|s| lower.ends_with(*s))
+    {
+        return Some(format!(
+            "names ending in {s} are HatchZip progress files, which an extraction would refuse; \
+             finish or discard the extraction they belong to"
+        ));
+    }
+    if lower == crate::replace::FOLDER {
+        return Some(format!(
+            "{} holds files an extraction with --replace moved aside; finish or restore that \
+             extraction first",
+            crate::replace::FOLDER
+        ));
+    }
+    None
+}
+
+/// Why a name that is fine on this system would not come back under the
+/// same name. HatchZip's reader, like the zip crate and Windows tools,
+/// takes `\` for a folder separator and a `:` for a drive, so `a\b.txt`
+/// would come back as a folder, `..\x` would be refused as a way out of
+/// the destination, and `x:y.txt` would lose its start. On macOS a `/` in a
+/// Finder name is a `:` on disk. Names this system cannot create are
+/// refused too, as extraction would refuse them here.
+fn unreadable_name(name: &str) -> Option<String> {
+    if name.contains('\\') {
+        return Some(
+            "the name holds a backslash, which ZIP readers take for a folder separator; \
+             rename it"
+                .into(),
+        );
+    }
+    if name.contains(':') {
+        return Some(
+            "the name holds a colon (a slash in the Finder), which ZIP readers take for a \
+             drive; rename it"
+                .into(),
+        );
+    }
+    platform::name_problem(name).map(|why| format!("extraction would refuse the name: {why}"))
+}
+
+/// Whether a link in the folder `parent` (components below `source`, the
+/// canonical folder) pointing at `target` stays inside the folder, judged
+/// by its text alone. An absolute target counts as inside when it names a
+/// path under the folder.
+fn inside(source: &Path, parent: &[String], target: &Path) -> bool {
+    if target.as_os_str().is_empty() {
+        return false;
+    }
+    if target.has_root() {
+        let mut path = PathBuf::new();
+        for c in target.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    path.pop();
+                }
+                c => path.push(c),
+            }
+        }
+        return path.starts_with(source) && path != source;
+    }
+    let mut depth = parent.len();
+    for c in target.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            Component::Normal(_) => depth += 1,
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// Test knobs, read only by debug builds: every ZIP64 field written whether
+/// needed or not, and a crash after a number of entries.
+fn knob(name: &str) -> Option<String> {
+    if cfg!(debug_assertions) {
+        std::env::var(name).ok()
+    } else {
+        None
+    }
+}
+
+/// Writes the archive the plan describes: under [`Plan::temp`], then
+/// flushed, read back and renamed to [`Plan::archive`]. `read` hears how
+/// many bytes of the files each read took. On any failure the temporary
+/// file is removed; the source folder is never changed. Returns the
+/// archive's size.
+pub fn pack(
+    plan: &Plan,
+    method: Method,
+    stop: &AtomicBool,
+    read: &mut dyn FnMut(u64),
+) -> Result<u64> {
+    if plan.leftover {
+        remove_leftover(&plan.temp)?;
+    }
+    // The lock is held from here until the archive has its name: a second
+    // run on the same output finds this file locked and leaves it alone.
+    let file = platform::create_new_no_follow(&plan.temp)
+        .with_context(|| format!("creating {}", plan.temp.display()))?;
+    // Two runs writing one archive would remove each other's file.
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            bail!("another HatchZip run is writing {}", plan.temp.display())
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", plan.temp.display()));
+        }
+    }
+    let (file, size) = match write(plan, file, method, stop, read) {
+        Ok(written) => written,
+        Err(e) => {
+            let _ = fs::remove_file(&plan.temp);
+            return Err(explain(e));
+        }
+    };
+    // The name was free when the plan was made; something may have taken
+    // it since, and this rename never replaces it.
+    match platform::rename_no_replace(&plan.temp, &plan.archive) {
+        Ok(()) => {}
+        Err(e) => {
+            let _ = fs::remove_file(&plan.temp);
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                bail!(
+                    "{} appeared while the archive was written, and pack never overwrites a \
+                     file. Nothing was kept",
+                    plan.archive.display()
+                );
+            }
+            return Err(e).with_context(|| {
+                format!(
+                    "renaming {} to {}. Nothing was kept",
+                    plan.temp.display(),
+                    plan.archive.display()
+                )
+            });
+        }
+    }
+    fsutil::sync_dir(plan.archive.parent().unwrap_or(Path::new(".")))?;
+    drop(file);
+    Ok(size)
+}
+
+/// [`left_by_pack`] for a file no lock is held on yet. A run still writing
+/// it holds a lock, which Windows enforces on reads: such a file is pack's,
+/// and [`pack`] then says another run is writing it.
+fn left_by_another_pack(temp: &Path) -> Result<bool> {
+    let f = platform::open_read_no_follow(temp)
+        .with_context(|| format!("opening {}", temp.display()))?;
+    match left_by_pack(&f, temp) {
+        Err(e) if e.downcast_ref().is_some_and(platform::is_locked) => Ok(true),
+        r => r,
+    }
+}
+
+/// Every file pack writes starts with a local header, unless the run
+/// stopped before the first one reached the disk. Read through `f`, from
+/// its start: a second handle can't read a file this process has locked
+/// on Windows.
+fn left_by_pack(mut f: &fs::File, temp: &Path) -> Result<bool> {
+    let mut start = [0u8; 4];
+    let mut n = 0;
+    while n < start.len() {
+        match io::Read::read(&mut f, &mut start[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
+        }
+    }
+    Ok(n == 0 || (n == 4 && start == *b"PK\x03\x04"))
+}
+
+fn not_ours(temp: &Path) -> String {
+    format!(
+        "{} already exists and is not an archive HatchZip was writing. Move it away and run the \
+         command again. Nothing was written",
+        temp.display()
+    )
+}
+
+/// A temporary archive a run that stopped left behind, removed unless a run
+/// still has it open.
+fn remove_leftover(temp: &Path) -> Result<()> {
+    // Held until the file is gone, so no run that starts writing in the
+    // meantime has its file removed.
+    let lock = match platform::open_existing_no_follow(temp) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", temp.display())),
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            bail!("another HatchZip run is writing {}", temp.display())
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", temp.display()));
+        }
+    }
+    // It may have changed since the plan looked.
+    if !left_by_pack(&lock, temp)? {
+        bail!(not_ours(temp));
+    }
+    let removed = match fs::remove_file(temp) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", temp.display())),
+    };
+    drop(lock);
+    removed
+}
+
+fn write(
+    plan: &Plan,
+    file: fs::File,
+    method: Method,
+    stop: &AtomicBool,
+    read: &mut dyn FnMut(u64),
+) -> Result<(fs::File, u64)> {
+    let crash_after: Option<usize> = knob("HATCHZIP_PACK_CRASH_AFTER").and_then(|v| v.parse().ok());
+    let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
+    for (i, e) in plan.entries.iter().enumerate() {
+        if crash_after == Some(i) {
+            std::process::abort();
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Stopped.into());
+        }
+        let meta = Meta {
+            name: &e.name,
+            mode: e.mode,
+            mtime: e.mtime,
+        };
+        let done = match &e.kind {
+            Kind::Dir => w.add_dir(&Meta {
+                name: &format!("{}/", e.name),
+                ..meta
+            }),
+            Kind::Link(target) => w.add_link(&meta, target),
+            Kind::File(_) => {
+                let mut src = platform::open_read_no_follow(&e.path)
+                    .with_context(|| format!("opening {}", e.path.display()))?;
+                let size = src.metadata()?.len();
+                w.add_file(&meta, &mut src, size, method, stop, read)
+            }
+        };
+        done.with_context(|| format!("adding {}", e.path.display()))?;
+    }
+    let file = w.finish().context("writing the archive's index")?;
+    file.sync_all().context("flushing the archive to disk")?;
+    verify(&file, plan)?;
+    let size = file.metadata()?.len();
+    Ok((file, size))
+}
+
+/// Reads the index back through the zip crate, a reader that is not this
+/// writer, and checks it lists every entry under its name. Then reads it
+/// as extraction would and checks each entry comes back at the path and
+/// as the kind it was packed from.
+fn verify(file: &fs::File, plan: &Plan) -> Result<()> {
+    let bad = |e: anyhow::Error| anyhow!("the archive written does not read back: {e:#}");
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(e.into()))?;
+    if zip.len() != plan.entries.len() {
+        return Err(bad(anyhow!(
+            "{} entries written, {} read",
+            plan.entries.len(),
+            zip.len()
+        )));
+    }
+    for (i, e) in plan.entries.iter().enumerate() {
+        let got = zip.by_index_raw(i).map_err(|e| bad(e.into()))?;
+        let want = match e.kind {
+            Kind::Dir => format!("{}/", e.name),
+            _ => e.name.clone(),
+        };
+        let name = got.name().map_err(|e| bad(e.into()))?;
+        if name != want {
+            return Err(bad(anyhow!("entry {i} reads as '{name}', not '{want}'")));
+        }
+    }
+    drop(zip);
+
+    let units = crate::archive::read_back_zip(|| file).map_err(bad)?;
+    for (e, unit) in plan.entries.iter().zip(&units) {
+        let path: PathBuf = e.name.split('/').collect();
+        let kind = match e.kind {
+            Kind::Dir => ArchiveKind::Dir,
+            Kind::File(_) => ArchiveKind::File,
+            Kind::Link(_) => ArchiveKind::Symlink,
+        };
+        match unit.items.as_slice() {
+            [item] if item.path == path && item.kind == kind => {}
+            [item] => {
+                return Err(bad(anyhow!(
+                    "'{}' would be extracted as {:?} at {}",
+                    e.name,
+                    item.kind,
+                    item.path.display()
+                )));
+            }
+            _ => return Err(bad(anyhow!("'{}' does not read as one entry", e.name))),
+        }
+    }
+    Ok(())
+}
+
+/// Says what went wrong in terms of what to do next.
+fn explain(e: anyhow::Error) -> anyhow::Error {
+    let io = e.chain().find_map(|c| c.downcast_ref::<io::Error>());
+    if io.is_some_and(|io| io.get_ref().is_some_and(|i| i.is::<Stopped>())) || e.is::<Stopped>() {
+        return Stopped.into();
+    }
+    if io.is_some_and(|io| io.kind() == io::ErrorKind::StorageFull) {
+        return NoSpace(e.context(
+            "the disk is full. The partial archive was removed and the folder is unchanged; free \
+             up space and run the command again",
+        ))
+        .into();
+    }
+    e.context("the partial archive was removed and the folder is unchanged")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(p: &[&str]) -> Vec<String> {
+        p.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn links_inside_the_folder_are_told_from_links_out_of_it() {
+        let src = std::env::temp_dir().join("site");
+        let inside = |parent: &[String], target: &str| inside(&src, parent, Path::new(target));
+        assert!(inside(&[], "a"));
+        assert!(inside(&parts(&["d"]), "../a"));
+        assert!(inside(&parts(&["d", "e"]), "./../../x/y"));
+        assert!(!inside(&[], "../a"));
+        assert!(!inside(&parts(&["d"]), "../../a"));
+        assert!(!inside(&parts(&["d"]), "a/../../.."));
+        assert!(!inside(&[], "/etc/passwd"));
+        assert!(!inside(&[], ""));
+        let under = src.join("index.html");
+        assert!(inside(&[], under.to_str().unwrap()));
+        let back_out = src.join("d/../../elsewhere");
+        assert!(!inside(&[], back_out.to_str().unwrap()));
+        assert!(!inside(&[], src.to_str().unwrap()));
+    }
+
+    #[test]
+    fn names_that_would_come_back_different_are_refused() {
+        for name in ["..\\evil.txt", "a\\b.txt", "x:y.txt", "c:z.txt"] {
+            assert!(unreadable_name(name).is_some(), "{name}");
+        }
+        assert!(unreadable_name("plain name.txt").is_none());
+    }
+
+    #[test]
+    fn names_extraction_refuses_are_refused() {
+        assert!(reserved("a.zip.hatchzip").is_some());
+        assert!(reserved("a.zip.hatchzip-pack").is_some());
+        assert!(reserved("x.hatchzip-part").is_some());
+        assert!(reserved("x.zip.hatchzip-pack-part").is_some());
+        assert!(reserved(".hatchzip-replaced").is_some());
+        assert!(reserved("hatchzip.txt").is_none());
+    }
+}
