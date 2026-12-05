@@ -1140,8 +1140,9 @@ mod tests {
         assert_eq!(super::unread_cause(&e), crate::platform::Unread::Removed);
     }
 
-    /// The codes Windows has for a scanner's refusal, which Microsoft
-    /// Defender answered an open and a rename with when it was tried.
+    /// The codes Windows has for a scanner's refusal. Microsoft Defender
+    /// gave 225 for a read back and for a file being finished when it was
+    /// tried.
     #[test]
     fn a_scanner_refusal_is_told_from_other_errors() {
         use crate::platform::Unread;

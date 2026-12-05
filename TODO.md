@@ -38,7 +38,7 @@ Ticked when it is merged and tested, not when it is started.
 - [ ] Opening a huge archive must never sit silent: show progress while it is read and checked (a user saw "checking disk space" for 20 minutes). The CLI has a progress bar and the GUI shows "Reading archive… N%" while opening reads the archive; still to do: the GUI reads a `.tar.gz` in full twice before extracting (once to list it, once more under "Checking disk space"), which could reuse the first pass
 - [x] Nested archives: offer to extract the archives found inside, in place too (CLI `--nested`, and the app offers it)
 - [ ] Extract while downloading: read the archive from a URL and never store it (for formats that can be read front to back)
-- [x] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish)
+- [ ] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish). The read back is in, and Defender refusing a file (error 225) was run for real; a file it removes in the middle of a run was not, since it left the test file in place for the 150 s it was given
 - [ ] Packages: winget (in review), AUR (`pacman -S hatchzip`), Gentoo GURU, Flatpak; Steam Deck notes (the AppImage runs in desktop mode). Done: Homebrew tap, Scoop bucket, PyPI
 - [ ] File-manager menus: Windows 11 top-level menu, COSMIC Files (Thunar done)
 - [ ] Antivirus false positives: signed Windows builds (unsigned builds get flagged by VirusTotal engines), and an FAQ until then. The macOS app is signed and notarized

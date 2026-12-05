@@ -1528,8 +1528,9 @@ impl Run<'_> {
         // This is the last step before the journal claims the batch and the
         // archive is cut behind it. Files that several threads wrote are
         // read by as many; a stream, or a format decoded on one thread,
-        // wrote one file after the other and is read back the same way,
-        // which is what a hard disk does well.
+        // wrote one file after the other and is read back the same way, so
+        // that a disk is never asked for more files at once than it was
+        // given.
         let together = !self.job.format.serial() && self.job.format.solid().is_none();
         match read_back(&written, self.checking(out), together) {
             Err(e) if is_interrupt(&e) => return Ok(false),
@@ -2529,9 +2530,9 @@ impl std::fmt::Display for Explained {
 }
 
 /// An error from writing `what` that antivirus software caused, which
-/// Windows reports with codes of its own: Microsoft Defender answered the
-/// rename of a finished file that way when it was tried. Nothing of the
-/// batch is claimed, so the archive still holds it.
+/// Windows reports with codes of its own: Microsoft Defender gave one while
+/// a file was being finished, when it was tried. Nothing of the batch is
+/// claimed, so the archive still holds it.
 fn blocked(e: anyhow::Error, what: &str, restorable: bool) -> anyhow::Error {
     let refused = |io: &io::Error| platform::unread_cause(io) == platform::Unread::Blocked;
     blocked_if(refused, e, what, restorable)
@@ -2614,8 +2615,8 @@ fn no_read_back() -> bool {
     *OFF.get_or_init(|| std::env::var_os("HATCHZIP_NO_READ_BACK").is_some_and(|v| v == "1"))
 }
 
-/// CRC-32 of the first `len` bytes of `file`, or of all of it if it is
-/// shorter, read the way a read back reads. A stop request ends it with
+/// CRC-32 of `file` from its start up to byte `len`, or of all of it if it
+/// is shorter, read the way a read back reads. A stop request ends it with
 /// [`io::ErrorKind::Interrupted`].
 fn crc_of_start(file: &mut File, len: u64, buf: &mut [u8], stop: &AtomicBool) -> io::Result<u32> {
     file.seek(SeekFrom::Start(0))?;
