@@ -40,6 +40,15 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// `$XDG_STATE_HOME/hatchzip`, defaulting to `~/.local/state/hatchzip`.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    Some(
+        super::absolute_env("XDG_STATE_HOME")
+            .or_else(|| Some(super::absolute_env("HOME")?.join(".local/state")))?
+            .join("hatchzip"),
+    )
+}
+
 /// Why pack can't read this item faithfully, when it is a file whose data
 /// is somewhere else. Linux has nothing of the kind pack can tell.
 pub fn special_file(_path: &Path, _meta: &std::fs::Metadata) -> Option<&'static str> {

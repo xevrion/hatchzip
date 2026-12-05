@@ -49,7 +49,7 @@ Ticked when it is merged and tested, not when it is started.
 
 - [x] Split the code into a workspace: `core` library, `cli`, `shell`, `gui`
 - [x] Choose the GUI framework: Slint (native, no web view, software renderer when there is no GPU)
-- [x] Open an archive and browse its contents (a flat list with sizes; a folder tree is still to do)
+- [x] Open an archive and browse its contents with file sizes
 - [x] Show the space plan before extracting: fits or not, how much is needed, free after
 - [x] Task windows for right-click jobs with progress, speed, time left, pause and resume
 - [x] Detect half-extracted archives and offer to continue
@@ -59,7 +59,7 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Password dialog, asking again on a wrong password
 - [x] "Restore archive" on half-extracted and paused archives
 - [x] App icon in the window, and embedded in the Windows exe with a version resource
-- [ ] Contents as a folder tree
+- [x] Contents as an expandable folder tree
 - [x] Light and dark theme following the system
 - [x] Falls back to the software renderer when OpenGL won't start (tested with a broken EGL on Linux)
 - [ ] Run and click through the GUI on real Windows and macOS
