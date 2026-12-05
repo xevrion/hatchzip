@@ -115,7 +115,7 @@ Download from the [latest release](https://github.com/xevrion/hatchzip/releases/
 | macOS, Apple Silicon | [`HatchZip-aarch64.dmg`](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-aarch64.dmg) |
 | macOS, Intel | [`HatchZip-x86_64.dmg`](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.dmg) |
 | Debian, Ubuntu (x64) | [`hatchzip_amd64.deb`](https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_amd64.deb): install with `sudo apt install ./hatchzip_amd64.deb` |
-| Debian, Ubuntu (ARM64) | `hatchzip_arm64.deb`, from the next release on: install with `sudo apt install ./hatchzip_arm64.deb` |
+| Debian, Ubuntu (ARM64) | [`hatchzip_arm64.deb`](https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_arm64.deb): install with `sudo apt install ./hatchzip_arm64.deb` |
 | Fedora, openSUSE | [`hatchzip-x86_64.rpm`](https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip-x86_64.rpm) |
 | Any Linux | [`HatchZip-x86_64.AppImage`](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage) |
 
