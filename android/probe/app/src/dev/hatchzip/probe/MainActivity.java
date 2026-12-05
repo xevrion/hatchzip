@@ -387,6 +387,11 @@ public final class MainActivity extends Activity {
                         "--large-mb",
                         String.valueOf(largeMb));
             }
+            // The same question once the file has been opened and written.
+            log(new Json("mediastore_path_after_open")
+                    .ok()
+                    .flag("path_exists", file != null && file.exists())
+                    .flag("path_writable", file != null && file.canWrite()));
         } catch (Exception error) {
             log(new Json("mediastore_insert").fail(error));
         } finally {

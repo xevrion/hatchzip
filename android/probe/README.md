@@ -17,8 +17,10 @@ It is not HatchZip for Android and contains none of `hatchzip-core`. It is not r
 Every check prints one JSON object on one line, so results from different devices can be compared with `grep`:
 
 ```json
-{"v":1,"label":"mac","suite":"fd","check":"ftruncate_shrink","ok":true,"errno":0,"ms":0.224,"size_before":9437184,"size_after":8388608,"st_blocks":16384}
+{"v":1,"label":"saf","suite":"fd","check":"punch_hole","ok":true,"errno":0,"ms":1.631,"offset":4194304,"len":8388608,"blocks_before":32776,"fsync_ok":true,"content_ok":true,"blocks_after":16392,"blocks_dropped":true,"freed_bytes":8388608,"size_kept":true}
 ```
+
+(That line is from the Android 16 emulator in CI, not from a phone.)
 
 `label` says who asked: the same path gives different answers to the shell user and to an app.
 

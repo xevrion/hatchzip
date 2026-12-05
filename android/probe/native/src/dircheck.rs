@@ -68,13 +68,15 @@ pub fn run(ctx: &mut Ctx, dir: &Path, opts: &Opts) {
         small_files(ctx, &work, opts, "small_files_fsync", true);
         small_files(ctx, &work, opts, "small_files_no_fsync", false);
     } else {
-        ctx.emit(
-            ctx.line(BENCH, "small_files_fsync")
-                .skipped("not asked for, or too little space"),
-        );
+        for check in ["small_files_fsync", "small_files_no_fsync"] {
+            ctx.emit(
+                ctx.line(BENCH, check)
+                    .skipped("not asked for, or too little space"),
+            );
+        }
     }
 
-    let result = fs::remove_dir_all(&work);
+    let result = remove_run(&work);
     let line = ctx.line(SUITE, "cleanup");
     let line = match &result {
         Ok(()) if work.exists() => line.wrong("the run folder is still there"),
@@ -97,7 +99,7 @@ pub fn clean(ctx: &mut Ctx, dir: &Path) {
             }
             let path = entry.path();
             let gone = if path.is_dir() {
-                fs::remove_dir_all(&path)
+                remove_run(&path)
             } else {
                 fs::remove_file(&path)
             };
@@ -289,8 +291,28 @@ fn names(ctx: &mut Ctx, work: &Path) {
     };
     ctx.emit(line);
 
-    let long = "n".repeat(255);
-    let cases = [
+    for (check, name) in odd_names() {
+        let path = work.join(&name);
+        let result = fs::write(&path, b"x").and_then(|()| {
+            // Created under this name, not a cleaned-up one.
+            let found = fs::read_dir(work)?
+                .flatten()
+                .any(|entry| entry.file_name() == name.as_str());
+            Ok(found)
+        });
+        let line = ctx.line(SUITE, check).outcome(&result);
+        let line = match result {
+            Ok(found) => line
+                .flag("listed_as_written", found)
+                .flag("deleted_by_name", fs::remove_file(&path).is_ok()),
+            Err(_) => line,
+        };
+        ctx.emit(line);
+    }
+}
+
+fn odd_names() -> Vec<(&'static str, String)> {
+    let mut names: Vec<(&'static str, String)> = [
         ("name_colon", "co:lon.tmp"),
         ("name_question", "quest?ion.tmp"),
         ("name_star", "st*ar.tmp"),
@@ -300,24 +322,24 @@ fn names(ctx: &mut Ctx, work: &Path) {
         ("name_trailing_dot", "trailing.dot."),
         ("name_trailing_space", "trailing space "),
         ("name_non_ascii", "\u{00e9}\u{4e2d}\u{6587}\u{1f4e6}.tmp"),
-        ("name_255_bytes", long.as_str()),
-    ];
-    for (check, name) in cases {
-        let path = work.join(name);
-        let result = fs::write(&path, b"x").and_then(|()| {
-            // Created under this name, not a cleaned-up one.
-            let found = fs::read_dir(work)?
-                .flatten()
-                .any(|entry| entry.file_name() == name);
-            Ok(found)
-        });
-        let line = ctx.line(SUITE, check).outcome(&result);
-        let line = match result {
-            Ok(found) => line.flag("listed_as_written", found),
-            Err(_) => line,
-        };
-        ctx.emit(line);
+    ]
+    .into_iter()
+    .map(|(check, name)| (check, name.to_owned()))
+    .collect();
+    names.push(("name_255_bytes", "n".repeat(255)));
+    names
+}
+
+/// Removes a run folder and everything in it. An app sees shared storage's
+/// folder listings through MediaStore's database, and a file whose name the
+/// database keeps differently (a trailing dot, on the emulator) exists but
+/// is never listed, so a walk of the folder misses it. Those files are
+/// removed by the name they were created with.
+fn remove_run(work: &Path) -> io::Result<()> {
+    for (_, name) in odd_names() {
+        let _ = fs::remove_file(work.join(name));
     }
+    fs::remove_dir_all(work)
 }
 
 /// Decides how much the size-dependent checks may write: the full amount

@@ -127,7 +127,9 @@ tap_file() {
     [ -n "$node" ] || return 1
     read -r x1 y1 x2 y2 < <(echo "$node" |
         sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
-    adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+    # The name, or with $1 the thumbnail above it: which of the two opens
+    # the file differs between versions of the picker.
+    adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2 - ${1:-0}))
 }
 
 picker() {
@@ -140,10 +142,15 @@ picker() {
         if app_lines | grep -q '"check":"picked'; then
             break
         fi
-        tap_file || true
+        tap_file $((tries % 2 * 50)) || true
         sleep 3
         tries=$((tries + 1))
     done
+    if ! app_lines | grep -q '"check":"picked'; then
+        # What the picker looked like, for whoever reads the artifact.
+        adb exec-out screencap -p >"$(dirname "$results")/picker.png" 2>/dev/null || true
+        return 1
+    fi
     wait_for_line '"check":"auto_done"' 300 || return 1
     app_lines | tee -a "$results"
     grep -q '"label":"saf","suite":"fd","check":"fstat_end"' "$results"
@@ -161,7 +168,11 @@ fi
 # ---- across a reboot (attempted) ----------------------------------------------
 
 reboot_and_compare() {
-    adb reboot
+    # Android writes its list of persisted grants a few seconds after one
+    # changes, and a restart from the power menu goes through an orderly
+    # shutdown. Do the same, or the test measures a pulled plug instead.
+    sleep 20
+    adb shell svc power reboot || adb reboot
     sleep 10
     timeout 300 adb wait-for-device || return 1
     local waited=0

@@ -75,6 +75,11 @@ pub fn run(out: &mut dyn Write, before: &Path, after: &Path) -> io::Result<()> {
             changed += 1;
             continue;
         };
+        // A check one of the runs did not make has nothing to compare.
+        let skipped = |row: &Row| row.get("skipped").is_some_and(|value| value == "true");
+        if skipped(a) || skipped(b) {
+            continue;
+        }
         let persistent = |row: &Row| row.get("persistent").is_some_and(|value| value == "true");
         let both_persistent = persistent(a) && persistent(b);
         let mut fields: Vec<&str> = vec!["ok", "errno"];
