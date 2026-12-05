@@ -586,6 +586,10 @@ pub fn link_count(path: &Path) -> io::Result<u64> {
     Ok(file_info(&File::open(path)?)?.nNumberOfLinks.into())
 }
 
+pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
+    Ok(file_info(file)?.nNumberOfLinks.into())
+}
+
 pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
     let info = file_info(file)?;
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);

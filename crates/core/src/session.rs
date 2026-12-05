@@ -1188,7 +1188,7 @@ pub fn begin(
             None
         } else {
             job.storage.check_rar_prefix(job.storage.original_len())?;
-            job.storage.rar_ids()
+            job.storage.rar_bindings()
         };
         crate::chosen::remember(&paths.archive, &output, selected, ids)?;
     }

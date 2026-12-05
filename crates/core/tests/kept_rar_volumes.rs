@@ -221,6 +221,22 @@ fn in_place_rar_volumes_recover_and_restore() {
                 let needed = &selected(root)[0];
                 let moved = needed.with_extension("moved");
                 let partial = files(&root.join("output"));
+                let original = fs::read(needed).unwrap();
+                let progress = fs::read(&paths.journal).unwrap();
+                let mut changed = original.clone();
+                changed[0] ^= 1;
+                fs::write(needed, &changed).unwrap();
+                let refused = run_child(root, "resume-in-place");
+                assert!(!refused.status.success());
+                assert!(
+                    String::from_utf8_lossy(&refused.stderr)
+                        .contains("no longer the original RAR volume")
+                );
+                assert_eq!(fs::read(needed).unwrap(), changed);
+                assert_eq!(fs::read(&paths.journal).unwrap(), progress);
+                assert_eq!(files(&root.join("output")), partial);
+                fs::write(needed, original).unwrap();
+
                 fs::rename(needed, &moved).unwrap();
                 let refused = run_child(root, "resume-in-place");
                 assert!(!refused.status.success());

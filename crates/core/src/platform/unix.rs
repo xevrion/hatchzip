@@ -153,6 +153,10 @@ pub fn link_count(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.nlink())
 }
 
+pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
+    Ok(file.metadata()?.nlink())
+}
+
 pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
     let meta = file.metadata()?;
     Ok([meta.dev(), meta.ino()])

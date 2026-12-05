@@ -384,9 +384,8 @@ pub(crate) fn recover(journal: &mut Journal, paths: &Paths) -> Result<()> {
         return Ok(());
     };
     let mut storage = Storage::from_parts(&journal.parts, true)?;
-    if let Some(ids) = journal.rar_ids()? {
-        storage = storage.with_rar_ids(ids);
-        storage.check_rar_prefix(journal.committed_len)?;
+    if let Some(ids) = journal.rar_bindings()? {
+        storage = storage.with_rar_bindings(ids);
     }
     storage
         .cut_to(journal.committed_len)

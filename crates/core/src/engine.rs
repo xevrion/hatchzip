@@ -678,8 +678,8 @@ impl Job {
         if journal.selected_rar() {
             storage = storage.with_rar_selection();
         }
-        if let Some(ids) = journal.rar_ids()? {
-            storage = storage.with_rar_ids(ids);
+        if let Some(ids) = journal.rar_bindings()? {
+            storage = storage.with_rar_bindings(ids);
             storage.check_rar_prefix(journal.committed_len)?;
         }
         storage.count_reads(reads);
@@ -742,7 +742,7 @@ impl Job {
         // not belong to this archive must leave it as it was.
         if writable
             && !journal.keep
-            && (current > journal.committed_len || job.storage.rar_ids().is_some())
+            && (current > journal.committed_len || job.storage.rar_bindings().is_some())
         {
             job.storage.set_len(journal.committed_len)?;
         }
@@ -990,7 +990,7 @@ impl Job {
     /// A selected set needs stable identities for every volume before its
     /// files can be reclaimed in place.
     pub fn selected_rar_requires_keep(&self) -> bool {
-        self.storage.selected_rar() && self.storage.rar_ids().is_none()
+        self.storage.selected_rar() && self.storage.rar_bindings().is_none()
     }
 
     pub fn item_count(&self) -> usize {
@@ -1444,7 +1444,7 @@ impl Run<'_> {
     pub fn execute(mut self) -> Result<Outcome> {
         if self.job.storage.selected_rar() != self.journal.selected_rar()
             || (!self.journal.keep
-                && self.job.storage.rar_ids() != self.journal.rar_ids()?.as_deref())
+                && self.job.storage.rar_bindings() != self.journal.rar_bindings()?.as_deref())
         {
             bail!("The selected RAR set does not match this extraction. Nothing was modified");
         }
@@ -2278,14 +2278,14 @@ fn remove_after_extract(batch: &[Unit], out: &Path) {
 /// has its links and side files left to deal with. Returns a warning for the
 /// person if the folders could not be set.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Option<String>> {
-    let rar_ids = journal.rar_ids()?;
+    let rar_bindings = journal.rar_bindings()?;
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep {
-        if let Some(ids) = rar_ids {
+        if let Some(ids) = rar_bindings {
             crate::archive::storage::remove_bound_rar(&journal.parts, &ids)?;
         } else {
             for (part, _) in &journal.parts {

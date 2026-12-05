@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::bound_volume::VolumeBinding;
 use crate::fsutil;
 use crate::platform;
 
@@ -21,7 +22,7 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rar_parts: Option<Vec<(PathBuf, u64)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    rar_ids: Option<Vec<platform::FileId>>,
+    rar_bindings: Option<Vec<VolumeBinding>>,
 }
 
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
@@ -95,7 +96,7 @@ pub(crate) fn remember(
     archive: &Path,
     output: &Path,
     rar_parts: Option<Vec<(PathBuf, u64)>>,
-    rar_ids: Option<&[platform::FileId]>,
+    rar_bindings: Option<&[VolumeBinding]>,
 ) -> Result<()> {
     let file = file(archive).ok_or_else(|| {
         anyhow!(
@@ -107,7 +108,7 @@ pub(crate) fn remember(
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),
         rar_parts,
-        rar_ids: rar_ids.map(<[platform::FileId]>::to_vec),
+        rar_bindings: rar_bindings.map(<[VolumeBinding]>::to_vec),
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -135,16 +136,16 @@ fn rar_record(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> Option
 }
 
 pub(crate) fn chose_rar_parts(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> bool {
-    rar_record(archive, output, parts).is_some_and(|r| r.rar_ids.is_none())
+    rar_record(archive, output, parts).is_some_and(|r| r.rar_bindings.is_none())
 }
 
-pub(crate) fn rar_ids(
+pub(crate) fn rar_bindings(
     archive: &Path,
     output: &Path,
     parts: &[(PathBuf, u64)],
-) -> Option<Vec<platform::FileId>> {
+) -> Option<Vec<VolumeBinding>> {
     rar_record(archive, output, parts)?
-        .rar_ids
+        .rar_bindings
         .filter(|ids| ids.len() == parts.len())
 }
 
@@ -191,7 +192,7 @@ mod tests {
                 archive: archive.clone(),
                 output: output.clone(),
                 rar_parts: None,
-                rar_ids: None,
+                rar_bindings: None,
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();

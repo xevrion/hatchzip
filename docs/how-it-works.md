@@ -99,7 +99,7 @@ Whatever a journal says, it can only name the archive's own volumes, none of the
 
 A kept RAR extraction whose volumes were selected in separate locations uses journal version 10. The record in the user's profile includes the selected paths and lengths as well as the destination. Resume uses those volumes after checking the journal against that record. The same kept space plan applies, counting all output and releasing no space from the archive.
 
-An in-place RAR extraction with explicitly selected volumes uses version 11. Its profile record also identifies the original files so that resume can confirm the volumes it still needs and finish removing only the original volumes past the commit. Each batch commits before any volume is shortened or removed. Restore verifies the rebuilt archive using the remaining volumes in their recorded locations.
+An in-place RAR extraction with explicitly selected volumes uses version 11. Its profile record also stores each volume's file identity and a short prefix so that resume can confirm the volumes it still needs and finish removing only the original volumes past the commit. Each batch commits before any volume is shortened or removed. Restore verifies the rebuilt archive using the remaining volumes in their recorded locations.
 
 ## One batch
 

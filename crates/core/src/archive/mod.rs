@@ -2,6 +2,7 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+pub(crate) mod bound_volume;
 #[cfg(feature = "rar")]
 mod rar;
 pub mod resumable;

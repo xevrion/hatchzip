@@ -13,6 +13,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::bound_volume::VolumeBinding;
 use crate::archive::storage::{self, Storage, Tail};
 pub use crate::archive::targz::{StreamPoint, TarAt};
 use crate::fsutil;
@@ -399,11 +400,11 @@ impl Journal {
         matches!(self.version, RAR_VOLUMES_VERSION | RAR_IN_PLACE_VERSION)
     }
 
-    pub(crate) fn rar_ids(&self) -> Result<Option<Vec<crate::platform::FileId>>> {
+    pub(crate) fn rar_bindings(&self) -> Result<Option<Vec<VolumeBinding>>> {
         if self.version != RAR_IN_PLACE_VERSION {
             return Ok(None);
         }
-        crate::chosen::rar_ids(&self.parts[0].0, &self.output, &self.parts)
+        crate::chosen::rar_bindings(&self.parts[0].0, &self.output, &self.parts)
             .map(Some)
             .context("HatchZip could not confirm the original selected RAR volumes")
     }
@@ -412,7 +413,7 @@ impl Journal {
         if self.keep {
             crate::chosen::chose_rar_parts(archive, &self.output, &self.parts)
         } else {
-            crate::chosen::rar_ids(archive, &self.output, &self.parts).is_some()
+            crate::chosen::rar_bindings(archive, &self.output, &self.parts).is_some()
         }
     }
 
@@ -422,8 +423,8 @@ impl Journal {
             let chosen = if plan.keep {
                 crate::chosen::chose_rar_parts(&paths.archive, &plan.output, &parts)
             } else {
-                storage.rar_ids().is_some_and(|ids| {
-                    crate::chosen::rar_ids(&paths.archive, &plan.output, &parts).as_deref()
+                storage.rar_bindings().is_some_and(|ids| {
+                    crate::chosen::rar_bindings(&paths.archive, &plan.output, &parts).as_deref()
                         == Some(ids)
                 })
             };
