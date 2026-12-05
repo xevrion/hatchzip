@@ -1792,6 +1792,11 @@ fn minimum_layout_flow(scheme: ColorScheme, tag: &str) {
 
 #[cfg(feature = "rar")]
 fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use hatchzip_core::engine::{Outcome, Progress, Run};
+    use hatchzip_core::session::Output;
+
     let encrypted = scheme == ColorScheme::Dark;
     let source = tempfile::tempdir().unwrap();
     let first_choice = tempfile::tempdir().unwrap();
@@ -1805,6 +1810,8 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         "set.part4.rar"
     };
     let mut saved = Vec::new();
+    let control = tempfile::tempdir().unwrap();
+    let expected = control.path().join("expected");
     for item in std::fs::read_dir(fixture).unwrap() {
         let item = item.unwrap();
         let name = item.file_name();
@@ -1813,11 +1820,68 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             name if name == last_choice => second_choice.path(),
             _ => source.path(),
         };
-        let path = dir.join(name);
+        let path = dir.join(&name);
         let contents = std::fs::read(item.path()).unwrap();
+        std::fs::write(control.path().join(name), &contents).unwrap();
         std::fs::write(&path, &contents).unwrap();
         saved.push((path, contents));
     }
+    let password = encrypted.then_some("secret");
+    let (primary, paths) = session::locate(&control.path().join("set.part1.rar")).unwrap();
+    let State::Fresh(job, out) = session::open(
+        &primary,
+        &paths,
+        Output::Named(expected.clone()),
+        None,
+        true,
+        password,
+        &Default::default(),
+    )
+    .unwrap() else {
+        panic!("expected a fresh control run");
+    };
+    let journal = session::begin(&job, &paths, out, true, None).unwrap();
+    assert!(matches!(
+        Run {
+            job,
+            journal,
+            paths,
+            stop: &AtomicBool::new(false),
+            progress: Progress {
+                on_bytes: Box::new(|_| {}),
+                on_commit: Box::new(|_| {}),
+            },
+            keep_free: 0,
+        }
+        .execute()
+        .unwrap(),
+        Outcome::Finished(_)
+    ));
+
+    fn contents(path: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        fn visit(
+            root: &Path,
+            path: &Path,
+            entries: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
+        ) {
+            for entry in std::fs::read_dir(path).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(root, &path, entries);
+                } else {
+                    entries.insert(
+                        path.strip_prefix(root).unwrap().to_path_buf(),
+                        std::fs::read(&path).unwrap(),
+                    );
+                }
+            }
+        }
+        let mut entries = std::collections::BTreeMap::new();
+        visit(path, path, &mut entries);
+        entries
+    }
+
+    let expected = contents(&expected);
     let archive = source.path().join("set.part1.rar");
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
@@ -1846,6 +1910,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let asked = requests.clone();
     let second = first_choice.path().join("set.part2.rar");
     let last = second_choice.path().join(last_choice);
+    let selected = [second.clone(), last.clone()];
     main_window::answer_rar_picker(move |expected| {
         let name = expected.file_name().unwrap().to_str().unwrap();
         asked.borrow_mut().push(name.to_string());
@@ -1867,12 +1932,20 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         "the volume picker should reuse the password"
     );
     assert_eq!(*requests.borrow(), ["set.part2.rar", last_choice]);
-    assert_eq!(ui.get_mode(), Mode::Inspect);
+    assert_eq!(ui.get_mode(), Mode::Fresh);
+    assert!(ui.get_kept_only());
+    assert!(
+        ui.get_remove_archive(),
+        "the ordinary extraction default stays enabled"
+    );
     assert!(ui.get_summary().contains("entries"), "{}", ui.get_summary());
     assert!(ui.get_entries().iter().any(|row| row.path == "game"));
-    assert!(!ui.get_plan().ready);
-    ui.invoke_extract();
-    assert_eq!(ui.get_task().phase, Phase::Idle);
+    let weak = ui.as_weak();
+    wait_until("the kept RAR space plan", move || {
+        weak.unwrap().get_plan().ready
+    });
+    assert!(ui.get_plan().keep_archive && ui.get_plan().fits);
+    assert_eq!(ui.get_plan().in_place, "-");
     shot(ui.window(), &format!("{tag}-selected-rar"));
 
     click_control(&ui, "Test");
@@ -1886,18 +1959,65 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         2,
         "Test should reuse the selected paths"
     );
-    for (path, contents) in saved {
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            contents,
-            "{}",
-            path.display()
-        );
-    }
     assert_eq!(
         std::fs::read_dir(source.path()).unwrap().count(),
         if encrypted { 1 } else { 5 }
     );
+    ui.invoke_back();
+    let output = PathBuf::from(ui.get_output().as_str());
+    click_control(&ui, "Extract");
+    let weak = ui.as_weak();
+    wait_until("the kept RAR extraction", move || {
+        matches!(weak.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(contents(&output), expected);
+
+    let (_, paths) = session::locate(&archive).unwrap();
+    let resume_output = source.path().join("resume");
+    let State::Fresh(job, output) = session::open_kept_rar(
+        &paths,
+        &selected,
+        Output::Named(resume_output.clone()),
+        None,
+        password,
+        &Default::default(),
+    )
+    .unwrap() else {
+        panic!("expected a fresh kept run");
+    };
+    let _journal = session::begin(&job, &paths, output, true, None).unwrap();
+    drop(job);
+    ui.hide().unwrap();
+    main_window::answer_rar_picker(|_| panic!("resume should reuse the recorded volumes"));
+    let reopened = Drops::default();
+    let ui = main_window::build(None, &reopened, Settings::default(), None).unwrap();
+    (reopened.on_drop.borrow().as_ref().unwrap())(archive);
+    if encrypted {
+        let weak = ui.as_weak();
+        wait_until("the RAR resume password prompt", move || {
+            weak.unwrap().get_password_shown()
+        });
+        ui.invoke_password_ok("secret".into());
+    }
+    let weak = ui.as_weak();
+    wait_until("the kept RAR resume plan", move || {
+        let ui = weak.unwrap();
+        ui.get_screen() == Screen::Error || (ui.get_mode() == Mode::Resume && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert!(ui.get_kept_run() && ui.get_plan().fits);
+    click_control(&ui, "Resume extraction");
+    let weak = ui.as_weak();
+    wait_until("the resumed RAR extraction", move || {
+        matches!(weak.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(contents(&resume_output), expected);
+    assert!(!paths.exists());
+    for (path, data) in saved {
+        assert_eq!(std::fs::read(&path).unwrap(), data, "{}", path.display());
+    }
     ui.hide().unwrap();
     main_window::answer_rar_picker(|_| None);
 }

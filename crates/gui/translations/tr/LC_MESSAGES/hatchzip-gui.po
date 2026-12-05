@@ -628,7 +628,3 @@ msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunla
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "{} adlı RAR parçasını seçin"
-
-#: ui/main-window.slint
-msgid "Put all RAR volumes in one folder to extract."
-msgstr "Arşivi çıkarmak için tüm RAR parçalarını aynı klasöre koyun."

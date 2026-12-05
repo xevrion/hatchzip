@@ -71,6 +71,8 @@ pub enum Request {
         /// again before it starts. Its output is not scanned again, one
         /// level only.
         nested: Option<Written>,
+        /// Missing RAR volumes explicitly located in the main window.
+        selected_rar: Vec<PathBuf>,
     },
     Test {
         archive: PathBuf,
@@ -219,6 +221,7 @@ pub fn run(
             existing,
             only,
             nested,
+            selected_rar,
         } => extract(
             archive,
             output.clone(),
@@ -226,11 +229,12 @@ pub fn run(
                 keep_free: *keep_free,
                 verify_first: *verify_first,
                 // The entries left out stay in the archive.
-                keep_archive: *keep_archive || only.is_some(),
+                keep_archive: *keep_archive || only.is_some() || !selected_rar.is_empty(),
                 here: *here,
                 existing: *existing,
                 only: only.clone(),
                 nested: nested.clone(),
+                selected_rar,
             },
             Secret {
                 password: password.clone(),
@@ -318,7 +322,7 @@ fn open(
 }
 
 /// What the person chose for an extraction, besides where it goes.
-struct Choices {
+struct Choices<'a> {
     keep_free: u64,
     verify_first: bool,
     keep_archive: bool,
@@ -326,12 +330,13 @@ struct Choices {
     existing: Existing,
     only: Option<Vec<PathBuf>>,
     nested: Option<Written>,
+    selected_rar: &'a [PathBuf],
 }
 
 fn extract(
     archive: &Path,
     output: Output,
-    choices: Choices,
+    choices: Choices<'_>,
     secret: Secret,
     replace: Confirm,
     counters: &Arc<Counters>,
@@ -345,6 +350,7 @@ fn extract(
         existing,
         only,
         nested: nested_run,
+        selected_rar,
     } = choices;
     // The file was an archive the run wrote whole when the offer was made.
     // It may have been replaced since, or a part the person had may have
@@ -378,16 +384,44 @@ fn extract(
     let output = if here { Output::Default } else { output };
     let kept: Vec<PathBuf>;
     let mut resumed = false;
-    let opened = open(
-        &primary,
-        &paths,
-        output,
-        only.as_deref(),
-        true,
-        secret,
-        counters,
-        send,
-    )?;
+    let opened = if selected_rar.is_empty() || paths.exists() {
+        open(
+            &primary,
+            &paths,
+            output,
+            only.as_deref(),
+            true,
+            secret,
+            counters,
+            send,
+        )
+    } else {
+        #[cfg(feature = "rar")]
+        {
+            let mut password = secret.password;
+            let given = password.clone();
+            let opened = session::open_kept_rar_encrypted(
+                &paths,
+                selected_rar,
+                output,
+                only.as_deref(),
+                true,
+                &mut password,
+                &counters.reading,
+                secret.ask,
+            );
+            counters.reading.reset();
+            if opened.is_ok()
+                && let Some(password) = password
+                && Some(&password) != given.as_ref()
+            {
+                send(Update::Unlocked(password));
+            }
+            opened
+        }
+        #[cfg(not(feature = "rar"))]
+        bail!("This build does not support RAR archives");
+    }?;
     let (job, journal) = match opened {
         State::Orphan(mut journal) => {
             let warning = engine::finish_orphaned(&mut journal, &paths)?;
@@ -703,6 +737,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         };
         assert!(extract.set_keep_free(500_000_000));
         match extract {
@@ -1438,6 +1473,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         }
     }
 
@@ -1453,6 +1489,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         }
     }
 
@@ -1707,6 +1744,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
+            selected_rar: Vec::new(),
         };
         assert_eq!(collect(&request, &counters), ["checking", "no space"]);
         assert!(!session::locate(&archive).unwrap().1.exists());

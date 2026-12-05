@@ -616,7 +616,3 @@ msgstr "要显示它们，请在“访达”中打开“快速操作”里的“
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "选择 RAR 分卷 {}"
-
-#: ui/main-window.slint
-msgid "Put all RAR volumes in one folder to extract."
-msgstr "要解压此压缩包，请将所有 RAR 分卷放在同一个文件夹中。"
