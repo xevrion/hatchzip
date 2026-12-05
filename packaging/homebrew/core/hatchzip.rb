@@ -7,8 +7,8 @@
 class Hatchzip < Formula
   desc "Extract huge archives in place, needing free space only for the contents"
   homepage "https://hatchzip.dev"
-  url "https://github.com/xevrion/hatchzip/archive/refs/tags/v0.1.13.tar.gz"
-  sha256 "a0e38656e5a87866a1e73bac8881aa72184cf50267dc48b2da6304e70688eee9"
+  url "https://github.com/xevrion/hatchzip/archive/refs/tags/v0.1.14.tar.gz"
+  sha256 "0ae917bbd33d470431ca53449d615c430cad538365f2fad3f1189c3fbec8fe14"
   license any_of: ["MIT", "Apache-2.0"]
   head "https://github.com/xevrion/hatchzip.git", branch: "main"
 
