@@ -72,7 +72,12 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_CRASH_AT=pack-after-record`, `-create`, `-start`, `-entry`, `-compress`, `-flush`, `-verify`, `-journal`, `-remove`, `-folder-flush`, `-index`, `-done`, `-rename` or `-rmdir` | Abort `pack --remove-sources` after that step; `HATCHZIP_CRASH_AFTER` and `HATCHZIP_BATCH_ENTRIES` apply as for extraction |
 | `HATCHZIP_CRASH_AT=pack-restore-marked`, `-settled`, `-after-index`, `-after-done`, `-named` or `-extracted` | Abort `pack --restore` after that step |
 | `HATCHZIP_PACK_TOUCH=<moment>:<how>:<path>` | Change a source while it is packed: at `listed`, `reading`, `flushed`, `verified` or `committed`, `grow`, `shrink`, `replace` or `delete` the file at that path in the folder |
-| `HATCHZIP_PACK_FS=network`, `fuse` or `fat` | Act as if the folder were on such a file system |
+| `HATCHZIP_PACK_FS=network`, `fuse`, `exfat` or `fat` | Act as if the folder were on such a file system; `fat` only applies its 4 GiB limit |
+| `HATCHZIP_PACK_FAIL_SAVE=<n>` | Fail a save of the pack's journal after `n` others, once the new journal is written |
+| `HATCHZIP_CRASH_AT=pack-finish-after-index`, `-after-done` or `-named` | Abort `pack --finish` after that step |
+| `HATCHZIP_CRASH_AT=pack-restore-begun`, `pack-restore-recorded`, `reconcile-removed` or `reconcile-journaled` | Abort `pack --restore` once its extraction has a journal, once a restore without a record has recorded itself, after a file that equals its entry is removed, and once the files in the way are listed |
+| `HATCHZIP_APPEAR=<file name>` | Put a file at that entry's path just before `pack --restore` gives its own file the name |
+| `HATCHZIP_ASK_ANYWAY=1` | Let `pack --remove-sources` ask its question without a terminal |
 | `HATCHZIP_PACK_ZIP64=1` | Write every ZIP64 field whether needed or not |
 
 ### Testing against a nearly full disk

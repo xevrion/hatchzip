@@ -61,12 +61,15 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 
 1. **Always run the check before anything else.** It changes nothing:
    `hatchzip pack FOLDER --remove-sources --check -o ARCHIVE.zip`
-   Read what it prints: the space required, what it refuses and why, and what would not come back (owners, special permission bits, links pointing outside the folder).
-2. **Ask the user, every time, before `--remove-sources`.** Say plainly: "This removes each file from FOLDER once it is in ARCHIVE.zip. Afterwards the archive is the only copy, on the same disk. Do you have another copy of anything you can't replace? Go ahead?" Only after a clear yes, for this folder:
+   Read what it prints: the space required, what it refuses and why, and what would not come back (creation times, owners, special permission bits, links pointing outside the folder).
+2. **Ask the user, every time, before `--remove-sources`.** Say plainly: "This is not a backup. It permanently removes each file from FOLDER once it is in ARCHIVE.zip, not to the trash. Afterwards the archive is the only copy, on the same disk. Do you have another copy of anything you can't replace? Go ahead?" Only after a clear yes, for this folder:
    `hatchzip pack FOLDER --remove-sources -o ARCHIVE.zip --yes`
-3. **Do not add `--drop-metadata`, `--allow-sparse` or `--keep-hard-links` on your own.** Each one accepts a loss the check refused. Tell the user what the check said and let them decide.
-4. **If it stops,** run exactly the same command again; it resumes. Never delete `ARCHIVE.zip.hatchzip-pack` or `ARCHIVE.zip.hatchzip-packing`: the second holds the files already removed from the folder. Exit status 1 after a finished pack means some files were left in the folder; show the user the list.
-5. **To undo,** `hatchzip pack --restore ARCHIVE.zip` puts the packed files back into the folder.
+   Without `--yes` the command asks for the folder's name to be typed, which needs a terminal. `--yes` stands for the user's answer, so never pass it before they gave one.
+3. **Do not add `--drop-metadata`, `--allow-sparse` or `--keep-hard-links` on your own.** Each one accepts a loss the check refused. Tell the user what the check said and let them decide. With `--drop-metadata` the check counts what would be lost by kind; show the user that list.
+4. **If it stops,** run exactly the same command again; it resumes. That holds for exit status 3 too: when the disk fills during the run, the files packed so far are already removed from the folder and are in `ARCHIVE.zip.hatchzip-packing`, so it is not true that nothing changed. Never delete `ARCHIVE.zip.hatchzip-pack` or `ARCHIVE.zip.hatchzip-packing`: the second holds the files already removed from the folder. Exit status 1 after a finished pack means some files were left in the folder; show the user the list.
+5. **To undo,** `hatchzip pack --restore ARCHIVE.zip` puts the packed files back into the folder. It never deletes or overwrites a file it finds there: a file that differs from the archive's keeps its name, and the archive's copy lands next to it with a number added.
+6. **To stop without undoing,** `hatchzip pack --finish ARCHIVE.zip` makes the archive a normal ZIP of what was packed so far and removes nothing more.
+7. **If it says it has no record of starting the pack** (another computer, another user, a reset profile), do not delete the two files. Show the user the message. `--finish` works without the record, and so does `--restore ARCHIVE.zip --into FOLDER` once the user names the folder.
 
 Do not use it inside a folder a cloud service syncs (Dropbox, Google Drive, OneDrive, iCloud): removing a file there can remove it everywhere.
 
@@ -77,7 +80,7 @@ Do not use it inside a folder a cloud service syncs (Dropbox, Google Drive, OneD
 | 0 | Done | Report where the files are |
 | 1 | Failed; progress is saved if it had started | Show the message; run the same command again after fixing the cause |
 | 2 | Bad command line | Fix the arguments |
-| 3 | Not enough free space; nothing was changed | Tell the user how much more is needed |
+| 3 | Not enough free space. Nothing was changed, with one exception: `pack --remove-sources` whose disk filled during the run has already packed its earlier batches and removed their files from the folder. Its progress is saved | Tell the user how much more is needed. For such a pack, say that part of the folder is already in the unfinished archive, do not delete anything, and run the same command again once space is free |
 | 4 | The archive is damaged; nothing was deleted | Tell the user; suggest downloading it again |
 | 5 | Password protected and no correct password | Ask the user for it; pass it through the `HATCHZIP_PASSWORD` environment variable |
 | 130 | Paused with Ctrl+C | Run the same command again to continue |

@@ -1288,13 +1288,78 @@ fn a_pack_whose_record_is_lost_can_be_finished_as_it_is() {
     }
 }
 
+/// `--finish` killed at each of its steps completes on the next run, and
+/// the folder is never touched.
+#[test]
+fn finish_killed_at_every_step_completes_on_the_next_run() {
+    for point in [
+        "pack-finish-after-index",
+        "pack-finish-after-done",
+        "pack-finish-named",
+    ] {
+        let t = tree();
+        crashed(&t, "pack-after-journal", 1);
+        let folder = (manifest(&t.src), holdings(&t.src));
+        let killed = hatchzip(
+            &["pack", "--finish", s(&t.archive)],
+            &[("HATCHZIP_CRASH_AT", point)],
+        );
+        assert!(!killed.status.success(), "{point} should have crashed");
+        assert_nothing_lost(&t, point);
+        assert_ok(&finish(&t));
+        assert_eq!((manifest(&t.src), holdings(&t.src)), folder, "{point}");
+        assert!(
+            !t.work.exists() && !t.journal.exists(),
+            "{point}: leftovers"
+        );
+        assert_forgotten(&t.archive);
+        unzip_tests(&t.archive);
+        let zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        assert!(zip.len() >= 6, "{point}: {} entries", zip.len());
+    }
+}
+
+/// A batch the extraction wrote and never committed leaves its files in
+/// the folder. The next run compares each with the archive and removes the
+/// ones that hold the entry's bytes, which the entry then brings back.
+/// Killed right after such a removal, it still loses nothing.
+#[test]
+fn a_restore_killed_while_it_clears_an_uncommitted_batch_completes() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    // The folder entries are the last in the archive, so they are the
+    // batches that come out ahead of any file.
+    let dirs = folders(&t).to_string();
+    for (point, after) in [("after-extract", dirs.as_str()), ("reconcile-removed", "0")] {
+        let killed = restore(
+            &t,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ],
+        );
+        assert!(!killed.status.success(), "{point} should have crashed");
+    }
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "an uncommitted batch cleared");
+}
+
 /// `--restore` without a record only goes ahead into a folder the person
 /// names. It removes nothing there: what the pack had not removed yet is
-/// found by the extraction, compared, and kept.
+/// found by the extraction, compared, and kept. Killed before or after it
+/// records itself, it goes on: with the folder named again before, as any
+/// restore after.
 #[test]
 fn a_pack_whose_record_is_lost_is_put_back_into_a_folder_that_is_named() {
-    for (point, after) in [("pack-after-journal", 1), ("pack-after-remove", 4)] {
-        let when = format!("{point}#{after}");
+    for (point, after, kill) in [
+        ("pack-after-journal", 1, None),
+        ("pack-after-remove", 4, None),
+        ("pack-after-journal", 1, Some("pack-restore-after-done")),
+        ("pack-after-journal", 1, Some("pack-restore-recorded")),
+        ("pack-after-journal", 1, Some("pack-restore-begun")),
+    ] {
+        let when = format!("{point}#{after}, killed at {kill:?}");
         let t = tree();
         crashed(&t, point, after);
         lose_record(&t.archive);
@@ -1309,18 +1374,35 @@ fn a_pack_whose_record_is_lost_is_put_back_into_a_folder_that_is_named() {
         assert!(!refused.status.success(), "{when}");
         assert!(text(&refused.stderr).contains("--into"), "{refused:?}");
 
-        let out = hatchzip(
-            &[
-                "pack",
-                "--restore",
-                s(&t.archive),
-                "--into",
-                s(&t.src),
-                "--keep-free",
-                "0",
-            ],
-            &[],
-        );
+        let into = |env: &[(&str, &str)]| {
+            hatchzip(
+                &[
+                    "pack",
+                    "--restore",
+                    s(&t.archive),
+                    "--into",
+                    s(&t.src),
+                    "--keep-free",
+                    "0",
+                ],
+                env,
+            )
+        };
+        let out = match kill {
+            None => into(&[]),
+            Some(kill) => {
+                let killed = into(&[("HATCHZIP_CRASH_AT", kill)]);
+                assert!(!killed.status.success(), "{when}: should have crashed");
+                match kill {
+                    // Not recorded yet, so the folder is named again.
+                    "pack-restore-after-done" => {
+                        assert!(!restore(&t, &[]).status.success(), "{when}");
+                        into(&[])
+                    }
+                    _ => restore(&t, &[]),
+                }
+            }
+        };
         assert_ok(&out);
         if still_there {
             assert_restored_beside(
