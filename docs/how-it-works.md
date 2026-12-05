@@ -292,7 +292,7 @@ Only the data of an entry, and only where its format vouches that a decoding fai
 
 | Counts | Does not count, and stops the run as before |
 |---|---|
-| A read of the entry's data fails with `InvalidData` or `InvalidInput`, which is what lzma-rust2, PPMd, flate2, the bzip2 crate (for its two data errors) and sevenz-rust2 return for data that does not decode | A read of the archive that the system failed, which carries its error number |
+| A read of the entry's data fails with `InvalidData` or `InvalidInput`, which is what lzma-rust2, PPMd, flate2, the bzip2 crate (for its two data errors) and sevenz-rust2 return for data that does not decode, or with lzma-rust2's `dist overflow`, a match that reaches back before the data | A read of the archive that the system failed, which carries its error number |
 | The compressed data ends before the decoder is done (`UnexpectedEof`), except in a 7z block with bzip2 | A decoder that could not get memory. lzma-rust2 grows its dictionary while decoding and returns `OutOfMemory` from a read. The bzip2 crate answers a failed allocation as if its input had ended, which is why an early end proves nothing there |
 | A CRC-32 that does not match once every byte is out: the zip crate's check, HatchZip's own for the files of a 7z block, and the one over a streamed entry | A read answered with zeros because a volume could not be opened or ended early (below) |
 | The entry decodes to more or fewer bytes than the archive records | An encrypted entry: a wrong password fails the same way |
