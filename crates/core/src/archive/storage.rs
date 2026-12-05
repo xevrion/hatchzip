@@ -564,7 +564,7 @@ fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
 /// `game.7z.001` is `("game.7z", 3, 1)`. Only names with a real extension
 /// before the number count, so a file that just happens to end in digits
 /// isn't mistaken for a volume.
-fn split_suffix(path: &Path) -> Option<(PathBuf, usize, u64)> {
+pub(crate) fn split_suffix(path: &Path) -> Option<(PathBuf, usize, u64)> {
     let name = path.file_name()?.to_str()?;
     let (stem, digits) = name.rsplit_once('.')?;
     if digits.len() < 3 || !digits.bytes().all(|b| b.is_ascii_digit()) || !stem.contains('.') {
