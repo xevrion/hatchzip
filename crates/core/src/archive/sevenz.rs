@@ -721,6 +721,18 @@ struct SevenZWorker<'a> {
 }
 
 impl Worker for SevenZWorker<'_> {
+    /// sevenz-rust2 decodes LZMA2 on several threads when it is given more
+    /// than one, and lzma-rust2 then reads the chunk headers ahead of the
+    /// output, failing as soon as it meets one that is not valid.
+    fn decodes_ahead(&self, unit: &Unit) -> bool {
+        self.threads >= 2
+            && self.fmt.archive.blocks.get(unit.key).is_some_and(|b| {
+                b.coders
+                    .iter()
+                    .any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_LZMA2)
+            })
+    }
+
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
         if unit.key == NO_DATA {
             for item in &unit.items {

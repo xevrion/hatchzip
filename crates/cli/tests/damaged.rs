@@ -1707,23 +1707,33 @@ fn a_7zip_solid_block_ends_where_its_decoder_fails() {
         );
     };
 
-    let tmp = TempDir::new().unwrap();
-    let archive = build(tmp.path());
-    let out = tmp.path().join("out");
     // Without the flag the run stops in the block. It may be decoded on
     // several threads there, which stop as soon as any of them meets a
     // failure, so the message does not pin the damage on the entry it names.
-    let stopped = extract(&archive, &out, &[]);
-    let said = text(&stopped);
-    assert_eq!(stopped.status.code(), Some(1), "{said}");
-    assert!(
-        said.contains("or of one after it in the same solid block")
-            && said.contains("--skip-damaged"),
-        "{said}"
-    );
-    // Nothing of the block is committed or saved as damaged.
-    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
-    assert!(!out.join("game/d.txt").exists());
+    // The failure then shows in an earlier entry, at whatever byte of it is
+    // being read, and has to read as damage all the same: tried with the
+    // core counts of the CI machines and of more than one thread per unit.
+    for cores in ["1", "2", "4", "8"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let out = tmp.path().join("out");
+        let stopped = extract(&archive, &out, &[("HATCHZIP_CORES", cores)]);
+        let said = text(&stopped);
+        assert_eq!(stopped.status.code(), Some(1), "{cores} cores: {said}");
+        assert!(
+            said.contains("or of one after it in the same solid block")
+                && said.contains("--skip-damaged"),
+            "{cores} cores: {said}"
+        );
+        // Nothing of the block is committed or saved as damaged.
+        assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+        assert!(!out.join("game/d.txt").exists());
+    }
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let out = tmp.path().join("out");
+    let stopped = extract(&archive, &out, &[("HATCHZIP_CORES", "4")]);
+    assert_eq!(stopped.status.code(), Some(1), "{}", text(&stopped));
     let run = skip(&archive, &out, &[]);
     check(&run, &out, false);
     assert_consumed(&archive);

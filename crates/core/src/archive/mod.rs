@@ -473,6 +473,13 @@ pub struct Stream {
 pub trait Worker {
     /// Decodes `unit`, handing each item to `sink` in order.
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()>;
+
+    /// Whether this worker decodes `unit` ahead of the entry it hands over,
+    /// on other threads, so that a failure there shows up in whichever
+    /// entry is being read when it is found, at no particular byte of it.
+    fn decodes_ahead(&self, _unit: &Unit) -> bool {
+        false
+    }
 }
 
 pub trait Sink {

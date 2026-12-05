@@ -1384,6 +1384,7 @@ impl Job {
             proof: None,
             handed: 0,
             found: skipping.then(Vec::new),
+            ahead: false,
         };
         if self.format.serial() {
             // One worker walks every unit from the lowest up.
@@ -1433,7 +1434,7 @@ impl Job {
         sink: &mut VerifySink,
     ) -> Vec<(String, bool)> {
         let whole = self.decodable(unit);
-        sink.begin(self.format.damage_proof(unit));
+        sink.begin(self.format.damage_proof(unit), worker.decodes_ahead(whole));
         let result = worker.extract(whole, sink);
         let handed = sink.handed;
         let mut failed: Vec<(String, bool)> = sink
@@ -1461,7 +1462,12 @@ impl Job {
 }
 
 fn threads_per_unit(units: usize) -> u32 {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // The test suite sets the core count of the machines CI runs on, where
+    // a block's decoder threads report a failure differently.
+    let cores = test_knob("HATCHZIP_CORES").map_or_else(
+        || std::thread::available_parallelism().map_or(1, |n| n.get()),
+        |n| n as usize,
+    );
     (cores / units.max(1)).max(1) as u32
 }
 
@@ -1643,9 +1649,18 @@ const PIECE: usize = 1024;
 /// what was decoded of it is lost all the same. 7-Zip writes such an entry
 /// whole. Going past it would keep less, so the run stops there as it does
 /// on any other error, with nothing cut.
-fn read_damage(e: io::Error, proof: Option<Proof>, left: u64) -> anyhow::Error {
+///
+/// That holds for a decoder that fails where the damage is. One that
+/// decodes `ahead` ([`archive::Worker::decodes_ahead`]) fails in whatever
+/// entry is being read when it finds the damage, which may lie in a later
+/// entry, so how much of this one was left says nothing, and taking it into
+/// account would call the same damage damaged or not by the timing of the
+/// threads. Such a decoder only runs where damage is not gone past
+/// ([`Run::threads`]), so the run stops all the same; a run that goes past
+/// it decodes on one thread, which finds where it is.
+fn read_damage(e: io::Error, proof: Option<Proof>, left: u64, ahead: bool) -> anyhow::Error {
     match proof.and_then(|proof| archive::read_fault(&e, proof)) {
-        Some(Fault::Decode) if left <= PIECE as u64 => e.into(),
+        Some(Fault::Decode) if left <= PIECE as u64 && !ahead => e.into(),
         Some(fault) => DamagedData::of(e.into(), fault),
         None => e.into(),
     }
@@ -2155,7 +2170,7 @@ impl Run<'_> {
     ) -> Result<()> {
         let whole = self.job.decodable(unit);
         let proof = self.job.format.damage_proof(unit);
-        sink.watch.begin(proof);
+        sink.watch.begin(proof, worker.decodes_ahead(whole));
         let ended = match worker.extract(whole, sink) {
             Ok(()) => false,
             Err(e) if is_skipped(&e) => true,
@@ -2176,6 +2191,7 @@ impl Run<'_> {
             proof,
             handed: 0,
             found: Some(Vec::new()),
+            ahead: worker.decodes_ahead(whole),
         };
         let what = match whole.items.as_slice() {
             [one] => format!("'{}'", one.path.display()),
@@ -3965,6 +3981,9 @@ struct Watch<'a> {
     handed: usize,
     /// The entries of that unit the sink went past as damaged.
     found: Vec<Found>,
+    /// The worker decodes that unit ahead of the entry being read
+    /// ([`read_damage`]).
+    ahead: bool,
 }
 
 impl<'a> Watch<'a> {
@@ -3975,20 +3994,23 @@ impl<'a> Watch<'a> {
             proof: None,
             handed: 0,
             found: Vec::new(),
+            ahead: false,
         }
     }
 
-    /// Starts on the next unit, whose format says `proof` of it.
-    fn begin(&mut self, proof: Option<Proof>) {
+    /// Starts on the next unit, whose format says `proof` of it, and which
+    /// the worker decodes `ahead` or not.
+    fn begin(&mut self, proof: Option<Proof>, ahead: bool) {
         self.proof = proof;
         self.handed = 0;
         self.found.clear();
+        self.ahead = ahead;
     }
 
     /// A failed read of an entry's data with `left` of its bytes still to
     /// come: see [`read_damage`].
     fn unread(&self, e: io::Error, left: u64) -> anyhow::Error {
-        read_damage(e, self.proof, left)
+        read_damage(e, self.proof, left, self.ahead)
     }
 
     /// Data that decoded to something other than the archive records.
@@ -4278,12 +4300,15 @@ struct VerifySink<'a> {
     /// about it, and the unit is read on wherever [`DiskSink::past`] would
     /// go on. Without one, the unit fails at the entry.
     found: Option<Vec<(Found, String)>>,
+    /// As [`Watch::ahead`].
+    ahead: bool,
 }
 
 impl VerifySink<'_> {
     /// As [`Watch::begin`].
-    fn begin(&mut self, proof: Option<Proof>) {
+    fn begin(&mut self, proof: Option<Proof>, ahead: bool) {
         self.proof = proof;
+        self.ahead = ahead;
         self.handed = 0;
         if let Some(found) = &mut self.found {
             found.clear();
@@ -4319,7 +4344,7 @@ impl VerifySink<'_> {
             }
             if let Some(e) = read.failed {
                 let left = item.size.saturating_sub(tally.bytes);
-                return Err(read_damage(e, self.proof, left));
+                return Err(read_damage(e, self.proof, left, self.ahead));
             }
             if read.ended {
                 break;
