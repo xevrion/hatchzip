@@ -236,6 +236,47 @@ fn a_crashed_run_resumes() {
     }
 }
 
+/// A run whose archive is moved or deleted partway through never pretends
+/// to finish: it is refused until the archive comes back, and what it moved
+/// aside waits in the folder instead of being deleted.
+#[test]
+fn a_missing_archive_is_refused_until_it_comes_back() {
+    let (_tmp, archive, out) = setup();
+    let crashed = replace(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "set-aside"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    let aside = out.join(ASIDE);
+    assert!(aside.is_dir(), "nothing was moved aside");
+
+    let saved = fs::read(&archive).unwrap();
+    fs::remove_file(&archive).unwrap();
+    let run = replace(&archive, &out, &[]);
+    let text = stderr(&run);
+    assert!(!run.status.success(), "{text}");
+    assert!(text.contains("before the extraction finished"), "{text}");
+    // The journal waits for the archive, and every file the person had is
+    // either where it was or safe in the aside folder.
+    assert!(archive.with_extension("zip.hatchzip").exists(), "journal");
+    for (name, _) in old() {
+        assert!(
+            out.join(&name).exists() || aside.join(&name).exists(),
+            "{name} was lost"
+        );
+    }
+
+    // With the archive back, the same command finishes the run.
+    fs::write(&archive, saved).unwrap();
+    assert_ok(&replace(&archive, &out, &[]));
+    assert_tree(&out, &expected());
+    assert_consumed(&archive);
+}
+
 fn restore(archive: &Path, out: &Path) -> Output {
     run(&["restore"], archive, out, &[])
 }

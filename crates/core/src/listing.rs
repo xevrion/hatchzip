@@ -194,7 +194,7 @@ impl Listing {
         } else {
             (in_place_needs, in_place_end)
         };
-        let fits = free >= needed + keep_free;
+        let fits = fits_with_margin(free, needed, keep_free);
         Ok(SpacePlan {
             free,
             needed,
@@ -215,6 +215,13 @@ impl Listing {
             archive_kept_whole: false,
         })
     }
+}
+
+/// A caller supplies `keep_free` directly, without the CLI's size parser.
+/// Adding it to `needed` must never wrap: a wrapped margin would report a
+/// fit when the disk plainly cannot hold the files and the margin.
+fn fits_with_margin(free: u64, needed: u64, keep_free: u64) -> bool {
+    free >= needed.saturating_add(keep_free)
 }
 
 /// The entry as the engine extracts it, or `None` for a folder entry that
@@ -317,6 +324,16 @@ mod tests {
 
     fn refusal(entries: Vec<Entry>) -> String {
         format!("{:#}", zip_like(entries).err().expect("refused"))
+    }
+
+    /// A margin from a caller instead of the CLI must not wrap into a fit.
+    /// Without saturating, 1 + u64::MAX wraps to 0 and any disk fits.
+    #[test]
+    fn a_margin_that_overflows_never_wraps_into_a_fit() {
+        assert!(fits_with_margin(100, 40, 60));
+        assert!(!fits_with_margin(100, 41, 60));
+        assert!(!fits_with_margin(u64::MAX - 1, 1, u64::MAX));
+        assert!(fits_with_margin(u64::MAX, 1, u64::MAX));
     }
 
     /// `a/../b` and `C:/evil` are refused here though the ZIP parser

@@ -475,3 +475,31 @@ fn restore(archive: &Path, out: Option<&Path>) -> Output {
     }
     hatchzip(&args, &[])
 }
+
+/// The journal goes before the tail when the side files are cleaned up. A
+/// crash between the two leaves a tail nothing reads again, while the
+/// other order left a journal without its tail, which no later command
+/// could load.
+#[test]
+fn a_crash_while_cleaning_up_takes_the_journal_first() {
+    let tmp = TempDir::new().unwrap();
+    let archive = half_extracted(tmp.path());
+    let [journal, tail] = side_files(&archive);
+    let run = extract_here(&archive, &[("HATCHZIP_CRASH_AT", "removed-journal")]);
+    assert!(!run.status.success(), "should have crashed in the cleanup");
+    // The extraction itself finished; only the cleanup was cut short, and
+    // every file is out.
+    let out = tmp.path().join("game");
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert!(
+        !archive.exists(),
+        "the archive was fully extracted and cut away"
+    );
+    assert!(!journal.exists(), "the journal must be the first to go");
+    assert!(
+        tail.exists(),
+        "the tail is never read again once the journal is gone"
+    );
+}

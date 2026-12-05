@@ -52,7 +52,8 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 
 - **Never delete files named `*.hatchzip*`** next to the archive or in the output folder. They are HatchZip's progress record.
 - **To continue,** run exactly the same command again. It resumes where it stopped.
-- **To undo a started extraction,** `hatchzip restore ARCHIVE` puts the extracted files back into a normal archive.
+- **To undo a started extraction,** `hatchzip restore ARCHIVE` makes what is left of the archive a normal archive again. Files already extracted stay in the output folder.
+- **If the message mentions antivirus software or a file that disappeared,** stop and show the user the whole message. Never change antivirus settings, add an exclusion or take a file out of quarantine yourself: whether the archive can be trusted is the user's decision.
 - **If it stopped at a damaged entry,** running the same command again stops there again. Do not add `--skip-damaged` yourself; see step 3.
 - `hatchzip check ARCHIVE --json` on a partially extracted archive lists in `archives[0].damaged_entries` the entries an earlier `--skip-damaged` run went past (`path`, `size_bytes`, `saved_bytes`, `saved_path`, `reason`).
 

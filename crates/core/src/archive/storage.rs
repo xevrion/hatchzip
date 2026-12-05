@@ -499,6 +499,16 @@ pub fn split_zip_last(primary: &Path) -> Option<PathBuf> {
     split_zip_naming(primary).map(|z| z.last())
 }
 
+/// The volume a set whose `parts` volumes are here is missing: the next
+/// numbered one, or for a native split ZIP, the segment after its numbered
+/// parts, since its `.zip` is always the last one present once it opens.
+pub(crate) fn missing_volume(primary: &Path, parts: usize) -> Option<PathBuf> {
+    if is_split_zip(primary) && parts > 1 {
+        return split_zip_segment(primary, parts - 1);
+    }
+    volume_path(primary, parts)
+}
+
 fn split_zip_naming(primary: &Path) -> Option<ZipSet> {
     if rar_naming(primary).is_some() {
         return None;
