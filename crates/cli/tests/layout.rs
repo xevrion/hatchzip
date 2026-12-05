@@ -1040,6 +1040,41 @@ fn an_entry_named_like_a_part_file_is_refused() {
     assert_refused(&archive, "uses a name ending in .hatchzip-pack-part");
 }
 
+/// The copy fallback for hard links and the Windows text link are written
+/// under `<name>.hatchzip-part` too. A file at that name is the person's,
+/// refused before anything runs, and never deleted to make room.
+#[test]
+fn a_file_at_a_pending_links_part_name_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "link-parts.tar",
+        tar_bytes(&[
+            Tar::File("a.txt", b"a\n"),
+            Tar::Symlink("s", "a.txt"),
+            Tar::HardLink("h", "a.txt"),
+        ]),
+    );
+    let before = fs::read(&archive).unwrap();
+    for name in ["s", "h"] {
+        let out = tmp.path().join(format!("out-{name}"));
+        fs::create_dir(&out).unwrap();
+        let part = out.join(format!("{name}.hatchzip-part"));
+        fs::write(&part, b"a file of the person's").unwrap();
+
+        let run = extract(&archive, &out, &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(!run.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("{name}.hatchzip-part already exists")),
+            "{stderr}"
+        );
+        assert_eq!(fs::read(&part).unwrap(), b"a file of the person's");
+        assert!(!out.join(name).exists());
+    }
+    assert_eq!(fs::read(&archive).unwrap(), before, "the archive changed");
+}
+
 /// One name past 255 bytes, counting the `.hatchzip-part` it is written
 /// under first, can't be created anywhere.
 #[test]

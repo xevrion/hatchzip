@@ -3107,17 +3107,44 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        if fs::hard_link(&target, &path).is_err() {
+        match fs::hard_link(&target, &path) {
+            Ok(()) => {}
+            // A file appeared at the path after the check above. Falling
+            // back to a copy would replace it, so this is refused instead.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "a file appeared at {} while the link was being made, so it was left \
+                         in place. Run again",
+                        path.display()
+                    )
+                });
+            }
             // FAT32 and exFAT have no hard links; a copy is the next best
-            // thing. It is written under the part name and renamed, so a
-            // crash mid-copy leaves nothing a resume could mistake for the
-            // person's file.
-            let part = part_path(&path);
-            let _ = fs::remove_file(&part);
-            fs::copy(&target, &part)
-                .with_context(|| format!("copying {} to {}", target.display(), part.display()))?;
-            fs::rename(&part, &path)
-                .with_context(|| format!("renaming {} to {}", part.display(), path.display()))?;
+            // thing. It is written under the part name and renamed without
+            // replacing a file that appeared meanwhile, so a crash or a
+            // race leaves nothing a resume could mistake for the person's
+            // file.
+            Err(_) => {
+                let part = part_path(&path);
+                let _ = fs::remove_file(&part);
+                if let Err(e) = fs::copy(&target, &part)
+                    .with_context(|| format!("copying {} to {}", target.display(), part.display()))
+                {
+                    let _ = fs::remove_file(&part);
+                    return Err(e);
+                }
+                if let Err(e) = platform::rename_no_replace(&part, &path) {
+                    let _ = fs::remove_file(&part);
+                    return Err(e).with_context(|| {
+                        format!(
+                            "a file appeared at {} while the copy was being made, so it was left \
+                             in place. Run again",
+                            path.display()
+                        )
+                    });
+                }
+            }
         }
     } else {
         platform::create_symlink(&path, &link.target)?;
