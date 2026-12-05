@@ -1073,6 +1073,30 @@ fn check_reports_a_search_that_stopped_early_as_partial() {
     assert!(filter["solid_blocks"][0]["restart_points_complete"].is_null());
 }
 
+/// With the clock that ships and no knob: a block this small is searched
+/// whole in far less than the second allowed, but a test must hold on a
+/// machine that stalls, so it takes either answer and checks that the
+/// answer is true to itself.
+#[test]
+fn check_with_the_time_limit_gives_a_whole_answer_or_says_it_is_not() {
+    let tmp = TempDir::new().unwrap();
+    let archive = sevenz_fixture(tmp.path(), "resets.7z");
+    // An empty value is no number, which leaves the knob off.
+    let result = check_json(&archive, &[], &reads(""));
+    let block = &result["solid_blocks"][0];
+    if block["restart_points_complete"] == true {
+        assert_eq!(block["restart_points"], 2, "{block}");
+        assert_eq!(block["max_restart_spacing_bytes"], 1_048_576, "{block}");
+        assert_eq!(block["searched_uncompressed_size_bytes"], 2_240_025);
+    } else {
+        assert_eq!(block["restart_points_complete"], false, "{block}");
+        assert!(block["restart_points"].as_u64().unwrap() <= 2, "{block}");
+        assert!(block["max_restart_spacing_bytes"].is_null(), "{block}");
+        let covered = &block["searched_uncompressed_size_bytes"];
+        assert!(covered.as_u64().unwrap() < 2_240_025, "{block}");
+    }
+}
+
 /// Several blocks with the search cut short: the text counts the blocks it
 /// did not finish and claims no spacing for the archive.
 #[test]

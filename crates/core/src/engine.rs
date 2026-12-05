@@ -936,11 +936,15 @@ impl Job {
     /// [`Restarts::Partial`], as is every LZMA2 block after it. A caller
     /// passes a time limit, a flag another thread sets, or both.
     pub fn block_restarts(&self, min: u64, stop: &dyn Fn() -> bool) -> Vec<BlockRestarts> {
-        // The test suite ends the walk after a number of reads, which a
-        // time limit cannot do the same way twice.
+        // The test suite ends the walk after a number of reads and leaves
+        // `stop` unasked: a time limit does not end it at the same place
+        // twice, and on a loaded machine could end it inside a small fixture.
         let reads_allowed = test_knob("HATCHZIP_RESTART_READS");
         let reads = std::cell::Cell::new(0);
-        let stop = || reads_allowed.is_some_and(|n| reads.replace(reads.get() + 1) >= n) || stop();
+        let stop = || match reads_allowed {
+            Some(allowed) => reads.replace(reads.get() + 1) >= allowed,
+            None => stop(),
+        };
         let mut budget = lzma2::Budget::default().until(&stop);
         self.units
             .iter()
