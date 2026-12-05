@@ -618,13 +618,32 @@ impl Job {
         primary: &Path,
         selected: &[PathBuf],
         writable: bool,
+        keep: bool,
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let storage = Storage::open_selected_rar(primary, selected, writable)?;
+        let storage = if keep {
+            storage.protect();
+            storage
+        } else {
+            storage.identify_rar()?
+        };
         let mut job = Self::open_storage(storage, password, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
+    }
+
+    pub(crate) fn reopen_rar_prefix(&self, committed: u64) -> Result<Self> {
+        let paths = self
+            .storage
+            .parts()
+            .iter()
+            .take_while(|part| part.start < committed)
+            .map(|part| part.path.clone())
+            .collect();
+        let storage = Storage::open_paths(paths, false)?.with_rar_selection();
+        Self::open_storage(storage, None, Default::default())
     }
 
     fn open_storage(
@@ -656,6 +675,10 @@ impl Job {
         if journal.selected_rar() {
             storage = storage.with_rar_selection();
         }
+        if let Some(ids) = journal.rar_ids()? {
+            storage = storage.with_rar_ids(ids);
+            storage.check_rar_prefix(journal.committed_len)?;
+        }
         storage.count_reads(reads);
         let storage = Arc::new(storage);
         let current = storage.current_len()?;
@@ -678,7 +701,7 @@ impl Job {
             );
         }
         let point = journal.resume.as_ref();
-        let opened = if journal.selected_rar() {
+        let opened = if journal.selected_rar() && journal.keep {
             // Every original volume is present when a kept set resumes.
             archive::open(&storage, None, password)?
         } else {
@@ -714,7 +737,10 @@ impl Job {
         // The last run committed a batch but stopped before truncating. Cut
         // only once everything above agrees with the journal: one that does
         // not belong to this archive must leave it as it was.
-        if current > journal.committed_len && writable && !journal.keep {
+        if writable
+            && !journal.keep
+            && (current > journal.committed_len || job.storage.rar_ids().is_some())
+        {
             job.storage.set_len(journal.committed_len)?;
         }
         Ok(job)
@@ -943,7 +969,7 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
-        if self.storage.selected_rar() {
+        if self.storage.selected_rar() && self.storage.rar_ids().is_none() {
             return Some(
                 "RAR volumes selected in separate locations are kept during extraction".into(),
             );
@@ -1408,7 +1434,8 @@ pub struct Run<'a> {
 impl Run<'_> {
     pub fn execute(mut self) -> Result<Outcome> {
         if self.job.storage.selected_rar() != self.journal.selected_rar()
-            || (self.journal.selected_rar() && !self.journal.keep)
+            || (!self.journal.keep
+                && self.job.storage.rar_ids() != self.journal.rar_ids()?.as_deref())
         {
             bail!("The selected RAR set does not match this extraction. Nothing was modified");
         }
@@ -1424,8 +1451,11 @@ impl Run<'_> {
                  kept. Nothing was modified"
             );
         }
-        let reclaims =
-            !self.journal.keep && fsutil::same_filesystem(self.job.storage.primary(), &out);
+        // A selected set commits whole units across drives. The first
+        // volume's punching support says nothing about the others.
+        let reclaims = !self.journal.keep
+            && !self.job.storage.selected_rar()
+            && fsutil::same_filesystem(self.job.storage.primary(), &out);
         if self.journal.keep {
             self.job.storage.protect();
         }
@@ -2239,18 +2269,23 @@ fn remove_after_extract(batch: &[Unit], out: &Path) {
 /// has its links and side files left to deal with. Returns a warning for the
 /// person if the folders could not be set.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Option<String>> {
+    let rar_ids = journal.rar_ids()?;
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep {
-        for (part, _) in &journal.parts {
-            match fs::remove_file(part) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("deleting {}", part.display()));
+        if let Some(ids) = rar_ids {
+            crate::archive::storage::remove_bound_rar(&journal.parts, &ids)?;
+        } else {
+            for (part, _) in &journal.parts {
+                match fs::remove_file(part) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        return Err(e).with_context(|| format!("deleting {}", part.display()));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }

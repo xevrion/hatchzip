@@ -153,6 +153,11 @@ pub fn link_count(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.nlink())
 }
 
+pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
+    let meta = file.metadata()?;
+    Ok([meta.dev(), meta.ino()])
+}
+
 /// Unix filesystems take any name without `/` or NUL, which path parsing
 /// already rules out, up to 255 bytes. A file is first written under its
 /// name plus `.hatchzip-part`, so that has to fit too.
