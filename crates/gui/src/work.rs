@@ -76,6 +76,12 @@ pub enum Request {
         archive: PathBuf,
         password: Option<String>,
     },
+    #[cfg(feature = "rar")]
+    TestRar {
+        archive: PathBuf,
+        selected: Vec<PathBuf>,
+        password: Option<String>,
+    },
     /// Stops for good: turns a half-extracted archive back into a normal one.
     Restore { archive: PathBuf },
 }
@@ -86,12 +92,16 @@ impl Request {
             Self::Extract { archive, .. }
             | Self::Test { archive, .. }
             | Self::Restore { archive } => archive,
+            #[cfg(feature = "rar")]
+            Self::TestRar { archive, .. } => archive,
         }
     }
 
     pub fn password(&self) -> Option<&str> {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => password.as_deref(),
+            #[cfg(feature = "rar")]
+            Self::TestRar { password, .. } => password.as_deref(),
             Self::Restore { .. } => None,
         }
     }
@@ -113,6 +123,8 @@ impl Request {
     pub fn set_password(&mut self, p: String) {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => *password = Some(p),
+            #[cfg(feature = "rar")]
+            Self::TestRar { password, .. } => *password = Some(p),
             Self::Restore { .. } => {}
         }
     }
@@ -237,6 +249,12 @@ pub fn run(
             counters,
             send,
         ),
+        #[cfg(feature = "rar")]
+        Request::TestRar {
+            archive,
+            selected,
+            password,
+        } => test_rar(archive, selected, password.clone(), ask, counters, send),
         Request::Restore { archive } => restore(archive, send),
     };
     if let Err(e) = result {
@@ -586,6 +604,45 @@ fn test(
     sfv?;
     verify(&job, counters, send).context("the archive is damaged")?;
     send(Update::Tested(job.item_count()));
+    Ok(())
+}
+
+#[cfg(feature = "rar")]
+fn test_rar(
+    archive: &Path,
+    selected: &[PathBuf],
+    mut password: Option<String>,
+    ask: Ask,
+    counters: &Arc<Counters>,
+    send: &dyn Fn(Update),
+) -> Result<()> {
+    send(Update::Checking);
+    let (primary, _) = session::locate(archive)?;
+    let initial = password.clone();
+    let inspection =
+        session::inspect_rar_encrypted(&primary, selected, &mut password, &counters.reading, ask)?;
+    if password != initial
+        && let Some(used) = password
+    {
+        send(Update::Unlocked(used));
+    }
+    let sfv = inspection.check_sfv(&|| counters.stop.load(Ordering::Relaxed));
+    if sfv.is_err() && counters.stop.load(Ordering::Relaxed) {
+        send(Update::Paused);
+        return Ok(());
+    }
+    sfv?;
+    counters
+        .total
+        .store(inspection.output_size(), Ordering::Relaxed);
+    counters.done.store(0, Ordering::Relaxed);
+    send(Update::Verifying);
+    inspection
+        .verify(&|n| {
+            counters.done.fetch_add(n, Ordering::Relaxed);
+        })
+        .context("the archive is damaged")?;
+    send(Update::Tested(inspection.entries().count()));
     Ok(())
 }
 

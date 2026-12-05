@@ -21,7 +21,19 @@ pub struct RarInspection(Job);
 #[cfg(feature = "rar")]
 impl RarInspection {
     pub fn entries(&self) -> impl Iterator<Item = &crate::archive::Item> {
-        self.0.units.iter().flat_map(|unit| &unit.items)
+        self.0.units.iter().rev().flat_map(|unit| &unit.items)
+    }
+
+    pub fn archive_size(&self) -> u64 {
+        self.0.storage.original_len()
+    }
+
+    pub fn output_size(&self) -> u64 {
+        self.0.remaining_size()
+    }
+
+    pub fn check_sfv(&self, cancelled: &dyn Fn() -> bool) -> Result<Option<PathBuf>> {
+        check_sfv(&self.0.storage, cancelled)
     }
 
     pub fn verify(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
@@ -39,7 +51,42 @@ pub fn inspect_rar(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<RarInspection> {
+    if Paths::for_archive(primary).exists() {
+        bail!(
+            "this archive is partially extracted and cannot be tested. Resume or restore it first"
+        );
+    }
     Job::open_selected_rar(primary, selected, password, reads.clone()).map(RarInspection)
+}
+
+/// Opens the selected set and checks the password required to read it.
+#[cfg(feature = "rar")]
+pub fn inspect_rar_encrypted(
+    primary: &Path,
+    selected: &[PathBuf],
+    password: &mut Option<String>,
+    reads: &Arc<Reads>,
+    mut ask: impl FnMut(bool) -> Option<String>,
+) -> Result<RarInspection> {
+    loop {
+        let attempt =
+            inspect_rar(primary, selected, password.as_deref(), reads).and_then(|archive| {
+                archive.0.check_password()?;
+                Ok(archive)
+            });
+        let error = match attempt {
+            Ok(archive) => return Ok(archive),
+            Err(error) => error,
+        };
+        let wrong = error.is::<crate::archive::WrongPassword>();
+        if !wrong && !error.is::<crate::archive::PasswordNeeded>() {
+            return Err(error);
+        }
+        let Some(entered) = ask(wrong) else {
+            return Err(error);
+        };
+        *password = Some(entered);
+    }
 }
 
 /// The first volume of the archive and where its journal lives. Paths are

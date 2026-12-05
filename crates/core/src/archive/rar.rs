@@ -1909,11 +1909,7 @@ extern "C" fn callback(
                 return -1;
             }
             let name = unsafe { std::slice::from_raw_parts(dst, len) };
-            let text = if std::mem::size_of::<native::WCHAR>() == 2 {
-                String::from_utf16(&name.iter().map(|&c| c as u16).collect::<Vec<_>>()).ok()
-            } else {
-                name.iter().map(|&c| char::from_u32(c as u32)).collect()
-            };
+            let text = platform::decode_rar_path(name);
             match (text, shared.volumes.as_ref()) {
                 (Some(text), Some(volumes)) => volumes.change(Path::new(&text), p2, dst),
                 _ => -1,

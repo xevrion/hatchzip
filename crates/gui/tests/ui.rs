@@ -1790,6 +1790,118 @@ fn minimum_layout_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+#[cfg(feature = "rar")]
+fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
+    let encrypted = scheme == ColorScheme::Dark;
+    let source = tempfile::tempdir().unwrap();
+    let first_choice = tempfile::tempdir().unwrap();
+    let second_choice = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../cli/tests/fixtures/rar")
+        .join(if encrypted { "rar5-hp-set" } else { "rar5" });
+    let last_choice = if encrypted {
+        "set.part3.rar"
+    } else {
+        "set.part4.rar"
+    };
+    let mut saved = Vec::new();
+    for item in std::fs::read_dir(fixture).unwrap() {
+        let item = item.unwrap();
+        let name = item.file_name();
+        let dir = match name.to_str().unwrap() {
+            "set.part2.rar" => first_choice.path(),
+            name if name == last_choice => second_choice.path(),
+            _ => source.path(),
+        };
+        let path = dir.join(name);
+        let contents = std::fs::read(item.path()).unwrap();
+        std::fs::write(&path, &contents).unwrap();
+        saved.push((path, contents));
+    }
+    let archive = source.path().join("set.part1.rar");
+    let drops = Drops::default();
+    let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+
+    let open = || {
+        (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+        if encrypted {
+            let weak = ui.as_weak();
+            wait_until("the encrypted RAR password prompt", move || {
+                weak.unwrap().get_password_shown()
+            });
+            ui.invoke_password_ok("secret".into());
+        }
+    };
+    main_window::answer_rar_picker(|_| None);
+    open();
+    let weak = ui.as_weak();
+    wait_until("the cancelled volume picker", move || {
+        weak.unwrap().get_screen() == Screen::Error
+    });
+    assert!(ui.get_error_text().contains("set.part2.rar"));
+
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let asked = requests.clone();
+    let second = first_choice.path().join("set.part2.rar");
+    let last = second_choice.path().join(last_choice);
+    main_window::answer_rar_picker(move |expected| {
+        let name = expected.file_name().unwrap().to_str().unwrap();
+        asked.borrow_mut().push(name.to_string());
+        match name {
+            "set.part2.rar" => Some(second.clone()),
+            name if name == last_choice => Some(last.clone()),
+            _ => None,
+        }
+    });
+    open();
+    let weak = ui.as_weak();
+    wait_until("the split RAR preview", move || {
+        let ui = weak.unwrap();
+        matches!(ui.get_screen(), Screen::Opened | Screen::Error) || ui.get_password_shown()
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert!(
+        !ui.get_password_shown(),
+        "the volume picker should reuse the password"
+    );
+    assert_eq!(*requests.borrow(), ["set.part2.rar", last_choice]);
+    assert_eq!(ui.get_mode(), Mode::Inspect);
+    assert!(ui.get_summary().contains("entries"), "{}", ui.get_summary());
+    assert!(ui.get_entries().iter().any(|row| row.path == "game"));
+    assert!(!ui.get_plan().ready);
+    ui.invoke_extract();
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    shot(ui.window(), &format!("{tag}-selected-rar"));
+
+    click_control(&ui, "Test");
+    let weak = ui.as_weak();
+    wait_until("the split RAR test", move || {
+        matches!(weak.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(
+        requests.borrow().len(),
+        2,
+        "Test should reuse the selected paths"
+    );
+    for (path, contents) in saved {
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            contents,
+            "{}",
+            path.display()
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(source.path()).unwrap().count(),
+        if encrypted { 1 } else { 5 }
+    );
+    ui.hide().unwrap();
+    main_window::answer_rar_picker(|_| None);
+}
+
 #[test]
 fn windows_end_to_end() {
     let data = tempfile::tempdir().unwrap();
@@ -1830,6 +1942,8 @@ fn windows_end_to_end() {
         password_flow(scheme, tag);
         give_back_flow(scheme, tag);
         give_back_on_screen_flow(scheme, tag);
+        #[cfg(feature = "rar")]
+        rar_volume_flow(scheme, tag);
         if linux {
             shell_switch_flow(scheme, tag, data.path());
         }

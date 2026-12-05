@@ -764,6 +764,11 @@ pub fn system_folders() -> Vec<std::path::PathBuf> {
 pub struct RarName(Vec<unrar_ng_sys::WCHAR>);
 
 #[cfg(feature = "rar")]
+pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
+    String::from_utf16(name).ok()
+}
+
+#[cfg(feature = "rar")]
 impl RarName {
     pub fn new(path: &Path) -> io::Result<Self> {
         use std::os::windows::ffi::OsStrExt;

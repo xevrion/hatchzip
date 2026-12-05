@@ -624,3 +624,11 @@ msgstr "macOS las añade desactivadas. Actívalas una vez: haz clic derecho en u
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "Para verlas, márcalas una vez en Acciones rápidas, Personalizar… en el Finder."
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "Seleccionar el volumen RAR {}"
+
+#: ui/main-window.slint
+msgid "Put all RAR volumes in one folder to extract."
+msgstr "Ponga todos los volúmenes RAR en una carpeta para extraer el archivo."
