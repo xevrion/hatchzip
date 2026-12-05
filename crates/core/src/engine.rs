@@ -1363,13 +1363,25 @@ impl Run<'_> {
         platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
             // Links are only recorded here and made at the end, so their
-            // folders may not exist yet.
-            let dirs: HashSet<PathBuf> = batch
+            // folders may not exist yet. A folder the batch created through
+            // its files' paths was itself made inside another one, whose
+            // entry for it must reach the disk too: a power cut would
+            // otherwise lose the folder with every file the journal is
+            // about to claim. Walk up to the output folder, as the
+            // streaming points already do.
+            let mut dirs: HashSet<PathBuf> = HashSet::new();
+            for it in batch
                 .iter()
                 .flat_map(|u| &u.items)
                 .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
-                .filter_map(|it| out.join(&it.path).parent().map(Path::to_path_buf))
-                .collect();
+            {
+                for parent in out.join(&it.path).ancestors().skip(1) {
+                    dirs.insert(parent.to_path_buf());
+                    if parent == out {
+                        break;
+                    }
+                }
+            }
             for d in &dirs {
                 fsutil::sync_dir(d)?;
             }
