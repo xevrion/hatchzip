@@ -37,7 +37,7 @@ The task forms are what file manager menus call, and installers run the two shel
 | Renderer | FemtoVG (OpenGL) first on Linux and macOS; software renderer on Windows. `SLINT_BACKEND=winit-femtovg` uses OpenGL on Windows; `SLINT_BACKEND=winit-software` forces the software renderer anywhere. |
 | Theme | Light or dark, following the system. |
 
-Files dropped on the window open on Windows, macOS and X11. winit 0.30 doesn't report drops on Wayland, nor files opened from the Finder on macOS, which arrive as Apple Events; only the command line works there.
+Files dropped on the window open on Windows, macOS and X11, and files the Finder opens or hands to the app on macOS arrive as Apple Events, which `platform/macos.rs` answers. winit 0.30 doesn't report drops on Wayland.
 
 ## Tests
 
