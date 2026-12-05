@@ -297,34 +297,44 @@ An interrupted run resumes like any other, and goes on keeping the archive even 
 
 ### Damaged entries
 
-An entry whose data is damaged stops the extraction where it is: the entries after it in the archive are out, the damaged entry and everything before it are still in the archive, and running the same command again stops at the same place. From there, `hatchzip restore` turns what is left back into an archive other programs can open, the damaged entry included.
+An entry whose data does not decode stops the extraction where it is: the entries after it in the archive are out, that entry and everything before it are still in the archive, and the progress is saved. One failed decoding does not show that the archive is damaged there, so the message says to run the same command again: if it stops at the same entry, the entry is damaged in the archive. From there, `hatchzip restore` turns what is left back into an archive other programs can open, the damaged entry included. The one case where it cannot is a large entry that was being extracted while its archive bytes were freed behind it: part of it is out and its archive data released, `restore` refuses that state, and the ways on are `--skip-damaged` or leaving everything as it is.
 
 ```sh
 hatchzip extract game.zip --skip-damaged
 ```
 
-With `--skip-damaged` the extraction goes on instead. What decodes of a damaged entry is saved as `NAME.damaged`, never under the entry's own name and never over an existing file, and every other entry is extracted as usual. The run ends with a list of every damaged entry and how many of its bytes were saved, and exits with status 6:
+With `--skip-damaged` the extraction goes on instead. What decoded of a damaged entry is saved as `NAME.damaged`, never under the entry's own name and never over an existing file, and every other entry is extracted as usual. The run ends with a list of every damaged entry and how many of its bytes were saved, leaves the same list in the output folder as `hatchzip-damaged-entries.txt`, and exits with status 6:
 
 ```
 2 entries are damaged in the archive and were not extracted whole:
   game/data/deflated.bin: 196548 of 400000 bytes saved as game/data/deflated.bin.damaged (its data could not be decoded past that point)
   game/data/stored.bin: all 200000 bytes saved as game/data/stored.bin.damaged (the data does not match its checksum, so part of it is wrong)
 Their data was removed from the archive with the rest, so the .damaged files are all that is left of them.
+This list is saved in out/hatchzip-damaged-entries.txt.
 ```
 
-This cannot be undone. Extracting in place removes a damaged entry's data from the archive like every other entry's, so afterwards no other program can try to read it, and `restore` cannot bring it back. So the flag is never applied unasked, it is part of the confirmation, and an interrupted extraction goes past damage only when the flag is given again. With `--keep-archive` nothing is removed from the archive, so nothing is lost by it. A `.damaged` file holds what decoded and nothing more: a file that fails its checksum has wrong bytes somewhere in it, and one that stopped decoding ends where the damage begins.
+This cannot be undone. Extracting in place removes a damaged entry's data from the archive like every other entry's, so afterwards no other program can try to read it, and `restore` cannot bring it back. So the flag is never applied unasked, it is part of the confirmation, and an interrupted extraction goes past damage only when the flag is given again. With `--keep-archive` nothing is removed from the archive, so nothing is lost by it. A `.damaged` file holds what decoded and nothing more: a file that fails its checksum has wrong bytes somewhere in it, and one that stopped decoding ends shortly before the point where its data stops decoding: less than a kilobyte before it, or up to a megabyte for a large entry that was extracted while its archive bytes were freed. It is read back before its entry is removed from the archive, like every file a run writes.
+
+A solid 7z block is one stream that decodes only in order, and the rule there has two halves:
+
+- A file that decodes to its end and only fails its checksum does not end the block. It is saved whole as `NAME.damaged`, and every file after it is extracted and judged by its own checksum. This is what 7-Zip itself does with such a block.
+- Where the block's decoder itself fails, nothing after that point can be decoded. The files before it are extracted, the file it happened in is saved as far as it decoded, and the files after it in that block are lost with nothing saved. The confirmation says so before anything is removed, whenever the archive has solid blocks.
+
+Before an entry is given up on, its unit is decoded a second time, and it has to fail at the same entry, in the same way, at the same byte. That rules out a fault that happened once on the way from the drive to the decoder. It does not rule out one that repeats: the second pass reads through the operating system's cache, which may answer with the same wrong bytes, and a failing drive can return the same wrong bytes every time. A large entry that was being extracted while its archive bytes were freed can only be decoded again from its last resume point, and its line in the list says from which byte. While going past damage, each solid block is decoded on one thread, which is slower for LZMA2 blocks that could use several.
 
 What it covers:
 
 | Archive | With `--skip-damaged` |
 |---|---|
 | ZIP entries that are stored or deflated, also in split and self-extracting archives | Each damaged entry is saved, every other one extracted |
-| 7z | The same. In a solid block, the files before the damage are extracted, the damaged one is saved, and the files after it in that block are lost |
+| 7z, one file to a block, stored or in LZMA, LZMA2, bzip2, Deflate or PPMd, with or without a BCJ or Delta filter | The same |
+| 7z solid blocks in those methods | A file that only fails its checksum is saved whole and the rest of the block is extracted. A decoder failure loses the files after it in that block |
 | tar | Accepted, but a tar has no checksums, so damage in a file is not detected with or without it |
 | `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst` | Refused: the stream is checked whole before anything is extracted, so damage stops the run with the archive untouched |
-| RAR, encrypted archives, and `--replace` or `--skip-existing` | Refused |
+| RAR and encrypted archives | Refused |
+| Together with `--replace` or `--skip-existing` | Refused: the flags cannot be combined |
 
-A ZIP entry in another method (bzip2, zstd, LZMA and so on) and a 7z block in Zstandard, Brotli or LZ4 are never taken for damaged, and stop the run as before: those decoders can refuse valid data, which reads the same. Damage to the archive's index or headers, and a missing volume, are refused before anything is extracted, with or without the flag. With `--verify-first`, the damage is listed before the confirmation and before anything is removed.
+A ZIP entry in another method (bzip2, zstd, LZMA and so on) and a 7z block in Zstandard, Brotli or LZ4 are never taken for damaged, and stop the run as before: those decoders can refuse valid data, which reads the same. Neither is a decoder that ran out of memory, or a read the system failed. Damage to the archive's index or headers is refused before anything is extracted, with or without the flag, and a volume that goes missing during a run stops it as a failed read. With `--verify-first`, the damage is listed before the confirmation and before anything is removed. An archive that holds an entry named `hatchzip-damaged-entries.txt`, or an entry named like another one plus `.damaged`, refuses the flag. The desktop app has no setting for it, and does not continue an extraction that was run with it: such an extraction is completed from the command line.
 
 ### Extract some entries
 
@@ -527,7 +537,7 @@ A fit field is `null` when that extraction mode cannot be selected. For example,
 
 When in-place extraction is refused, `check --json` exits with code `1`, sets `in_place_refusal_reason`, and leaves the archive result's `error` field as `null`. The archive can still be extracted with `--keep-archive` when that mode is supported.
 
-For a partially extracted archive, `check --json` has a `damaged_entries` list: the entries an earlier run went past with `--skip-damaged`, empty when there are none. It is `null` for an archive nothing was extracted from and for one that could not be read. Each object has `path`, `size_bytes`, `saved_bytes`, `saved_path` (the path plus `.damaged`, relative to the output folder, or `null` when nothing was saved) and `reason`: `checksum` (every byte decoded, the checksum does not match), `decode` (decoding stopped partway) or `after_damage` (it follows a damaged entry in the same solid block).
+For a partially extracted archive, `check --json` has a `damaged_entries` list: the entries an earlier run went past with `--skip-damaged`, empty when there are none. It is `null` for an archive nothing was extracted from and for one that could not be read. Each object has `path`, `size_bytes`, `saved_bytes`, `saved_path` (the path plus `.damaged`, relative to the output folder, or `null` when nothing was saved) and `reason`: `checksum` (every byte decoded, the checksum does not match), `decode` (decoding stopped partway) or `after_damage` (it follows data that could not be decoded in the same solid block), and `reread_from_byte`: 0 when the whole entry was decoded a second time, otherwise the byte of the entry from which it was, for an entry whose archive bytes before that were already freed.
 
 `check --json` also has a `solid_blocks` list, with one object for every 7z solid block of 512 MiB of output or more, in archive order. It is empty for every other archive. It is `null` whenever `space_plan` is `null`, and with `--keep-archive` (or when resuming a run that keeps the archive), where the blocks are not searched: a kept archive is never released, so the list has no bearing on it. It describes the archive only: a solid block is released once it is fully extracted, whatever the list says.
 
@@ -558,7 +568,7 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | 3 | Not enough free space. Nothing was changed. |
 | 4 | The archive is damaged. Nothing was deleted. |
 | 5 | The archive is password protected and no correct password was given. |
-| 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed and were not extracted whole. |
+| 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. |
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
 
 With several archives, the status is that of the first archive that did not succeed.
@@ -594,7 +604,7 @@ HatchZip destroys the archive as it extracts, so it is built around never losing
 - **A kept archive stays as it was.** With `--keep-archive`, the code that shrinks, frees or deletes archive bytes refuses to run for the whole extraction, and its progress file has a format older versions refuse, so none of them can resume it in place.
 - **A replaced file is never deleted early.** With `--replace`, existing files are moved aside, and the moves flushed to disk, before the first file is extracted, and they are deleted only when the extraction completes. The progress file records the move in a format older versions refuse, since they would not put the files back.
 
-What it cannot protect against: if the download itself is damaged, the files before the damaged spot are extracted and the archive is partly gone. Use `--verify-first` when the archive can't be downloaded again and has no `.sfv` file. A run that stopped at damage can be turned back into an archive with `restore`, or taken past the damage with `--skip-damaged`, which saves what decodes of the damaged files and then removes their data from the archive with the rest. On btrfs or APFS, space held by a snapshot that includes the archive is not freed until the snapshot is deleted.
+What it cannot protect against: if the download itself is damaged, the files before the damaged spot are extracted and the archive is partly gone. Use `--verify-first` when the archive can't be downloaded again and has no `.sfv` file. A run that stopped at damage can be turned back into an archive with `restore` (unless it stopped inside a large entry whose archive bytes were already being freed), or taken past the damage with `--skip-damaged`, which saves what decodes of the damaged files and then removes their data from the archive with the rest. On btrfs or APFS, space held by a snapshot that includes the archive is not freed until the snapshot is deleted.
 
 ### Antivirus warnings
 

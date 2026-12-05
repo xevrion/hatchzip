@@ -65,7 +65,7 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_REMOVE_AFTER_EXTRACT=<path>`, `HATCHZIP_TRUNCATE_AFTER_EXTRACT=<path>` or `HATCHZIP_REPLACE_AFTER_EXTRACT=<path>` | Remove that extracted file, cut its last byte off, or put another file of the same length in its place, after it is flushed and before it is read back. The path is relative to the output folder, as the file is named at that moment: a streamed file is `<name>.hatchzip-part` at a resume point |
 | `HATCHZIP_CHANGE_AFTER=<n>` | Let that file be read back `n` times before changing it |
 | `HATCHZIP_STREAM_STEP=<bytes>` | Make a resume point every `<bytes>` of output instead of 256 MiB, and stream every file of at least twice that, even when it would fit whole |
-| `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, as a failing drive or cable might |
+| `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, and as it is every time after |
 | `HATCHZIP_NO_PUNCH=1` | Act as if the filesystem couldn't punch holes, as on FAT32 and exFAT |
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |
 | `HATCHZIP_IGNORE_CASE_AT=<path>` | Act so for that one folder, whatever the ones inside it do |

@@ -113,7 +113,9 @@ Ticked when it is merged and tested, not when it is started.
 
 ## Safety and polish
 
-- [x] `--skip-damaged`: save what can be saved as `name.damaged` and keep going: ZIP entries stored or deflated (streamed ones too) and 7z, where a solid block loses what follows the damage; refused for compressed tar, RAR, encrypted archives and with `--replace`; journal version 10, exit status 6, `damaged_entries` in `check --json`; command line only, the app has no setting for it
+- [x] `--skip-damaged`: save what can be saved as `name.damaged` and keep going: ZIP entries stored or deflated (streamed ones too) and 7z, where a solid block goes on past a file that only fails its checksum and loses what follows a decoder failure; refused for compressed tar, RAR, encrypted archives and with `--replace`; journal version 10, exit status 6, a list left in the output folder, `damaged_entries` in `check --json`; command line only, and the app does not continue such an extraction
+- [ ] Have the second decoding of a damaged entry bypass the system's cache (`F_NOCACHE` with an invalidated mapping on macOS, `posix_fadvise` or `O_DIRECT` on Linux, `FILE_FLAG_NO_BUFFERING` on Windows), so a misread the cache holds is told from damage
+- [ ] Show a `--skip-damaged` extraction in the app with its list, in every language, so it can be completed there
 - [ ] `--skip-damaged` for RAR (UnRAR reports damaged data apart from a failed read) and for encrypted RAR 5, whose headers prove the password for every file
 - [x] Read each file back before cutting its bytes from the archive, to catch antivirus quarantine and bad writes: by path, against a CRC-32 of what was written, at every commit and every resume point of a streamed file ([How it works](docs/how-it-works.md#reading-files-back))
 - [x] Windows: reserved names (`CON`, `NUL`, ...), trailing dots and spaces, and forbidden characters are refused before anything is touched

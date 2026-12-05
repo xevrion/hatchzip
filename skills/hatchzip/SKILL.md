@@ -46,7 +46,7 @@ It changes nothing. Read `archives[0].space_plan`:
 
 Never pass `--yes` without the user's yes to removing the archive. Use `--keep-free` lower than 2GB only if the user asks.
 
-**Never add `--skip-damaged` on your own.** It makes HatchZip go past damaged entries, and extracting in place then removes their data from the archive for good, so no other program can try to read them again. If an extraction stops at a damaged entry, stop too: show the user the message, and say the choices are `hatchzip restore ARCHIVE` (what is left becomes a normal archive again, the damaged entry included), downloading the archive again, or `--skip-damaged`, which saves what decodes of each damaged file as `NAME.damaged` and cannot be undone. Pass it only after the user chose it in so many words.
+**Never add `--skip-damaged` on your own.** It makes HatchZip go past damaged entries, and extracting in place then removes their data from the archive for good, so no other program can try to read them again. In a solid 7z block, the files after data that cannot be decoded are lost with nothing saved. If an extraction stops at an entry whose data did not decode, stop too: show the user the whole message, which says what the choices are in that state. Usually they are `hatchzip restore ARCHIVE` (what is left becomes a normal archive again, the damaged entry included), downloading the archive again, or `--skip-damaged`, which saves what decodes of each damaged file as `NAME.damaged` and cannot be undone. When the message says `restore` cannot give the archive back (a large entry was partly extracted and its archive data released), do not run `restore`: the choices are `--skip-damaged` or leaving everything as it is. Pass `--skip-damaged` only after the user chose it in so many words, and never together with `--replace` or `--skip-existing`, which it refuses.
 
 ## 4. If it stops
 
@@ -54,8 +54,8 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 - **To continue,** run exactly the same command again. It resumes where it stopped.
 - **To undo a started extraction,** `hatchzip restore ARCHIVE` makes what is left of the archive a normal archive again. Files already extracted stay in the output folder.
 - **If the message mentions antivirus software or a file that disappeared,** stop and show the user the whole message. Never change antivirus settings, add an exclusion or take a file out of quarantine yourself: whether the archive can be trusted is the user's decision.
-- **If it stopped at a damaged entry,** running the same command again stops there again. Do not add `--skip-damaged` yourself; see step 3.
-- `hatchzip check ARCHIVE --json` on a partially extracted archive lists in `archives[0].damaged_entries` the entries an earlier `--skip-damaged` run went past (`path`, `size_bytes`, `saved_bytes`, `saved_path`, `reason`).
+- **If it stopped at an entry whose data did not decode,** running the same command once more shows whether it stops there again, which is what says the entry is damaged in the archive. Do not add `--skip-damaged` yourself; see step 3.
+- `hatchzip check ARCHIVE --json` on a partially extracted archive lists in `archives[0].damaged_entries` the entries an earlier `--skip-damaged` run went past (`path`, `size_bytes`, `saved_bytes`, `saved_path`, `reason`, `reread_from_byte`). A run that completes past damaged entries leaves the same list as text in the output folder, as `hatchzip-damaged-entries.txt`.
 
 ## Exit status
 
@@ -67,7 +67,7 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 | 3 | Not enough free space; nothing was changed | Tell the user how much more is needed |
 | 4 | The archive is damaged; nothing was deleted | Tell the user; suggest downloading it again |
 | 5 | Password protected and no correct password | Ask the user for it; pass it through the `HATCHZIP_PASSWORD` environment variable |
-| 6 | Completed with `--skip-damaged`, but some entries were damaged and not extracted whole | Show the user the list HatchZip printed: each damaged entry, how many bytes were saved, and its `NAME.damaged` file. Never report this run as a full success |
+| 6 | Completed with `--skip-damaged`, but some entries were damaged and not extracted whole | Show the user the list HatchZip printed, which is also in `hatchzip-damaged-entries.txt` in the output folder: each damaged entry, how many bytes were saved, and its `NAME.damaged` file. Entries listed with nothing saved are gone. Never report this run as a full success |
 | 130 | Paused with Ctrl+C | Run the same command again to continue |
 
 ## Good to know
