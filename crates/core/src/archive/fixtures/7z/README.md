@@ -9,7 +9,7 @@ initialization vector is random.
 
 The ones in the table below exist for the LZMA2 chunk map
 (`archive/lzma2.rs`) and for what `hatchzip check` says about restart
-points; the two under [Solid blocks to damage](#solid-blocks-to-damage) for
+points; the four under [Blocks to damage](#blocks-to-damage) for
 `--skip-damaged`. Every archive is one solid block with its header after it. "Restart points" counts the chunks that
 reset the dictionary after the block's start, which are the places a fresh
 decoder can begin.
@@ -37,10 +37,10 @@ the bytes from that point on, and compare. If a fixture is regenerated with
 another 7-Zip version, the offsets the tests assert may move; the table is
 what 26.05 wrote.
 
-## Solid blocks to damage
+## Blocks to damage
 
-`solid-lzma2.7z` and `solid-copy.7z` hold the same six files in one solid
-block, and no test changes the files here: `crates/cli/tests/damaged.rs`
+`solid-lzma2.7z`, `solid-copy.7z` and `solid-deflate.7z` hold the same six
+files in one solid block, and no test changes the files here: `crates/cli/tests/damaged.rs`
 copies one, changes a byte of the copy, and extracts it with and without
 `--skip-damaged`. The files are random ones, which a compressor can only
 store, between text files:
@@ -58,8 +58,10 @@ store, between text files:
 |---|---|---|---|
 | `solid-lzma2.7z` | `-m0=lzma2:d=4k:c=4k -mmt=2 -ms=on` | 23,171 B | LZMA2, 4 KiB dictionary, a new block of chunks every 4 KiB of output |
 | `solid-copy.7z` | `-m0=copy -ms=100f1g` | 49,224 B | Copy. With `-ms=on` alone 7-Zip gives every stored file a block of its own; a size makes it solid |
+| `solid-deflate.7z` | `-m0=deflate -ms=on` | 21,704 B | Deflate, 21,477 packed bytes |
+| `one-file.7z` | `-m0=lzma2:d=64k -mmt=1` | 3,629 B | LZMA2, 3,466 packed bytes. Holds only `game/a.txt`, 30,000 bytes of text, in a block of its own |
 
-The packed data of both begins at byte 32 of the archive. In
+The packed data of each begins at byte 32 of the archive. In
 `solid-copy.7z` it is the files themselves, so byte `32 + n` of the archive
 is byte `n` of the block's output. `solid-lzma2.7z` has twelve chunks, each
 4,096 bytes of output but the last (3,944), with their control bytes at
@@ -90,6 +92,10 @@ What the tests change, and what 7-Zip 26.05 (`7zz x`) and HatchZip with
 | `solid-lzma2.7z` | 22,267, by `0xE3` | The same in chunk 12: the decoder fails 4,056 bytes into `f.txt`, the last file | `Data Error` for `f.txt`. The other five whole, 4,056 bytes of `f.txt` | The other five whole, `f.txt.damaged` with 3,072 bytes. 1 entry listed |
 | `solid-copy.7z` | 3,532, by `0x01` | Byte 500 of `b.bin` | `CRC Failed` for `b.bin`, written with one wrong byte. The other five whole | `b.bin.damaged` with the same 12,000 bytes. The other five whole. 1 entry listed |
 | `solid-copy.7z` | 41,132, by `0x01` | Byte 100 of `f.txt`, the last file | `CRC Failed` for `f.txt`, written with one wrong byte. The other five whole | `f.txt.damaged` with the same 8,000 bytes. The other five whole. 1 entry listed |
+| `solid-lzma2.7z` | 22,970 and 22,973, by `0x01` | Inside the last bytes of the stream: lzma-rust2 fails in the read that hands out the last bytes of `f.txt` | `Data Error` for the block, all six whole | Stops as on any other error, nothing cut, no `.damaged` file. Every file it wrote is whole |
+| `solid-lzma2.7z` | 22,974, by `0x01` | The LZMA2 end marker, the last byte of the stream: the decoder fails once every file is out | `Data Error` for the block, all six whole | The same |
+| `one-file.7z` | 3,494, 3,496 and 3,497 (the end marker), by `0x01` | The last bytes of the stream, as above | `Data Error`, `a.txt` whole | The same |
+| `solid-deflate.7z` | 21,508, by `0x01` | The last byte of the Deflate stream: the decoder fails once every file is out | `Data Error` for the block, all six whole | The same |
 
 HatchZip saves less of a file its decoder fails in than 7-Zip writes,
 because it asks the decoder for 1,024 bytes at a time and a decoder that

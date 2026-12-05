@@ -756,7 +756,7 @@ fn restore_of_a_kept_archive_says_it_still_holds_the_damaged_entries() {
 /// it is listed before the run starts, which then goes past it. Damage the
 /// run would stop at is refused there, with the archive untouched.
 #[test]
-fn verify_list_befores_the_damage_and_goes_on() {
+fn verify_lists_the_damage_and_goes_on() {
     let case = damaged_zip();
     let run = extract_with(
         &case.archive,
@@ -1149,6 +1149,10 @@ fn a_damaged_file_is_read_back_before_its_entry_is_cut() {
             said.contains(STORED) && said.contains(says),
             "{how}: {said}"
         );
+        // Named as the file it is on disk.
+        if !keep {
+            assert!(said.contains(&format!("'{saved}'")), "{how}: {said}");
+        }
         // Nothing is recorded of it, and the archive still ends past its
         // data.
         let json = hatchzip(&["check", case.archive.to_str().unwrap(), "--json"], &[]);
@@ -1173,7 +1177,7 @@ fn a_damaged_file_is_read_back_before_its_entry_is_cut() {
     let said = text(&run);
     assert_eq!(run.status.code(), Some(1), "{said}");
     assert!(
-        said.contains(DEFLATED) && said.contains("does not read back as it was written"),
+        said.contains(&format!("'{saved}' does not read back as it was written")),
         "{said}"
     );
     let json = hatchzip(&["check", case.archive.to_str().unwrap(), "--json"], &[]);
@@ -1556,6 +1560,11 @@ mod at {
     /// block is stored from byte 32 on.
     pub const COPY_B: usize = 32 + 3_000 + 500;
     pub const COPY_F: usize = 32 + 41_000 + 100;
+    /// The last byte of the packed stream, the end marker of an LZMA2 one,
+    /// in `solid-lzma2.7z`, `one-file.7z` and `solid-deflate.7z`.
+    pub const LZMA2_END: usize = 32 + 22_943 - 1;
+    pub const ONE_FILE_END: usize = 32 + 3_466 - 1;
+    pub const DEFLATE_END: usize = 32 + 21_477 - 1;
 }
 
 /// The fixtures hold what the tests below compare with.
@@ -1770,6 +1779,54 @@ fn a_decoder_failure_in_the_last_file_of_a_7zip_block_costs_that_file_only() {
     assert!(!said.contains("nothing saved of"), "{said}");
     assert_saved(&out, &files, &[("game/f.txt", Some(&saved))]);
     assert_consumed(&archive);
+}
+
+/// Archives from the real 7-Zip with a byte changed at the end of their
+/// stream, where `7zz x` reports a data error for the block yet writes
+/// every file whole: in the last bytes of a solid LZMA2 block and of a block
+/// of one file, which lzma-rust2 fails in the read that hands out the
+/// entry's last bytes, in the end marker of an LZMA2 stream and in the last
+/// byte of a solid Deflate block, which fail only once every entry is out.
+/// None of it is taken for damage: the run stops as it does on any other
+/// error, with nothing cut and nothing saved as `.damaged`, and every file
+/// it wrote is whole. Kept or not, the archive is what it was.
+#[test]
+fn damage_at_the_end_of_a_7zip_stream_stops_the_run_with_nothing_cut() {
+    let mut alone = Files::new();
+    alone.insert("game/a.txt".into(), fixture_text(30_000, 17));
+    for (fixture, at, files) in [
+        ("solid-lzma2.7z", at::LZMA2_END - 4, solid_files()),
+        ("solid-lzma2.7z", at::LZMA2_END - 1, solid_files()),
+        ("solid-lzma2.7z", at::LZMA2_END, solid_files()),
+        ("one-file.7z", at::ONE_FILE_END - 3, alone.clone()),
+        ("one-file.7z", at::ONE_FILE_END - 1, alone.clone()),
+        ("one-file.7z", at::ONE_FILE_END, alone.clone()),
+        ("solid-deflate.7z", at::DEFLATE_END, solid_files()),
+    ] {
+        for more in [
+            &["--skip-damaged"][..],
+            &["--skip-damaged", "--keep-archive"],
+        ] {
+            let what = format!("{fixture} at {at} with {more:?}");
+            let tmp = TempDir::new().unwrap();
+            let archive = damaged_fixture(tmp.path(), fixture, at, 0x01);
+            let before = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let run = extract_with(&archive, &out, more, &[]);
+            let said = text(&run);
+            assert_eq!(run.status.code(), Some(1), "{what}: {said}");
+            assert!(!said.contains("damaged in the archive"), "{what}: {said}");
+            for name in tree(&out) {
+                assert!(
+                    files
+                        .get(&name)
+                        .is_some_and(|f| fs::read(out.join(&name)).unwrap() == *f),
+                    "{what}: {name}"
+                );
+            }
+            assert_eq!(fs::read(&archive).unwrap(), before, "{what}");
+        }
+    }
 }
 
 /// `--only` on a block whose decoder fails in an entry left out: the

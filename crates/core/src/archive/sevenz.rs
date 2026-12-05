@@ -246,28 +246,40 @@ fn take_over_checks(archive: &mut Archive, spans: &[std::ops::Range<usize>]) -> 
 /// taken on the way. A mismatch is reported once every byte has been
 /// handed on, as the error of the read that would have said the data is
 /// over, and leaves the decoder under it as it is.
+///
+/// The check is settled as soon as the entry's last byte is out, and the
+/// decoder is never asked for more. sevenz-rust2 reads one byte past the
+/// last entry of a block to make sure nothing follows, which decodes the
+/// end of the stream; a fault there belongs to no entry. It still fails
+/// the block, after the entries are handed out, as an ordinary error.
 struct Checked<'a> {
     data: &'a mut dyn Read,
     crc: crc32fast::Hasher,
     expected: u64,
+    /// The bytes of the entry not handed out yet.
+    left: u64,
     /// Whether the data ended, and then whether it matched.
     ended: Option<bool>,
+    /// Whether the reader was told how the data ended.
+    told: bool,
 }
 
 impl<'a> Checked<'a> {
-    fn new(data: &'a mut dyn Read, expected: u64) -> Self {
+    fn new(data: &'a mut dyn Read, expected: u64, size: u64) -> Self {
         Self {
             data,
             crc: crc32fast::Hasher::new(),
             expected,
+            left: size,
             ended: None,
+            told: false,
         }
     }
 
     /// Reads whatever the sink left unread, so the checksum is of the whole
     /// entry, and says whether it matched.
     fn finish(mut self) -> io::Result<()> {
-        if self.ended.is_some() {
+        if self.told {
             // The sink read to the end and has dealt with what it was told.
             return Ok(());
         }
@@ -275,25 +287,39 @@ impl<'a> Checked<'a> {
         while self.read(&mut rest)? > 0 {}
         Ok(())
     }
+
+    fn settle(&mut self) {
+        self.ended = Some(u64::from(self.crc.clone().finalize()) == self.expected);
+    }
 }
 
 impl Read for Checked<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let wrong = || io::Error::new(io::ErrorKind::InvalidData, WrongChecksum);
-        match self.ended {
-            Some(true) => return Ok(0),
-            Some(false) => return Err(wrong()),
-            None if buf.is_empty() => return Ok(0),
-            None => {}
+        if buf.is_empty() {
+            return Ok(0);
         }
-        let n = self.data.read(buf)?;
-        if n > 0 {
+        if self.ended.is_none() {
+            let want = buf
+                .len()
+                .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let n = match want {
+                0 => 0,
+                _ => self.data.read(&mut buf[..want])?,
+            };
             self.crc.update(&buf[..n]);
-            return Ok(n);
+            self.left -= n as u64;
+            if n == 0 || self.left == 0 {
+                self.settle();
+            }
+            if n > 0 {
+                return Ok(n);
+            }
         }
-        let matched = u64::from(self.crc.clone().finalize()) == self.expected;
-        self.ended = Some(matched);
-        if matched { Ok(0) } else { Err(wrong()) }
+        self.told = true;
+        match self.ended {
+            Some(true) => Ok(0),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, WrongChecksum)),
+        }
     }
 }
 
@@ -722,7 +748,7 @@ impl Worker for SevenZWorker<'_> {
                 let (item, file) = items.next().expect("one item per block entry");
                 let handed = match self.fmt.checks.crcs.get(file).copied().flatten() {
                     Some(crc) => {
-                        let mut data = Checked::new(data, crc);
+                        let mut data = Checked::new(data, crc, item.size);
                         // A sink that returns without reading to the end,
                         // as one does for a folder, has not seen the check.
                         sink.item(item, &mut data).and_then(|()| {
@@ -921,8 +947,8 @@ mod tests {
             (crc32fast::hash(file), true),
             (crc32fast::hash(file) ^ 1, false),
         ] {
-            let mut block = file;
-            let mut checked = Checked::new(&mut block, u64::from(crc));
+            let mut block = &data[..];
+            let mut checked = Checked::new(&mut block, u64::from(crc), file.len() as u64);
             let mut out = Vec::new();
             let mut buf = [0u8; 16];
             let end = loop {
@@ -943,6 +969,7 @@ mod tests {
             }
             // The sink has seen how it ended, so nothing more is said.
             assert!(checked.finish().is_ok());
+            assert_eq!(block, rest, "nothing past the entry is read");
         }
 
         // A sink that returns before the end has not seen the check, which
@@ -951,8 +978,8 @@ mod tests {
             (crc32fast::hash(file), true),
             (crc32fast::hash(file) ^ 1, false),
         ] {
-            let mut block = file;
-            let mut checked = Checked::new(&mut block, u64::from(crc));
+            let mut block = &data[..];
+            let mut checked = Checked::new(&mut block, u64::from(crc), file.len() as u64);
             let mut some = [0u8; 10];
             assert_eq!(checked.read(&mut some).unwrap(), 10);
             match checked.finish() {
@@ -969,10 +996,27 @@ mod tests {
             }
         }
         let mut fails = Fails;
-        let mut checked = Checked::new(&mut fails, 0);
+        let mut checked = Checked::new(&mut fails, 0, 4);
         let e = checked.read(&mut [0u8; 4]).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::OutOfMemory);
-        assert_eq!(rest.len(), data.len() - 40);
+
+        // A decoder that would fail past the entry's last byte, as one does
+        // at a damaged end of its stream, is never asked: the entry is
+        // whole and its check settled.
+        let mut tail = file.chain(Fails);
+        let mut checked = Checked::new(&mut tail, u64::from(crc32fast::hash(file)), 40);
+        let mut out = Vec::new();
+        checked.read_to_end(&mut out).unwrap();
+        assert_eq!(out, file);
+        assert!(checked.finish().is_ok());
+
+        // Data that ends early is settled by what came out.
+        let mut short = &file[..30];
+        let mut checked = Checked::new(&mut short, u64::from(crc32fast::hash(file)), 40);
+        let mut out = Vec::new();
+        let e = checked.read_to_end(&mut out).unwrap_err();
+        assert!(is_wrong(&e), "{e:?}");
+        assert_eq!(out, &file[..30]);
     }
 
     /// The solid fixtures: a block of several files is checked here, file

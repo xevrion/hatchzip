@@ -1634,6 +1634,23 @@ impl Found {
 /// than a kilobyte.
 const PIECE: usize = 1024;
 
+/// What a failed read of an entry's data with `left` of its bytes still to
+/// come says: damage only where [`archive::read_fault`] knows the failure
+/// for that, and a decoder failure only before the read that would end the
+/// entry. lzma-rust2 finds a damaged end of an LZMA2 chunk once it has put
+/// the chunk's last bytes in the caller's buffer, and then returns the
+/// failure in place of them, so in that read the entry may be whole and
+/// what was decoded of it is lost all the same. 7-Zip writes such an entry
+/// whole. Going past it would keep less, so the run stops there as it does
+/// on any other error, with nothing cut.
+fn read_damage(e: io::Error, proof: Option<Proof>, left: u64) -> anyhow::Error {
+    match proof.and_then(|proof| archive::read_fault(&e, proof)) {
+        Some(Fault::Decode) if left <= PIECE as u64 => e.into(),
+        Some(fault) => DamagedData::of(e.into(), fault),
+        None => e.into(),
+    }
+}
+
 /// What [`fill`] read into its buffer, and how the reading ended.
 struct Filled {
     len: usize,
@@ -2126,11 +2143,10 @@ impl Run<'_> {
     ///
     /// Before any of that stands, the unit is decoded a second time, writing
     /// nothing, and has to fail at the same entries, in the same way, after
-    /// the same bytes. That catches a fault that happened once on the way
-    /// from the drive to the decoder. It does not catch one that repeats: the
-    /// second pass reads through the same system cache, which answers with
-    /// whatever a bad read left in it, and a drive may return the same wrong
-    /// bytes every time.
+    /// the same bytes. That catches a fault that does not repeat on a second
+    /// read. It does not catch one that does: the second pass reads through
+    /// the same system cache, which answers with whatever a bad read left in
+    /// it, and a drive may return the same wrong bytes every time.
     fn extract_unit(
         &self,
         worker: &mut dyn Worker,
@@ -3583,9 +3599,15 @@ impl Written {
     /// not.
     fn read_back(&self, checking: &Checking, buf: &mut [u8]) -> Result<()> {
         let at = self.at(checking.out);
-        let name = self.path.display();
+        // A damaged entry is only ever on disk as its `.damaged` file, so
+        // that is the name a person can look for.
+        let shown = match self.at {
+            At::Damaged => self.on_disk(),
+            At::Final | At::Part => self.path.clone(),
+        };
+        let name = shown.display();
         let on_disk = OnDisk {
-            name: &self.path,
+            name: &shown,
             at: &at,
             from: self.from,
             len: self.len,
@@ -3963,13 +3985,10 @@ impl<'a> Watch<'a> {
         self.found.clear();
     }
 
-    /// A failed read of an entry's data, which says the data is damaged
-    /// only where [`archive::read_fault`] knows the failure for that.
-    fn unread(&self, e: io::Error) -> anyhow::Error {
-        match self.proof.and_then(|proof| archive::read_fault(&e, proof)) {
-            Some(fault) => DamagedData::of(e.into(), fault),
-            None => e.into(),
-        }
+    /// A failed read of an entry's data with `left` of its bytes still to
+    /// come: see [`read_damage`].
+    fn unread(&self, e: io::Error, left: u64) -> anyhow::Error {
+        read_damage(e, self.proof, left)
     }
 
     /// Data that decoded to something other than the archive records.
@@ -4005,7 +4024,7 @@ impl Sink for DiskSink<'_> {
         self.watch.handed += 1;
         if self.only.is_some_and(|o| !picks(o, &item.path)) {
             let mut tally = Tally::new(self.watch.job.skip);
-            return match self.skip(data, &mut tally) {
+            return match self.skip(item, data, &mut tally) {
                 Ok(()) => Ok(()),
                 // Nothing of an entry left out is saved or listed, but it
                 // decides like any other whether the block goes on.
@@ -4022,7 +4041,7 @@ impl Sink for DiskSink<'_> {
 impl DiskSink<'_> {
     /// Reads an entry left out of the selection to its end, so the decoder
     /// still checks it and reaches the next one, and writes nothing.
-    fn skip(&mut self, data: &mut dyn Read, tally: &mut Tally) -> Result<()> {
+    fn skip(&mut self, item: &Item, data: &mut dyn Read, tally: &mut Tally) -> Result<()> {
         let piece = self.piece();
         loop {
             if self.stop.load(Ordering::Relaxed) {
@@ -4031,7 +4050,8 @@ impl DiskSink<'_> {
             let read = fill(data, &mut self.buf, piece);
             tally.add(&self.buf[..read.len]);
             if let Some(e) = read.failed {
-                return Err(self.watch.unread(e));
+                let left = item.size.saturating_sub(tally.bytes);
+                return Err(self.watch.unread(e, left));
             }
             if read.ended {
                 return Ok(());
@@ -4085,7 +4105,7 @@ impl DiskSink<'_> {
                 let mut target = Vec::new();
                 if let Err(e) = data.take(MAX_SYMLINK).read_to_end(&mut target) {
                     // A link is its target; half of one is nothing to keep.
-                    let e = self.watch.unread(e);
+                    let e = self.watch.unread(e, item.size);
                     return self.past(index, item, e, &Tally::default(), |fault| {
                         job.note_damaged(item, 0, fault.into(), 0);
                         Ok(())
@@ -4189,7 +4209,7 @@ impl DiskSink<'_> {
             // Decoders check their CRC when the stream ends, so a read error
             // here is how corruption surfaces.
             if let Some(e) = read.failed {
-                return Err(self.watch.unread(e));
+                return Err(self.watch.unread(e, item.size - tally.bytes));
             }
             if read.ended {
                 break;
@@ -4298,12 +4318,8 @@ impl VerifySink<'_> {
                 return Err(damaged(anyhow!("it is larger than the archive records")));
             }
             if let Some(e) = read.failed {
-                return Err(
-                    match self.proof.and_then(|proof| archive::read_fault(&e, proof)) {
-                        Some(fault) => DamagedData::of(e.into(), fault),
-                        None => anyhow::Error::new(e),
-                    },
-                );
+                let left = item.size.saturating_sub(tally.bytes);
+                return Err(read_damage(e, self.proof, left));
             }
             if read.ended {
                 break;
@@ -4449,8 +4465,6 @@ mod tests {
         }
     }
 
-    /// A front end that only shows a warning still says an extraction went
-    /// past damaged entries, and one with none says nothing new.
     /// A decoder that fails inside a read returns nothing of that read, so
     /// where damage is gone past it is asked for a little at a time: what
     /// came before the failing read is kept, and reported with the failure.
@@ -4523,9 +4537,10 @@ mod tests {
         let out = scratch("damaged-list");
         let journal = |keep: bool, damaged: &str| -> Journal {
             serde_json::from_str(&format!(
-                r#"{{"version":10,"format":"zip","parts":[["game.zip",9]],"tail_start":0,
+                r#"{{"version":{version},"format":"zip","parts":[["game.zip",9]],"tail_start":0,
                     "tail_crc":0,"output":"out","total_size":0,"committed_len":0,"links":[],
-                    "keep":{keep},"skip_damaged":true,"damaged":[{damaged}]}}"#
+                    "keep":{keep},"skip_damaged":true,"damaged":[{damaged}]}}"#,
+                version = crate::journal::DAMAGED_VERSION,
             ))
             .unwrap()
         };
@@ -4585,6 +4600,8 @@ mod tests {
         fs::remove_dir_all(&out).unwrap();
     }
 
+    /// A front end that only shows a warning still says an extraction went
+    /// past damaged entries, and one with none says nothing new.
     #[test]
     fn the_notice_names_the_damaged_entries() {
         let entry = |path: &str, saved| DamagedEntry {

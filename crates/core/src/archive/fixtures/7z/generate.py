@@ -72,6 +72,11 @@ SOLID = {
     "game/f.txt": text(8_000, 16),
 }
 
+# One text file, for a block of one file.
+ALONE = {
+    "game/a.txt": text(30_000, 17),
+}
+
 # What the method fixtures hold, a few KiB.
 TINY = {
     "game/text.txt": text(20_000, 8),
@@ -114,3 +119,5 @@ make("encrypted.7z", TINY, "-mx=1", "-pfixture")
 # `-ms=100f1g`, 7-Zip gives every stored file a block to itself.
 make("solid-lzma2.7z", SOLID, "-m0=lzma2:d=4k:c=4k", "-mmt=2", "-ms=on")
 make("solid-copy.7z", SOLID, "-m0=copy", "-ms=100f1g")
+make("solid-deflate.7z", SOLID, "-m0=deflate", "-ms=on")
+make("one-file.7z", ALONE, "-m0=lzma2:d=64k", "-mmt=1")

@@ -56,7 +56,7 @@ const SELECT_VERSION: u32 = 9;
 /// without a word about the entries that came out damaged, and would leave
 /// the `.damaged` file of a batch that never committed next to the entry it
 /// then extracts again.
-const DAMAGED_VERSION: u32 = 10;
+pub(crate) const DAMAGED_VERSION: u32 = 10;
 const READABLE: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, DAMAGED_VERSION];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
