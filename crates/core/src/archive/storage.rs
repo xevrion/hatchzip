@@ -39,6 +39,8 @@ pub struct Storage {
     whole: AtomicBool,
     reads: Arc<Reads>,
     sfv_checked: AtomicBool,
+    #[cfg(feature = "rar")]
+    selected_rar: bool,
 }
 
 /// How much of the archive its readers have read. Opening a compressed tar
@@ -69,7 +71,75 @@ impl Reads {
 impl Storage {
     /// Opens `path`, plus its sibling volumes if it is part of a split set.
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
-        let paths = volume_set(path)?;
+        Self::open_paths(volume_set(path)?, writable)
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn open_selected_rar(primary: &Path, selected: &[PathBuf]) -> Result<Self> {
+        use std::collections::HashMap;
+
+        let primary = std::path::absolute(primary)?;
+        let rar = rar_naming(&primary)
+            .filter(|rar| rar.index == 0)
+            .context("Open the first volume of the RAR set")?;
+        let mut choices = HashMap::with_capacity(selected.len());
+        for path in selected {
+            let path = std::path::absolute(path)?;
+            let name = path.file_name().context("Select a RAR volume file")?;
+            let belongs = rar_spelling(&path).is_some_and(|candidate| {
+                candidate.index > 0
+                    && rar
+                        .volume(candidate.index)
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        == Some(name)
+            });
+            if !belongs {
+                bail!(
+                    "{} is not a continuation volume of {}",
+                    path.display(),
+                    primary.display()
+                );
+            }
+            if !path.is_file() {
+                bail!("{} is not an available RAR volume file", path.display());
+            }
+            if choices.insert(name.to_os_string(), path).is_some() {
+                bail!("Select only one file for each missing RAR volume");
+            }
+        }
+
+        let mut paths = vec![primary];
+        while let Some(next) = rar.volume(paths.len()) {
+            let chosen = choices.remove(next.file_name().expect("a volume has a name"));
+            match chosen {
+                Some(_) if next.exists() => {
+                    bail!(
+                        "{} is already available next to the first volume",
+                        next.display()
+                    );
+                }
+                Some(path) => paths.push(path),
+                None if next.exists() => paths.push(next),
+                None if choices.is_empty() => break,
+                None => return Err(super::MissingRarVolume { expected: next }.into()),
+            }
+        }
+        if !choices.is_empty() {
+            bail!("The selected RAR volumes do not belong to this set");
+        }
+        let mut storage = Self::open_paths(paths, false)?;
+        storage.protect();
+        storage.selected_rar = true;
+        Ok(storage)
+    }
+
+    #[cfg(feature = "rar")]
+    pub(crate) fn selected_rar(&self) -> bool {
+        self.selected_rar
+    }
+
+    fn open_paths(paths: Vec<PathBuf>, writable: bool) -> Result<Self> {
         let mut parts = Vec::with_capacity(paths.len());
         let mut start = 0;
         for p in paths {
@@ -139,6 +209,8 @@ impl Storage {
             whole: AtomicBool::new(false),
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
+            #[cfg(feature = "rar")]
+            selected_rar: false,
         })
     }
 
@@ -726,9 +798,21 @@ fn rar_volume(path: &Path) -> Option<RarSet> {
     Some(set)
 }
 
-/// [`rar_volume`] by the name alone: a bare `name.rar` is the first volume
-/// of a set whether or not `name.r00` is there, as it may already be gone.
+/// A bare `name.rar` can be the first volume even with `name.r00` gone.
 fn rar_naming(path: &Path) -> Option<RarSet> {
+    let set = rar_spelling(path)?;
+    // A .zNN can also be a ZIP volume. Old RAR names are used for normal
+    // discovery only where the first volume and, for .zNN, .y99 exist.
+    if matches!(set.style, RarStyle::Old)
+        && set.index > 0
+        && (!set.has_volume(0) || (set.index > 800 && !set.has_volume(800)))
+    {
+        return None;
+    }
+    Some(set)
+}
+
+fn rar_spelling(path: &Path) -> Option<RarSet> {
     let name = path.file_name()?.to_str()?;
     let lower = name.to_ascii_lowercase();
     let upper = name.chars().rev().take(3).all(|c| !c.is_ascii_lowercase());
@@ -765,18 +849,12 @@ fn rar_naming(path: &Path) -> Option<RarSet> {
         let n = usize::from(bytes[0] - b'r') * 100
             + usize::from(bytes[1] - b'0') * 10
             + usize::from(bytes[2] - b'0');
-        let set = RarSet {
+        return Some(RarSet {
             stem: path.with_file_name(stem),
             style: RarStyle::Old,
             index: n + 1,
             upper,
-        };
-        // Other formats number their volumes the same way (`.z01` for a
-        // split ZIP), so it is a RAR volume only next to its first one. RAR
-        // reaches `.z00` only after `.y99`, and volumes are deleted from the
-        // last, so `.y99` is there for as long as a `.z` volume is.
-        let past_y = bytes[0] == b'z';
-        return (set.has_volume(0) && (!past_y || set.has_volume(800))).then_some(set);
+        });
     }
     None
 }

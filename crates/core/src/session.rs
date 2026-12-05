@@ -14,6 +14,34 @@ use crate::engine::Job;
 use crate::fsutil;
 use crate::journal::{Journal, Paths, Plan};
 
+/// A complete, explicitly located RAR set, opened for listing and testing.
+#[cfg(feature = "rar")]
+pub struct RarInspection(Job);
+
+#[cfg(feature = "rar")]
+impl RarInspection {
+    pub fn entries(&self) -> impl Iterator<Item = &crate::archive::Item> {
+        self.0.units.iter().flat_map(|unit| &unit.items)
+    }
+
+    pub fn verify(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
+        self.0.verify(on_bytes)
+    }
+}
+
+/// Opens the first volume and locates subsequent siblings and the explicitly
+/// selected missing volumes. A missing part is reported as a
+/// [`crate::archive::MissingRarVolume`].
+#[cfg(feature = "rar")]
+pub fn inspect_rar(
+    primary: &Path,
+    selected: &[PathBuf],
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<RarInspection> {
+    Job::open_selected_rar(primary, selected, password, reads.clone()).map(RarInspection)
+}
+
 /// The first volume of the archive and where its journal lives. Paths are
 /// made absolute so a resume works from any directory.
 pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
