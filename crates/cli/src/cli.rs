@@ -158,7 +158,8 @@ pub enum Command {
             them back. It is never the default, it is asked about with the confirmation, and \
             an interrupted extraction goes past damage only when --skip-damaged is given again. \
             With --keep-archive nothing is removed, so nothing is lost by it. It covers ZIP \
-            entries that are stored or deflated and 7z; a tar has no checksums to find damage \
+            entries that are stored or deflated and 7z blocks in LZMA, LZMA2, bzip2, Deflate \
+            or PPMd; a tar has no checksums to find damage \
             with; a compressed tar, a RAR archive, an encrypted archive and an extraction that \
             replaces existing files refuse it. Damage to the archive's index or headers is \
             refused before anything is extracted, as without it."
