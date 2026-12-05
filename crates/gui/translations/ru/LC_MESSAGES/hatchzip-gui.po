@@ -640,7 +640,3 @@ msgstr "Чтобы они появились, один раз отметьте �
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "Выберите том RAR {}"
-
-#: ui/main-window.slint
-msgid "Put all RAR volumes in one folder to extract."
-msgstr "Поместите все тома RAR в одну папку, чтобы распаковать архив."

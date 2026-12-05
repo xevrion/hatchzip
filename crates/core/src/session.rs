@@ -66,20 +66,30 @@ pub fn inspect_rar_encrypted(
     selected: &[PathBuf],
     password: &mut Option<String>,
     reads: &Arc<Reads>,
-    mut ask: impl FnMut(bool) -> Option<String>,
+    ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<RarInspection> {
+    with_rar_password(password, ask, |password| {
+        let archive = inspect_rar(primary, selected, password, reads)?;
+        archive.0.check_password()?;
+        Ok(archive)
+    })
+}
+
+#[cfg(feature = "rar")]
+fn with_rar_password<T>(
+    password: &mut Option<String>,
+    mut ask: impl FnMut(bool) -> Option<String>,
+    mut open: impl FnMut(Option<&str>) -> Result<T>,
+) -> Result<T> {
+    let mut wrong = false;
     loop {
-        let attempt =
-            inspect_rar(primary, selected, password.as_deref(), reads).and_then(|archive| {
-                archive.0.check_password()?;
-                Ok(archive)
-            });
-        let error = match attempt {
+        let error = match open(password.as_deref()) {
             Ok(archive) => return Ok(archive),
             Err(error) => error,
         };
-        let wrong = error.is::<crate::archive::WrongPassword>();
-        if !wrong && !error.is::<crate::archive::PasswordNeeded>() {
+        if error.is::<crate::archive::WrongPassword>() {
+            wrong = true;
+        } else if !error.is::<crate::archive::PasswordNeeded>() {
             return Err(error);
         }
         let Some(entered) = ask(wrong) else {
@@ -328,14 +338,58 @@ pub fn open_kept_rar(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    open_selected_rar(paths, selected, output, only, true, password, reads)
+}
+
+/// Opens or previews a fresh kept extraction of selected RAR volumes, asking
+/// for a password as needed. Reopen the first volume through [`open`] to resume.
+#[cfg(feature = "rar")]
+#[allow(clippy::too_many_arguments)]
+pub fn open_kept_rar_encrypted(
+    paths: &Paths,
+    selected: &[PathBuf],
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: &mut Option<String>,
+    reads: &Arc<Reads>,
+    ask: impl FnMut(bool) -> Option<String>,
+) -> Result<State> {
+    with_rar_password(password, ask, |password| {
+        let state = open_selected_rar(
+            paths,
+            selected,
+            output.clone(),
+            only,
+            writable,
+            password,
+            reads,
+        )?;
+        if let State::Fresh(job, _) = &state {
+            job.check_password()?;
+        }
+        Ok(state)
+    })
+}
+
+#[cfg(feature = "rar")]
+fn open_selected_rar(
+    paths: &Paths,
+    selected: &[PathBuf],
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
     if paths.exists() {
         bail!("Open the first RAR volume to continue its existing extraction");
     }
     if !paths.beside_archive() {
         bail!("The progress files for this RAR set must be next to its first volume");
     }
-    let job = Job::open_selected_rar(&paths.archive, selected, true, password, reads.clone())?;
-    open_fresh(job, paths, output, only, true)
+    let job = Job::open_selected_rar(&paths.archive, selected, writable, password, reads.clone())?;
+    open_fresh(job, paths, output, only, writable)
 }
 
 fn open_fresh(

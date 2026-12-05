@@ -4,11 +4,7 @@
 //! chosen for "Extract selected…", which extracts only those.
 
 use crate::EntryRow;
-use hatchzip_core::{
-    archive::{Item, Kind},
-    engine::Job,
-    human,
-};
+use hatchzip_core::{archive::Kind, engine::Job, human};
 use slint::{Model, ModelNotify, ModelTracker};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,11 +16,10 @@ pub struct Entry {
 }
 
 pub fn collect(job: &Job) -> Vec<Entry> {
-    collect_items(job.units.iter().rev().flat_map(|u| &u.items))
-}
-
-pub fn collect_items<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<Entry> {
-    items
+    job.units
+        .iter()
+        .rev()
+        .flat_map(|unit| &unit.items)
         .map(|item| Entry {
             path: item.path.to_string_lossy().into(),
             size: item.size,

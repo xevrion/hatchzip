@@ -7,7 +7,7 @@ export enum Screen { empty, loading, opened, error }
 
 // Fresh: nothing extracted yet. Resume: a run stopped halfway. Orphan: every
 // file is out and only the side files are left to clean up.
-export enum Mode { fresh, resume, orphan, inspect }
+export enum Mode { fresh, resume, orphan }
 
 export struct EntryRow {
     name: string,
@@ -73,7 +73,6 @@ component GearButton inherits Rectangle {
 component EntryList inherits VerticalLayout {
     in property <[EntryRow]> entries;
     in property <string> empty-text;
-    in property <bool> allow-choices: true;
     property <int> selected: 0;
     property <length> row-height: 26px;
     // How the click being made changes the selection: 0 only moves the
@@ -147,7 +146,7 @@ component EntryList inherits VerticalLayout {
             // selected…" is a separate checked state, so a screen reader can
             // tell the two apart.
             accessible-item-selected: root.selected == index;
-            accessible-checkable: root.allow-choices;
+            accessible-checkable: true;
             accessible-checked: row.selected;
             accessible-action-default => { root.selected = index; scope.focus(); if row.dir { root.toggle(index, 0); } }
             accessible-action-expand => { root.selected = index; scope.focus(); if row.dir { root.toggle(index, 1); } }
@@ -321,6 +320,7 @@ export component MainWindow inherits Window {
     in property <string> formats: root.supports-rar ? @tr("Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives.") : @tr("Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives.");
     // The half-extracted run being resumed keeps its archive.
     in property <bool> kept-run;
+    in property <bool> kept-only;
     in property <TaskView> task;
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
@@ -603,24 +603,22 @@ export component MainWindow inherits Window {
             EntryList {
                 horizontal-stretch: 1;
                 entries: root.entries;
-                allow-choices: root.mode != Mode.inspect;
                 empty-text: root.mode == Mode.orphan ? @tr("All entries have been extracted.") : @tr("This archive is empty.");
                 toggle(row, action) => { root.toggle-entry(row, action); }
                 navigate(row, right) => { return root.navigate-entry(row, right); }
-                choose(row, mode) => { if root.mode != Mode.inspect { root.choose-entry(row, mode); } }
+                choose(row, mode) => { root.choose-entry(row, mode); }
                 // Like "Extract selected…": only before anything was
                 // extracted, while nothing runs.
-                drag-out: root.drag-out-available && root.mode == Mode.fresh && root.task.phase == Phase.idle;
+                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.kept-only && root.task.phase == Phase.idle;
                 drag-row: root.drag-row;
                 drag-chosen: root.drag-chosen;
                 drag(row) => { root.drag-entries(row); }
             }
-            if root.mode != Mode.inspect: VLine { }
+            VLine { }
             // The plan can outgrow a small window; its content must not
             // push the footer's controls below the window.
             space-scroll := ScrollView {
-                visible: root.mode != Mode.inspect;
-                width: root.mode == Mode.inspect ? 0px : 260px;
+                width: 260px;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: plan-panel.preferred-height;
@@ -723,7 +721,7 @@ export component MainWindow inherits Window {
                             root.verify-first-toggled();
                         }
                     }
-                    CheckBox {
+                    if !root.kept-only: CheckBox {
                         text: @tr("Remove the archive during extraction");
                         checked <=> root.remove-archive;
                         toggled => {
@@ -738,7 +736,7 @@ export component MainWindow inherits Window {
                 // padding inside the Text's box clipped Devanagari vowel signs.
                 spacing: 12px;
                 Text {
-                    text: root.mode == Mode.inspect ? @tr("Put all RAR volumes in one folder to extract.") : root.mode != Mode.fresh ? "" : (root.remove-archive ? @tr("The archive is removed progressively during extraction. An interrupted extraction can be resumed.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.")) + (root.selection-count > 0 ? " " + root.selection-text : "");
+                    text: root.mode != Mode.fresh ? "" : (root.remove-archive && !root.kept-only ? @tr("The archive is removed progressively during extraction. An interrupted extraction can be resumed.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.")) + (root.selection-count > 0 ? " " + root.selection-text : "");
                     color: Theme.muted;
                     font-size: Theme.small-size;
                     wrap: word-wrap;
@@ -754,9 +752,8 @@ export component MainWindow inherits Window {
                         root.extract-selected();
                     }
                 }
-                if root.mode == Mode.fresh || root.mode == Mode.inspect: Button {
+                if root.mode == Mode.fresh: Button {
                     text: @tr("Test");
-                    primary: root.mode == Mode.inspect;
                     clicked => {
                         root.test();
                     }
@@ -768,7 +765,7 @@ export component MainWindow inherits Window {
                         root.give-back();
                     }
                 }
-                if root.mode != Mode.inspect: Button {
+                Button {
                     // With rows chosen, say that this one still takes everything.
                     text: root.mode == Mode.fresh ? (root.selection-count > 0 ? @tr("Extract all") : @tr("Extract")) : (root.mode == Mode.resume ? @tr("Resume extraction") : @tr("Finish"));
                     primary: true;

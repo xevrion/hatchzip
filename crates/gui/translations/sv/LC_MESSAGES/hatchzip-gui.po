@@ -628,7 +628,3 @@ msgstr "Välj Snabbåtgärder och sedan Anpassa… i Finder. Markera HatchZip-å
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "Välj RAR-volym {}"
-
-#: ui/main-window.slint
-msgid "Put all RAR volumes in one folder to extract."
-msgstr "Lägg alla RAR-volymer i samma mapp för att packa upp arkivet."

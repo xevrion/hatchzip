@@ -71,15 +71,6 @@ struct Loaded {
     output: PathBuf,
     job: Option<Job>,
     password: Option<String>,
-    #[cfg(feature = "rar")]
-    rar: Option<RarPreview>,
-}
-
-#[cfg(feature = "rar")]
-struct RarPreview {
-    selected: Vec<PathBuf>,
-    archive_size: u64,
-    count: usize,
 }
 
 #[cfg(feature = "rar")]
@@ -91,37 +82,27 @@ struct RarSelection {
 
 #[cfg(feature = "rar")]
 impl RarSelection {
-    fn load(&mut self) -> Result<Loaded> {
-        let (primary, _) = session::locate(&self.archive)?;
+    fn load(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
+        let (primary, paths) = session::locate(&self.archive)?;
+        if paths.exists() {
+            return load(&self.archive, &mut self.password, reads);
+        }
         let name = primary
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let archive = session::inspect_rar_encrypted(
-            &primary,
+        let state = session::open_kept_rar_encrypted(
+            &paths,
             &self.selected,
+            Output::Default,
+            None,
+            false,
             &mut self.password,
-            &Default::default(),
+            reads,
             |wrong| crate::password::ask(&name, wrong),
         )?;
-        Ok(Loaded {
-            name,
-            total: archive.output_size(),
-            left: None,
-            entries: Entries::new(entries::collect_items(archive.entries())),
-            mode: Mode::Inspect,
-            kept: false,
-            selected: false,
-            output: PathBuf::new(),
-            job: None,
-            password: self.password.clone(),
-            rar: Some(RarPreview {
-                selected: self.selected.clone(),
-                archive_size: archive.archive_size(),
-                count: archive.entries().count(),
-            }),
-        })
+        Ok(loaded_state(state, name, self.password.clone()))
     }
 }
 
@@ -148,6 +129,10 @@ fn load(archive: &Path, password: &mut Option<String>, reads: &Arc<Reads>) -> Re
             entered
         },
     )?;
+    Ok(loaded_state(state, file_name, used_password))
+}
+
+fn loaded_state(state: State, file_name: String, password: Option<String>) -> Loaded {
     let mut kept = false;
     let mut selected = false;
     let (job, mode, output, total, left) = match state {
@@ -173,7 +158,7 @@ fn load(archive: &Path, password: &mut Option<String>, reads: &Arc<Reads>) -> Re
         Some(j) => display_name(j),
         None => file_name,
     };
-    Ok(Loaded {
+    Loaded {
         name,
         total,
         left,
@@ -183,10 +168,8 @@ fn load(archive: &Path, password: &mut Option<String>, reads: &Arc<Reads>) -> Re
         selected,
         output,
         job,
-        password: used_password,
-        #[cfg(feature = "rar")]
-        rar: None,
-    })
+        password,
+    }
 }
 
 /// Plan threads lock it while they work; the UI thread only swaps in a new
@@ -671,18 +654,29 @@ impl App {
         };
         *self.archive.borrow_mut() = Some(path.clone());
         *self.job.borrow_mut() = SharedJob::default();
-        #[cfg(feature = "rar")]
-        self.rar_volumes.borrow_mut().clear();
         self.output_chosen.set(false);
 
+        #[cfg(feature = "rar")]
+        let selected = {
+            let previous = self.rar_volumes.take();
+            if same { previous } else { Vec::new() }
+        };
         std::thread::spawn(move || {
+            #[cfg(not(feature = "rar"))]
             let mut password = password;
+            #[cfg(not(feature = "rar"))]
             let result = load(&path, &mut password, &reads);
             #[cfg(feature = "rar")]
-            let selection = RarSelection {
+            let mut selection = RarSelection {
                 archive: path,
-                selected: Vec::new(),
+                selected,
                 password,
+            };
+            #[cfg(feature = "rar")]
+            let result = if selection.selected.is_empty() {
+                load(&selection.archive, &mut selection.password, &reads)
+            } else {
+                selection.load(&reads)
             };
             post(move |app| {
                 #[cfg(feature = "rar")]
@@ -709,7 +703,10 @@ impl App {
                     self.loaded(generation, Err(error));
                 }
             }
-            Ok(loaded) => self.loaded(generation, Ok(loaded)),
+            Ok(loaded) => {
+                *self.rar_volumes.borrow_mut() = selection.selected;
+                self.loaded(generation, Ok(loaded));
+            }
         }
     }
 
@@ -765,10 +762,13 @@ impl App {
             self.loaded(generation, Err(error));
             return;
         };
+        selection
+            .selected
+            .retain(|p| p.file_name() != path.file_name());
         selection.selected.push(path);
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
-            let result = selection.load();
+            let result = selection.load(&Default::default());
             post(move |app| app.rar_loaded(generation, selection, result));
         });
     }
@@ -796,13 +796,6 @@ impl App {
                 job.storage.original_len(),
             )
         });
-        #[cfg(feature = "rar")]
-        let archive = archive.or_else(|| {
-            loaded
-                .rar
-                .as_ref()
-                .map(|preview| ("RAR".into(), preview.count, preview.archive_size))
-        });
         *self.summary.borrow_mut() = Some(Summary {
             archive,
             left: loaded.left,
@@ -813,6 +806,7 @@ impl App {
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
+        ui.set_kept_only(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
         self.selected_run.set(loaded.selected);
@@ -830,10 +824,6 @@ impl App {
         *self.next_to.borrow_mut() = loaded.output;
         *self.output.borrow_mut() = output;
         *self.job.borrow_mut() = Arc::new(Mutex::new(loaded.job));
-        #[cfg(feature = "rar")]
-        if let Some(preview) = loaded.rar {
-            *self.rar_volumes.borrow_mut() = preview.selected;
-        }
         self.refresh_plan();
     }
 
@@ -904,9 +894,6 @@ impl App {
     }
 
     fn refresh_plan(&self) {
-        if self.mode.get() == Mode::Inspect {
-            return;
-        }
         let ui = self.ui();
         if self.mode.get() == Mode::Orphan {
             ui.set_plan(PlanView {
@@ -964,7 +951,10 @@ impl App {
     /// way it started.
     fn keeps_archive(&self) -> bool {
         match self.mode.get() {
-            Mode::Fresh => !self.ui().get_remove_archive(),
+            Mode::Fresh => {
+                let ui = self.ui();
+                ui.get_kept_only() || !ui.get_remove_archive()
+            }
             _ => self.kept_run.get(),
         }
     }
@@ -1350,9 +1340,6 @@ impl App {
     }
 
     fn extract(&self) {
-        if self.mode.get() == Mode::Inspect {
-            return;
-        }
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
@@ -1380,6 +1367,7 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: None,
             nested: None,
+            selected_rar: self.selected_rar(),
         };
         let mut task = Task::extract(&self.name.borrow(), Some(&output), keep);
         if self.mode.get() == Mode::Resume && self.selected_run.get() {
@@ -1464,6 +1452,7 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: Some(only),
             nested: None,
+            selected_rar: self.selected_rar(),
         };
         let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
         self.start_extraction(task, request);
@@ -1487,7 +1476,7 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        if self.runner.running() || self.mode.get() != Mode::Fresh {
+        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_kept_only() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {
@@ -1594,7 +1583,7 @@ impl App {
 
     /// Stops a half-done extraction for good and makes the archive whole.
     fn give_back(&self) {
-        if self.runner.running() || self.mode.get() == Mode::Inspect {
+        if self.runner.running() {
             return;
         }
         let Some(archive) = self
@@ -1627,7 +1616,7 @@ impl App {
         };
         self.runner.clear_queue();
         #[cfg(feature = "rar")]
-        if self.mode.get() == Mode::Inspect {
+        if !self.rar_volumes.borrow().is_empty() {
             let request = Request::TestRar {
                 archive,
                 selected: self.rar_volumes.borrow().clone(),
@@ -1641,6 +1630,13 @@ impl App {
             password: self.password.borrow().clone(),
         };
         self.runner.start(Task::test(&self.name.borrow()), request);
+    }
+
+    fn selected_rar(&self) -> Vec<PathBuf> {
+        #[cfg(feature = "rar")]
+        return self.rar_volumes.borrow().clone();
+        #[cfg(not(feature = "rar"))]
+        Vec::new()
     }
 
     fn back(&self) {

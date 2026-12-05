@@ -628,7 +628,3 @@ msgstr "इन्हें देखने के लिए Finder में Qui
 #: ui/messages.slint
 msgid "Select RAR volume {}"
 msgstr "RAR वॉल्यूम {} चुनें"
-
-#: ui/main-window.slint
-msgid "Put all RAR volumes in one folder to extract."
-msgstr "एक्सट्रैक्ट करने के लिए सभी RAR वॉल्यूम एक ही फ़ोल्डर में रखें।"
