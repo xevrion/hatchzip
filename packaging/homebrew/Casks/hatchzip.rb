@@ -4,9 +4,9 @@
 cask "hatchzip" do
   arch arm: "aarch64", intel: "x86_64"
 
-  version "0.1.12"
-  sha256 arm:   "957fd4ee1e28d069cca655f55f5aea948d197401d63e75308d19cdc64e237ea2",
-         intel: "4d37d16ff3ad2021edefec5c14c94b563f920963f108182540187eccfed8cbbc"
+  version "0.1.13"
+  sha256 arm:   "f22f334d20a7418e1f8695bbf71286dc3b80484bcb00b8fc5c17ebb7a9285847",
+         intel: "a83a2b2b0417c43c4032d377d5c696d74c157421c28a50bce1165e4e959a0b88"
 
   url "https://github.com/xevrion/hatchzip/releases/download/v#{version}/HatchZip-#{arch}.dmg"
   name "HatchZip"

@@ -1,0 +1,48 @@
+# `pip install hatchzip` puts the `hatchzip` command on PATH. maturin builds
+# the CLI crate as a plain program inside a wheel (`bindings = "bin"`), so
+# there is no Python module and nothing to import. The release workflow
+# builds the wheels and the sdist; see "PyPI" in packaging/README.md.
+#
+# It lives at the root so the readme and every license file sit inside the
+# project folder, which the sdist and the wheel metadata require.
+
+[build-system]
+requires = ["maturin>=1.9.4,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "hatchzip"
+# Taken from the workspace version in Cargo.toml.
+dynamic = ["version"]
+description = "Extract huge archives in place: the archive shrinks as your files hatch, so you only need room for the output."
+readme = "packaging/pypi/README.md"
+requires-python = ">=3.8"
+license = "MIT OR Apache-2.0"
+# UnRAR's license too: the wheels are built with the `rar` feature, like
+# every other download.
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "LICENSE-UNRAR"]
+keywords = ["zip", "7z", "rar", "tar", "extract", "archive", "unzip", "disk-space"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: System Administrators",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+    "Topic :: System :: Archiving :: Compression",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://hatchzip.dev"
+Source = "https://github.com/xevrion/hatchzip"
+Issues = "https://github.com/xevrion/hatchzip/issues"
+Changelog = "https://github.com/xevrion/hatchzip/releases"
+Documentation = "https://github.com/xevrion/hatchzip#usage"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/cli/Cargo.toml"
+features = ["rar"]

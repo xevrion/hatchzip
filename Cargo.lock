@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-core"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "aes",
  "anyhow",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-gui"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-shell"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "tempfile",
@@ -3864,9 +3864,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"

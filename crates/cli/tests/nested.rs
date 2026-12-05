@@ -590,3 +590,73 @@ fn a_windows_link_is_not_followed_or_extracted() {
     assert!(outside.exists(), "what it points at is untouched");
     assert!(!out.join("link").exists(), "nothing was extracted");
 }
+
+fn split_parts(bytes: &[u8], name: &str, count: usize) -> Vec<(String, Vec<u8>)> {
+    bytes
+        .chunks(bytes.len().div_ceil(count))
+        .enumerate()
+        .map(|(i, c)| (format!("{name}.{:03}", i + 1), c.to_vec()))
+        .collect()
+}
+
+#[test]
+fn a_numbered_split_archive_inside_is_extracted_once_as_a_set() {
+    let tmp = TempDir::new().unwrap();
+    let files = split_files();
+    let mut zip = split_parts(
+        &fs::read(zip_of(tmp.path(), "a.zip", &files)).unwrap(),
+        "a.zip",
+        3,
+    );
+    let sevenz = split_parts(
+        &fs::read(sevenz_of(tmp.path(), "b.7z", &files, true)).unwrap(),
+        "b.7z",
+        3,
+    );
+    let jar = split_parts(&zip_bytes(&[("mod.class", b"x")]), "mod.jar", 2);
+    zip.swap(0, 1);
+
+    let all: Vec<_> = zip.iter().chain(&sevenz).chain(&jar).collect();
+    let archive = tmp.path().join("outer.zip");
+    fs::write(&archive, outer_of(&all)).unwrap();
+    let out = tmp.path().join("out");
+
+    assert_ok(&extract_nested(&archive, &out, &[]));
+    assert_tree(&out.join("a"), &files);
+    assert_tree(&out.join("b"), &files);
+    for (name, _) in zip.iter().chain(&sevenz) {
+        assert!(!out.join(name).exists(), "{name} is left");
+    }
+    assert_parts(&out, &jar.iter().collect::<Vec<_>>());
+    assert!(!out.join("mod").exists());
+}
+
+#[test]
+fn an_incomplete_or_mixed_numbered_split_is_not_extracted() {
+    let tmp = TempDir::new().unwrap();
+    let files = split_files();
+    let parts = split_parts(
+        &fs::read(sevenz_of(tmp.path(), "gap.7z", &files, true)).unwrap(),
+        "gap.7z",
+        3,
+    );
+    let kept = [&parts[0], &parts[2]];
+    let out = tmp.path().join("out");
+    let archive = tmp.path().join("gap.zip");
+    fs::write(&archive, outer_of(&kept)).unwrap();
+    assert_ok(&extract_nested(&archive, &out, &[]));
+    assert_parts(&out, &kept);
+    assert!(!out.join("gap").exists());
+
+    let mixed = split_parts(
+        &fs::read(zip_of(tmp.path(), "mix.zip", &files)).unwrap(),
+        "mix.zip",
+        3,
+    );
+    fs::write(out.join(&mixed[2].0), &mixed[2].1).unwrap();
+    let archive2 = tmp.path().join("mix.zip");
+    fs::write(&archive2, outer_of(&[&mixed[0], &mixed[1]])).unwrap();
+    assert_ok(&extract_nested(&archive2, &out, &[]));
+    assert_parts(&out, &mixed.iter().collect::<Vec<_>>());
+    assert!(!out.join("mix").exists());
+}

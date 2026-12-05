@@ -13,6 +13,7 @@ runs, so any step can be repeated by hand.
 | `HatchZip-aarch64.dmg`, `HatchZip-x86_64.dmg` | `HatchZip.app`, with the CLI and man page inside | `hdiutil`, `codesign`, [dmgbuild](https://dmgbuild.readthedocs.io) | macOS |
 | `hatchzip_amd64.deb`, `hatchzip-x86_64.rpm` | App, CLI, `hz` link, man pages, completions, menu entry, icons | [nfpm](https://nfpm.goreleaser.com) | Ubuntu 22.04 |
 | `HatchZip-x86_64.AppImage` | App | [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy), [appimagetool](https://github.com/AppImage/appimagetool) | Ubuntu 22.04 |
+| PyPI `hatchzip` wheels and sdist (not on the releases page) | The CLI | [maturin](https://www.maturin.rs); see [PyPI](#pypi) | Each OS |
 
 Every file gets a `.sha256` next to it. Every package is installed and run
 before anything is published: in clean Ubuntu 22.04 and Fedora containers
@@ -405,6 +406,88 @@ To set it up, on a Mac signed in to the Apple Developer account:
 A Developer ID certificate is valid for five years. Apps signed with it
 keep working after it expires, since the signature is timestamped; new
 releases need a new certificate in `MACOS_CERT_P12`.
+
+## PyPI
+
+`pip install hatchzip` (or `pipx install hatchzip`, `uv tool install
+hatchzip`) puts the `hatchzip` command on PATH. `pyproject.toml` at the root
+of the repository has maturin build the CLI crate as a plain program inside
+a wheel (`bindings = "bin"`), with the `rar` feature and the version from
+Cargo; there is no Python module. The wheel holds `hatchzip` and the three
+license files; not `hz`, the man page or the completions, which
+`hatchzip man` and `hatchzip completions <shell>` print.
+
+The release workflow builds, on every run:
+
+| Wheel | Built on |
+|---|---|
+| Linux x86_64, manylinux2014 (glibc 2.17 or newer); Linux aarch64, manylinux_2_28 (glibc 2.28 or newer) | The manylinux containers, aarch64 cross compiled (the 2014 ARM cross compiler can't build UnRAR's C++14) |
+| Linux x86_64 and aarch64, musllinux 1.2 (Alpine and others) | The musl cross containers |
+| macOS universal2 (Intel and Apple Silicon in one binary) | macOS 15 |
+| Windows x64 | Windows Server 2025 |
+
+plus an sdist, which pip builds from source on any other system with Rust
+and a C++ compiler. The Linux x86_64 glibc, macOS and Windows wheels are
+installed into a fresh venv and smoke tested like the other downloads.
+
+On a tag, the `pypi` job uploads them after the GitHub release is
+published, with [Trusted
+Publishing](https://docs.pypi.org/trusted-publishers/): PyPI trusts
+`release.yml` in `xevrion/hatchzip`, run in the `pypi` environment, so no
+API token exists anywhere. It does nothing until the repository variable
+`PUBLISH_PYPI` is `true`. PyPI never lets a file be replaced, so a version
+it already has is skipped; a broken release is fixed with a new version.
+
+These wheels are built by maturin, not repackaged from the release
+tarballs, so their binaries are not the ones the signing steps above sign.
+On macOS that is fine in practice: pip writes the files itself and doesn't
+mark them as downloaded, so Gatekeeper doesn't check them, and the Apple
+Silicon half carries the linker's ad hoc signature, which is all macOS
+needs to run it. On Windows the program in the wheel is unsigned, like
+every Windows download until Windows signing is set up.
+
+### Setting it up, once
+
+The name is free on PyPI today, but a pending publisher does not reserve
+it: the name is only taken by the first upload, by whoever uploads first.
+So do this before tagging 0.1.13, and let that release publish it.
+
+1. Create an account at <https://pypi.org/account/register/>, verify the
+   email address, and turn on two-factor authentication (Account settings,
+   Two factor authentication). PyPI requires 2FA before it lets an account
+   publish.
+2. Go to <https://pypi.org/manage/account/publishing/> and, under "Add a
+   new pending publisher", choose GitHub and fill in:
+
+   | Field | Value |
+   |---|---|
+   | PyPI Project Name | `hatchzip` |
+   | Owner | `xevrion` |
+   | Repository name | `hatchzip` |
+   | Workflow name | `release.yml` |
+   | Environment name | `pypi` |
+
+3. In the repository, Settings, Environments, New environment, named
+   `pypi`. Under "Deployment branches and tags", choose "Selected branches
+   and tags" and add the tag rule `v*`, so nothing but a release tag can
+   publish. Required reviewers are optional: with yourself as one, every
+   upload waits for a click in the run.
+4. Settings, Secrets and variables, Actions, Variables, New repository
+   variable: `PUBLISH_PYPI` = `true`.
+5. Tag the release as usual. When the run is done,
+   <https://pypi.org/project/hatchzip/> exists, the pending publisher has
+   become the project's trusted publisher, and `pipx install hatchzip`
+   works. If the `pypi` job failed, fix the setup and rerun only that job.
+
+To stop publishing, set `PUBLISH_PYPI` to anything else; to cut PyPI off
+entirely, remove the trusted publisher on the project's Publishing page.
+
+To build a wheel by hand, with Rust and a C++ compiler:
+
+```sh
+pipx run maturin build --release --locked --out dist
+pipx install dist/hatchzip-*.whl
+```
 
 ## Package managers
 

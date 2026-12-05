@@ -164,6 +164,8 @@ Homebrew, Scoop and Chocolatey are live. winget is in review, and the AUR packag
 |---|---|---|
 | Arch Linux (AUR) | Not published yet. Until then, use the AppImage or the install script | App and CLI |
 | Windows (winget) | In review; until it is accepted, use the setup | App and CLI, same as the setup |
+| Linux and macOS (Nix) | `nix run github:xevrion/hatchzip` (add `#hatchzip-rar` for RAR) | CLI |
+| Linux, macOS and Windows (pip) | `pipx install hatchzip` | CLI, with RAR |
 | Windows (Chocolatey) | `choco install hatchzip` | App and CLI, same as the setup |
 | Windows (Scoop) | `scoop bucket add xevrion https://github.com/xevrion/scoop-bucket`, then `scoop install xevrion/hatchzip` | CLI |
 | macOS and Linux (Homebrew) | `brew install xevrion/tap/hatchzip` | CLI |
@@ -178,6 +180,14 @@ cargo install hatchzip
 This builds the command line tool from [crates.io](https://crates.io/crates/hatchzip). The engine is a library too: [`hatchzip-core`](https://crates.io/crates/hatchzip-core). It reads every format but RAR; `cargo install hatchzip --features rar` adds RAR support, which compiles UnRAR's C++ source under its own [license](#license) and needs a C++ compiler.
 
 With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), `cargo binstall hatchzip` downloads the release build for your system instead of compiling it, with RAR support, on Linux, macOS and Windows (x64; Arm on Linux and macOS).
+
+### With pip
+
+```sh
+pipx install hatchzip
+```
+
+This installs the command line tool from [PyPI](https://pypi.org/project/hatchzip/), with RAR support, on Linux (x64 and Arm, glibc and musl), macOS and Windows (x64). `uv tool install hatchzip` and `pip install hatchzip` in a virtual environment work too. The package holds the program itself, built from the same source with the same features as the other downloads, and runs no Python code.
 
 ### With Nix
 
@@ -207,7 +217,6 @@ You can also install it into your profile:
 ```sh
 nix profile install github:xevrion/hatchzip#hatchzip-rar
 ```
-
 
 ### From source
 
@@ -328,6 +337,16 @@ hatchzip extract bundle.zip --nested
 With `--nested`, once the archives given are extracted, HatchZip looks among the files they wrote for archives and extracts those too, each into its own folder next to it. A file counts as an archive only when its name has an archive extension and its contents start with that format's signature, so a `.jar` or a `.docx` is left alone. It goes one level deep: archives inside those are not looked for. A split set counts once, by its first volume. Only files the run wrote are considered, never files that were already in the output folder.
 
 HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app does not have this option.
+
+### From a URL
+
+HatchZip itself never touches the network. To extract an archive straight from a URL, [HatchZip Link](https://github.com/xevrion/hatchzip-link) is a separate tool built on the same engine: it checks whether the archive fits before downloading it, resumes an interrupted download, verifies it, then extracts it in place.
+
+```sh
+cargo install hatchzip-link
+hatchzip-link --check https://example.com/dataset.zip -o data
+hatchzip-link https://example.com/dataset.zip -o data
+```
 
 ### Stop and resume
 
@@ -492,6 +511,23 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
 
 With several archives, the status is that of the first archive that did not succeed.
+
+### Using HatchZip from AI agents
+
+[skills/hatchzip/SKILL.md](skills/hatchzip/SKILL.md) is an agent skill for Claude Code and other agents that read the Agent Skills format. It tells an agent to reach for HatchZip when an archive won't fit, to run `hatchzip check --json` first, to keep the archive when there is room, and to ask you before extracting in place, since that removes the archive. To install it in Claude Code, as a plugin that updates with HatchZip:
+
+```
+/plugin install hatchzip --marketplace xevrion/hatchzip
+```
+
+On Claude Code before 2.1.275, run `/plugin marketplace add xevrion/hatchzip`, then `/plugin install hatchzip@hatchzip`. To copy the skill by hand instead, or for another agent that reads skills from a folder:
+
+```sh
+mkdir -p ~/.claude/skills/hatchzip
+curl -fsSL https://raw.githubusercontent.com/xevrion/hatchzip/main/skills/hatchzip/SKILL.md -o ~/.claude/skills/hatchzip/SKILL.md
+```
+
+The skill only tells the agent how to use HatchZip; the agent still needs the `hatchzip` command (see [Installation](#installation)) and asks for it if it's missing.
 
 ## Is HatchZip safe
 

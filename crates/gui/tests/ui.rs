@@ -1288,6 +1288,70 @@ fn give_back_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+/// The restore button works on the archive on screen. A run on one archive
+/// remembers it in the runner; opening a half-extracted archive afterwards
+/// must not bring that earlier one back to the button.
+fn give_back_on_screen_flow(scheme: ColorScheme, tag: &str) {
+    let a_dir = tempfile::tempdir().unwrap();
+    let a = make_zip(a_dir.path());
+    let b_dir = tempfile::tempdir().unwrap();
+    let b = make_zip(b_dir.path());
+    // B is half extracted before the window ever sees it.
+    let (b_primary, b_paths) = session::locate(&b).unwrap();
+    let reads = Default::default();
+    let State::Fresh(job, out) = session::open(
+        &b_primary,
+        &b_paths,
+        session::Output::Default,
+        None,
+        true,
+        None,
+        &reads,
+    )
+    .unwrap() else {
+        panic!("a new archive opens fresh");
+    };
+    session::begin(&job, &b_paths, out, false, None).unwrap();
+    drop(job);
+
+    let drops = Drops::default();
+    let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+
+    // Extract A to the end: the runner now remembers A.
+    (drops.on_drop.borrow().as_ref().unwrap())(a.clone());
+    let w = ui.as_weak();
+    wait_until("A to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened
+            && ui.get_plan().ready
+            && ui.get_mode() == hatchzip_gui::Mode::Fresh
+    });
+    ui.invoke_extract();
+    let w = ui.as_weak();
+    wait_until("A extracted", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+
+    // Open B, which is half extracted, and ask for it back.
+    (drops.on_drop.borrow().as_ref().unwrap())(b.clone());
+    let w = ui.as_weak();
+    wait_until("B to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_mode() == hatchzip_gui::Mode::Resume
+    });
+    ui.invoke_give_back();
+    let w = ui.as_weak();
+    wait_until("B restored", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert!(!b_paths.exists(), "B's journal is gone");
+    assert!(b.exists(), "B is whole again");
+    shot(ui.window(), &format!("{tag}-17-given-back-on-screen"));
+    ui.hide().unwrap();
+}
+
 /// Only where the menu entries are plain files under `$XDG_DATA_HOME`, which
 /// the test points at a temporary folder; elsewhere it would touch the real
 /// registry.
@@ -1765,6 +1829,7 @@ fn windows_end_to_end() {
         task_window_states(scheme, tag);
         password_flow(scheme, tag);
         give_back_flow(scheme, tag);
+        give_back_on_screen_flow(scheme, tag);
         if linux {
             shell_switch_flow(scheme, tag, data.path());
         }

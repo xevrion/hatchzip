@@ -10,6 +10,26 @@
   Cross-Origin-Resource-Policy: same-origin
   Strict-Transport-Security: max-age=31536000
 
+# The space calculator runs one script of its own, space.js, and nothing
+# else: no analytics, and no connections at all. `!` drops the site-wide
+# policy first, since Cloudflare would otherwise send both and the browser
+# would enforce both. This is for Cloudflare Pages only: Netlify has no `!`,
+# so there both policies would apply and the site-wide one would block
+# space.js. hatchzip.dev is served by GitHub Pages, which drops this file;
+# there the meta CSP in space.html and zh-space.html is the one that applies.
+/space.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+/space
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+/zh-space.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+/zh-space
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+
 # index.html links style.css?v=N. Bump N whenever the CSS changes, since
 # browsers keep this file for a year without asking again.
 /style.css

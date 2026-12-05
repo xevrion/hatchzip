@@ -412,7 +412,11 @@ fn report(
             );
         }
     } else {
-        let short = human(plan.needed + plan.keep_free - plan.free);
+        let short = human(
+            plan.needed
+                .saturating_add(plan.keep_free)
+                .saturating_sub(plan.free),
+        );
         println!(
             "{ERROR}Insufficient disk space:{ERROR:#} {short} more is required. Free up space or lower --keep-free."
         );

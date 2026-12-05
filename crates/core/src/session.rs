@@ -84,14 +84,6 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             Some(last) if last.exists() => volumes.push(last),
             _ => return false,
         }
-        let beyond_a_gap = written.iter().any(|w| {
-            w.parent() == primary.parent()
-                && !volumes.contains(w)
-                && storage::first_volume(w) == primary
-        });
-        if beyond_a_gap {
-            return false;
-        }
     } else {
         for index in 0.. {
             let Some(volume) = storage::volume_path(primary, index) else {
@@ -102,6 +94,14 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             }
             volumes.push(volume);
         }
+    }
+    let beyond_a_gap = written.iter().any(|w| {
+        w.parent() == primary.parent()
+            && !volumes.contains(w)
+            && storage::first_volume(w) == primary
+    });
+    if beyond_a_gap {
+        return false;
     }
     volumes
         .iter()
@@ -782,11 +782,11 @@ pub struct SpacePlan {
 impl SpacePlan {
     /// Whether an extraction that keeps the archive would fit too.
     pub fn normal_fits(&self) -> bool {
-        self.free >= self.normal_needs + self.keep_free
+        self.free >= self.normal_needs.saturating_add(self.keep_free)
     }
 
     pub fn in_place_fits(&self) -> bool {
-        self.free >= self.in_place_needs + self.keep_free
+        self.free >= self.in_place_needs.saturating_add(self.keep_free)
     }
 }
 
@@ -865,7 +865,9 @@ pub fn plan(
     } else {
         (in_place_needs, in_place_end)
     };
-    let fits = free >= needed + keep_free;
+    // Saturating: a reserve of u64::MAX, which a library caller could
+    // still pass, means nothing fits rather than everything.
+    let fits = free >= needed.saturating_add(keep_free);
     Ok(SpacePlan {
         free,
         needed,
