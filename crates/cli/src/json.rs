@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hatchzip_core::archive::{Item, Kind};
+use hatchzip_core::archive::{BlockRestarts, Item, Kind, Restarts, Unmapped};
 use serde::Serialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -97,7 +97,74 @@ pub struct CheckArchive {
     #[serde(flatten)]
     pub archive: ArchiveMetadata,
     pub space_plan: Option<CheckSpacePlan>,
+    /// The large solid blocks of a 7z archive: empty for an archive without
+    /// one, `null` when the archive was not read.
+    pub solid_blocks: Option<Vec<CheckSolidBlock>>,
     pub error: Option<String>,
+}
+
+/// What a solid block's data says about decoding it from the middle. It
+/// describes the archive only: a block is freed once it is fully extracted
+/// whatever this says.
+#[derive(Serialize)]
+pub struct CheckSolidBlock {
+    pub packed_size_bytes: u64,
+    pub uncompressed_size_bytes: u64,
+    pub method: String,
+    /// `null` when the block was not searched.
+    pub restart_points: Option<u64>,
+    /// `null` unless there are restart points.
+    pub max_restart_spacing_bytes: Option<u64>,
+    pub no_restart_points_reason: Option<NoRestartPoints>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum NoRestartPoints {
+    NoDictionaryResets,
+    Lzma,
+    Filter,
+    Bcj2,
+    Encrypted,
+    OtherMethod,
+    InvalidChunks,
+    TooManyChunks,
+    ReadError,
+}
+
+impl NoRestartPoints {
+    pub fn of(restarts: &Restarts) -> Option<Self> {
+        Some(match restarts {
+            Restarts::Mapped { points: 0, .. } => Self::NoDictionaryResets,
+            Restarts::Mapped { .. } => return None,
+            Restarts::Unmapped(Unmapped::Lzma) => Self::Lzma,
+            Restarts::Unmapped(Unmapped::Filter) => Self::Filter,
+            Restarts::Unmapped(Unmapped::Bcj2) => Self::Bcj2,
+            Restarts::Unmapped(Unmapped::Encrypted) => Self::Encrypted,
+            Restarts::Unmapped(Unmapped::OtherMethod) => Self::OtherMethod,
+            Restarts::Unmapped(Unmapped::Invalid) => Self::InvalidChunks,
+            Restarts::Unmapped(Unmapped::TooLong) => Self::TooManyChunks,
+            Restarts::Unmapped(Unmapped::Unreadable) => Self::ReadError,
+        })
+    }
+}
+
+impl From<&BlockRestarts> for CheckSolidBlock {
+    fn from(block: &BlockRestarts) -> Self {
+        let (points, spacing) = match block.restarts {
+            Restarts::Mapped { points: 0, .. } => (Some(0), None),
+            Restarts::Mapped { points, widest } => (Some(points), Some(widest)),
+            Restarts::Unmapped(_) => (None, None),
+        };
+        Self {
+            packed_size_bytes: block.packed,
+            uncompressed_size_bytes: block.unpacked,
+            method: block.method.clone(),
+            restart_points: points,
+            max_restart_spacing_bytes: spacing,
+            no_restart_points_reason: NoRestartPoints::of(&block.restarts),
+        }
+    }
 }
 
 #[derive(Serialize)]

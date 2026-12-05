@@ -718,6 +718,247 @@ fn check_json_keeps_results_when_one_archive_is_unreadable() {
     );
 }
 
+/// A 7z archive made by the real 7-Zip (`crates/core/src/archive/fixtures/7z`),
+/// copied so the file in the repository is never the one opened.
+fn sevenz_fixture(dir: &Path, name: &str) -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/archive/fixtures/7z")
+        .join(name);
+    let archive = dir.join(name);
+    fs::copy(from, &archive).unwrap();
+    archive
+}
+
+/// The fixtures are far below the size from which a block counts as large,
+/// so the tests lower it the way the streaming tests do.
+const SMALL_BLOCKS: (&str, &str) = ("HATCHZIP_STREAM_STEP", "4096");
+
+fn check_json(archive: &Path, args: &[&str], env: &[(&str, &str)]) -> serde_json::Value {
+    let mut all = vec![
+        "check",
+        archive.to_str().unwrap(),
+        "--json",
+        "--keep-free",
+        "0",
+    ];
+    all.extend_from_slice(args);
+    let run = hatchzip(&all, env);
+    assert_ok(&run);
+    let document: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    document["archives"][0].clone()
+}
+
+#[test]
+fn check_json_reports_restart_points_of_large_7z_blocks() {
+    let tmp = TempDir::new().unwrap();
+    let block = |points: serde_json::Value, spacing: serde_json::Value, why: serde_json::Value| {
+        serde_json::json!({
+            "restart_points": points,
+            "max_restart_spacing_bytes": spacing,
+            "no_restart_points_reason": why,
+        })
+    };
+    let null = serde_json::Value::Null;
+    for (name, method, expected) in [
+        (
+            "resets.7z",
+            "LZMA2",
+            block(2.into(), 1_048_576.into(), null.clone()),
+        ),
+        (
+            "dense.7z",
+            "LZMA2",
+            block(4.into(), 131_072.into(), null.clone()),
+        ),
+        (
+            "one-piece.7z",
+            "LZMA2",
+            block(0.into(), null.clone(), "no_dictionary_resets".into()),
+        ),
+        (
+            "lzma.7z",
+            "LZMA",
+            block(null.clone(), null.clone(), "lzma".into()),
+        ),
+        (
+            "filter.7z",
+            "BCJ_X86 LZMA2",
+            block(null.clone(), null.clone(), "filter".into()),
+        ),
+        (
+            "bcj2.7z",
+            "BCJ2 LZMA2 LZMA LZMA",
+            block(null.clone(), null.clone(), "bcj2".into()),
+        ),
+        (
+            "ppmd.7z",
+            "PPMD",
+            block(null.clone(), null.clone(), "other_method".into()),
+        ),
+        (
+            "encrypted.7z",
+            "LZMA2 AES256_SHA256",
+            block(null.clone(), null.clone(), "encrypted".into()),
+        ),
+    ] {
+        let archive = sevenz_fixture(tmp.path(), name);
+        let before = snapshot(&archive);
+        let result = check_json(&archive, &["--password", "fixture"], &[SMALL_BLOCKS]);
+
+        // The fields that were there before are untouched.
+        assert_eq!(result["state"], "fresh", "{name}");
+        assert_eq!(result["format"], "7z");
+        assert!(result["error"].is_null());
+        assert!(result["space_plan"]["fits_in_place"].is_boolean());
+
+        let blocks = result["solid_blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1, "{name}");
+        let mut found = blocks[0].clone();
+        let fields = found.as_object_mut().unwrap();
+        assert_eq!(fields.remove("method").unwrap(), method, "{name}");
+        let packed = fields
+            .remove("packed_size_bytes")
+            .unwrap()
+            .as_u64()
+            .unwrap();
+        let unpacked = fields.remove("uncompressed_size_bytes").unwrap();
+        assert!(packed > 0 && packed < before[0].1.len() as u64, "{name}");
+        assert!(unpacked.as_u64().unwrap() > packed, "{name}");
+        assert_eq!(found, expected, "{name}");
+
+        // Checking reads: the archive is as it was, with nothing beside it.
+        assert_unchanged(&before);
+        assert_no_side_files(&archive);
+    }
+}
+
+/// A block is only looked at from the size at which freeing space inside
+/// it could matter, and only a 7z archive has such blocks.
+#[test]
+fn check_json_lists_no_blocks_for_small_or_other_archives() {
+    let tmp = TempDir::new().unwrap();
+    let archive = sevenz_fixture(tmp.path(), "resets.7z");
+    assert_eq!(
+        check_json(&archive, &[], &[])["solid_blocks"],
+        serde_json::json!([])
+    );
+
+    let (zip, _) = small_zip(tmp.path());
+    let result = check_json(&zip, &[], &[SMALL_BLOCKS]);
+    assert_eq!(result["solid_blocks"], serde_json::json!([]));
+
+    let missing = tmp.path().join("missing.7z");
+    let run = hatchzip(&["check", missing.to_str().unwrap(), "--json"], &[]);
+    let document: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(document["archives"][0]["solid_blocks"].is_null());
+}
+
+/// A half-extracted archive still has its blocks where they were, and the
+/// saved index to find them by.
+#[test]
+fn check_json_reports_restart_points_when_resuming() {
+    let tmp = TempDir::new().unwrap();
+    let archive = sevenz_fixture(tmp.path(), "resets.7z");
+    let out = tmp.path().join("out");
+    // The folders are the batch done before the block; stop once they are
+    // journaled.
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert!(side_files(&archive)[0].exists());
+
+    let result = check_json(&archive, &[], &[SMALL_BLOCKS]);
+    assert_eq!(result["state"], "resuming");
+    assert_eq!(result["solid_blocks"][0]["restart_points"], 2);
+    assert_eq!(
+        result["solid_blocks"][0]["max_restart_spacing_bytes"],
+        1_048_576
+    );
+}
+
+/// Several large blocks come in the order they have in the archive, and the
+/// text sums them up in one line.
+#[test]
+fn check_sums_up_several_large_blocks() {
+    let tmp = TempDir::new().unwrap();
+    let archive = sevenz_of(tmp.path(), "game.7z", &sample_files(), true);
+    // Even the two blocks of a few short text files count as large here.
+    let tiny = ("HATCHZIP_STREAM_STEP", "64");
+
+    let result = check_json(&archive, &[], &[tiny]);
+    let blocks = result["solid_blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    // The block with the 3 MB file was written before the other two.
+    assert!(blocks[0]["packed_size_bytes"].as_u64().unwrap() > 3_000_000);
+    assert!(blocks[1]["packed_size_bytes"].as_u64().unwrap() < 10_000);
+    let with_points = blocks
+        .iter()
+        .filter(|b| b["restart_points"].as_u64().is_some_and(|n| n > 0))
+        .count();
+
+    let run = hatchzip(
+        &["check", archive.to_str().unwrap(), "--keep-free", "0"],
+        &[tiny],
+    );
+    assert_ok(&run);
+    let said = stdout(&run);
+    let expected = format!("restart points were found in {with_points} of 3 large solid blocks");
+    assert!(said.contains(&expected), "{said}");
+    assert!(
+        said.contains("released only after it is fully extracted"),
+        "{said}"
+    );
+}
+
+/// The one line `check` adds says what the block is like and that it is
+/// still freed whole. It must not read as if space were freed inside it.
+#[test]
+fn check_notes_restart_points_without_promising_anything() {
+    let tmp = TempDir::new().unwrap();
+    let check = |name: &str, args: &[&str], env: &[(&str, &str)]| {
+        let archive = sevenz_fixture(tmp.path(), name);
+        let mut all = vec!["check", archive.to_str().unwrap(), "--keep-free", "0"];
+        all.extend_from_slice(args);
+        let run = hatchzip(&all, env);
+        assert_ok(&run);
+        stdout(&run)
+    };
+    let whole = "released only after it is fully extracted";
+
+    let with = check("resets.7z", &[], &[SMALL_BLOCKS]);
+    assert!(
+        with.contains("has 2 restart points, at most 1.0 MB of output apart"),
+        "{with}"
+    );
+    assert!(with.contains(whole), "{with}");
+
+    let without = check("one-piece.7z", &[], &[SMALL_BLOCKS]);
+    assert!(without.contains("has no restart points"), "{without}");
+    assert!(without.contains(whole), "{without}");
+
+    let filtered = check("filter.7z", &[], &[SMALL_BLOCKS]);
+    assert!(
+        filtered.contains("was not searched for restart points"),
+        "{filtered}"
+    );
+
+    // Nothing is said about a small block, a kept archive, or under --quiet.
+    for (args, env) in [
+        (&[][..], &[][..]),
+        (&["--keep-archive"][..], &[SMALL_BLOCKS][..]),
+        (&["--quiet"][..], &[SMALL_BLOCKS][..]),
+    ] {
+        let said = check("resets.7z", args, env);
+        assert!(!said.contains("restart"), "{args:?}: {said}");
+    }
+}
+
 #[test]
 fn completions_exist_for_every_shell() {
     for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {

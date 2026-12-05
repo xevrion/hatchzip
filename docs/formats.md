@@ -21,7 +21,7 @@ The protocol: flush the outputs, write and flush the journal, then punch up to t
 
 | Format | Restart granularity available | Crate | Work needed |
 |---|---|---|---|
-| 7z | **Done** (`crates/core/src/archive/sevenz.rs`). Per folder (solid block), truncating from the end like ZIP. Inside a folder, only at LZMA2 full-reset chunks. Decodes LZMA, LZMA2, BCJ, bzip2, Deflate, PPMd, Zstandard, LZ4 and Brotli; any other coder is refused before extraction starts, since finding it while decoding would come after the blocks behind it were freed. | `sevenz-rust2` (Apache-2.0): `BlockDecoder` decodes one folder from our own `Read + Seek`; pack positions and sizes are public. | Freeing space inside one solid block is the remaining work; 7-Zip's defaults can put a whole archive in one block. |
+| 7z | **Done** (`crates/core/src/archive/sevenz.rs`). Per folder (solid block), truncating from the end like ZIP. Inside a folder, only at LZMA2 full-reset chunks. Decodes LZMA, LZMA2, BCJ, bzip2, Deflate, PPMd, Zstandard, LZ4 and Brotli; any other coder is refused before extraction starts, since finding it while decoding would come after the blocks behind it were freed. | `sevenz-rust2` (Apache-2.0): `BlockDecoder` decodes one folder from our own `Read + Seek`; pack positions and sizes are public. | Freeing space inside one solid block is the remaining work; 7-Zip's defaults can put a whole archive in one block. `check` reports whether a large block holds restart points; see [7z solid blocks](#7z-solid-blocks). |
 | Split archives | **Done** (`crates/core/src/archive/storage.rs`) for byte splits. | n/a | `.7z.001` and `.zip.001` are byte splits of one archive. |
 | Native split ZIP (`.z01`, ..., `.zip`) | **Done** (`crates/core/src/archive/zip.rs`, naming in `storage.rs`). Per entry, as for any ZIP; a part is deleted once the cut falls before it. | `zip` 9 refuses an end record whose disk differs from the central directory's disk and a ZIP64 locator with more than one disk, and otherwise reads offsets relative to a part as offsets in one file. So HatchZip parses the end records and central directory itself and gives the crate the same index rewritten for the joined parts, as if they were one file. | See [How it works](how-it-works.md#native-split-zip). Not tested with sets from WinZip or WinRAR; Info-ZIP's naming past `.z99` (`.z100`) and its offset convention (counted from the start of each part file, the split marker in `.z01` included) are what the Info-ZIP tests check on CI. |
 | tar | **Done** (`crates/core/src/archive/tar.rs`) for uncompressed tar, per entry. | `tar` (MIT or Apache) | |
@@ -30,6 +30,52 @@ The protocol: flush the outputs, write and flush the journal, then punch up to t
 | `.tar.xz` | **Done** (`crates/core/src/archive/tarxz.rs`, container in `xz.rs`). A point is the start of an xz block; xz's multithreaded default writes a block every three dictionaries of output, `-T1` writes one, which is refused in place. Every block's CRC-32 or CRC-64 is checked. The container is parsed from its end (footer, index, block headers) and blocks already punched away are trusted only for the extents the index records. SHA-256 checks, unknown filters, concatenated streams and LZMA2 dictionaries over 1 GiB are refused. An unchecked stream (`--check=none`) is refused for in-place extraction, since damage inside a block could not be caught before its bytes are freed. | `lzma-rust2` 0.23.0 (Apache-2.0, pure Rust): `Lzma2Reader` and the `BcjReader`/`DeltaReader` filters, one fresh chain per block. | Done for multi-block files. Restarting inside a block would need the decoder state `lzma-rust2` keeps private, so a single-block file is extracted only while the archive is kept. |
 | `.tar.zst` | **Done** (`crates/core/src/archive/tarzst.rs`). A point is the start of a zstd frame; each frame's XXH64 is verified before the frame behind it is freed. Skippable frames are skipped, including `pzstd`'s before every frame and the seekable format's table. The `zstd` CLI writes one frame even with `-T0`, so a single-frame file is refused in place and extracts with `--keep-archive`. Refused before anything is touched: dictionaries, windows over 1 GiB. Frames without a checksum are refused in place, as xz's `--check=none` is. | `zstd` 0.14 (BSD-3-Clause, libzstd; already in the tree through sevenz-rust2), one bounded frame at a time. The container is parsed here, since the frame extents and checksum flag are not exposed. | Done for multi-frame files. Restarting inside a frame needs the decoder state libzstd keeps private, so the usual single frame is extracted only while the archive is kept. |
 | RAR | **Done** (`crates/core/src/archive/rar.rs`) per file, for archives that are not solid, behind the `rar` cargo feature. Files follow one another with their headers inline, as in tar, so the archive is truncated behind each committed file and a volume goes once every file reaching into it is out. The headers are read in Rust, and decrypted there for archives with encrypted file names (`-hp`); UnRAR only decodes. A stored file that lies whole in one volume is streamed like a tar entry, with resume points anywhere. Inside a compressed file there is no resume point: UnRAR can't save its decoder's state. | `unrar-ng-sys` 0.7.7 (MIT or Apache) builds UnRAR 7.21 beta 1 from source (its `version.hpp`), under its own freeware license (see below). It replaced `unrar_sys` 0.5.8 (UnRAR 7.01), whose structs are declared `repr(C)` while UnRAR's are packed, so every field after the first pointer sat at the wrong offset. The safe `unrar` crates read a file into memory or onto disk and have no data callback, so the engine would need a second copy of every file. `rars` (Apache-2.0, pure Rust, takes `Read + Seek`) is new and its own README asks for more testing. | Solid RAR is extracted only while the archive is kept. Links are not done. `restore` refuses archives with encrypted file names: it takes no password, which they need to be listed and to get a new, encrypted end of archive header. |
+
+## 7z solid blocks
+
+A solid block is freed only once all of it is extracted. What exists so far only reads: it finds where a block could be decoded from the middle, and `hatchzip check` reports it. Extraction, the journal and what is freed are unchanged.
+
+An LZMA2 stream is a list of chunks and a zero byte. Each chunk's header gives its packed and unpacked length, and its control byte says what the chunk resets:
+
+| Control byte | Chunk | Resets |
+|---|---|---|
+| `0x00` | End of the stream | |
+| `0x01` | Uncompressed | Dictionary |
+| `0x02` | Uncompressed | Nothing |
+| `0x80` to `0x9F` | LZMA | Nothing |
+| `0xA0` to `0xBF` | LZMA | State |
+| `0xC0` to `0xDF` | LZMA | State and properties |
+| `0xE0` to `0xFF` | LZMA | State, properties and dictionary |
+
+A chunk that resets the dictionary borrows nothing from the output before it, so a fresh decoder started there needs no saved state. Those chunks are the restart points. `crates/core/src/archive/lzma2.rs` follows the chunk headers of a block, one small read per chunk and nothing decoded, and returns them. A stream is accepted only if a decoder could accept it: it begins with a dictionary reset, every reset is followed by new properties before LZMA data, every chunk lies inside the block's packed bytes, the end marker is the block's last byte, and the chunks add up to exactly the output the header declares. The bytes are untrusted, so sizes are added with checks, and the walk stops after 4,194,304 chunk headers per archive or 1,048,576 restart points per block and reports the block as not mapped.
+
+`check` reports this for every 7z block of 512 MiB of output or more, the size from which a single file is streamed: one note in its text, and a `solid_blocks` list in `--json` with the number of restart points and the most output between two of them. Only a block that is LZMA2 and nothing else is searched. For the others the report says why not:
+
+| Block | Reported as |
+|---|---|
+| LZMA2 with no dictionary reset after its start | `no_dictionary_resets`: zero restart points |
+| LZMA, the method before LZMA2, which has no chunks | `lzma` |
+| A filter (BCJ, ARM64, Delta) in front of LZMA2 | `filter`: the chunk headers are there, but a restart also needs the filter's state, which is not worked out |
+| BCJ2, which reads four packed streams at once | `bcj2` |
+| Encrypted | `encrypted` |
+| PPMd, Bzip2, Deflate and any other method | `other_method` |
+| Chunk headers that do not form the stream the header declares | `invalid_chunks` |
+| More chunks or points than the limits above | `too_many_chunks` |
+| The archive could not be read where the block lies | `read_error` |
+
+Whether a block has restart points depends on how it was written. Measured with 7-Zip 26.05 on an Apple M6 with 12 threads (macOS 27.0, APFS):
+
+| Command | Block | Restart points |
+|---|---|---|
+| `7zz a -mf=off` (level 5, 32 MiB dictionary, all 12 threads) on 771.5 MB in 208 entries | One LZMA2 block, 146.1 MB packed | 5, 128 MiB of output apart |
+| The same with `-mmt=2` | One LZMA2 block, 145.4 MB packed | None |
+| `-mx=1 -mmt=4` (256 KiB dictionary) on 2.2 MB | One LZMA2 block | 2, 1 MiB of output apart |
+| `-m0=lzma2:d=64k:c=128k -mmt=4` on 540 KB | One LZMA2 block | 4, 128 KiB of output apart |
+| `-m0=lzma2:d=64k -mmt=1` on 450 KB | One LZMA2 block | None |
+
+`check` took 0.02 s on each of the two archives of 771.5 MB of output, with the archive in the page cache and a debug build. The last three rows are fixtures in `crates/core/src/archive/fixtures/7z`, which also holds one small archive each for LZMA, PPMd, a filter in front of LZMA2, BCJ2 and an encrypted block. The tests decode each LZMA2 fixture the ordinary way, with every file's CRC-32 checked, then again from every restart point with a fresh `Lzma2Reader` that is given only the bytes from that point on, and compare the two. They also cut a stream at every byte and damage it at random, and check that the walk answers without a panic. The `sevenz` fuzz target runs the walk on blocks of any size.
+
+Not measured: other 7-Zip versions and thread counts, other programs that write 7z, and how long the walk takes on a large block that is not in the page cache, where it costs one read per chunk.
 
 ## `.tar.bz2`
 

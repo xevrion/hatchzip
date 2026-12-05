@@ -47,7 +47,8 @@ use crate::archive::resumable::{self, Decoder};
 use crate::archive::storage::{Reads, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
 use crate::archive::{
-    self, Codec, Format, Item, Kind, PasswordCheck, Sink, SolidWalker, Stream, Unit,
+    self, BlockRestarts, Codec, Format, Item, Kind, PasswordCheck, Sink, SolidWalker, Stream, Unit,
+    lzma2,
 };
 use crate::journal::{Journal, Link, Paths, Resume, TarAt};
 use crate::{folders, fsutil, platform, replace};
@@ -922,6 +923,26 @@ impl Job {
                 )
             })
         })
+    }
+
+    /// What the solid blocks of at least `min` bytes of output say about
+    /// decoding them from the middle, in archive order. Only reads, and
+    /// changes nothing about how they are extracted.
+    pub fn block_restarts(&self, min: u64) -> Vec<BlockRestarts> {
+        let mut budget = lzma2::Budget::default();
+        self.units
+            .iter()
+            .rev()
+            .filter(|u| u.size() >= min)
+            .filter_map(|u| self.format.restarts(u, &mut budget))
+            .collect()
+    }
+
+    /// [`block_restarts`](Self::block_restarts) for the blocks large enough
+    /// that freeing space inside them could matter: the size from which a
+    /// single file is streamed.
+    pub fn large_block_restarts(&self) -> Vec<BlockRestarts> {
+        self.block_restarts(stream_threshold())
     }
 
     pub fn item_count(&self) -> usize {

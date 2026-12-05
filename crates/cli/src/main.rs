@@ -19,7 +19,9 @@ use cli::{
     Space, Target,
 };
 use hatchzip_core::archive::storage::{Reads, Storage};
-use hatchzip_core::archive::{Damaged, Kind, PasswordNeeded, WrongPassword};
+use hatchzip_core::archive::{
+    BlockRestarts, Damaged, Kind, PasswordNeeded, Restarts, WrongPassword,
+};
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::human;
 use hatchzip_core::journal::{Journal, Paths};
@@ -483,6 +485,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                 };
 
                 let refusal = job.in_place_refusal();
+                let blocks = solid_blocks(&job);
 
                 match session::plan(&job, &out, false, space.keep_free, keep) {
                     Ok(plan) => {
@@ -507,6 +510,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                     fits_with_archive_kept: Some(plan.normal_fits()),
                                     in_place_refusal_reason: refusal,
                                 }),
+                                solid_blocks: Some(blocks),
                                 error: None,
                             },
                             code,
@@ -527,6 +531,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                 };
 
                 let refusal = job.in_place_refusal();
+                let blocks = solid_blocks(&job);
 
                 match session::keeps_archive(&journal, keep) {
                     Err(error) => check_json_failure(metadata, error),
@@ -555,6 +560,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                             },
                                             in_place_refusal_reason: refusal,
                                         }),
+                                        solid_blocks: Some(blocks),
                                         error: None,
                                     },
                                     code,
@@ -577,6 +583,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                         remaining_uncompressed_size_bytes: Some(0),
                     },
                     space_plan: None,
+                    solid_blocks: None,
                     error: None,
                 },
                 0,
@@ -612,6 +619,82 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
     Ok(first_code)
 }
 
+fn solid_blocks(job: &Job) -> Vec<json::CheckSolidBlock> {
+    job.large_block_restarts().iter().map(Into::into).collect()
+}
+
+/// One line on what the large solid blocks of a 7z archive hold in the way
+/// of restart points. It reports what the archive is like and nothing more:
+/// no block is freed before it is fully extracted, so it must not read as
+/// if one were.
+fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
+    let spacing = |b: &BlockRestarts| match b.restarts {
+        Restarts::Mapped {
+            points: 1..,
+            widest,
+        } => Some(widest),
+        _ => None,
+    };
+    let apart = |widest: u64| format!("at most {} of output apart", human(widest));
+    let what = match blocks {
+        [] => return None,
+        [block] => {
+            let has = match block.restarts {
+                Restarts::Mapped {
+                    points: points @ 1..,
+                    widest,
+                } => format!(
+                    "has {}, {}",
+                    count(points, "restart point", "restart points"),
+                    apart(widest)
+                ),
+                _ => no_restart_points(block),
+            };
+            format!("one solid block holds {} and {has}", human(block.unpacked))
+        }
+        _ => {
+            let found = blocks.iter().filter_map(spacing);
+            let widest = found.clone().max().map(apart);
+            format!(
+                "restart points were found in {} of {} large solid blocks{}",
+                found.count(),
+                blocks.len(),
+                widest.map_or(String::new(), |w| format!(", {w}"))
+            )
+        }
+    };
+    Some(format!(
+        "{what}. A solid block is released only after it is fully extracted."
+    ))
+}
+
+/// What to say of a block [`restart_note`] has no restart points for.
+fn no_restart_points(block: &BlockRestarts) -> String {
+    use json::NoRestartPoints as Why;
+    let unsearched = |why: &str| format!("was not searched for restart points: {why}");
+    match Why::of(&block.restarts) {
+        Some(Why::Lzma) => "has no restart points: LZMA data has none".into(),
+        Some(Why::Filter) => unsearched("a filter sits in front of its LZMA2 data"),
+        Some(Why::Bcj2) => unsearched("it uses BCJ2"),
+        Some(Why::Encrypted) => unsearched("it is encrypted"),
+        Some(Why::OtherMethod) => unsearched(&format!("it uses {}", block.method)),
+        Some(Why::InvalidChunks) => {
+            "could not be searched for restart points: its LZMA2 chunk headers are not valid".into()
+        }
+        Some(Why::TooManyChunks) => {
+            "was not searched to its end for restart points: it has more LZMA2 chunks than are \
+             followed"
+                .into()
+        }
+        Some(Why::ReadError) => {
+            "could not be searched for restart points: its data could not be read".into()
+        }
+        Some(Why::NoDictionaryResets) | None => {
+            "has no restart points: its LZMA2 data was written in one piece".into()
+        }
+    }
+}
+
 fn check_json_failure(
     metadata: json::ArchiveMetadata,
     error: anyhow::Error,
@@ -623,6 +706,7 @@ fn check_json_failure(
         json::CheckArchive {
             archive: metadata,
             space_plan: None,
+            solid_blocks: None,
             error: Some(message),
         },
         code,
@@ -641,6 +725,7 @@ fn check(
         State::Fresh(job, out) => {
             in_place_possible(&job, keep)?;
             let fits = report(&job, &out, None, space.keep_free, keep)?;
+            say_restarts(&job, keep);
             // Anything that would stop replacing them, extract reports.
             if let Ok(found) = session::existing(&job, &out)
                 && !found.is_empty()
@@ -661,7 +746,9 @@ fn check(
         }
         State::Resume(job, journal) => {
             let keep = session::keeps_archive(&journal, keep)?;
-            report(&job, &journal.output, Some(&journal), space.keep_free, keep)?
+            let fits = report(&job, &journal.output, Some(&journal), space.keep_free, keep)?;
+            say_restarts(&job, keep);
+            fits
         }
         State::Orphan(_) => {
             say!("All entries are already extracted. Run extract to complete the cleanup.");
@@ -669,6 +756,19 @@ fn check(
         }
     };
     Ok(if fits { 0 } else { EXIT_NO_SPACE })
+}
+
+/// Says what [`restart_note`] has to say. Only `check` does: reading the
+/// chunk headers of a large block takes a read per chunk, which an
+/// extraction has no use for. A kept archive is never released at all, so
+/// the note would say nothing about it.
+fn say_restarts(job: &Job, keep: bool) {
+    if keep || QUIET.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(note) = restart_note(&job.large_block_restarts()) {
+        say!("  {DIM}note: {note}{DIM:#}");
+    }
 }
 
 /// Refuses, before anything is touched, an archive that can only be

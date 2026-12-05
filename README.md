@@ -258,7 +258,7 @@ game.zip  180.2 MB zip, 200.0 MB uncompressed in 22 entries
   available after              30.6 MB
 ```
 
-`check` reads the archive's index and the disk's free space and changes nothing. "Standard extraction needs" is what extracting while keeping the archive requires; when that fits too, `check` says so. `hatchzip check game.zip --keep-archive` shows the plan for keeping it.
+`check` reads the archive's index and the disk's free space and changes nothing. "Standard extraction needs" is what extracting while keeping the archive requires; when that fits too, `check` says so. `hatchzip check game.zip --keep-archive` shows the plan for keeping it. For a 7z archive with a solid block of 512 MiB of output or more, `check` adds a note on whether the block holds restart points, places where decoding could begin with nothing saved. The block is released only after it is fully extracted either way.
 
 ### Extract
 
@@ -494,6 +494,17 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
 
 When in-place extraction is refused, `check --json` exits with code `1`, sets `in_place_refusal_reason`, and leaves the archive result's `error` field as `null`. The archive can still be extracted with `--keep-archive` when that mode is supported.
+
+`check --json` also has a `solid_blocks` list, with one object for every 7z solid block of 512 MiB of output or more, in archive order. It is empty for every other archive and `null` whenever `space_plan` is `null`. It describes the archive only: a solid block is released once it is fully extracted, whatever the list says.
+
+| Field | Meaning |
+|---|---|
+| `packed_size_bytes` | The block's size in the archive |
+| `uncompressed_size_bytes` | The size of the files the block holds |
+| `method` | The block's compression methods, such as `LZMA2` or `BCJ_X86 LZMA2` |
+| `restart_points` | Places inside the block where decoding could begin with nothing saved: LZMA2 chunks that reset the dictionary. `0` when the block has none, `null` when it was not searched |
+| `max_restart_spacing_bytes` | The most output between two neighbouring restart points, counting the block's start and end; `null` when there are no restart points |
+| `no_restart_points_reason` | `null` when there are restart points. Otherwise `no_dictionary_resets` (LZMA2 written in one piece), `lzma`, `filter`, `bcj2`, `encrypted`, `other_method`, `invalid_chunks`, `too_many_chunks` or `read_error`; see the [format notes](docs/formats.md#7z-solid-blocks) |
 
 Each archive result has an `error` field containing an error message or `null`. If one archive in a multi-archive command cannot be read, the other results are still emitted. The command continues through the inputs and exits with the status of the first archive that did not succeed.
 

@@ -24,7 +24,7 @@ So HatchZip works from the end. Each format describes its archive as a list of *
 
 Units are extracted in reverse order of their position in the file. After each batch the archive is truncated to where the lowest unit of the batch begins.
 
-A solid 7z block can only be decoded from its beginning, so it is freed only once all of it is extracted. That makes the largest unit the main cost of in-place extraction: the run needs free space for the output plus roughly the largest unit. 7-Zip's default settings can put a whole archive into one block, which leaves nothing to gain; the space check reports this before anything is touched.
+A solid 7z block can only be decoded from its beginning, so it is freed only once all of it is extracted. That makes the largest unit the main cost of in-place extraction: the run needs free space for the output plus roughly the largest unit. 7-Zip's default settings can put a whole archive into one block, which leaves nothing to gain; the space check reports this before anything is touched. For a block of 512 MiB of output or more, `hatchzip check` also says whether its LZMA2 data holds restart points, places where decoding could begin with nothing saved ([format notes](formats.md#7z-solid-blocks)). That is a report only: the block is still freed whole.
 
 For one large file the same cost is avoided where the filesystem can punch holes: see [Freeing space inside a large file](#freeing-space-inside-a-large-file).
 

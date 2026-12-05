@@ -1,8 +1,9 @@
 //! What every fuzz target shares. The parsers read archives from disk, so
 //! each input is written to a file under the name the target gives it, then
 //! taken through the same read-only path as `hatchzip test`: open, plan,
-//! decode every unit, write nothing. Nothing here extracts, since extraction
-//! deletes its input.
+//! decode every unit, write nothing, and through the block report of
+//! `hatchzip check`. Nothing here extracts, since extraction deletes its
+//! input.
 //!
 //! An error is the expected answer to a damaged archive. Only a panic, a
 //! crash, a hang or running out of memory is a finding.
@@ -70,6 +71,9 @@ pub fn check(name: &str, data: &[u8]) {
     if !job.is_stream() {
         let _ = job.space_needed(true, false);
     }
+    // The LZMA2 chunk headers `check` follows in a large 7z block, here in
+    // a block of any size, since no input is large.
+    let _ = job.block_restarts(0);
     if job.remaining_size() <= MAX_DECODED {
         let _ = job.verify(&|_: u64| {});
     }
