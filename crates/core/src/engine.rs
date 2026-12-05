@@ -2196,8 +2196,9 @@ fn remove_after_extract(batch: &[Unit], out: &Path) {
 }
 
 /// A run that crashed after deleting the archive but before cleaning up only
-/// has its links and side files left to deal with. Returns a warning for the
-/// person if the folders could not be set.
+/// has its links and side files left to deal with; `session::open` hands
+/// one over only once every entry is journaled as extracted. Returns a
+/// warning for the person if the folders could not be set.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Option<String>> {
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
