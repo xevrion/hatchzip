@@ -50,7 +50,8 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 
 - **Never delete files named `*.hatchzip*`** next to the archive or in the output folder. They are HatchZip's progress record.
 - **To continue,** run exactly the same command again. It resumes where it stopped.
-- **To undo a started extraction,** `hatchzip restore ARCHIVE` puts the extracted files back into a normal archive.
+- **To undo a started extraction,** `hatchzip restore ARCHIVE` makes what is left of the archive a normal archive again. Files already extracted stay in the output folder.
+- **If the message mentions antivirus software or a file that disappeared,** stop and show the user the whole message. Never change antivirus settings, add an exclusion or take a file out of quarantine yourself: whether the archive can be trusted is the user's decision.
 
 ## Exit status
 

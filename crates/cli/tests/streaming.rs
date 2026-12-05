@@ -66,6 +66,16 @@ fn packed_size(archive: &Path) -> u64 {
 /// `method` is used for the huge entry; the rest are stored or deflated in
 /// turn, so the ordinary path runs alongside.
 fn build_zip(dir: &Path, files: &Files, method: CompressionMethod) -> PathBuf {
+    build_zip_as(dir, files, method, None)
+}
+
+/// The same, with the huge entry given `mode` as its Unix permissions.
+fn build_zip_as(
+    dir: &Path,
+    files: &Files,
+    method: CompressionMethod,
+    mode: Option<u32>,
+) -> PathBuf {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.add_directory("game/saves/", SimpleFileOptions::default())
         .unwrap();
@@ -77,8 +87,11 @@ fn build_zip(dir: &Path, files: &Files, method: CompressionMethod) -> PathBuf {
         } else {
             CompressionMethod::Deflated
         };
-        zip.start_file(name, SimpleFileOptions::default().compression_method(m))
-            .unwrap();
+        let mut options = SimpleFileOptions::default().compression_method(m);
+        if let Some(mode) = mode.filter(|_| name == HUGE) {
+            options = options.unix_permissions(mode);
+        }
+        zip.start_file(name, options).unwrap();
         zip.write_all(data).unwrap();
     }
     let path = dir.join("game.zip");
@@ -272,6 +285,286 @@ fn crashes_around_the_final_commit_of_a_streamed_entry() {
             assert_tree(&out, &files);
             assert_consumed(&archive);
         }
+    }
+}
+
+fn journal(archive: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
+}
+
+/// Where the huge entry's data ends in a ZIP archive.
+fn data_end(archive: &Path) -> u64 {
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let entry = zip.by_name(HUGE).unwrap();
+    entry.data_start().unwrap() + entry.compressed_size()
+}
+
+/// What a run that stopped inside the huge entry must leave: the entry at
+/// its full extent, and every byte from the resume point in force on as it
+/// was, or all of it when no point is. Returns the byte that point restarts
+/// in.
+fn check_stopped(archive: &Path, original: &[u8], end: u64, what: &str) -> Option<u64> {
+    for p in side_files(archive) {
+        assert!(p.exists(), "{what}: {} is missing", p.display());
+    }
+    let now = fs::read(archive).unwrap();
+    assert!(
+        now.len() as u64 >= end,
+        "{what}: the archive was cut to {} inside an entry that ends at {end}",
+        now.len()
+    );
+    let byte = journal(archive)["resume"]["bit"].as_u64().map(|b| b / 8);
+    let from = byte.unwrap_or(0) as usize;
+    assert!(
+        now[from..] == original[from..now.len()],
+        "{what}: the archive changed past the resume point"
+    );
+    byte
+}
+
+/// A streamed file is read back at every resume point, before the point is
+/// journaled and the archive bytes behind it are freed. One that was cut
+/// short or replaced by then stops the run with the last good point still in
+/// force, and the next run writes that stretch again.
+#[test]
+fn a_streamed_entry_changed_before_a_resume_point_frees_nothing_past_the_last_one() {
+    let part = format!("{HUGE}.hatchzip-part");
+    let cases = [
+        (
+            "HATCHZIP_TRUNCATE_AFTER_EXTRACT",
+            "changed while it was extracted",
+        ),
+        ("HATCHZIP_REPLACE_AFTER_EXTRACT", "does not read back"),
+    ];
+    let archives = [
+        (files(), CompressionMethod::Stored),
+        (deflate_files(), CompressionMethod::Deflated),
+    ];
+    for (files, method) in &archives {
+        for (knob, says) in cases {
+            // With no point journaled yet, and with three.
+            for after in ["0", "3"] {
+                let what = format!("{method:?} {knob}#{after}");
+                let tmp = TempDir::new().unwrap();
+                let archive = build_zip(tmp.path(), files, *method);
+                let original = fs::read(&archive).unwrap();
+                let end = data_end(&archive);
+                let out = tmp.path().join("out");
+
+                let run = extract(
+                    &archive,
+                    &out,
+                    &stream_env(&[(knob, &part), ("HATCHZIP_CHANGE_AFTER", after)]),
+                );
+                let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+                assert!(!run.status.success(), "{what}: the run should have stopped");
+                assert!(stderr.contains(HUGE), "{what}: {stderr}");
+                assert!(stderr.contains(says), "{what}: {stderr}");
+                let point = check_stopped(&archive, &original, end, &what);
+                assert_eq!(
+                    point.is_some(),
+                    after != "0",
+                    "{what}: a point was journaled for output that failed its check"
+                );
+
+                assert_ok(&extract(&archive, &out, &stream_env(&[])));
+                assert_tree(&out, files);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// At the commit, the stretch since the last point is all the archive still
+/// holds of a streamed file. A file replaced by then is cut back to that
+/// point by the next run and finished again.
+#[test]
+fn a_streamed_entry_replaced_before_its_commit_is_finished_again() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &files, CompressionMethod::Stored);
+    let original = fs::read(&archive).unwrap();
+    let end = data_end(&archive);
+    let out = tmp.path().join("out");
+
+    let run = extract(
+        &archive,
+        &out,
+        &stream_env(&[("HATCHZIP_REPLACE_AFTER_EXTRACT", HUGE)]),
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+    assert!(!run.status.success(), "the run should have stopped");
+    assert!(stderr.contains(HUGE), "{stderr}");
+    assert!(stderr.contains("does not read back"), "{stderr}");
+    let point = check_stopped(&archive, &original, end, "replaced");
+    assert!(point.is_some(), "the last point should still be in force");
+
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A streamed file that is gone at its commit can't be extracted again: the
+/// archive bytes behind all but its last stretch are freed. The run stops
+/// without cutting anything more and says to put the file back, and once it
+/// is back the next run finishes it.
+#[test]
+fn a_streamed_entry_removed_before_its_commit_waits_for_the_file_to_come_back() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &files, CompressionMethod::Stored);
+    let original = fs::read(&archive).unwrap();
+    let end = data_end(&archive);
+    let out = tmp.path().join("out");
+
+    let run = extract(
+        &archive,
+        &out,
+        &stream_env(&[("HATCHZIP_REMOVE_AFTER_EXTRACT", HUGE)]),
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+    assert!(!run.status.success(), "the run should have stopped");
+    assert!(stderr.contains(HUGE), "{stderr}");
+    assert!(stderr.contains("disappeared"), "{stderr}");
+    assert!(stderr.contains("Put the file back"), "{stderr}");
+    let point = check_stopped(&archive, &original, end, "removed");
+    assert!(point.is_some(), "the last point should still be in force");
+
+    // Without the file there is nothing to continue, and nothing is cut.
+    assert!(!extract(&archive, &out, &stream_env(&[])).status.success());
+    assert_eq!(check_stopped(&archive, &original, end, "still gone"), point);
+
+    // Back as it was, as a quarantine would return it.
+    fs::write(out.join(HUGE), &files[HUGE]).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// The Unix permissions of a file, where there are any.
+#[cfg(unix)]
+fn mode_of(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(fs::metadata(path).unwrap().permissions().mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn mode_of(_path: &Path) -> Option<u32> {
+    None
+}
+
+/// A streamed file is finished, given its mode and renamed before its
+/// commit. One the archive gives no owner write bit, stopped right there,
+/// has to be taken back as the part file by the next run, which can only
+/// write to it again once its owner may.
+#[test]
+fn a_streamed_entry_without_owner_write_resumes_after_a_stop_before_its_commit() {
+    let files = files();
+    // Every entry after the huge one is committed before it, one a batch.
+    let after = files.keys().filter(|k| k.as_str() > HUGE).count();
+    for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build_zip_as(tmp.path(), &files, method, Some(0o444));
+        let original = fs::read(&archive).unwrap();
+        let end = data_end(&archive);
+        let out = tmp.path().join("out");
+
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+                ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+            ]),
+        );
+        assert!(!crashed.status.success(), "{method:?} should have crashed");
+        let point = check_stopped(&archive, &original, end, "stopped before the commit");
+        assert!(point.is_some(), "{method:?}: no resume point is in force");
+        assert!(
+            out.join(HUGE).exists(),
+            "{method:?}: the file was not renamed"
+        );
+        if let Some(mode) = mode_of(&out.join(HUGE)) {
+            assert_eq!(mode, 0o444, "{method:?}: the mode before the resume");
+        }
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+        if let Some(mode) = mode_of(&out.join(HUGE)) {
+            assert_eq!(mode, 0o444, "{method:?}: the mode after the resume");
+        }
+    }
+}
+
+/// What a part file holds before its resume point has no other copy, and a
+/// resumed run adds to it. If another program changed those bytes while no
+/// run was going, continuing would commit them with the rest of the entry
+/// behind them, so the next run compares them with the checksum the point
+/// holds and stops, cutting nothing more, until the file is back.
+#[test]
+fn a_part_file_changed_between_runs_is_not_continued() {
+    let part = format!("{HUGE}.hatchzip-part");
+    let archives = [
+        (files(), CompressionMethod::Stored),
+        (deflate_files(), CompressionMethod::Deflated),
+    ];
+    for (files, method) in &archives {
+        let what = format!("{method:?}");
+        let tmp = TempDir::new().unwrap();
+        let archive = build_zip(tmp.path(), files, *method);
+        let original = fs::read(&archive).unwrap();
+        let end = data_end(&archive);
+        let out = tmp.path().join("out");
+
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+                ("HATCHZIP_CRASH_AFTER", "3"),
+            ]),
+        );
+        assert!(!crashed.status.success(), "{what} should have crashed");
+        let point = check_stopped(&archive, &original, end, &what);
+        assert!(point.is_some(), "{what}: no resume point is in force");
+        let written = journal(&archive)["resume"]["written"].as_u64().unwrap();
+        assert!(written > 100, "{what}: the point holds {written} bytes");
+
+        // One byte of what the point vouches for, well before it.
+        let at = out.join(&part);
+        let good = fs::read(&at).unwrap();
+        let mut bad = good.clone();
+        bad[100] = !bad[100];
+        fs::write(&at, &bad).unwrap();
+
+        let run = extract(&archive, &out, &stream_env(&[]));
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(!run.status.success(), "{what}: the run should have stopped");
+        assert!(stderr.contains(HUGE), "{what}: {stderr}");
+        assert!(
+            stderr.contains("are not as this extraction left them"),
+            "{what}: {stderr}"
+        );
+        assert!(stderr.contains("nothing more was cut"), "{what}: {stderr}");
+        assert!(stderr.contains("Put the file back"), "{what}: {stderr}");
+        assert_eq!(
+            check_stopped(&archive, &original, end, &what),
+            point,
+            "{what}: the point moved"
+        );
+        assert_eq!(
+            journal(&archive)["resume"]["written"].as_u64(),
+            Some(written),
+            "{what}: the point moved"
+        );
+
+        // Back as the run left it. A run cuts the part file back to the
+        // point, so only that much is put back.
+        fs::write(&at, &good[..written as usize]).unwrap();
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, files);
+        assert_consumed(&archive);
     }
 }
 
