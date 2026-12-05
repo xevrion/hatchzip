@@ -622,13 +622,16 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        let storage = Storage::open_selected_rar(primary, selected, writable)?;
-        let storage = if keep {
+        let mut storage = Storage::open_selected_rar(primary, selected, writable)?;
+        if !keep {
+            let identified = storage.identify_rar();
+            if writable {
+                identified?;
+            }
+        }
+        if keep || !writable {
             storage.protect();
-            storage
-        } else {
-            storage.identify_rar()?
-        };
+        }
         let mut job = Self::open_storage(storage, password, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
@@ -969,7 +972,7 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
-        if self.storage.selected_rar() && self.storage.rar_ids().is_none() {
+        if self.selected_rar_requires_keep() {
             return Some(
                 "RAR volumes selected in separate locations are kept during extraction".into(),
             );
@@ -982,6 +985,12 @@ impl Job {
                 )
             })
         })
+    }
+
+    /// A selected set needs stable identities for every volume before its
+    /// files can be reclaimed in place.
+    pub fn selected_rar_requires_keep(&self) -> bool {
+        self.storage.selected_rar() && self.storage.rar_ids().is_none()
     }
 
     pub fn item_count(&self) -> usize {

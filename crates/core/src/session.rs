@@ -328,6 +328,16 @@ pub fn open(
     open_fresh(job, paths, output, only, writable)
 }
 
+/// How to open a set with explicitly selected RAR volumes.
+#[cfg(feature = "rar")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RarOpenMode {
+    /// Read-only, with a plan for each mode the filesystem can support.
+    Preview,
+    Keep,
+    InPlace,
+}
+
 /// Opens a fresh extraction of selected RAR volumes. The files remain
 /// intact. Reopen the first volume through [`open`] to resume a saved run.
 #[cfg(feature = "rar")]
@@ -339,7 +349,15 @@ pub fn open_kept_rar(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    open_selected_rar(paths, selected, output, only, true, true, password, reads)
+    open_selected_rar(
+        paths,
+        selected,
+        output,
+        only,
+        RarOpenMode::Keep,
+        password,
+        reads,
+    )
 }
 
 /// Opens a fresh in-place extraction of a RAR set with explicitly located
@@ -352,41 +370,38 @@ pub fn open_in_place_rar(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    let state = open_selected_rar(paths, selected, output, None, true, false, password, reads)?;
+    let state = open_selected_rar(
+        paths,
+        selected,
+        output,
+        None,
+        RarOpenMode::InPlace,
+        password,
+        reads,
+    )?;
     if let State::Fresh(job, _) = &state {
-        if let Some(why) = job.in_place_refusal() {
-            bail!("{why}. It can be extracted while keeping the archive");
-        }
         job.check_password()?;
     }
     Ok(state)
 }
 
-/// Opens or previews a fresh kept extraction of selected RAR volumes, asking
+/// Opens or previews a fresh extraction of selected RAR volumes, asking
 /// for a password as needed. Reopen the first volume through [`open`] to resume.
 #[cfg(feature = "rar")]
 #[allow(clippy::too_many_arguments)]
-pub fn open_kept_rar_encrypted(
+pub fn open_selected_rar_encrypted(
     paths: &Paths,
     selected: &[PathBuf],
     output: Output,
     only: Option<&[PathBuf]>,
-    writable: bool,
+    mode: RarOpenMode,
     password: &mut Option<String>,
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<State> {
     with_rar_password(password, ask, |password| {
-        let state = open_selected_rar(
-            paths,
-            selected,
-            output.clone(),
-            only,
-            writable,
-            true,
-            password,
-            reads,
-        )?;
+        let state =
+            open_selected_rar(paths, selected, output.clone(), only, mode, password, reads)?;
         if let State::Fresh(job, _) = &state {
             job.check_password()?;
         }
@@ -395,14 +410,12 @@ pub fn open_kept_rar_encrypted(
 }
 
 #[cfg(feature = "rar")]
-#[allow(clippy::too_many_arguments)]
 fn open_selected_rar(
     paths: &Paths,
     selected: &[PathBuf],
     output: Output,
     only: Option<&[PathBuf]>,
-    writable: bool,
-    keep: bool,
+    mode: RarOpenMode,
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
@@ -412,14 +425,23 @@ fn open_selected_rar(
     if !paths.beside_archive() {
         bail!("The progress files for this RAR set must be next to its first volume");
     }
+    let writable = mode != RarOpenMode::Preview;
     let job = Job::open_selected_rar(
         &paths.archive,
         selected,
         writable,
-        keep,
+        mode == RarOpenMode::Keep,
         password,
         reads.clone(),
     )?;
+    if mode == RarOpenMode::InPlace {
+        if only.is_some() {
+            bail!("Only some entries were selected. Keep the archive to extract them");
+        }
+        if let Some(why) = job.in_place_refusal() {
+            bail!("{why}. It can be extracted while keeping the archive");
+        }
+    }
     open_fresh(job, paths, output, only, writable)
 }
 
@@ -1051,8 +1073,8 @@ pub fn plan(
     keep_archive: bool,
 ) -> Result<SpacePlan> {
     let selected_rar = job.storage.selected_rar();
-    let can_remove_selected = job.storage.rar_ids().is_some();
-    if selected_rar && !keep_archive && !can_remove_selected {
+    let must_keep_selected = job.selected_rar_requires_keep();
+    if must_keep_selected && !keep_archive {
         bail!("RAR volumes selected in separate locations are kept during extraction");
     }
     job.check_case(out)?;
@@ -1094,7 +1116,7 @@ pub fn plan(
         keep_archive,
         normal_needs,
         in_place_needs,
-        either: !resuming && (!selected_rar || can_remove_selected),
+        either: !resuming && !must_keep_selected,
         reclaims,
         solid_block_bound: !fits
             && !keep_archive

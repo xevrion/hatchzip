@@ -1933,7 +1933,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     );
     assert_eq!(*requests.borrow(), ["set.part2.rar", last_choice]);
     assert_eq!(ui.get_mode(), Mode::Fresh);
-    assert!(ui.get_kept_only());
+    assert!(ui.get_relocated_rar() && !ui.get_kept_only());
     assert!(
         ui.get_remove_archive(),
         "the ordinary extraction default stays enabled"
@@ -1941,11 +1941,18 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     assert!(ui.get_summary().contains("entries"), "{}", ui.get_summary());
     assert!(ui.get_entries().iter().any(|row| row.path == "game"));
     let weak = ui.as_weak();
-    wait_until("the kept RAR space plan", move || {
+    wait_until("the in-place RAR space plan", move || {
         weak.unwrap().get_plan().ready
     });
-    assert!(ui.get_plan().keep_archive && ui.get_plan().fits);
-    assert_eq!(ui.get_plan().in_place, "-");
+    assert!(!ui.get_plan().keep_archive && ui.get_plan().fits);
+    assert_ne!(ui.get_plan().in_place, "-");
+    if encrypted {
+        click_control(&ui, "Remove the archive during extraction");
+        let weak = ui.as_weak();
+        wait_until("the kept RAR space plan", move || {
+            weak.unwrap().get_plan().keep_archive
+        });
+    }
     shot(ui.window(), &format!("{tag}-selected-rar"));
 
     click_control(&ui, "Test");
@@ -1967,26 +1974,45 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let output = PathBuf::from(ui.get_output().as_str());
     click_control(&ui, "Extract");
     let weak = ui.as_weak();
-    wait_until("the kept RAR extraction", move || {
+    wait_until("the split RAR extraction", move || {
         matches!(weak.unwrap().get_task().phase, Phase::Done | Phase::Failed)
     });
     assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
     assert_eq!(contents(&output), expected);
+    for (path, data) in &saved {
+        if encrypted {
+            assert_eq!(&std::fs::read(path).unwrap(), data, "{}", path.display());
+        } else {
+            assert!(!path.exists(), "{}", path.display());
+            std::fs::write(path, data).unwrap();
+        }
+    }
 
     let (_, paths) = session::locate(&archive).unwrap();
     let resume_output = source.path().join("resume");
-    let State::Fresh(job, output) = session::open_kept_rar(
-        &paths,
-        &selected,
-        Output::Named(resume_output.clone()),
-        None,
-        password,
-        &Default::default(),
-    )
-    .unwrap() else {
-        panic!("expected a fresh kept run");
+    let destination = Output::Named(resume_output.clone());
+    let state = if encrypted {
+        session::open_kept_rar(
+            &paths,
+            &selected,
+            destination,
+            None,
+            password,
+            &Default::default(),
+        )
+    } else {
+        session::open_in_place_rar(
+            &paths,
+            &selected,
+            destination,
+            password,
+            &Default::default(),
+        )
     };
-    let _journal = session::begin(&job, &paths, output, true, None).unwrap();
+    let State::Fresh(job, output) = state.unwrap() else {
+        panic!("expected a fresh RAR run");
+    };
+    let _journal = session::begin(&job, &paths, output, encrypted, None).unwrap();
     drop(job);
     ui.hide().unwrap();
     main_window::answer_rar_picker(|_| panic!("resume should reuse the recorded volumes"));
@@ -2001,12 +2027,13 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         ui.invoke_password_ok("secret".into());
     }
     let weak = ui.as_weak();
-    wait_until("the kept RAR resume plan", move || {
+    wait_until("the split RAR resume plan", move || {
         let ui = weak.unwrap();
         ui.get_screen() == Screen::Error || (ui.get_mode() == Mode::Resume && ui.get_plan().ready)
     });
     assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
-    assert!(ui.get_kept_run() && ui.get_plan().fits);
+    assert_eq!(ui.get_kept_run(), encrypted);
+    assert!(ui.get_plan().fits);
     click_control(&ui, "Resume extraction");
     let weak = ui.as_weak();
     wait_until("the resumed RAR extraction", move || {
@@ -2016,7 +2043,11 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(contents(&resume_output), expected);
     assert!(!paths.exists());
     for (path, data) in saved {
-        assert_eq!(std::fs::read(&path).unwrap(), data, "{}", path.display());
+        if encrypted {
+            assert_eq!(std::fs::read(&path).unwrap(), data, "{}", path.display());
+        } else {
+            assert!(!path.exists(), "{}", path.display());
+        }
     }
     ui.hide().unwrap();
     main_window::answer_rar_picker(|_| None);

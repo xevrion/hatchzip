@@ -92,12 +92,12 @@ impl RarSelection {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let state = session::open_kept_rar_encrypted(
+        let state = session::open_selected_rar_encrypted(
             &paths,
             &self.selected,
             Output::Default,
             None,
-            false,
+            session::RarOpenMode::Preview,
             &mut self.password,
             reads,
             |wrong| crate::password::ask(&name, wrong),
@@ -806,7 +806,14 @@ impl App {
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
-        ui.set_kept_only(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_relocated_rar(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_kept_only(
+            loaded.mode == Mode::Fresh
+                && loaded
+                    .job
+                    .as_ref()
+                    .is_some_and(Job::selected_rar_requires_keep),
+        );
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
         self.selected_run.set(loaded.selected);
@@ -1476,7 +1483,8 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_kept_only() {
+        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_relocated_rar()
+        {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {

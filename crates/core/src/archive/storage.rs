@@ -145,7 +145,7 @@ impl Storage {
     }
 
     #[cfg(feature = "rar")]
-    pub(crate) fn identify_rar(mut self) -> Result<Self> {
+    pub(crate) fn identify_rar(&mut self) -> Result<()> {
         let ids = self
             .parts
             .iter()
@@ -160,8 +160,11 @@ impl Storage {
             })
             .collect::<Result<_>>()?;
         self.rar_ids = Some(ids);
-        self.check_rar_prefix(self.original_len())?;
-        Ok(self)
+        if let Err(error) = self.check_rar_prefix(self.original_len()) {
+            self.rar_ids = None;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn with_rar_ids(mut self, ids: Vec<platform::FileId>) -> Self {
