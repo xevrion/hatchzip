@@ -54,7 +54,7 @@ Never pass `--yes` without the user's yes to removing the archive. Use `--keep-f
 - **To continue,** run exactly the same command again. It resumes where it stopped.
 - **To undo a started extraction,** `hatchzip restore ARCHIVE` makes what is left of the archive a normal archive again. Files already extracted stay in the output folder.
 - **If the message mentions antivirus software or a file that disappeared,** stop and show the user the whole message. Never change antivirus settings, add an exclusion or take a file out of quarantine yourself: whether the archive can be trusted is the user's decision.
-- **If it stopped at an entry whose data did not decode,** running the same command once more shows whether it stops there again, which is what says the entry is damaged in the archive. Do not add `--skip-damaged` yourself; see step 3.
+- **If it stopped at an entry whose data did not decode,** running the same command once more shows whether it stops there again, which is what says the entry is damaged in the archive. For a large entry that was already partly extracted, only its data from the last resume point on is decoded again, so a second stop says that this part fails again and nothing about the part before it. Do not add `--skip-damaged` yourself; see step 3.
 - `hatchzip check ARCHIVE --json` on a partially extracted archive lists in `archives[0].damaged_entries` the entries an earlier `--skip-damaged` run went past (`path`, `size_bytes`, `saved_bytes`, `saved_path`, `reason`, `reread_from_byte`). A run that completes past damaged entries leaves the same list as text in the output folder, as `hatchzip-damaged-entries.txt`.
 
 ## Exit status

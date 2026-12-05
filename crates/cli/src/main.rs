@@ -1958,7 +1958,15 @@ fn verify(job: &Job, skip_damaged: bool) -> Result<()> {
 /// of several files.
 fn damaged_advice(archive: &Path, output: &Path, keep: bool, partly: bool, solid: bool) {
     let archive = archive.display();
-    if solid {
+    if partly {
+        // Only what follows the resume point is decoded again.
+        eprintln!(
+            "The data of this entry did not decode. Progress is saved. Part of the entry is \
+             already extracted, so the same command decodes it again only from its last resume \
+             point: if it stops at this entry again, its data from that point on does not \
+             decode a second time either, and these are the ways on."
+        );
+    } else if solid {
         // A block may be decoded on several threads, and the entry being
         // written when one of them fails is not always the one it failed in.
         eprintln!(
