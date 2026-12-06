@@ -40,6 +40,24 @@ $base = "https://github.com/$Repo/releases/latest/download"
 if ($env:HATCHZIP_VERSION) {
     $base = "https://github.com/$Repo/releases/download/$env:HATCHZIP_VERSION"
 }
+
+function Save-Download([string]$Url, [string]$File) {
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File
+    } catch {
+        # Windows PowerShell and PowerShell 7 throw different exceptions, but
+        # both carry the response, so a missing release is told from a network
+        # problem without matching their (localized) messages.
+        $status = $_.Exception.Response.StatusCode
+        if ($env:HATCHZIP_VERSION -and $status -and [int]$status -eq 404) {
+            $tag = $env:HATCHZIP_VERSION
+            $hint = if ($tag -notmatch '^v') { " Release tags start with v, as in v$tag." } else { '' }
+            throw "HatchZip $tag has no Windows download, nothing was installed.$hint Releases: https://github.com/$Repo/releases"
+        }
+        throw "Could not download $Url, nothing was installed: $($_.Exception.Message)"
+    }
+}
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("hatchzip-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
@@ -47,10 +65,10 @@ try {
     Write-Host 'Downloading HatchZip for Windows' -ForegroundColor White
     $zip = Join-Path $tmp "$name.zip"
     $sum = Join-Path $tmp "$name.zip.sha256"
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$name.zip" -OutFile $zip
+    Save-Download "$base/$name.zip" $zip
     # Saved to a file and read back as text: GitHub serves it as binary, so
     # reading the response directly gives bytes, not the hash.
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$name.zip.sha256" -OutFile $sum
+    Save-Download "$base/$name.zip.sha256" $sum
     $expected = ((Get-Content -Raw $sum).Trim() -split '\s+')[0]
     $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash
     if ($actual -ne $expected.ToUpper()) {
