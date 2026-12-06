@@ -235,6 +235,12 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         journal.restoring = Some(undo);
         journal.save(&paths)?;
 
+        // Patched first: a longer new index makes the archive outgrow its start, which write_at refuses.
+        for (at, bytes) in &index.patches {
+            job.storage
+                .write_at(*at, bytes)
+                .context("writing the new index")?;
+        }
         let written = match &new_last {
             Some(last) => match write_new_part(last, &index.append) {
                 // Another program put a file there after the check above.
@@ -261,11 +267,6 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         };
         written.context("writing the new index")?;
         engine::crash_point("restore-appended");
-        for (at, bytes) in &index.patches {
-            job.storage
-                .write_at(*at, bytes)
-                .context("writing the new index")?;
-        }
         engine::crash_point("restore-written");
 
         let found = reopen(&primary);
