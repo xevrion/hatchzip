@@ -976,3 +976,27 @@ fn restoring_a_native_split_zip_never_writes_over_a_file() {
     assert_ok(&restore(&first, &[]));
     check_restored_split(&first, &out, &files);
 }
+
+/// Bytes after a ZIP's end record are not part of the archive, and a
+/// download tool can append them. A crash and a restore still work: the
+/// saved index is read from the record the archive wrote.
+#[test]
+fn a_zip_with_bytes_after_its_end_record_restores() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = build_zip(tmp.path(), &files, false);
+    let mut bytes = fs::read(&archive).unwrap();
+    bytes.extend_from_slice(b"bytes a download tool appended");
+    fs::write(&archive, &bytes).unwrap();
+    let out = tmp.path().join("out");
+
+    crash_extract(&archive, &out, "after-journal", 12);
+    let run = restore(&archive, &[]);
+    assert_ok(&run);
+    let listing = read_zip(fs::read(&archive).unwrap());
+    assert_split_between(&out, &listing, &files);
+    assert_side_files_gone(&archive);
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
