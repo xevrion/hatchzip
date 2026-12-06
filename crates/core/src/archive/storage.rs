@@ -53,6 +53,12 @@ pub struct Reads {
     /// How much the current pass reads in all: the archive's length, or
     /// less when a resumed compressed tar is read from its resume point.
     pub total: AtomicU64,
+    /// Reads that did not return what the archive holds: one the system
+    /// failed, or one answered with zeros because a volume could not be
+    /// opened or ended early. Opening a half-extracted archive counts some,
+    /// reading past where it was cut. While a unit is decoded none are
+    /// expected, so a run that sees one takes no decoding failure for damage.
+    pub gaps: AtomicU64,
 }
 
 impl Reads {
@@ -923,9 +929,35 @@ pub struct Reader {
 
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.read_at_pos(buf)?;
+        let from = self.pos;
+        let n = self.read_at_pos(buf).inspect_err(|_| {
+            self.reads.gaps.fetch_add(1, Ordering::Relaxed);
+        })?;
+        misread_once(from, &mut buf[..n]);
         self.reads.done.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
+    }
+}
+
+/// Lets the test suite have one read return a wrong byte, as a failing drive
+/// or cable might: the byte at the archive offset `HATCHZIP_MISREAD_ONCE`
+/// names comes back changed the one time it is read in a process, and as
+/// it is every time after. Release builds ignore it.
+fn misread_once(from: u64, read: &mut [u8]) {
+    use std::sync::OnceLock;
+    use std::sync::atomic::AtomicBool;
+    static AT: OnceLock<Option<u64>> = OnceLock::new();
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let at = *AT.get_or_init(|| std::env::var("HATCHZIP_MISREAD_ONCE").ok()?.parse().ok());
+    if let Some(at) = at
+        && at >= from
+        && at - from < read.len() as u64
+        && !DONE.swap(true, Ordering::Relaxed)
+    {
+        read[(at - from) as usize] ^= 0x55;
     }
 }
 
@@ -961,6 +993,7 @@ impl Reader {
             None => 0,
         };
         let n = if n == 0 {
+            self.reads.gaps.fetch_add(1, Ordering::Relaxed);
             buf[..room].fill(0);
             room
         } else {
@@ -1181,6 +1214,28 @@ fn zip_volume(path: &Path) -> Option<ZipSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read answered with zeros because a volume is gone is counted, so
+    /// nothing decoded from it is ever taken for the archive's own bytes.
+    #[test]
+    fn reads_that_miss_the_archive_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.zip.001"), dir.path().join("a.zip.002"));
+        fs::write(&first, [1u8; 100]).unwrap();
+        fs::write(&second, [2u8; 100]).unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let mut all = Vec::new();
+        storage.reader(None).read_to_end(&mut all).unwrap();
+        assert_eq!(all.len(), 200);
+        assert_eq!(storage.reads().gaps.load(Ordering::Relaxed), 0);
+
+        fs::remove_file(&second).unwrap();
+        let mut all = Vec::new();
+        storage.reader(None).read_to_end(&mut all).unwrap();
+        assert_eq!(&all[..100], &[1u8; 100]);
+        assert_eq!(&all[100..], &[0u8; 100]);
+        assert!(storage.reads().gaps.load(Ordering::Relaxed) > 0);
+    }
 
     /// `.z01` up to `.z99`, then `.z100`; upper case stays; the `.zip` and
     /// every segment find the first one, and only with it next to the

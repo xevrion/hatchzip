@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -141,6 +142,133 @@ fn skip(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
         out,
         env,
     )
+}
+
+fn check_setup(collisions: usize) -> (TempDir, PathBuf, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "patch.zip", &files());
+    let out = tmp.path().join("out");
+    let mut existing: Files = old()
+        .into_iter()
+        .filter(|(name, _)| name != "mine.txt")
+        .take(collisions)
+        .collect();
+    existing.insert("mine.txt".into(), b"not in the archive\n".to_vec());
+    put(&out, &existing);
+    (tmp, archive, out)
+}
+
+/// Includes directories and temporary files, so a check cannot leave even
+/// an empty progress folder behind.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut tree = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            tree.insert(path.clone(), None);
+            tree.extend(snapshot(&path));
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            tree.insert(path, Some(bytes));
+        }
+    }
+    tree
+}
+
+fn check_untouched(archive: &Path, out: &Path, flags: &[&str]) -> Output {
+    let dir = archive.parent().unwrap();
+    let before = snapshot(dir);
+    let mut args = vec!["check", "--keep-free", "0"];
+    args.extend_from_slice(flags);
+    let checked = run(&args, archive, out, &[]);
+    assert_ok(&checked);
+    assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+    assert_eq!(snapshot(dir), before, "check changed files or directories");
+    assert_no_side_files(archive);
+    checked
+}
+
+#[test]
+fn check_describes_the_existing_file_policy() {
+    for count in [0, 1, 3] {
+        let (_tmp, archive, out) = check_setup(count);
+        for flag in [None, Some("--replace"), Some("--skip-existing")] {
+            let flags: Vec<_> = flag.into_iter().collect();
+            let checked = check_untouched(&archive, &out, &flags);
+            let said = String::from_utf8_lossy(&checked.stdout);
+            let notes: Vec<_> = said
+                .lines()
+                .filter(|line| line.contains("note:") && line.contains("existing"))
+                .collect();
+            if count == 0 {
+                assert!(notes.is_empty(), "{flag:?}: {said}");
+                continue;
+            }
+            let noun = if count == 1 { "file" } else { "files" };
+            let expected = match flag {
+                Some("--skip-existing") => format!(
+                    "note: {count} existing {noun} will be kept instead of the archive's copies"
+                ),
+                Some("--replace") => format!("note: {count} existing {noun} will be replaced"),
+                _ => {
+                    let verb = if count == 1 { "exists" } else { "exist" };
+                    format!(
+                        "note: {count} {noun} already {verb} in the destination; extract with \
+                         --replace to replace existing files"
+                    )
+                }
+            };
+            assert_eq!(notes.len(), 1, "{flag:?}: {said}");
+            assert_eq!(notes[0].trim(), expected, "{flag:?}");
+        }
+    }
+}
+
+#[test]
+fn check_quiet_silences_every_existing_file_policy() {
+    let (_tmp, archive, out) = check_setup(3);
+    for flag in [None, Some("--replace"), Some("--skip-existing")] {
+        let mut flags = vec!["--quiet"];
+        flags.extend(flag);
+        let checked = check_untouched(&archive, &out, &flags);
+        assert!(checked.stdout.is_empty(), "{flag:?}");
+    }
+}
+
+#[test]
+fn check_json_keeps_its_schema_with_every_existing_file_policy() {
+    use serde_json::Value;
+
+    let (_tmp, archive, out) = check_setup(3);
+    for quiet in [false, true] {
+        for flag in [None, Some("--replace"), Some("--skip-existing")] {
+            let mut flags = vec!["--json"];
+            flags.extend(flag);
+            if quiet {
+                flags.push("--quiet");
+            }
+            let checked = check_untouched(&archive, &out, &flags);
+            let document: Value = serde_json::from_slice(&checked.stdout).unwrap();
+            assert_eq!(document["version"], 1, "{flag:?}, quiet={quiet}");
+            let archives = document["archives"].as_array().unwrap();
+            assert_eq!(archives.len(), 1, "{flag:?}, quiet={quiet}");
+            let result = &archives[0];
+            assert_eq!(result["error"], Value::Null, "{flag:?}, quiet={quiet}");
+            let plan = &result["space_plan"];
+            for field in ["needed_bytes", "available_bytes"] {
+                assert!(plan[field].is_u64(), "{field}: {document}");
+            }
+            assert_eq!(plan["reserved_bytes"], 0, "{flag:?}, quiet={quiet}");
+            for field in ["fits_in_place", "fits_with_archive_kept"] {
+                assert!(plan[field].is_boolean(), "{field}: {document}");
+            }
+            assert_eq!(
+                plan["in_place_refusal_reason"],
+                Value::Null,
+                "{flag:?}, quiet={quiet}"
+            );
+        }
+    }
 }
 
 /// The archive's files where nothing was in the way, and the person's own
@@ -539,4 +667,50 @@ fn links_are_moved_not_followed() {
         fs::read(out.join("game/readme.txt")).unwrap(),
         old()["game/readme.txt"]
     );
+}
+
+/// A run killed right after the files chosen to keep went back, with a link
+/// entry at one of their paths, resumes: the link pass leaves the kept file
+/// alone instead of asking for it to move forever.
+#[cfg(unix)]
+#[test]
+fn a_skipped_file_at_a_link_path_resumes() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let tmp = TempDir::new().unwrap();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default();
+    z.start_file("a.txt", opts).unwrap();
+    z.write_all(b"the archive's a\n").unwrap();
+    z.add_symlink("d", "a.txt", opts).unwrap();
+    let archive = tmp.path().join("linked.zip");
+    fs::write(&archive, z.finish().unwrap().into_inner()).unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("d"), b"the person's d\n").unwrap();
+
+    let crashed = run(
+        &["extract", "--skip-existing", "--keep-free", "0", "--yes"],
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "settle"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_eq!(fs::read(out.join("d")).unwrap(), b"the person's d\n");
+
+    let resumed = run(
+        &["extract", "--skip-existing", "--keep-free", "0", "--yes"],
+        &archive,
+        &out,
+        &[],
+    );
+    let text = stderr(&resumed);
+    assert!(resumed.status.success(), "{text}");
+    assert_eq!(fs::read(out.join("d")).unwrap(), b"the person's d\n");
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"the archive's a\n");
+    assert_consumed(&archive);
 }

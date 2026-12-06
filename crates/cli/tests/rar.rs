@@ -658,6 +658,34 @@ fn rar4_volumes_made_by_rar() {
     extracts(|d| copy_set("rar4", d), &sample());
 }
 
+/// Saving damaged entries is not available for RAR: the flag is refused
+/// with every volume as it was, and without it the set extracts as always.
+#[test]
+fn skip_damaged_is_refused_for_rar() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5", tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    for keep in [&[][..], &["--keep-archive"][..]] {
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        args.push("--skip-damaged");
+        args.extend(keep);
+        let run = hatchzip(&args, &[]);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(
+            stderr(&run).contains("not available for RAR archives")
+                && stderr(&run).contains("Nothing was modified"),
+            "{}",
+            stderr(&run)
+        );
+        assert_eq!(snapshot_dir(tmp.path()), before);
+        refused_untouched(tmp.path(), &run);
+    }
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &sample());
+}
+
 #[test]
 fn quick_open_data_recovery_record_and_comment() {
     extracts(|d| copy_set("rar5-extras", d), &small());

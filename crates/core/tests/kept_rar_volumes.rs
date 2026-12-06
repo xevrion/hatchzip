@@ -165,8 +165,14 @@ fn child_run(root: &Path, relocated: &Path, set: Fixture, action: &str) {
             let journal = session::begin(&job, &paths, output, kept, None).unwrap();
             let record: serde_json::Value =
                 serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
-            if action == "control" || action == "start" {
-                assert_eq!(record["version"] == 10, action == "start");
+            match action {
+                "control" => assert!(record["version"].as_u64().unwrap() < 10),
+                "start" => assert_eq!(record["version"], 12),
+                "in-place" => assert_eq!(record["version"], 13),
+                _ => {}
+            }
+            for field in ["shared", "skip_damaged", "damaged", "rar_locations"] {
+                assert!(record.get(field).is_none(), "{field}: {record}");
             }
             (job, journal)
         }

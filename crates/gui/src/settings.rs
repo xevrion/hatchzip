@@ -2,17 +2,61 @@
 //! never an error: the app starts with the defaults and overwrites it on the
 //! next change.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use crate::platform;
 
 pub const DEFAULT_KEEP_FREE: u64 = 2_000_000_000;
+
+/// Names the next temporary file. The process id alone repeats after a
+/// crash, and two saves on one process must not share a name either.
+static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
+/// `settings.json.lock`, `settings.json.<pid>.<n>.tmp` and so on.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .unwrap_or_else(|| OsStr::new("settings.json"))
+        .to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn read_object(path: &Path) -> Option<Map<String, Value>> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes).ok()? {
+        Value::Object(object) => Some(object),
+        _ => None,
+    }
+}
+
+/// Writes the keys that changed between `before` and `new` into the object
+/// another instance may have written meanwhile, and leaves the rest alone.
+fn merge(before: &Map<String, Value>, new: &Map<String, Value>, disk: &mut Map<String, Value>) {
+    for (key, value) in new {
+        // A key this instance changed is its to write. Everything else on
+        // disk may be newer than this instance.
+        if before.get(key) != Some(value) {
+            disk.insert(key.clone(), value.clone());
+        }
+    }
+    for key in before.keys() {
+        // `language` and `destination_folder` vanish when set back to none,
+        // so dropping one is a change like any other.
+        if !new.contains_key(key) {
+            disk.remove(key);
+        }
+    }
+}
 
 /// Light or dark, for every window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,56 +222,114 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    pub fn save_to(&self, path: &Path) -> Result<()> {
+    /// Saves this state, merging the keys that changed since `before` into
+    /// the file on disk. Another instance may have written the keys this one
+    /// did not touch, so those stay as they are.
+    pub fn save_to(&self, before: &Settings, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        // Written aside and renamed over, so a crash never leaves half a file.
-        let tmp = path.with_extension("json.tmp");
-        let json = serde_json::to_vec_pretty(self)?;
-        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+        // Two instances read, merge and write the same file. The lock keeps
+        // one from replacing a file the other has not read yet, and it stays
+        // on disk: deleting it would race the next instance opening it.
+        let lock_path = beside(path, ".lock");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .with_context(|| format!("opening {}", lock_path.display()))?;
+        lock.lock()
+            .with_context(|| format!("locking {}", lock_path.display()))?;
+
+        let before = serde_json::to_value(before)?;
+        let new = serde_json::to_value(self)?;
+        let before = before
+            .as_object()
+            .expect("a Settings always serializes as a JSON object");
+        let new_object = new
+            .as_object()
+            .expect("a Settings always serializes as a JSON object");
+        // A missing or broken file is replaced whole; there is nothing worth
+        // keeping in it.
+        let mut disk = read_object(path).unwrap_or_else(|| new_object.clone());
+        merge(before, new_object, &mut disk);
+
+        let json = serde_json::to_vec_pretty(&Value::Object(disk))?;
+        // Unique per process and save: a fixed name lets one instance rename
+        // another's half-written file into place.
+        let tmp = beside(
+            path,
+            &format!(
+                ".{}.{}.tmp",
+                std::process::id(),
+                NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+            ),
+        );
+        if let Err(e) = std::fs::write(&tmp, json) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("writing {}", tmp.display()));
+        }
         // Windows refuses to replace a file another program has open, and a
         // virus scanner or a backup tool briefly opens a fresh one; it is
         // closed again within milliseconds.
         let mut tries = 0;
-        loop {
+        let renamed = loop {
             match std::fs::rename(&tmp, path) {
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 10 => {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                r => return r.with_context(|| format!("replacing {}", path.display())),
+                r => break r,
             }
+        };
+        if let Err(e) = renamed {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("replacing {}", path.display()));
         }
+        Ok(())
     }
 
-    /// Saves to `path` on a background thread. Saves are queued in order, so
+    /// Saves to `path` on a background thread, with the state `before` as
+    /// the baseline for what this change wrote. Saves are queued in order, so
     /// the last change always wins.
-    pub fn save(&self, path: &Path) {
-        type Job = (Settings, PathBuf);
+    pub fn save(&self, before: &Settings, path: &Path) {
+        type Job = (Settings, Settings, PathBuf);
         static SAVER: OnceLock<Sender<Job>> = OnceLock::new();
         let saver = SAVER.get_or_init(|| {
             let (tx, rx) = channel::<Job>();
             std::thread::spawn(move || {
                 while let Ok(mut job) = rx.recv() {
-                    // Only the newest of a burst of edits is worth writing.
+                    // Only the newest state of a burst is worth writing, but
+                    // it must be merged from the oldest baseline or the
+                    // changes in between are lost.
                     while let Ok(newer) = rx.try_recv() {
-                        job = newer;
+                        job = (newer.0, job.1, newer.2);
                     }
-                    if let Err(e) = job.0.save_to(&job.1) {
+                    if let Err(e) = job.0.save_to(&job.1, &job.2) {
                         eprintln!("hatchzip-gui: could not save settings: {e:#}");
                     }
                 }
             });
             tx
         });
-        let _ = saver.send((self.clone(), path.to_path_buf()));
+        let _ = saver.send((self.clone(), before.clone(), path.to_path_buf()));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Temporary files write beside the destination; the lock file is not one.
+    fn temp_files_next_to(path: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
 
     #[test]
     fn settings_round_trip() {
@@ -245,9 +347,13 @@ mod tests {
             destination_folder: Some(dir.path().join("Extracted")),
             existing_files: Existing::Skip,
         };
-        s.save_to(&path).unwrap();
+        s.save_to(&Settings::default(), &path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
-        assert!(!path.with_extension("json.tmp").exists());
+        assert!(
+            temp_files_next_to(&path).is_empty(),
+            "left {:?}",
+            temp_files_next_to(&path)
+        );
         let json = std::fs::read_to_string(&path).unwrap();
         for written in [
             r#""appearance": "dark""#,
@@ -258,6 +364,7 @@ mod tests {
             assert!(json.contains(written), "{written} in {json}");
         }
         // Every other choice survives the trip too.
+        let mut before = s;
         for (appearance, after, existing) in [
             (
                 Appearance::Light,
@@ -272,9 +379,91 @@ mod tests {
                 existing_files: existing,
                 ..Settings::default()
             };
-            s.save_to(&path).unwrap();
+            s.save_to(&before, &path).unwrap();
             assert_eq!(Settings::load_from(&path), s);
+            before = s;
         }
+    }
+
+    #[test]
+    fn saves_from_two_instances_keep_both_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let base = Settings::default();
+        base.save_to(&base, &path).unwrap();
+
+        // Two running windows, each with the state it loaded at startup.
+        let loaded = Settings::load_from(&path);
+        let mut first = loaded.clone();
+        let mut second = loaded.clone();
+
+        first.language = Some("zh_CN".into());
+        first.save_to(&loaded, &path).unwrap();
+
+        second.appearance = Appearance::Dark;
+        second.save_to(&loaded, &path).unwrap();
+
+        let saved = Settings::load_from(&path);
+        assert_eq!(saved.language.as_deref(), Some("zh_CN"));
+        assert_eq!(saved.appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn clearing_a_choice_keeps_another_instances_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let base = Settings {
+            language: Some("es".into()),
+            ..Settings::default()
+        };
+        base.save_to(&Settings::default(), &path).unwrap();
+
+        let loaded = Settings::load_from(&path);
+        let mut first = loaded.clone();
+        let mut second = loaded.clone();
+
+        second.appearance = Appearance::Dark;
+        second.save_to(&loaded, &path).unwrap();
+
+        // Back to following the system: the key goes, but only that key.
+        first.language = None;
+        first.save_to(&loaded, &path).unwrap();
+
+        let saved = Settings::load_from(&path);
+        assert_eq!(saved.language, None);
+        assert_eq!(saved.appearance, Appearance::Dark);
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(!json.contains("language"), "{json}");
+    }
+
+    #[test]
+    fn a_broken_file_is_replaced_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, b"{ not json").unwrap();
+        let mut s = Settings::load_from(&path);
+        s.appearance = Appearance::Dark;
+        s.save_to(&Settings::default(), &path).unwrap();
+        assert_eq!(Settings::load_from(&path), s);
+        let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(json.is_object(), "{json}");
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file belongs: the temporary file is written
+        // beside it, and renaming over a directory fails on every system.
+        let path = dir.path().join("settings.json");
+        std::fs::create_dir(&path).unwrap();
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap_err();
+        assert!(
+            temp_files_next_to(&path).is_empty(),
+            "left {:?}",
+            temp_files_next_to(&path)
+        );
     }
 
     #[test]

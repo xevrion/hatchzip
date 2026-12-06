@@ -503,3 +503,23 @@ fn a_crash_while_cleaning_up_takes_the_journal_first() {
         "the tail is never read again once the journal is gone"
     );
 }
+
+/// A saved tail past what any index can hold is refused before it is read:
+/// journals are read before anything proves where they came from, and
+/// loading a huge one would take the memory first. The bound is the same
+/// the engine keeps, so the test lowers it through the engine's knob
+/// instead of writing a gigabyte.
+#[test]
+fn a_tail_past_the_index_bound_is_refused_unread() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "game.zip", &files());
+    let out = tmp.path().join("out");
+    assert!(!extract(&archive, &out, &crash()).status.success());
+    let [journal, tail] = side_files(&archive);
+
+    let run = extract(&archive, &out, &[("HATCHZIP_MAX_TAIL", "16")]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("larger than any saved index"), "{stderr}");
+    assert!(journal.exists() && tail.exists(), "nothing was removed");
+}

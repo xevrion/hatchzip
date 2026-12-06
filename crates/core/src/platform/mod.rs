@@ -39,6 +39,61 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
+/// What tells whether a file is still the one that was read: its size, its
+/// modification and change times, and which file on which volume it is.
+/// Pack compares it before it removes anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Identity {
+    pub size: u64,
+    /// Seconds and nanoseconds from 1970 on Unix; 100 ns ticks since 1601
+    /// and zero on Windows. Only ever compared with another one made here.
+    pub mtime: (i64, u32),
+    /// The time of the last change to the file or its attributes.
+    pub ctime: (i64, u32),
+    /// The inode number, or the file ID on Windows.
+    pub file: u64,
+    /// The device, or the volume's serial number on Windows.
+    pub volume: u64,
+}
+
+/// Why pack removes no files on a network file system, in the words each
+/// system's `unreliable_filesystem` gives.
+pub const NETWORK: &str =
+    "a network file system, where HatchZip cannot rely on a flush having reached the disk";
+pub const FUSE: &str =
+    "a FUSE file system, where HatchZip cannot rely on a flush having reached the disk";
+/// What a file system that could not be asked what it is gets: nothing can
+/// be relied on there either.
+pub const UNKNOWN_FS: &str = "a file system HatchZip could not identify, so it cannot rely on a flush having reached the \
+     disk";
+/// And on FAT and exFAT: a file's time is kept to two seconds there and no
+/// time of change at all, so a file another program wrote to cannot be told
+/// from one nobody touched, and neither keeps a log that holds a rename and
+/// the removals after it in order across a power cut.
+pub const FAT: &str = "a FAT file system, which keeps a file's time to two seconds and no time \
+                       of change, so a file that changed cannot be told from one that did not";
+pub const EXFAT: &str = "an exFAT file system, which keeps no time of change for a file and no \
+                         log of its own, so a file that changed cannot be told from one that \
+                         did not";
+
+/// One thing an item carries that a ZIP made by pack does not bring back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost {
+    /// What kind of thing, for a count over many items: `Finder tags`.
+    pub kind: &'static str,
+    /// The same for one item, for a refusal: `Finder tags (Red, Work)`.
+    pub detail: String,
+}
+
+impl Lost {
+    pub fn of(kind: &'static str) -> Self {
+        Self {
+            kind,
+            detail: kind.to_owned(),
+        }
+    }
+}
+
 /// An absolute environment variable as a path. Relative values are ignored,
 /// so a crafted variable cannot send profile state into the archive's folder.
 pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {

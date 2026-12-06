@@ -59,6 +59,10 @@ pub struct Task {
     /// The person closed the password or replace prompt, so the run never
     /// started.
     pub cancelled: bool,
+    /// Files appeared in the destination after HatchZip listed them, so the
+    /// run refused instead of replacing one nobody chose for. The window has
+    /// its own translated sentence.
+    pub appeared: bool,
     /// The reserve the no-space state offers to go on with, when lowering it
     /// would fit. The window shows it in the button.
     pub lower_reserve: Option<u64>,
@@ -149,6 +153,7 @@ impl Task {
             nested_partial: false,
             written: Written::default(),
             cancelled: false,
+            appeared: false,
             lower_reserve: None,
             queue: Queue::Single,
             name: name.to_string(),
@@ -260,6 +265,9 @@ impl Task {
                 self.nested_partial = false;
                 self.written = Written::default();
                 self.cancelled = false;
+                // A retry starts over: the refusal belongs to the run that
+                // stopped, not to this one or its result.
+                self.appeared = false;
                 v.fraction = 0.0;
                 v.amounts = "".into();
                 v.rate = "".into();
@@ -393,6 +401,7 @@ impl Task {
             }
             Update::Failed(f) => {
                 self.cancelled = f.cancelled;
+                self.appeared = f.appeared;
                 self.resumable_failure = f.resumable.then(|| f.message.clone());
                 v.phase = Phase::Failed;
                 v.rate = "".into();
@@ -581,6 +590,7 @@ mod tests {
             message: "Disk full.".into(),
             resumable: true,
             cancelled: false,
+            appeared: false,
         }));
         assert!(!t.view.can_give_back);
         assert!(t.view.can_retry);
@@ -780,6 +790,40 @@ mod tests {
         assert!(!t.view.lower_reserve);
     }
 
+    /// Retrying after files appeared starts a new run, so the translated
+    /// refusal must not stay over its progress or its result.
+    #[test]
+    fn retrying_after_files_appeared_clears_the_refusal() {
+        let mut t = Task::extract("game.zip", None, false);
+        t.apply(Update::Failed(Failure {
+            message: "Files appeared in the destination.".into(),
+            resumable: false,
+            cancelled: false,
+            appeared: true,
+        }));
+        assert!(t.appeared);
+        assert!(t.view.can_retry);
+
+        t.apply(Update::Checking);
+        assert!(!t.appeared);
+
+        t.apply(working(false));
+        t.apply(Update::Extracted {
+            output: "/games/game".into(),
+            keep: false,
+            selected: false,
+            warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
+        });
+        assert_eq!(t.view.phase, Phase::Done);
+        assert_eq!(
+            t.view.message,
+            "All entries were extracted. The archive was removed."
+        );
+    }
+
     #[test]
     fn failures_say_whether_progress_is_kept() {
         let mut t = Task::extract("game.zip", None, false);
@@ -787,6 +831,7 @@ mod tests {
             message: "Disk full.".into(),
             resumable: true,
             cancelled: false,
+            appeared: false,
         }));
         assert_eq!(t.view.phase, Phase::Failed);
         assert_eq!(t.view.heading, "Extraction failed");
@@ -801,6 +846,7 @@ mod tests {
             message: "The archive is damaged".into(),
             resumable: false,
             cancelled: false,
+            appeared: false,
         }));
         assert!(!t.view.can_retry);
         assert_eq!(t.view.message, "The archive is damaged");

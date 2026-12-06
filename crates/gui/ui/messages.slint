@@ -89,6 +89,7 @@ export global Messages {
     public function replace-remaining(left: int, count: string) -> string { return left == 0 ? "" : @tr("Do the same for the next file" | "Do the same for the next {} files" % left, count); }
 
     public function task-space(required: string, available: string) -> string { return @tr("Required: {}. Available: {}.", required, available); }
+    public function files-appeared() -> string { return @tr("Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."); }
     public function test-cancelled() -> string { return @tr("Test cancelled. The archive was not modified."); }
     public function extraction-cancelled() -> string { return @tr("Extraction cancelled. The archive was not modified."); }
     public function joined(first: string, second: string) -> string { return @tr("{} {}", first, second); }

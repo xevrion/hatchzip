@@ -185,7 +185,11 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    storage.expect_reads(storage.original_len() - from.map_or(0, |r| r.bit / 8));
+    storage.expect_reads(
+        storage
+            .original_len()
+            .saturating_sub(from.map_or(0, |r| r.bit / 8)),
+    );
     let (items, profile) = super::scan(&solid, from)
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;

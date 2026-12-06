@@ -46,7 +46,7 @@ use crate::archive::storage::{Storage, Tail};
 use crate::archive::{self, Kind};
 use crate::engine::{self, Job};
 use crate::fsutil;
-use crate::journal::{Journal, Link, Paths};
+use crate::journal::{DamagedEntry, Journal, Link, Paths};
 use crate::{replace, session};
 
 pub struct Restored {
@@ -64,6 +64,15 @@ pub struct Restored {
     /// (see [`crate::replace`]): the file extracted at their path is no
     /// longer in the archive, so it was not removed to make room.
     pub set_aside: usize,
+    /// Entries the extraction saved as damaged before it was stopped (see
+    /// [`session::skip_damaged`]). Their bytes were cut from the archive
+    /// with the entries extracted whole, so they are not among the ones
+    /// restored: what decoded of each stays in the output folder.
+    pub damaged: Vec<DamagedEntry>,
+    /// Where the list of them was left in the output folder
+    /// ([`engine::DAMAGED_LIST`]), since the journal that recorded them is
+    /// gone. `None` if there are none, or if it could not be written.
+    pub damaged_list: Option<std::path::PathBuf>,
 }
 
 /// Restores the half-extracted archive `archive` names (any volume of a
@@ -278,6 +287,7 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
     // Files extracted in place are the only copy of their entries now, so
     // a replaced file whose path one of them holds stays aside.
     let set_aside = put_back(&mut journal, &paths, false)?;
+    let damaged_list = engine::leave_damaged_list(&journal, &out);
 
     remove(&paths.journal)?;
     fsutil::sync_dir(paths.journal.parent().unwrap_or(Path::new(".")))?;
@@ -294,6 +304,8 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         output: out,
         kept: false,
         set_aside,
+        damaged: journal.damaged,
+        damaged_list,
     })
 }
 
@@ -311,6 +323,8 @@ fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Rest
         output: journal.output.clone(),
         kept: true,
         set_aside: 0,
+        damaged: journal.damaged.clone(),
+        damaged_list: None,
     };
     // Moved away by the person: nothing says which files are half written,
     // and nothing else is left to do.
@@ -323,6 +337,7 @@ fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Rest
     }
     // Without the archive, an extracted file may be the last copy.
     restored.set_aside = put_back(journal, paths, primary.exists())?;
+    restored.damaged_list = engine::leave_damaged_list(journal, &journal.output);
     paths.remove()?;
     Ok(restored)
 }

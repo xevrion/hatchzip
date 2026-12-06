@@ -334,6 +334,9 @@ msgid_plural "Do the same for the next {} files"
 msgstr[0] "अगली फ़ाइल के लिए भी यही करें"
 msgstr[1] "अगली {} फ़ाइलों के लिए भी यही करें"
 
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "HatchZip द्वारा जाँचने के बाद गंतव्य में फ़ाइलें आ गईं। कुछ भी बदला नहीं गया। फिर से कोशिश करें।"
+
 msgid "Destination: {}"
 msgstr "गंतव्य: {}"
 

@@ -1232,9 +1232,10 @@ impl App {
 
     fn change_settings(&self, f: impl FnOnce(&mut Settings)) {
         let mut settings = self.settings.borrow_mut();
+        let before = settings.clone();
         f(&mut settings);
         if let Some(file) = &self.settings_file {
-            settings.save(file);
+            settings.save(&before, file);
         }
     }
 
