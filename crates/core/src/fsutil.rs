@@ -85,7 +85,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    // The data is flushed above; the rename publishes it. On Windows it
+    // flushes the new name, since the file may be the output choice
+    // recorded in the profile folder, on another volume from the archive
+    // that is about to be cut.
+    platform::rename_flushed(&tmp, path, true)
+        .with_context(|| format!("replacing {}", path.display()))?;
     sync_dir(path.parent().unwrap_or(Path::new(".")))
 }
 
