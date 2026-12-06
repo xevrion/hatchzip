@@ -140,6 +140,8 @@ pub struct Job {
     /// The damaged entries of the batch being extracted, until its commit
     /// puts them in the journal.
     found: Mutex<Vec<DamagedEntry>>,
+    /// Paths of links already recorded in the journal, made only at the end.
+    pending_links: Vec<PathBuf>,
 }
 
 /// How many damaged entries one extraction keeps track of. They are listed
@@ -689,6 +691,7 @@ impl Job {
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.skipped = journal.skip_damaged;
+        job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
         if let Some(r) = &journal.resume {
@@ -730,6 +733,7 @@ impl Job {
             skip: false,
             skipped: false,
             found: Mutex::default(),
+            pending_links: Vec::new(),
         })
     }
 
@@ -763,9 +767,12 @@ impl Job {
         let key = |p: &Path| fsutil::fold_name(&p.to_string_lossy());
         let items = || self.units.iter().flat_map(|u| &u.items);
         let mut taken = HashSet::new();
-        for item in items() {
-            for path in item.path.ancestors() {
-                if path.as_os_str().is_empty() || !taken.insert(key(path)) {
+        for path in items()
+            .map(|i| i.path.as_path())
+            .chain(self.pending_links.iter().map(PathBuf::as_path))
+        {
+            for p in path.ancestors() {
+                if p.as_os_str().is_empty() || !taken.insert(key(p)) {
                     break;
                 }
             }
