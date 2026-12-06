@@ -265,6 +265,9 @@ impl Task {
                 self.nested_partial = false;
                 self.written = Written::default();
                 self.cancelled = false;
+                // A retry starts over: the refusal belongs to the run that
+                // stopped, not to this one or its result.
+                self.appeared = false;
                 v.fraction = 0.0;
                 v.amounts = "".into();
                 v.rate = "".into();
@@ -785,6 +788,40 @@ mod tests {
         });
         assert_eq!(t.lower_reserve, None);
         assert!(!t.view.lower_reserve);
+    }
+
+    /// Retrying after files appeared starts a new run, so the translated
+    /// refusal must not stay over its progress or its result.
+    #[test]
+    fn retrying_after_files_appeared_clears_the_refusal() {
+        let mut t = Task::extract("game.zip", None, false);
+        t.apply(Update::Failed(Failure {
+            message: "Files appeared in the destination.".into(),
+            resumable: false,
+            cancelled: false,
+            appeared: true,
+        }));
+        assert!(t.appeared);
+        assert!(t.view.can_retry);
+
+        t.apply(Update::Checking);
+        assert!(!t.appeared);
+
+        t.apply(working(false));
+        t.apply(Update::Extracted {
+            output: "/games/game".into(),
+            keep: false,
+            selected: false,
+            warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
+        });
+        assert_eq!(t.view.phase, Phase::Done);
+        assert_eq!(
+            t.view.message,
+            "All entries were extracted. The archive was removed."
+        );
     }
 
     #[test]
