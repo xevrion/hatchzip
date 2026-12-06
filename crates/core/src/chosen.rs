@@ -18,6 +18,12 @@ use crate::platform;
 struct Record {
     archive: PathBuf,
     output: PathBuf,
+    /// The archive's path as it resolved when the run started. A later
+    /// spelling must resolve to the same place; re-resolving `archive`
+    /// instead would follow a folder link to wherever it points now.
+    /// Records written before this have none and match by `archive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<Vec<u8>>,
 }
 
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
@@ -61,7 +67,11 @@ fn file(archive: &Path) -> Option<PathBuf> {
 
 fn read_at(file: PathBuf, archive: &Path) -> Option<(PathBuf, Record)> {
     let record: Record = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
-    fsutil::same_path(&record.archive, archive).then_some((file, record))
+    let found = match &record.key {
+        Some(key) => *key == platform::path_key(archive),
+        None => fsutil::same_path(&record.archive, archive),
+    };
+    found.then_some((file, record))
 }
 
 fn read(archive: &Path) -> Option<(PathBuf, Record)> {
@@ -97,6 +107,7 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
     let record = Record {
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),
+        key: Some(platform::path_key(archive)),
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -258,6 +269,34 @@ mod tests {
         assert!(!packing(&archive, &source, "one"));
     }
 
+    /// A run started through a folder link belongs to the archive the link
+    /// led to then. Once the link points elsewhere, the record no longer
+    /// matches that spelling, even when it is the file looked at.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_stays_with_the_archive_a_folder_link_led_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["a", "b"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+            fs::write(tmp.path().join(d).join("game.zip"), b"zip").unwrap();
+        }
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("a"), &link).unwrap();
+        let archive = link.join("game.zip");
+        let output = tmp.path().join("out");
+        remember(&archive, &output).unwrap();
+        let record = file(&archive).unwrap();
+        assert!(chose(&archive, &output));
+        assert!(chose(&tmp.path().join("a").join("game.zip"), &output));
+
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("b"), &link).unwrap();
+        assert!(read_at(record.clone(), &archive).is_none());
+        assert!(!chose(&archive, &output));
+        assert!(read_at(record, &tmp.path().join("a").join("game.zip")).is_some());
+        forget(&tmp.path().join("a").join("game.zip"));
+    }
+
     #[test]
     fn chosen_record_follows_folder_case_rules() {
         let tmp = tempfile::tempdir().unwrap();
@@ -281,6 +320,7 @@ mod tests {
             let bytes = serde_json::to_vec(&Record {
                 archive: archive.clone(),
                 output: output.clone(),
+                key: None,
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();
