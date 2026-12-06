@@ -334,6 +334,9 @@ msgid_plural "Do the same for the next {} files"
 msgstr[0] "Gör likadant för nästa fil"
 msgstr[1] "Gör likadant för de följande {} filerna"
 
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "Filer dök upp i målmappen efter att HatchZip kontrollerade den. Inget ändrades. Försök igen."
+
 msgid "Destination: {}"
 msgstr "Målmapp: {}"
 

@@ -294,6 +294,9 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
         view.message = messages.invoke_task_resumable_error();
         view.reason = reason.as_str().into();
     }
+    if task.appeared {
+        view.message = messages.invoke_files_appeared();
+    }
     if let Some((entries, output, kept, aside)) = &task.restore_result {
         let held = messages.invoke_restore_held(plural_count(*entries), count(*entries).into());
         let mut message = messages
