@@ -2160,6 +2160,52 @@ fn extract_leaves_a_restore_to_pack() {
     assert_restored(&t, "after extract was refused");
 }
 
+/// A restore never goes past damage: a damaged file saved under another
+/// name would leave the folder without it. Asking for that on a restore
+/// that stopped changes nothing, and the restore still completes.
+#[test]
+fn skip_damaged_is_refused_on_a_restore() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let killed = restore(
+        &t,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!killed.status.success(), "should have crashed");
+    let before = manifest(&t.src);
+    let mut name = t.archive.clone().into_os_string();
+    name.push(".hatchzip");
+    let extraction = PathBuf::from(name);
+    let journal = fs::read(&extraction).unwrap();
+    let (archive, src) = (
+        fs::canonicalize(&t.archive).unwrap(),
+        fs::canonicalize(&t.src).unwrap(),
+    );
+    let out = hatchzip(
+        &[
+            "extract",
+            s(&archive),
+            "-o",
+            s(&src),
+            "--keep-free",
+            "0",
+            "--skip-damaged",
+            "--yes",
+        ],
+        &[],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("pack --restore"), "{out:?}");
+    assert_eq!(manifest(&t.src), before);
+    assert_eq!(fs::read(&extraction).unwrap(), journal);
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "after --skip-damaged was refused");
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;

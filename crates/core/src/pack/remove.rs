@@ -2451,7 +2451,7 @@ fn put_back(
             let (job, mut j, fresh) = match opened {
                 State::Orphan(mut j) => {
                     both = j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
-                    warning = crate::engine::finish_orphaned(&mut j, &paths)?;
+                    warning = crate::engine::finish_orphaned(&mut j, &paths)?.warning;
                     break;
                 }
                 State::Resume(job, j) => {
@@ -2499,8 +2499,10 @@ fn put_back(
                 keep_free,
             };
             match run.execute() {
-                Ok(crate::engine::Outcome::Finished(w)) => {
-                    warning = w;
+                // A shared run never saves damaged entries, so its
+                // warning is all there is to tell.
+                Ok(crate::engine::Outcome::Finished(done)) => {
+                    warning = done.warning;
                     break;
                 }
                 Ok(crate::engine::Outcome::Paused) => return Ok((journal, Back::Paused)),
