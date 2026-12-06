@@ -132,6 +132,9 @@ pub struct Job {
     case_clashes: Box<CaseClashes>,
     /// The entries chosen, when only some are extracted.
     only: Option<Only>,
+    /// The output folder is one its person goes on using; see
+    /// [`Journal::shared`]. Only the part files are this run's then.
+    shared: bool,
     /// This run may save a damaged entry as far as it decoded and go on,
     /// instead of stopping at it: see [`Job::allow_skip`].
     skip: bool,
@@ -143,6 +146,58 @@ pub struct Job {
     found: Mutex<Vec<DamagedEntry>>,
     /// Paths of links already recorded in the journal, made only at the end.
     pending_links: Vec<PathBuf>,
+}
+
+/// A file that was not at an entry's path when the run looked is there now,
+/// in a folder the run shares with its person. It was not written over.
+#[derive(Debug)]
+pub(crate) struct InTheWay(pub PathBuf);
+
+impl std::fmt::Display for InTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is in the way of a file that is being put back, and it was not written over. \
+             Run `hatchzip pack --restore` on this archive again: what is there is compared \
+             with the archive and kept, with the archive's copy next to it if they differ",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for InTheWay {}
+
+/// Gives a finished file its name. In a shared folder nothing already at
+/// that name is replaced.
+fn place(part: &Path, dest: &Path, shared: bool) -> Result<()> {
+    if !shared {
+        return Ok(fs::rename(part, dest)?);
+    }
+    appear(dest);
+    match platform::rename_no_replace(part, dest) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(anyhow::Error::new(InTheWay(dest.to_path_buf())))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Lets the test suite put a file at an entry's path just before the run
+/// gives its own file that name, as the folder's person might:
+/// `HATCHZIP_APPEAR=<file name>`. Once, and in debug builds only.
+fn appear(dest: &Path) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let named = std::env::var_os("HATCHZIP_APPEAR");
+    if named.is_some()
+        && named.as_deref() == dest.file_name()
+        && !DONE.swap(true, Ordering::Relaxed)
+    {
+        let _ = fs::write(dest, b"appeared while the files were put back");
+    }
 }
 
 /// How many damaged entries one extraction keeps track of. They are listed
@@ -466,10 +521,14 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
     if let Some((item, suffix)) = items().find_map(|i| {
         i.path.iter().find_map(|c| {
             let name = c.to_string_lossy().to_lowercase();
-            [PART_SUFFIX, crate::pack::TEMP_SUFFIX]
-                .into_iter()
-                .find(|s| name.ends_with(*s))
-                .map(|s| (i, s))
+            [
+                PART_SUFFIX,
+                crate::pack::TEMP_SUFFIX,
+                crate::pack::remove::WORK_SUFFIX,
+            ]
+            .into_iter()
+            .find(|s| name.ends_with(*s))
+            .map(|s| (i, s))
         })
     }) {
         bail!(
@@ -695,6 +754,7 @@ impl Job {
             job.restrict(only.clone());
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
+        job.shared = journal.shared;
         job.skipped = journal.skip_damaged;
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
@@ -735,11 +795,21 @@ impl Job {
             started: false,
             case_clashes: Box::default(),
             only: None,
+            shared: false,
             skip: false,
             skipped: false,
             found: Mutex::default(),
             pending_links: Vec::new(),
         })
+    }
+
+    /// Makes this an extraction into a folder its person goes on using.
+    pub(crate) fn share(&mut self) {
+        self.shared = true;
+    }
+
+    pub(crate) fn shared(&self) -> bool {
+        self.shared
     }
 
     /// Why no run may save this archive's damaged entries and go on, if
@@ -1295,6 +1365,11 @@ impl Job {
     /// so it is the only copy of its first part. For a compressed tar that
     /// is the entry its point is in; the files after the point are still in
     /// the archive.
+    ///
+    /// In a shared folder that premise does not hold, and only the part
+    /// files, which carry the run's own suffix, are listed:
+    /// [`crate::session::reconcile`] compares what is at an entry's path
+    /// with the entry before anything is done about it.
     pub fn uncommitted(&self, out: &Path) -> Vec<(PathBuf, u64)> {
         self.uncommitted_files(out, true)
     }
@@ -1319,9 +1394,11 @@ impl Job {
                 }
                 let dest = out.join(&item.path);
                 // What a batch saved of a damaged entry is as uncommitted as
-                // its other files, and the entry is still in the archive.
+                // its other files, and the entry is still in the archive. In
+                // a shared folder only the part file is the run's.
                 let damaged = self.skipped.then(|| damaged_path(&dest));
-                for p in [part_path(&dest), dest].into_iter().chain(damaged) {
+                let named = (!self.shared).then(|| dest.clone());
+                for p in [part_path(&dest)].into_iter().chain(named).chain(damaged) {
                     if let Ok(m) = fs::symlink_metadata(&p)
                         && m.is_file()
                     {
@@ -1331,6 +1408,40 @@ impl Job {
             }
         }
         found
+    }
+
+    /// The entry a resume point is inside of, by its path.
+    pub(crate) fn open_path(&self) -> Option<&Path> {
+        self.open_entry().map(|i| i.path.as_path())
+    }
+
+    /// Decodes the entries at `rels` and compares each with what is at its
+    /// path in `out`, byte for byte, a link by its target. Gives, for every
+    /// one that holds exactly the entry's bytes, what the file was while it
+    /// was compared; every other one differs, or could not be read.
+    pub(crate) fn compare_existing(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+    ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        let mut sink = CompareSink {
+            out,
+            rels,
+            same: HashMap::new(),
+            ours: vec![0; BUF_SIZE],
+            theirs: vec![0; BUF_SIZE],
+        };
+        let mut worker = self
+            .format
+            .worker(1)
+            .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
+        // From the lowest up, so the archive is read front to back.
+        for unit in self.units.iter().rev() {
+            if unit.items.iter().any(|i| rels.contains(&i.path)) {
+                worker.extract(self.decodable(unit), &mut sink)?;
+            }
+        }
+        Ok(sink.same)
     }
 
     /// Output a crashed stream wrote past its last resume point. It is cut
@@ -1849,16 +1960,56 @@ fn create_part(part: &Path) -> Result<File> {
     })
 }
 
+/// What a streamed file's resume point, and in a shared folder its entry,
+/// say the file must hold before a run takes it back and writes on.
+struct Taken<'a> {
+    /// How much of the file the point covers.
+    written: u64,
+    /// CRC-32 of those bytes, compared before anything after them is cut
+    /// off. `None` when the run does not read its files back.
+    head: Option<u32>,
+    /// The entry's size and CRC-32, which the format may not record.
+    size: u64,
+    crc: Option<u32>,
+    /// [`Job::shared`]: whatever is under the file's real name may be the
+    /// person's.
+    shared: bool,
+    stop: &'a AtomicBool,
+}
+
 /// Opens a streamed file's part file positioned at `written`, cutting off
 /// anything written after that point.
-fn open_part(dest: &Path, part: &Path, written: u64) -> Result<File> {
+fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
+    let written = at.written;
     if written == 0 {
         return create_part(part);
     }
-    if fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_ok() {
+    let mut checked = false;
+    if fs::symlink_metadata(part).is_err()
+        && let Ok(meta) = fs::symlink_metadata(dest)
+    {
         // The previous run finished the file and renamed it, then stopped
-        // before committing. The point it journaled still holds.
+        // before committing. The point it journaled still holds, if what is
+        // there now is that file.
+        let mut compared = None;
+        if at.shared {
+            compared = Some(finished_here(dest, &meta, at)?);
+            checked = true;
+        } else if let Some(head) = at.head {
+            check_head(
+                dest,
+                &mut platform::open_read_no_follow(dest)?,
+                head,
+                at,
+                false,
+            )?;
+            checked = true;
+        }
+        swap_before_take(dest);
         fs::rename(dest, part).with_context(|| format!("reopening {}", dest.display()))?;
+        if let Some(compared) = compared {
+            taken_as_compared(dest, part, &compared)?;
+        }
     }
     // A file that was finished, or failed its read back at the commit,
     // already has its mode from the archive, which may not let its owner
@@ -1881,9 +2032,189 @@ fn open_part(dest: &Path, part: &Path, written: u64) -> Result<File> {
             part.display()
         );
     }
+    // Before the cut, so a file that is not as the run left it keeps
+    // every byte it has.
+    if let Some(head) = at.head.filter(|_| !checked) {
+        check_head(part, &mut file, head, at, true)?;
+    }
     file.set_len(written)?;
     file.seek(SeekFrom::Start(written))?;
     Ok(file)
+}
+
+/// Whether the `at.written` bytes `file` starts with are the ones the point's
+/// checksum describes.
+fn check_head(path: &Path, file: &mut File, head: u32, at: &Taken, part: bool) -> Result<()> {
+    let mut buf = vec![0; BUF_SIZE];
+    match crc_of_start(file, at.written, &mut buf, at.stop) {
+        Ok(crc) if crc == head => Ok(()),
+        Ok(_) => {
+            let way_out = if at.shared {
+                ""
+            } else {
+                ". If it cannot be put back, running with HATCHZIP_NO_READ_BACK=1 set finishes \
+                 the entry with the changed bytes left in it"
+            };
+            let named = if part { "" } else { " under that name" };
+            bail!(
+                "the {} bytes of it extracted so far are not as this extraction left them: \
+                 another program changed the file, or the disk did not store it correctly. The \
+                 archive data behind them is already released, so they cannot be extracted \
+                 again, and nothing more was cut. Put the file back as it was at {}{named}, then \
+                 run the same command again{way_out}",
+                at.written,
+                path.display()
+            )
+        }
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e.into()),
+        Err(e) => Err(e).context(format!(
+            "reading the {} bytes of {} extracted so far",
+            at.written,
+            path.display()
+        )),
+    }
+}
+
+/// In a shared folder, the file under a streamed entry's real name is taken
+/// back only if it is the one the run finished there: a regular file of
+/// the entry's size whose bytes match the entry's checksum and the point's.
+/// Anything else is the person's, since they may have put a file there
+/// after the run renamed its own, and it is left exactly as it is.
+///
+/// Returns the identity of the file that was read, taken before the read,
+/// so that what the rename takes can be compared with it: reading a large
+/// file takes long enough for another one to be saved under its name.
+fn finished_here(dest: &Path, meta: &fs::Metadata, at: &Taken) -> Result<platform::Identity> {
+    let refuse = |why: &str| {
+        anyhow!(
+            "{} is not the file this restore finished there: {why}. It was left as it is. The \
+             archive data that file was extracted from is already released, so it cannot be \
+             extracted again: put the file back under that name as the restore left it, then \
+             run the same command again",
+            dest.display()
+        )
+    };
+    if meta.is_dir() {
+        return Err(refuse("a folder is there now"));
+    }
+    if !meta.is_file() {
+        return Err(refuse("it is a link or a special file"));
+    }
+    if meta.len() != at.size {
+        return Err(refuse(&format!(
+            "it holds {} bytes where the archive's file holds {}",
+            meta.len(),
+            at.size
+        )));
+    }
+    let (Some(head), Some(crc)) = (at.head, at.crc) else {
+        // Only a tar entry records no checksum, and pack only writes ZIP,
+        // so a shared run never gets here yet. Should one, no file can be
+        // put back that this run could tell from another, so the message
+        // asks for nothing it cannot check.
+        bail!(
+            "{} cannot be taken back: the archive records no checksum, so this restore cannot \
+             tell whether the file there now is the one it finished. It was left as it is, and \
+             the archive data it was extracted from is already released. Keep the file if it \
+             is yours, move it elsewhere, and extract what is left of the archive with \
+             `hatchzip extract`",
+            dest.display()
+        );
+    };
+    let before = platform::meta_identity(dest, meta)
+        .with_context(|| format!("reading {}", dest.display()))?;
+    let mut file = platform::open_read_no_follow(dest)
+        .with_context(|| format!("reading {}", dest.display()))?;
+    // The name may have been given to another file since `meta` was read.
+    let opened =
+        platform::file_identity(&file).with_context(|| format!("reading {}", dest.display()))?;
+    if !same_file(&opened, &before) {
+        return Err(refuse("it was replaced while this restore looked at it"));
+    }
+    let mut buf = vec![0; BUF_SIZE];
+    let start = crc_of_start(&mut file, at.written, &mut buf, at.stop)?;
+    let mut whole = crc32fast::Hasher::new_with_initial(start);
+    loop {
+        if at.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        match platform::read_back_read(&mut file, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => whole.update(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e).context(format!("reading {}", dest.display())),
+        }
+    }
+    if start != head || whole.finalize() != crc {
+        return Err(refuse("its bytes are not the archive's"));
+    }
+    Ok(before)
+}
+
+/// Whether two identities are of the same file, unchanged. The change time
+/// is left out: a rename sets it.
+fn same_file(a: &platform::Identity, b: &platform::Identity) -> bool {
+    (a.file, a.volume, a.size, a.mtime) == (b.file, b.volume, b.size, b.mtime)
+}
+
+/// After [`finished_here`] compared the file at `dest` and the run renamed
+/// what was there to `part`: whether that was the file compared. If
+/// another one was saved under the name meanwhile, it goes back under its
+/// name, untouched, and the run stops.
+fn taken_as_compared(dest: &Path, part: &Path, compared: &platform::Identity) -> Result<()> {
+    let taken =
+        platform::path_identity(part).with_context(|| format!("reading {}", part.display()))?;
+    if same_file(&taken, compared) {
+        return Ok(());
+    }
+    match platform::rename_no_replace(part, dest) {
+        Ok(()) => bail!(
+            "{} was replaced by another file while this restore compared it with the archive. \
+             That file was left as it is. The file the restore finished there is no longer \
+             under that name, and the archive data it was extracted from is already released: \
+             put it back under that name as the restore left it, then run the same command \
+             again",
+            dest.display()
+        ),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
+            "{} was replaced by another file while this restore compared it with the archive, \
+             and yet another file appeared under that name before the one that replaced it \
+             could be put back. Both were left as they are, unchanged: the one that replaced it \
+             is now {}. Move {} to a name of your choice before running the same command again, \
+             since the next run takes a file by that name for its own",
+            dest.display(),
+            part.display(),
+            part.display()
+        ),
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "{} was replaced by another file while this restore compared it with the \
+                 archive, and it could not be put back from {}, where it is now unchanged",
+                dest.display(),
+                part.display()
+            )
+        }),
+    }
+}
+
+/// Lets the test suite save another file under a streamed entry's name
+/// after a shared restore compared the one there and before it takes it
+/// back: `HATCHZIP_SWAP_BEFORE_TAKE=<file name>` renames `<file name>.theirs`
+/// from the same folder over it. Once, and in debug builds only.
+fn swap_before_take(dest: &Path) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let named = std::env::var_os("HATCHZIP_SWAP_BEFORE_TAKE");
+    if named.is_some()
+        && named.as_deref() == dest.file_name()
+        && !DONE.swap(true, Ordering::Relaxed)
+    {
+        let mut theirs = dest.as_os_str().to_owned();
+        theirs.push(".theirs");
+        let _ = fs::rename(theirs, dest);
+    }
 }
 
 /// A streamed entry saved as damaged, in a run that stopped before its
@@ -1926,7 +2257,7 @@ impl OpenFile {
     }
 
     /// Gives the finished file its metadata and its real name.
-    fn finish(self) -> Result<()> {
+    fn finish(self, shared: bool) -> Result<()> {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
@@ -1938,8 +2269,7 @@ impl OpenFile {
             self.file.sync_all()?;
         }
         drop(self.file);
-        fs::rename(&self.part, &self.dest)?;
-        Ok(())
+        place(&self.part, &self.dest, shared)
     }
 }
 
@@ -2580,7 +2910,21 @@ impl Run<'_> {
         }
         // Opened before anything below may delete it: if something is in the
         // way of a new part file, it is not ours to remove.
-        let file = open_part(&dest, &part, at.written).with_context(what)?;
+        let taken = Taken {
+            written: at.written,
+            // A shared folder's file is always compared: nothing else tells
+            // the run's own file from one the person put there.
+            head: (self.reads_back() || self.job.shared).then_some(at.crc),
+            size: item.size,
+            crc: stream.crc,
+            shared: self.job.shared,
+            stop: self.stop,
+        };
+        let file = match open_part(&dest, &part, &taken) {
+            Ok(file) => file,
+            Err(e) if is_interrupt(&e) => return Ok(None),
+            Err(e) => return Err(e).with_context(what),
+        };
         let result = self
             .stream_file(&item, stream, at, file, &dest, &part, out, stretch)
             .with_context(what);
@@ -2606,36 +2950,6 @@ impl Run<'_> {
     ) -> Result<Option<Extracted>> {
         let reads_back = self.reads_back();
         *stretch = Stretch::after(&at);
-        // What the part file holds up to the point is the only copy of it,
-        // and the run is about to add to it. If another program replaced or
-        // changed the file since, going on would commit its bytes with the
-        // rest of the entry behind them, so they are compared with the
-        // checksum the point holds before anything is written.
-        if reads_back && at.written > 0 {
-            let mut buf = vec![0; BUF_SIZE];
-            match crc_of_start(&mut file, at.written, &mut buf, self.stop) {
-                Ok(crc) if crc == at.crc => {}
-                Ok(_) => bail!(
-                    "the {} bytes of it extracted so far are not as this extraction left them: \
-                     another program changed the file, or the disk did not store it correctly. \
-                     The archive data behind them is already released, so they cannot be \
-                     extracted again, and nothing more was cut. Put the file back as it was at \
-                     {}, then run the same command again. If it cannot be put back, running \
-                     with HATCHZIP_NO_READ_BACK=1 set finishes the entry with the changed \
-                     bytes left in it",
-                    at.written,
-                    part.display()
-                ),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(None),
-                Err(e) => {
-                    return Err(e).context(format!(
-                        "reading the {} bytes of it extracted so far",
-                        at.written
-                    ));
-                }
-            }
-            file.seek(SeekFrom::Start(at.written))?;
-        }
         let window = match stream.codec {
             Codec::Stored => Vec::new(),
             Codec::Deflate => read_window(&mut file, at.written)?,
@@ -2747,7 +3061,7 @@ impl Run<'_> {
         // From here a crash leaves the finished file under its real name
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
-        fs::rename(part, dest)?;
+        place(part, dest, self.job.shared)?;
         let written = reads_back.then(|| stretch.written(item, At::Final, owner_cannot_read(item)));
         Ok(Some(Extracted {
             links: Vec::new(),
@@ -2896,7 +3210,18 @@ impl Run<'_> {
                                 fs::create_dir_all(parent).with_context(what)?;
                             }
                             let part = part_path(&dest);
-                            let file = open_part(&dest, &part, done).with_context(what)?;
+                            // A tar's point holds no checksum of the open
+                            // file, so in a shared folder a finished one is
+                            // never taken back.
+                            let taken = Taken {
+                                written: done,
+                                head: None,
+                                size: item.size,
+                                crc: None,
+                                shared: self.job.shared,
+                                stop: self.stop,
+                            };
+                            let file = open_part(&dest, &part, &taken).with_context(what)?;
                             open = Some(OpenFile {
                                 item,
                                 dest,
@@ -2960,7 +3285,7 @@ impl Run<'_> {
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);
-                    f.finish()
+                    f.finish(self.job.shared)
                         .with_context(|| format!("extracting '{}'", path.display()))?;
                     written.extend(whole);
                     dirs.extend(parent);
@@ -3173,6 +3498,7 @@ impl Run<'_> {
                 links: Vec::new(),
                 written: reads_back.then(Vec::new),
                 only: self.job.selection(),
+                shared: self.job.shared,
                 watch: Watch::over(&self.job),
             };
             let mut worker = self
@@ -3206,6 +3532,7 @@ impl Run<'_> {
                         links: Vec::new(),
                         written: reads_back.then(Vec::new),
                         only: self.job.selection(),
+                        shared: self.job.shared,
                         watch: Watch::over(&self.job),
                     };
                     (self.job.format.worker(threads), sink)
@@ -3889,28 +4216,37 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
     if journal.folders_left {
         return Ok(());
     }
-    // A file the person chose to keep goes back after the links are made,
-    // and over them. One a crashed run already put back, whose copy in the
-    // folder is gone, is not in the way: its link is left out, or the pass
-    // would ask for the person's own file to be moved.
-    let put_back = |rel: &Path| {
-        journal.replace.as_ref().is_some_and(|r| {
-            (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
-                && !replace::set_aside_holds(out, rel)
-        })
-    };
-    let links: Vec<Link> = journal
-        .links
-        .iter()
-        .filter(|l| !put_back(&l.path))
-        .cloned()
-        .collect();
-    make_final_links(&links, out)?;
+    if journal.shared {
+        let links = make_way_for_links(journal, paths, out)?;
+        make_final_links(&links, out, true)?;
+    } else {
+        // A file the person chose to keep goes back after the links are made,
+        // and over them. One a crashed run already put back, whose copy in the
+        // folder is gone, is not in the way: its link is left out, or the pass
+        // would ask for the person's own file to be moved.
+        let put_back = |rel: &Path| {
+            journal.replace.as_ref().is_some_and(|r| {
+                (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
+                    && !replace::set_aside_holds(out, rel)
+            })
+        };
+        let links: Vec<Link> = journal
+            .links
+            .iter()
+            .filter(|l| !put_back(&l.path))
+            .cloned()
+            .collect();
+        make_final_links(&links, out, false)?;
+    }
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     if let Some(r) = &journal.replace {
-        replace::settle(out, r)?;
-        replace::remove(out)?;
+        replace::settle(out, r, journal.shared)?;
+        if journal.shared {
+            replace::remove_emptied(out)?;
+        } else {
+            replace::remove(out)?;
+        }
     }
     if journal.folders.is_some() {
         journal.folders_left = true;
@@ -3951,8 +4287,12 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// gone: a link that can't be made is all that is left. The journal keeps
 /// the links, so once the cause is fixed a resumed run makes them and
 /// finishes.
-fn make_final_links(links: &[Link], out: &Path) -> Result<()> {
-    make_links(links, out).map_err(|e| {
+fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
+    let made = match shared {
+        true => make_each(links, &|link| make_new_link(link, out)),
+        false => make_links(links, out),
+    };
+    made.map_err(|e| {
         anyhow!(
             "every file is extracted, but {e:#}\nThe links are kept. Resolve the problem shown for \
              each one, for example by moving or renaming a folder that is in the way, then \
@@ -3965,9 +4305,68 @@ fn make_final_links(links: &[Link], out: &Path) -> Result<()> {
 /// failed and why. A symbolic link that was made is made again by the next
 /// call, replacing itself; a hard link already in place is left as it is.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
+    make_each(links, &|link| make_link(link, out))
+}
+
+/// In a shared folder, what is at a link's path belongs to the folder's
+/// person unless it is that very link. Whatever else is there is moved
+/// aside to be kept next to the link, journaled before it moves, as
+/// [`crate::session::reconcile`] does for files. Returns the links still to
+/// make: not one a run before this already made and settled.
+fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Result<Vec<Link>> {
+    let aside = replace::folder(out);
+    let mut todo = Vec::new();
+    let mut newcomers = Vec::new();
+    for link in &journal.links {
+        let path = out.join(&link.path);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            todo.push(link.clone());
+            continue;
+        };
+        if !link.hard && fs::read_link(&path).is_ok_and(|t| t == link.target) {
+            continue;
+        }
+        let listed = journal
+            .replace
+            .as_ref()
+            .is_some_and(|r| r.keep.iter().chain(&r.both).any(|p| *p == link.path));
+        // Settled by a run that stopped after it: the person's file is
+        // back at the path and the link next to it.
+        if listed && fs::symlink_metadata(aside.join(&link.path)).is_err() {
+            continue;
+        }
+        if meta.is_dir() {
+            bail!(
+                "every file is extracted, but a folder is at {}, where the archive has a link. \
+                 Move the folder, then run the same command again",
+                path.display()
+            );
+        }
+        newcomers.push(link.path.clone());
+        todo.push(link.clone());
+    }
+    if !newcomers.is_empty() {
+        let r = journal.replace.get_or_insert(crate::journal::Replace {
+            moved: true,
+            keep: Vec::new(),
+            both: Vec::new(),
+        });
+        for rel in &newcomers {
+            r.keep.retain(|p| p != rel);
+            if !r.both.contains(rel) {
+                r.both.push(rel.clone());
+            }
+        }
+        journal.save(paths)?;
+        replace::move_aside(out, &newcomers)?;
+    }
+    Ok(todo)
+}
+
+fn make_each(links: &[Link], make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
-        .filter_map(|link| make_link(link, out).err().map(|e| (link, e)))
+        .filter_map(|link| make(link).err().map(|e| (link, e)))
         .collect();
     if failed.is_empty() {
         return Ok(());
@@ -4088,6 +4487,28 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Makes a symbolic link where nothing is, and replaces nothing: the way a
+/// link is made in a folder the run shares with its person.
+fn make_new_link(link: &Link, out: &Path) -> Result<()> {
+    if link.hard {
+        bail!("a hard link is not made in a folder that is in use");
+    }
+    if let Some(via) = link_on_the_way(out, &link.path) {
+        bail!(
+            "'{}' is a link, and this one would be created through it",
+            via.display()
+        );
+    }
+    let path = out.join(&link.path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match platform::create_symlink_new(&path, &link.target) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(InTheWay(path).into()),
+        done => Ok(done?),
+    }
+}
+
 /// The first folder on the way to `rel` inside `out` that is really a link.
 pub(crate) fn link_on_the_way(out: &Path, rel: &Path) -> Option<PathBuf> {
     let mut ancestors: Vec<&Path> = rel
@@ -4113,6 +4534,8 @@ struct DiskSink<'a> {
     written: Option<Vec<Written>>,
     /// The selection, if only some entries are extracted.
     only: Option<&'a [PathBuf]>,
+    /// See [`Job::shared`].
+    shared: bool,
     watch: Watch<'a>,
 }
 
@@ -4335,7 +4758,10 @@ impl DiskSink<'_> {
             }
             return passed;
         }
-        fs::rename(&part, &dest)?;
+        if let Err(e) = place(&part, &dest, self.shared) {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
         if let Some(written) = &mut self.written {
             written.push(Written {
                 path: item.path.clone(),
@@ -4430,6 +4856,97 @@ impl Sink for ProbeSink {
                 return Err(ProbeDone.into());
             }
         }
+    }
+}
+
+/// Compares entries with what is at their paths; see
+/// [`Job::compare_existing`].
+struct CompareSink<'a> {
+    out: &'a Path,
+    rels: &'a HashSet<PathBuf>,
+    same: HashMap<PathBuf, platform::Identity>,
+    ours: Vec<u8>,
+    theirs: Vec<u8>,
+}
+
+impl CompareSink<'_> {
+    /// Reads the entry to its end, so its decoder checks it, and compares
+    /// it with `file` on the way.
+    fn file(&mut self, data: &mut dyn Read, mut file: Option<File>) -> Result<bool> {
+        let mut equal = file.is_some();
+        loop {
+            let n = read_full(data, &mut self.ours)?;
+            if n == 0 {
+                break;
+            }
+            if equal && let Some(f) = file.as_mut() {
+                equal = read_full(f, &mut self.theirs[..n]).is_ok_and(|m| m == n)
+                    && self.theirs[..n] == self.ours[..n];
+            }
+        }
+        // The file must end where the entry does.
+        if equal && let Some(f) = file.as_mut() {
+            equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
+        }
+        Ok(equal)
+    }
+}
+
+/// Reads until `buf` is full or the reader ends.
+fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+impl Sink for CompareSink<'_> {
+    fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+        let what = || format!("reading '{}' from the archive", item.path.display());
+        let path = self.out.join(&item.path);
+        if !self.rels.contains(&item.path) {
+            self.file(data, None).with_context(what)?;
+            return Ok(());
+        }
+        match item.kind {
+            Kind::File => {
+                let file = platform::open_source(&path).ok();
+                let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
+                let after = file.as_ref().and_then(|f| f.try_clone().ok());
+                let equal = self.file(data, file).with_context(what)?;
+                let after = after.and_then(|f| platform::file_identity(&f).ok());
+                if equal
+                    && let (Some(before), Some(after)) = (before, after)
+                    && before == after
+                {
+                    self.same.insert(item.path.clone(), before);
+                }
+            }
+            Kind::Symlink => {
+                let mut target = Vec::new();
+                data.take(MAX_SYMLINK)
+                    .read_to_end(&mut target)
+                    .with_context(what)?;
+                let there = fs::read_link(&path)
+                    .ok()
+                    .and_then(|t| platform::zip_link_target(&t));
+                if there.is_some_and(|t| t.as_bytes() == target)
+                    && let Ok(id) = platform::path_identity(&path)
+                {
+                    self.same.insert(item.path.clone(), id);
+                }
+            }
+            _ => {
+                self.file(data, None).with_context(what)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -5604,7 +6121,16 @@ mod tests {
         for at in [&part, &dest] {
             fs::write(at, b"hello, archive").unwrap();
             fs::set_permissions(at, fs::Permissions::from_mode(0o444)).unwrap();
-            let mut file = open_part(&dest, &part, 5).unwrap();
+            let stop = AtomicBool::new(false);
+            let taken = Taken {
+                written: 5,
+                head: Some(crc32fast::hash(b"hello")),
+                size: 14,
+                crc: None,
+                shared: false,
+                stop: &stop,
+            };
+            let mut file = open_part(&dest, &part, &taken).unwrap();
             file.write_all(b"!").unwrap();
             drop(file);
             assert!(!dest.exists());

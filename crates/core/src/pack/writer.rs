@@ -1,11 +1,10 @@
 //! A small ZIP writer: stored and deflate entries, ZIP64 where a size, an
 //! offset or the entry count needs it.
 //!
-//! It is HatchZip's own rather than `zip::ZipWriter` because removing
-//! sources, the next phase of pack, has to write entries at offsets it
-//! controls, truncate back to a committed length after a crash and write
-//! the central directory from a journal at the end. This phase only needs
-//! the format, but the format is what has to be right first.
+//! It is HatchZip's own rather than `zip::ZipWriter` because a pack that
+//! removes its sources (`remove.rs`) has to write entries at offsets it
+//! controls, cut back to a committed length after a crash and write the
+//! central directory from a journal at the end.
 //!
 //! Sizes are patched into each local header once the entry is written, so
 //! no entry has a data descriptor: a reader that walks local headers, and
@@ -67,22 +66,54 @@ pub struct Meta<'a> {
 }
 
 /// An entry already written, as its central record will describe it.
-struct Record {
+pub(super) struct Record {
     name: Vec<u8>,
-    method: u16,
+    pub(super) method: u16,
     dos_time: u16,
     dos_date: u16,
     unix_time: Option<u32>,
     /// The time as Windows counts it, for times the extended timestamp
     /// can't hold.
     ntfs_time: Option<u64>,
-    crc: u32,
-    compressed: u64,
-    size: u64,
-    offset: u64,
+    pub(super) crc: u32,
+    pub(super) compressed: u64,
+    pub(super) size: u64,
+    pub(super) offset: u64,
     external: u32,
     /// The local header carries a ZIP64 extra field with both sizes.
-    zip64_sizes: bool,
+    pub(super) zip64_sizes: bool,
+}
+
+/// What a journal keeps of an entry a run before this one wrote: enough to
+/// write its central record again.
+pub(super) struct Known<'a> {
+    pub meta: Meta<'a>,
+    pub method: u16,
+    pub crc: u32,
+    pub compressed: u64,
+    pub size: u64,
+    pub offset: u64,
+    pub zip64_sizes: bool,
+}
+
+impl Record {
+    pub(super) fn known(k: &Known) -> Self {
+        let (dos_time, dos_date) = dos_time(k.meta.mtime);
+        Self {
+            name: k.meta.name.as_bytes().to_vec(),
+            method: k.method,
+            dos_time,
+            dos_date,
+            unix_time: unix_time(k.meta.mtime),
+            ntfs_time: ntfs_time(k.meta.mtime),
+            crc: k.crc,
+            compressed: k.compressed,
+            size: k.size,
+            offset: k.offset,
+            external: k.meta.mode << 16,
+            zip64_sizes: k.zip64_sizes,
+        }
+    }
 }
 
 /// The most a raw deflate stream of `size` bytes can take at `level`.
@@ -193,6 +224,31 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
+/// A file was not what it was when it was opened: it grew or shrank while
+/// it was read.
+#[derive(Debug)]
+pub(super) struct Changed(String);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Changed {}
+
+/// Reading a file being packed failed, as opposed to writing the archive.
+#[derive(Debug)]
+pub(super) struct SourceRead(io::Error);
+
+impl std::fmt::Display for SourceRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SourceRead {}
+
 pub struct Writer {
     out: BufWriter<File>,
     /// Where the next byte goes.
@@ -211,6 +267,78 @@ impl Writer {
             records: Vec::new(),
             force_zip64,
         }
+    }
+
+    /// Goes on with an archive that holds `records` in the `pos` bytes it
+    /// starts with, as a journal lists them.
+    pub(super) fn resume(
+        mut file: File,
+        pos: u64,
+        records: Vec<Record>,
+        force_zip64: bool,
+    ) -> io::Result<Self> {
+        file.seek(SeekFrom::Start(pos))?;
+        Ok(Self {
+            out: BufWriter::with_capacity(1 << 20, file),
+            pos,
+            records,
+            force_zip64,
+        })
+    }
+
+    /// Where the next entry goes, and how many are written.
+    pub(super) fn mark(&self) -> (u64, usize) {
+        (self.pos, self.records.len())
+    }
+
+    pub(super) fn last(&self) -> Option<&Record> {
+        self.records.last()
+    }
+
+    /// Drops every entry written since `mark` was taken. Their bytes stay
+    /// until the next entry overwrites them or [`Self::settle`] cuts them.
+    pub(super) fn rewind(&mut self, mark: (u64, usize)) -> io::Result<()> {
+        self.pos = mark.0;
+        self.records.truncate(mark.1);
+        self.out.seek(SeekFrom::Start(mark.0))?;
+        Ok(())
+    }
+
+    /// Puts the file's cursor back where the next entry goes, after the
+    /// file was read through [`Self::settle`]'s handle.
+    pub(super) fn reposition(&mut self) -> io::Result<()> {
+        self.out.seek(SeekFrom::Start(self.pos))?;
+        Ok(())
+    }
+
+    /// Hands every byte so far to the system and cuts the file where the
+    /// last entry ends. Nothing is flushed to disk here.
+    pub(super) fn settle(&mut self) -> io::Result<&File> {
+        self.out.flush()?;
+        let file = self.out.get_ref();
+        crate::platform::set_len_now(file, self.pos)?;
+        Ok(file)
+    }
+
+    /// Writes the central directory and the end records after the last
+    /// entry, cuts the file there and returns its length. The writer stays
+    /// where it was, so the index can be cut off and written again.
+    pub(super) fn index(&mut self) -> io::Result<u64> {
+        self.out.seek(SeekFrom::Start(self.pos))?;
+        let len = self.write_index()?;
+        self.out.flush()?;
+        crate::platform::set_len_now(self.out.get_ref(), len)?;
+        Ok(len)
+    }
+
+    /// The file, as far as it was handed to the system by [`Self::settle`]
+    /// or [`Self::index`].
+    pub(super) fn file(&self) -> &File {
+        self.out.get_ref()
+    }
+
+    pub(super) fn into_file(self) -> io::Result<File> {
+        self.out.into_inner().map_err(|e| e.into_error())
     }
 
     pub fn add_dir(&mut self, meta: &Meta) -> io::Result<()> {
@@ -327,11 +455,11 @@ impl Writer {
             }
         };
         if total != size {
-            return Err(io::Error::other(format!(
+            return Err(io::Error::other(Changed(format!(
                 "'{}' changed while it was read ({size} bytes when opened, {total} read). Run \
                  the command again once nothing is writing to it",
                 meta.name
-            )));
+            ))));
         }
         // Deflate past 4 GiB from a file below it is larger than the file,
         // so `add_file` writes it again stored and the header patched here
@@ -415,6 +543,17 @@ impl Writer {
     /// Writes the central directory and the end records after the last
     /// entry, cuts the file there, and hands it back unflushed to disk.
     pub fn finish(mut self) -> io::Result<File> {
+        let len = self.write_index()?;
+        let file = self.out.into_inner().map_err(|e| e.into_error())?;
+        // A deflated entry written again stored left bytes past the end
+        // only when it was the last one, but cutting is always right.
+        file.set_len(len)?;
+        Ok(file)
+    }
+
+    /// The central directory and the end records, written at the cursor,
+    /// which is where the last entry ends. Returns where they end.
+    fn write_index(&mut self) -> io::Result<u64> {
         let cd_start = self.pos;
         let mut cd = Vec::new();
         for r in &self.records {
@@ -490,12 +629,7 @@ impl Writer {
         put32(&mut end, sat32(cd_start));
         put16(&mut end, 0); // comment
         self.out.write_all(&end)?;
-        let len = cd_start + end.len() as u64;
-        let file = self.out.into_inner().map_err(|e| e.into_error())?;
-        // A deflated entry written again stored left bytes past the end
-        // only when it was the last one, but cutting is always right.
-        file.set_len(len)?;
-        Ok(file)
+        Ok(cd_start + end.len() as u64)
     }
 }
 
@@ -517,7 +651,7 @@ fn copy(
             Ok(0) => return Ok(total),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(io::Error::new(e.kind(), SourceRead(e))),
         };
         crc.update(&buf[..n]);
         sink.write_all(&buf[..n])?;

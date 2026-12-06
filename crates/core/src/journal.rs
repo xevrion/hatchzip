@@ -57,7 +57,13 @@ const SELECT_VERSION: u32 = 9;
 /// the `.damaged` file of a batch that never committed next to the entry it
 /// then extracts again.
 pub(crate) const DAMAGED_VERSION: u32 = 10;
-const READABLE: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, DAMAGED_VERSION];
+/// One that extracts into a folder its person goes on using, as a pack's
+/// restore does, writes version 11, whatever else it does. A build before
+/// that would resume it as an extraction that owns its output: it would
+/// delete whatever is at the paths of the entries left to do, and extract
+/// over what appears there.
+const SHARED_VERSION: u32 = 11;
+const READABLE: [u32; 10] = [2, 3, 4, 5, 6, 7, 8, 9, DAMAGED_VERSION, SHARED_VERSION];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
 /// ZIP that is one file and look for its journal there, so they find this
@@ -243,6 +249,11 @@ pub struct Journal {
     /// same selection, whatever it is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<PathBuf>>,
+    /// The output folder is not the run's own: its person may put files in
+    /// it while the run goes on, so nothing at the path of an entry is the
+    /// run's to delete or to write over. See [`crate::session::reconcile`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     /// A run of this extraction was allowed to save damaged entries as
     /// `.damaged` files and go on. Nothing was at those names when it was
     /// allowed, so one at the path of an entry left to do is the
@@ -463,6 +474,8 @@ pub struct Plan {
     pub folders: Vec<crate::folders::Folder>,
     /// The selected entries, if not every one is extracted.
     pub only: Option<Vec<PathBuf>>,
+    /// See [`Journal::shared`].
+    pub shared: bool,
 }
 
 fn version_for(
@@ -472,8 +485,11 @@ fn version_for(
     folders: bool,
     only: bool,
     skip_damaged: bool,
+    shared: bool,
 ) -> u32 {
-    if skip_damaged {
+    if shared {
+        SHARED_VERSION
+    } else if skip_damaged {
         DAMAGED_VERSION
     } else if only {
         SELECT_VERSION
@@ -513,6 +529,7 @@ impl Journal {
                 folders.is_some(),
                 plan.only.is_some(),
                 false,
+                plan.shared,
             ),
             format: plan.format.to_string(),
             parts: storage.record(),
@@ -532,6 +549,7 @@ impl Journal {
             folders,
             folders_left: false,
             only: plan.only,
+            shared: plan.shared,
             skip_damaged: false,
             damaged: Vec::new(),
         };
@@ -588,23 +606,29 @@ impl Journal {
         }
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
-        // Versions 7 to 10 are written whatever else the run does, so they
+        // Versions 7 to 11 are written whatever else the run does, so they
         // say nothing about keeping or replacing. Only 8 and later may have
         // folders, only 9 and 10 a selection, which always keeps the
-        // archive, and only those four may have case folders, which 7 is
+        // archive, and only those five may have case folders, which 7 is
         // there for. Only 10 saves damaged entries, and never while
         // replacing files.
         let case = version == CASE_VERSION;
         let folders = version == FOLDERS_VERSION;
         let selects = version == SELECT_VERSION;
         let skips = version == DAMAGED_VERSION;
-        let later = folders || selects || skips;
+        // The shared version is written whatever else the run does too, and
+        // never keeps the archive, selects or saves damaged entries: only a
+        // pack's restore writes it.
+        let shares = version == SHARED_VERSION;
+        let later = folders || selects || skips || shares;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
         let inside = |p: &PathBuf| {
             p.components().next().is_some()
                 && p.components().all(|c| matches!(c, Component::Normal(_)))
         };
-        if (!selects && !skips && journal.folders.is_some() != folders)
+        if (!selects && !skips && !shares && journal.folders.is_some() != folders)
+            || journal.shared != shares
+            || (shares && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
             || (!skips && journal.only.is_some() != selects)
             || (journal.only.is_some() && !journal.keep)
@@ -654,6 +678,7 @@ impl Journal {
             journal.folders.is_some(),
             journal.only.is_some(),
             journal.skip_damaged,
+            journal.shared,
         );
         journal.check_bound(paths)?;
         // A file past what a saved index can hold is not one HatchZip
@@ -706,6 +731,9 @@ impl Journal {
                 "damaged entries cannot be saved in an extraction that replaces existing files. \
                  Nothing was modified"
             );
+        }
+        if self.shared {
+            bail!("damaged entries cannot be saved in a pack's restore. Nothing was modified");
         }
         self.skip_damaged = true;
         self.version = DAMAGED_VERSION;
@@ -913,6 +941,73 @@ mod tests {
             keep: Vec::new(),
             both: Vec::new(),
         }
+    }
+
+    /// An extraction into a folder that is in use is version 11, which an
+    /// older build refuses rather than deleting what it finds there. It is
+    /// written whatever else the run does, never keeps the archive or
+    /// selects, and no other version may say it shares its folder.
+    #[test]
+    fn a_shared_folder_is_version_11_and_only_that_is() {
+        let dir =
+            std::env::temp_dir().join(format!("hatchzip-journal-shared-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let shared = r#","shared":true"#;
+        let (journal, _) = Journal::load(&write_with(&dir, SHARED_VERSION, shared)).unwrap();
+        assert!(journal.shared && journal.version == SHARED_VERSION);
+        assert!(serde_json::to_string(&journal).unwrap().contains(shared));
+
+        let moved = r#","shared":true,"replace":{"moved":true,"keep":["a.txt"],"both":["b"]}"#;
+        let (journal, _) = Journal::load(&write_with(&dir, SHARED_VERSION, moved)).unwrap();
+        assert!(journal.shared && journal.replace.is_some());
+
+        assert!(Journal::load(&write(&dir, SHARED_VERSION)).is_err());
+        let kept = r#","shared":true,"keep":true"#;
+        assert!(Journal::load(&write_with(&dir, SHARED_VERSION, kept)).is_err());
+        let only = r#","shared":true,"keep":true,"only":["a.txt"]"#;
+        assert!(Journal::load(&write_with(&dir, SHARED_VERSION, only)).is_err());
+        // A shared run never saves damaged entries, so neither flag nor a
+        // list of them is read at the shared version.
+        let skips = r#","shared":true,"skip_damaged":true"#;
+        assert!(Journal::load(&write_with(&dir, SHARED_VERSION, skips)).is_err());
+        let damaged = r#","shared":true,"damaged":[
+            {"path":"a","size":9,"saved":4,"why":"decode"}]"#;
+        assert!(Journal::load(&write_with(&dir, SHARED_VERSION, damaged)).is_err());
+        for older in [
+            VERSION,
+            REPLACE_VERSION,
+            CHOOSE_VERSION,
+            CASE_VERSION,
+            FOLDERS_VERSION,
+            SELECT_VERSION,
+            DAMAGED_VERSION,
+        ] {
+            assert!(Journal::load(&write_with(&dir, older, shared)).is_err());
+        }
+        // Nor one that would be read at the damaged version without it.
+        let skipping = r#","skip_damaged":true"#;
+        assert!(Journal::load(&write_with(&dir, DAMAGED_VERSION, skipping)).is_ok());
+        let both = r#","skip_damaged":true,"shared":true"#;
+        assert!(Journal::load(&write_with(&dir, DAMAGED_VERSION, both)).is_err());
+        // And a resume asked to save damaged entries leaves a shared run as
+        // it was.
+        let paths = write_with(&dir, SHARED_VERSION, shared);
+        let (mut journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.allow_damaged(&paths).is_err());
+        assert!(!journal.skip_damaged);
+        assert_eq!(journal.version, SHARED_VERSION);
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.shared && !journal.skip_damaged);
+        let (plain, _) = Journal::load(&write(&dir, 3)).unwrap();
+        assert!(!plain.shared);
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains(r#""shared""#)
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Keeping some existing files is version 6, which an older build
@@ -1183,7 +1278,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, DAMAGED_VERSION + 1))
+        let err = Journal::load(&write(&dir, SHARED_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
