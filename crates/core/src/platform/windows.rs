@@ -1028,14 +1028,47 @@ pub fn punch_overlap(_dir: &Path) -> u64 {
     PUNCH_UNIT
 }
 
+/// `path` as a NUL-terminated wide string with a verbatim prefix, which is
+/// what raw Win32 calls need to reach past MAX_PATH: Rust's std adds it to
+/// its own calls, but `GetCompressedFileSizeW` takes the string as given.
+/// Relative paths are made absolute against the current directory first, and
+/// a path that already has a prefix keeps it once: a `\\.\` device path stays
+/// as it is, since putting `\\?\` in front of it makes a name that
+/// `GetCompressedFileSizeW` refuses.
+fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Prefix;
+
+    let absolute = std::path::absolute(path)?;
+    let mut wide: Vec<u16> = Vec::with_capacity(absolute.as_os_str().len() + 8);
+    let mut skip = 0;
+    match absolute.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::UNC(..) => {
+                wide.extend(r"\\?\UNC\".encode_utf16());
+                // The absolute form starts with the `\\` the prefix now has.
+                skip = 2;
+            }
+            Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..) | Prefix::Verbatim(_) => {}
+            // `\\.\C:\a` is a device path, not a long one: `\\?\\\.\C:\a`
+            // names nothing `GetCompressedFileSizeW` can open.
+            Prefix::DeviceNS(_) => {}
+            _ => wide.extend(r"\\?\".encode_utf16()),
+        },
+        _ => wide.extend(r"\\?\".encode_utf16()),
+    }
+    wide.extend(absolute.as_os_str().encode_wide().skip(skip));
+    wide.push(0);
+    Ok(wide)
+}
+
 /// Bytes the file really occupies on disk, which for a sparse file is less
 /// than its length.
 pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 
     const INVALID_FILE_SIZE: u32 = u32::MAX;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wide = verbatim_wide(path)?;
     let mut high = 0u32;
     let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
     if low == INVALID_FILE_SIZE {
@@ -1684,5 +1717,83 @@ mod tests {
         assert_ne!(share, super::volume_prefix(r"\\?\UNC\host\other\a"));
 
         assert_eq!(super::volume_prefix(r"relative\path"), None);
+    }
+
+    /// Raw Win32 calls need the `\\?\` form to reach past MAX_PATH, so the
+    /// one behind `allocated_bytes` gets it from a relative path too, and
+    /// never twice.
+    #[test]
+    fn raw_win32_paths_take_one_verbatim_prefix() {
+        use std::path::Path;
+
+        let text = |wide: Vec<u16>| {
+            assert_eq!(wide.last(), Some(&0));
+            String::from_utf16_lossy(&wide[..wide.len() - 1])
+        };
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"C:\a\b")).unwrap()),
+            r"\\?\C:\a\b"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\?\C:\a\b")).unwrap()),
+            r"\\?\C:\a\b"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\host\share\a")).unwrap()),
+            r"\\?\UNC\host\share\a"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\?\UNC\host\share\a")).unwrap()),
+            r"\\?\UNC\host\share\a"
+        );
+        // A device path takes no `\\?\` in front: the result would not open.
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\.\C:\a\b")).unwrap()),
+            r"\\.\C:\a\b"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\.\COM1")).unwrap()),
+            r"\\.\COM1"
+        );
+        let relative = std::path::absolute("relative").unwrap();
+        assert_eq!(
+            text(super::verbatim_wide(Path::new("relative")).unwrap()),
+            format!(r"\\?\{}", relative.display())
+        );
+    }
+
+    /// An archive past MAX_PATH must still reach its file: `fs::create_dir_all`
+    /// and `fs::write` add the prefix themselves, `GetCompressedFileSizeW`
+    /// does not.
+    #[test]
+    fn allocated_bytes_reads_files_past_max_path() {
+        use std::path::{Path, PathBuf};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = tmp.path().to_path_buf();
+        while super::path_len(&dir) <= 260 {
+            dir.push("long-path-section-0123456789");
+        }
+        let file = dir.join("archive.bin");
+        let verbatim = |p: &Path| -> PathBuf { format!(r"\\?\{}", p.display()).into() };
+        fs::create_dir_all(verbatim(&dir)).unwrap();
+        let noise: Vec<u8> = (0..1usize << 20)
+            .map(|i| (i * 31 % 251) as u8 + 1)
+            .collect();
+        fs::write(verbatim(&file), &noise).unwrap();
+
+        let allocated = super::allocated_bytes(&file).unwrap();
+        assert!(allocated >= 1 << 20, "only {allocated} bytes allocated");
+
+        // NTFS frees punched space, but the runner's temp filesystem may not;
+        // only a probe that works on the short path makes the long one required.
+        if crate::fsutil::can_punch(tmp.path()) {
+            assert!(
+                crate::fsutil::can_punch(&dir),
+                "punching was off for an archive past MAX_PATH"
+            );
+        }
+
+        fs::remove_dir_all(verbatim(&dir)).unwrap();
     }
 }
