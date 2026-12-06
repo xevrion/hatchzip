@@ -659,6 +659,31 @@ fn restores_a_split_7z() {
     check_with_7z(&first, &listing);
 }
 
+// Made by 7-Zip, whose header packs smaller than the one restore writes back.
+#[test]
+fn restores_a_7z_whose_new_header_is_larger_than_the_old() {
+    let tmp = TempDir::new().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/restore/grows.7z");
+    let archive = tmp.path().join("game.7z");
+    fs::copy(&src, &archive).unwrap();
+    let original = read_7z(fs::read(&archive).unwrap());
+    let size = fs::metadata(&archive).unwrap().len();
+    let out = tmp.path().join("out");
+
+    crash_extract(&archive, &out, "after-journal", 0);
+    assert_ok(&restore(&archive, &[]));
+    assert_side_files_gone(&archive);
+    assert!(fs::metadata(&archive).unwrap().len() > size);
+
+    let listing = read_7z(fs::read(&archive).unwrap());
+    assert_split_between(&out, &listing, &original.files);
+    check_with_7z(&archive, &listing);
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &original.files);
+    assert_consumed(&archive);
+}
+
 type Build = fn(&Path, &Files) -> PathBuf;
 
 #[test]
