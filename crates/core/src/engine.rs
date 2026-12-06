@@ -4461,7 +4461,16 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             // file.
             Err(_) => {
                 let part = part_path(&path);
-                let _ = fs::remove_file(&part);
+                // A leftover that can't be removed may share the target's
+                // data, and copying onto it would empty the target.
+                match fs::remove_file(&part) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        return Err(e).with_context(|| {
+                            format!("removing the leftover copy {}", part.display())
+                        });
+                    }
+                    _ => {}
+                }
                 if let Err(e) = fs::copy(&target, &part)
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
                 {
@@ -5796,6 +5805,32 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("no longer a file"), "{err}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// A hard link that falls back to a copy never writes into a leftover
+    /// part it could not remove: that part can be the target itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_copy_leaves_a_part_it_cannot_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let out = scratch("link-copy-leftover");
+        fs::write(out.join("t"), b"hello").unwrap();
+        fs::hard_link(out.join("t"), part_path(&out.join("l"))).unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores the folder's mode, so nothing can fail here.
+        let ignored = fs::write(out.join("probe"), b"").is_ok();
+        let link = Link {
+            path: "l".into(),
+            target: "t".into(),
+            hard: true,
+        };
+        let made = make_link(&link, &out);
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+        if !ignored {
+            assert!(made.is_err());
+            assert_eq!(fs::read(out.join("t")).unwrap(), b"hello");
+        }
         fs::remove_dir_all(&out).unwrap();
     }
 
