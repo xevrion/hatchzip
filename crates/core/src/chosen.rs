@@ -41,6 +41,12 @@ fn hash(archive: &Path) -> u32 {
     crc32fast::hash(&platform::path_key(archive))
 }
 
+/// What builds before paths were resolved against the disk hashed, so
+/// their records are still looked up and removed.
+fn lexical_hash(archive: &Path) -> u32 {
+    crc32fast::hash(&platform::lexical_path_key(archive))
+}
+
 fn legacy_hash(archive: &Path) -> u32 {
     crc32fast::hash(archive.as_os_str().as_encoded_bytes())
 }
@@ -59,15 +65,23 @@ fn read_at(file: PathBuf, archive: &Path) -> Option<(PathBuf, Record)> {
 }
 
 fn read(archive: &Path) -> Option<(PathBuf, Record)> {
-    let primary = hash(archive);
-    if let Some(found) = read_at(file_for(primary)?, archive) {
-        return Some(found);
-    }
-    let legacy = legacy_hash(archive);
-    if legacy != primary {
-        return read_at(file_for(legacy)?, archive);
+    for key in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
+        if let Some(found) = read_at(file_for(key)?, archive) {
+            return Some(found);
+        }
     }
     None
+}
+
+/// `keys` without repeats, in their order.
+fn dedup(keys: [u32; 3]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(3);
+    for k in keys {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
 }
 
 /// Notes that the person chose `output` for `archive`. An extraction that
@@ -99,16 +113,16 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
 }
 
 pub(crate) fn chose(archive: &Path, output: &Path) -> bool {
-    read(archive).is_some_and(|(_, r)| fsutil::same_path(&r.output, output))
+    read(archive).is_some_and(|(_, r)| {
+        // The record and the journal come from the same run, so their
+        // spellings agree; resolving here would let another spelling of the
+        // folder pass for the one that run chose.
+        platform::lexical_path_key(&r.output) == platform::lexical_path_key(output)
+    })
 }
 
 pub(crate) fn forget(archive: &Path) {
-    let primary = hash(archive);
-    let legacy = legacy_hash(archive);
-    for h in [Some(primary), (legacy != primary).then_some(legacy)]
-        .into_iter()
-        .flatten()
-    {
+    for h in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
         if let Some(file) = file_for(h)
             && let Some((path, _)) = read_at(file, archive)
         {

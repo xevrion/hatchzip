@@ -759,7 +759,8 @@ impl Journal {
     /// only be what an extraction of this archive touches: the archive's own
     /// volumes, and links inside the output folder. The output folder itself
     /// is checked by [`crate::session::check_output`].
-    fn check_bound(&self, paths: &Paths) -> Result<()> {
+    fn check_bound(&mut self, paths: &Paths) -> Result<()> {
+        let side_files = self.side_files(paths);
         let foreign = || {
             anyhow!(
                 "{} does not belong to {}, so it was not used and nothing was modified. If the \
@@ -767,7 +768,7 @@ impl Journal {
                  delete {}",
                 paths.journal.display(),
                 paths.archive.display(),
-                self.side_files(paths)
+                side_files
             )
         };
         if self.parts.is_empty() {
@@ -780,12 +781,16 @@ impl Journal {
             return Err(foreign());
         }
         let count = self.parts.len();
-        for (i, (part, _)) in self.parts.iter().enumerate() {
-            if !storage::volume_path_in(&paths.archive, i, count)
-                .is_some_and(|v| fsutil::same_path(&v, part))
-            {
+        for i in 0..count {
+            let Some(volume) = storage::volume_path_in(&paths.archive, i, count) else {
+                return Err(foreign());
+            };
+            if !fsutil::same_path(&volume, &self.parts[i].0) {
                 return Err(foreign());
             }
+            // Everything opened, cut or deleted after this uses the path the
+            // person opened, not the journal's spelling of it.
+            self.parts[i].0 = volume;
         }
         // Restore only ever saves bytes it overwrites inside the archive.
         let len = self
