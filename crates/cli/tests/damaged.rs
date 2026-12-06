@@ -2056,3 +2056,45 @@ fn folders_after_a_decoder_failure_in_a_7z_block_are_created() {
     );
     assert_consumed(&archive);
 }
+
+#[test]
+fn a_pending_link_at_a_damaged_name_refuses_the_flag_on_resume() {
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (link, expected) in [
+        ("a.txt.DAMAGED", "cannot be saved in this extraction"),
+        ("a.txt.DAMAGED/inner", "cannot be saved in this extraction"),
+        ("Hatchzip-Damaged-Entries.txt", LIST),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let mut raw = Vec::new();
+        {
+            let mut z = ZipWriter::new(Cursor::new(&mut raw));
+            z.start_file("a.txt", opts).unwrap();
+            z.write_all(&[b'x'; 64]).unwrap();
+            z.add_symlink(link, "target", opts).unwrap();
+            z.finish().unwrap();
+        }
+        let (start, _) = data_of(&raw, "a.txt");
+        raw[start] ^= 0xFF;
+
+        let archive = tmp.path().join("game.zip");
+        fs::write(&archive, &raw).unwrap();
+        let out = tmp.path().join("out");
+        let env = [("HATCHZIP_BATCH_ENTRIES", "1")];
+
+        let stopped = extract(&archive, &out, &env);
+        assert_eq!(stopped.status.code(), Some(1), "{link}: {}", text(&stopped));
+        assert!(!out.join(link).exists() && !damaged_file(&out, "a.txt").exists());
+
+        let left = fs::read(&archive).unwrap();
+        let run = skip(&archive, &out, &env);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(1), "{link}: {said}");
+        assert!(
+            said.contains(expected) && said.contains("cannot be saved in this extraction"),
+            "{link}: {said}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), left);
+        assert!(!damaged_file(&out, "a.txt").exists());
+    }
+}

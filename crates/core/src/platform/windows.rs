@@ -164,6 +164,502 @@ pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens a file pack is about to read and then remove, so that nobody can
+/// write to it, rename it or delete it while this handle is open: other
+/// handles may only read. A file another program has open for writing fails
+/// with a sharing violation, and pack leaves it where it is.
+pub fn open_source(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// The identity of an open file: its size and last write time, the time
+/// NTFS last changed anything about it, and its file ID on its volume.
+pub fn file_identity(file: &File) -> io::Result<super::Identity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = file.as_raw_handle();
+    // SAFETY: all zeros is a valid value of both structures, and each call
+    // fills the one it is given, whose size is passed along.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let written = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+    Ok(super::Identity {
+        size: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+        mtime: (written as i64, 0),
+        // FAT keeps no change time and reports zero, every time.
+        ctime: (basic.ChangeTime, 0),
+        file: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        volume: info.dwVolumeSerialNumber.into(),
+    })
+}
+
+/// The identity of whatever is at `path`, a link itself and never what it
+/// points to. Only attributes are asked for, which no share mode refuses.
+pub fn path_identity(path: &Path) -> io::Result<super::Identity> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    file_identity(&file)
+}
+
+/// [`path_identity`]; the metadata Rust reads holds no file ID here.
+pub fn meta_identity(path: &Path, _meta: &fs::Metadata) -> io::Result<super::Identity> {
+    path_identity(path)
+}
+
+/// How many names a regular file has. Only attributes are asked for, as in
+/// [`path_identity`], so a file another program holds open without sharing
+/// it is counted like any other.
+pub fn names(path: &Path, _meta: &fs::Metadata) -> io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: all zeros is a valid value, and the call fills it.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks.into())
+}
+
+/// Removes the file or link `name` (components joined by `/`) below `root`
+/// if it is still what `compared` describes. The handle whose identity is
+/// checked is the one the removal goes through, so nothing put at the path
+/// in between is removed in its place, and a file another program holds
+/// open without sharing its deletion fails here and stays.
+pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_WRITE, FileDispositionInfo,
+        FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+    // FILE_DISPOSITION_FLAG_DELETE, _POSIX_SEMANTICS and
+    // _IGNORE_READONLY_ATTRIBUTE: what `fs::remove_file` asks for, so a
+    // read-only file goes as it does there.
+    const DELETE_AS_REMOVE_FILE: u32 = 0x1 | 0x2 | 0x10;
+
+    let path = root.join(name.split('/').collect::<std::path::PathBuf>());
+    let file = fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    if file_identity(&file)? != *compared {
+        return Ok(false);
+    }
+    let handle = file.as_raw_handle();
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: DELETE_AS_REMOVE_FILE,
+    };
+    // SAFETY: `ex` is a local of the size passed, and the handle is open.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfoEx,
+            (&raw const ex).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok != 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    // A system or file system from before the extended call.
+    if !matches!(
+        e.raw_os_error(),
+        Some(
+            ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | 87 /* ERROR_INVALID_PARAMETER */
+        )
+    ) {
+        return Err(e);
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: as above.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Windows files have owners, but extraction gives every file to whoever
+/// runs it on every system, and nothing here tells them apart cheaply.
+pub fn foreign_owner(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Extraction writes a link back as a small text file here (see
+/// [`create_symlink`]), so a link packed and removed would not come back.
+pub const LINKS_COME_BACK: bool = false;
+
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
+
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// An alternate data stream of the item at `path`, by name, if it has any:
+/// the one the system lists ahead of the others. Every file's own data is
+/// the stream `::$DATA`.
+fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+        WIN32_FIND_STREAM_DATA,
+    };
+
+    let name = wide(path);
+    // SAFETY: all zeros is a valid `WIN32_FIND_STREAM_DATA`.
+    let mut data: WIN32_FIND_STREAM_DATA = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is NUL-terminated and `data` is a local the call fills.
+    let find = unsafe {
+        FindFirstStreamW(
+            name.as_ptr(),
+            FindStreamInfoStandard,
+            (&raw mut data).cast(),
+            0,
+        )
+    };
+    if find == INVALID_HANDLE_VALUE {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error().map(|c| c as u32) {
+            // No stream at all, as for a folder, or a file system without
+            // streams, such as FAT.
+            Some(ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER)
+            | Some(1 /* ERROR_INVALID_FUNCTION */ | 50 /* ERROR_NOT_SUPPORTED */) => Ok(None),
+            _ => Err(e),
+        };
+    }
+    let mut found = None;
+    loop {
+        let len = data
+            .cStreamName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(data.cStreamName.len());
+        let stream = String::from_utf16_lossy(&data.cStreamName[..len]);
+        if stream != "::$DATA" {
+            found = Some(stream);
+            break;
+        }
+        // SAFETY: `find` is open and `data` is a local the call fills.
+        if unsafe { FindNextStreamW(find, (&raw mut data).cast()) } == 0 {
+            break;
+        }
+    }
+    // SAFETY: `find` came from `FindFirstStreamW` and is closed once.
+    unsafe { FindClose(find) };
+    Ok(found)
+}
+
+/// Whether the item at `path` has permissions of its own, besides the ones
+/// it inherits from the folders above it. A file extracted again inherits
+/// from the folder it lands in, so only those would be lost.
+fn own_permissions(path: &Path) -> io::Result<bool> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
+
+    let name = wide(path);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: `name` is NUL-terminated; the two pointers are locals the call
+    // fills, and the descriptor it allocates is freed below.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    // The list is inside the descriptor, which stays allocated until every
+    // way out of `own_entry` has been taken.
+    let own = own_entry(std::ptr::NonNull::new(dacl));
+    // SAFETY: allocated by `GetNamedSecurityInfoW`, freed once, and nothing
+    // that points into it is used after this.
+    unsafe { LocalFree(descriptor) };
+    own
+}
+
+/// Whether the access control list at `dacl` has an entry that is not
+/// inherited. An item can have no list at all, which gives everyone access
+/// and holds no entry: the system then hands back a null pointer, which is
+/// `None` here.
+///
+/// The list comes from the system, but nothing is read from it on trust:
+/// the system is asked whether it is a well-formed list, and each entry's
+/// header must lie inside the list's own length, at an address a header can
+/// be at, before it is looked at. The caller keeps the memory alive.
+fn own_entry(
+    dacl: Option<std::ptr::NonNull<windows_sys::Win32::Security::ACL>>,
+) -> io::Result<bool> {
+    use std::ptr::NonNull;
+    use windows_sys::Win32::Security::{ACE_HEADER, GetAce, IsValidAcl};
+
+    const INHERITED_ACE: u8 = 0x10;
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "a malformed permission list");
+    let Some(dacl) = dacl else {
+        return Ok(false);
+    };
+    // SAFETY: `dacl` is not null and is the list a successful
+    // `GetNamedSecurityInfoW` returned, whose descriptor the caller has not
+    // freed. The call only reads it.
+    if unsafe { IsValidAcl(dacl.as_ptr()) } == 0 {
+        return Err(malformed());
+    }
+    // SAFETY: as above, and the system has just vouched for its header.
+    let (count, len) = {
+        let list = unsafe { dacl.as_ref() };
+        (u32::from(list.AceCount), usize::from(list.AclSize))
+    };
+    let start = dacl.as_ptr() as usize;
+    let end = start.checked_add(len).ok_or_else(malformed)?;
+    for i in 0..count {
+        let mut ace = std::ptr::null_mut();
+        // SAFETY: `i` is below the count the valid list gives, and `ace` is
+        // a local the call fills.
+        if unsafe { GetAce(dacl.as_ptr(), i, &mut ace) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let header = NonNull::new(ace.cast::<ACE_HEADER>()).ok_or_else(malformed)?;
+        let at = header.as_ptr() as usize;
+        let inside = at >= start
+            && at
+                .checked_add(size_of::<ACE_HEADER>())
+                .is_some_and(|after| after <= end);
+        if !inside || !at.is_multiple_of(align_of::<ACE_HEADER>()) {
+            return Err(malformed());
+        }
+        // SAFETY: not null, aligned, and wholly inside the list, which is
+        // alive and which nothing writes to.
+        if unsafe { header.as_ref() }.AceFlags & INHERITED_ACE == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What the item at `path` carries that a ZIP made by pack does not bring
+/// back on Windows: the read-only, hidden, system and encrypted attributes,
+/// alternate data streams (the mark of a downloaded file is one), and
+/// permissions of its own. `meta` is the item's own, not followed.
+pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::Lost>> {
+    use std::os::windows::fs::MetadataExt;
+
+    let mut lost = Vec::new();
+    let attrs = meta.file_attributes();
+    let named: Vec<&str> = [
+        (FILE_ATTRIBUTE_READONLY, "read-only"),
+        (FILE_ATTRIBUTE_HIDDEN, "hidden"),
+        (FILE_ATTRIBUTE_SYSTEM, "system"),
+        (FILE_ATTRIBUTE_ENCRYPTED, "encrypted"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| attrs & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    if !named.is_empty() {
+        lost.push(super::Lost {
+            kind: "the read-only, hidden, system or encrypted attribute",
+            detail: format!("the {} attribute", named.join(", ")),
+        });
+    }
+    if let Some(stream) = alternate_stream(path)? {
+        // What a browser leaves on a file it downloaded.
+        let kind = match stream.as_str() {
+            ":Zone.Identifier:$DATA" => "the mark of a downloaded file (an alternate data stream)",
+            _ => "an alternate data stream",
+        };
+        lost.push(super::Lost {
+            kind,
+            detail: format!("an alternate data stream ({stream})"),
+        });
+    }
+    if own_permissions(path)? {
+        lost.push(super::Lost::of("permissions of its own"));
+    }
+    Ok(lost)
+}
+
+/// The name of the file system `dir` is on, such as `NTFS` or `FAT32`.
+fn file_system_name(dir: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW,
+    };
+
+    let f = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .ok()?;
+    let mut name = [0u16; 64];
+    // SAFETY: only the name buffer is asked for, with its length.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            f.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    Some(String::from_utf16_lossy(&name[..len]))
+}
+
+/// Why pack does not remove files from the file system `dir` is on. A
+/// network share, mapped to a drive letter or not, is one whose flush it
+/// cannot rely on. And only NTFS and ReFS are taken: nothing here can flush
+/// a folder, so a journal's rename is only as durable as the file system
+/// makes it, and those two log a rename before any removal that follows
+/// it. FAT and exFAT keep no log, so a power cut can keep the removals and
+/// lose the journal that covers them; they also keep a file's time to two
+/// seconds and no time of change. Windows has no common mark for a
+/// user-space file system, so one that calls itself anything else is
+/// refused with the rest.
+pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+    use std::path::Prefix;
+    let Ok(real) = fs::canonicalize(dir) else {
+        return Some(super::UNKNOWN_FS);
+    };
+    if let Some(Component::Prefix(p)) = real.components().next()
+        && matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    {
+        return Some(super::NETWORK);
+    }
+    match file_system_name(dir) {
+        Some(name) if name.eq_ignore_ascii_case("NTFS") || name.eq_ignore_ascii_case("ReFS") => {
+            None
+        }
+        Some(name) if name.to_ascii_uppercase().starts_with("FAT") => Some(super::FAT),
+        Some(name) if name.eq_ignore_ascii_case("exFAT") => Some(super::EXFAT),
+        _ => Some(
+            "a file system other than NTFS and ReFS, the two on which HatchZip knows a \
+             journal's rename to be kept ahead of the removals that follow it",
+        ),
+    }
+}
+
+/// The largest file `dir`'s file system holds, when that is less than any
+/// archive may need: 4 GiB less one byte on FAT.
+pub fn max_file_size(dir: &Path) -> Option<u64> {
+    let name = file_system_name(dir)?;
+    (name.eq_ignore_ascii_case("FAT") || name.eq_ignore_ascii_case("FAT32"))
+        .then_some(u32::MAX as u64)
+}
+
+/// The folder of a cloud sync client that `path` is inside, if one can be
+/// told: OneDrive names its folders in the environment. Removing a file
+/// there can remove it from the cloud and every other device.
+///
+/// Besides those names, the folder and every folder above it are looked at
+/// for the attributes cloud files carry, the ones [`special_file`] refuses
+/// a file for and the two that say "always keep on this device" and "free
+/// up space". A synced folder that has none of them, of a client that sets
+/// no such variable, is not recognised: Windows does not show a program
+/// that asks the usual way which folders a client keeps in sync.
+pub fn sync_root(path: &Path) -> Option<String> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_PINNED: u32 = 0x8_0000;
+    const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
+    const CLOUD: u32 = FILE_ATTRIBUTE_PINNED
+        | FILE_ATTRIBUTE_UNPINNED
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let folded = lower(path);
+    let named = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .map(|root| fs::canonicalize(&root).unwrap_or(root))
+        .find(|root| Path::new(&folded).starts_with(lower(root)))
+        .map(|root| root.display().to_string());
+    named.or_else(|| {
+        path.ancestors()
+            .find(|dir| fs::symlink_metadata(dir).is_ok_and(|m| m.file_attributes() & CLOUD != 0))
+            .map(|root| root.display().to_string())
+    })
+}
+
 /// Opens an existing folder to set its time, failing if `path` is a link, a
 /// junction or anything but a folder. Windows needs backup semantics to open
 /// a folder at all.
@@ -277,6 +773,13 @@ pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Flushes a file that was just renamed into place. A folder cannot be
+/// flushed here, but flushing a file makes NTFS write its log, which holds
+/// the rename, to the drive.
+pub fn flush_renamed(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
 /// Truncates through `SetEndOfFile`, which makes NTFS free the clusters at
 /// once. Rust's `File::set_len` goes through `SetFileInformationByHandle`
 /// instead, and the freed space stays invisible to free-space queries until
@@ -369,7 +872,58 @@ pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
 /// Windows symlinks need admin rights or developer mode, so the target is
 /// stored in a small text file instead, the way Git does it.
 pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
-    fs::write(link, target.to_string_lossy().as_bytes())
+    // Written under the part name and renamed, so a crash mid-write leaves
+    // nothing a resume could mistake for the link.
+    let mut part = link.as_os_str().to_owned();
+    part.push(".hatchzip-part");
+    let part = std::path::PathBuf::from(part);
+    let _ = fs::remove_file(&part);
+    fs::write(&part, target.to_string_lossy().as_bytes())?;
+    fs::rename(&part, link)
+}
+
+/// Whether the file at `path` is the link this run made: the text
+/// [`create_symlink`] stores. The length is checked before the bytes so a
+/// big file is never read.
+pub fn symlink_is_ours(path: &Path, target: &Path) -> bool {
+    let want = target.to_string_lossy();
+    // The link is the regular file create_symlink writes. The length is
+    // checked before the bytes so a big file is never read.
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == want.len() as u64)
+        && fs::read(path).is_ok_and(|b| b == want.as_bytes())
+}
+
+/// Whether two paths name one file, as a hard link and its target do. The
+/// file index is unique per volume, and a hard link shares it.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let id = |p: &Path| -> Option<(u32, u64)> {
+        let f = fs::File::open(p).ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut i) } == 0 {
+            return None;
+        }
+        Some((
+            i.dwVolumeSerialNumber,
+            (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow),
+        ))
+    };
+    id(a).is_some_and(|x| Some(x) == id(b))
+}
+
+/// [`create_symlink`] where nothing is, failing with `AlreadyExists` where
+/// something is.
+pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(link)?
+        .write_all(target.to_string_lossy().as_bytes())
 }
 
 /// Makes a real link at `link` to the folder `target`, for tests, which
@@ -382,71 +936,22 @@ pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
 const ERROR_INVALID_FUNCTION: i32 = 1;
 const ERROR_NOT_SUPPORTED: i32 = 50;
 
-/// NTFS tracks sparse ranges in units of 16 clusters: 64 KiB with the default
-/// 4 KiB clusters, 1 MiB on volumes formatted with 64 KiB ones. `set zero
-/// data` rounds inwards to the unit, so a range must start and end on one to
-/// free anything, and the overlap has to be the same number: a punch that
-/// started later than the unit it kept would leave that unit allocated until
-/// the commit truncates.
-const PUNCH_UNIT_CLUSTERS: u64 = 16;
+/// `FSCTL_SET_ZERO_DATA` frees sparse ranges in chunks of 64 KiB at 64 KiB
+/// offsets, whatever the cluster size of the volume ([MS-FSCC] 2.3.85 and
+/// Appendix B <83>). `set zero data` rounds inwards to the unit, so a range
+/// must start and end on
+/// one to free anything, and the overlap has to be the same number: a punch
+/// that started later than the unit it kept would leave that unit allocated
+/// until the commit truncates.
+const PUNCH_UNIT: u64 = 64 << 10;
 
-/// 64 KiB, the unit with the default clusters, for when the volume can't be
-/// asked.
-const PUNCH_UNIT_FALLBACK: u64 = PUNCH_UNIT_CLUSTERS * 4096;
-
-/// The unit NTFS frees sparse ranges in, on the volume holding `path`.
-fn punch_unit(path: &Path) -> u64 {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
-
-    const MAX_WIDE_PATH: usize = 261;
-
-    // `GetDiskFreeSpaceW` wants the volume's root, and every path inside a
-    // volume names the same volume, including one mounted in a folder.
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut root = [0u16; MAX_WIDE_PATH];
-    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), MAX_WIDE_PATH as u32) };
-    if ok == 0 {
-        return PUNCH_UNIT_FALLBACK;
-    }
-    let (mut sectors, mut bytes, mut free, mut total) = (0u32, 0u32, 0u32, 0u32);
-    let ok = unsafe {
-        GetDiskFreeSpaceW(
-            root.as_ptr(),
-            &mut sectors,
-            &mut bytes,
-            &mut free,
-            &mut total,
-        )
-    };
-    let unit = sectors as u64 * bytes as u64 * PUNCH_UNIT_CLUSTERS;
-    // A network stack that answers zeros would round every range away, and
-    // `next_multiple_of` divides by this.
-    if ok == 0 || unit == 0 {
-        return PUNCH_UNIT_FALLBACK;
-    }
-    unit
-}
-
-/// The same, for the archive itself: the volume is taken from its handle,
-/// since the caller has no path to give.
-fn punch_unit_of(file: &File) -> u64 {
-    use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
-
-    let Some(path) = final_path_with(file, VOLUME_NAME_DOS) else {
-        return PUNCH_UNIT_FALLBACK;
-    };
-    punch_unit(Path::new(&plain_path(&path)))
-}
-
-/// A path from `GetFinalPathNameByHandleW` without the verbatim prefix the
-/// volume queries don't take everywhere: `\\?\C:\a` is `C:\a`, and
-/// `\\?\UNC\host\share\a` is `\\host\share\a`.
-fn plain_path(path: &str) -> String {
-    match path.strip_prefix(r"\\?\UNC\") {
-        Some(rest) => format!(r"\\{rest}"),
-        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
-    }
+/// The whole units of `offset .. offset + len` a sparse punch frees. The
+/// partial units at either end stay allocated, so a caller that needs the
+/// space back must start and end on the unit.
+fn sparse_range(offset: u64, len: u64) -> (u64, u64) {
+    let start = offset.next_multiple_of(PUNCH_UNIT);
+    let end = (offset + len) / PUNCH_UNIT * PUNCH_UNIT;
+    (start, end)
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
@@ -458,9 +963,7 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
         FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
     };
 
-    let unit = punch_unit_of(file).max(4096);
-    let start = offset.next_multiple_of(unit);
-    let end = (offset + len) / unit * unit;
+    let (start, end) = sparse_range(offset, len);
     if start >= end {
         return Ok(true);
     }
@@ -512,17 +1015,17 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     Ok(true)
 }
 
-/// NTFS frees sparse ranges in compression units of 16 clusters: 64 KiB with
-/// the default 4 KiB clusters, 1 MiB on volumes formatted with 64 KiB ones.
+/// The space check reserves a margin at each end of a punched range, wider
+/// than the 64 KiB unit the filesystem frees. The extra room covers allocation
+/// a filter driver or a remote volume reports as freed a moment late.
 pub fn punch_margin(_dir: &Path) -> u64 {
     1 << 20
 }
 
-/// Both ends of a punch round inwards to the unit the volume frees in, so the
-/// next punch reaches the start of the unit the last one kept. Where clusters
-/// are 64 KiB that unit is 1 MiB, which only the commit's truncation can free.
-pub fn punch_overlap(dir: &Path) -> u64 {
-    punch_unit(dir).max(4096)
+/// Both ends of a punch round inwards to the 64 KiB unit, so the next punch
+/// reaches the start of the unit the last one kept.
+pub fn punch_overlap(_dir: &Path) -> u64 {
+    PUNCH_UNIT
 }
 
 /// Bytes the file really occupies on disk, which for a sparse file is less
@@ -961,17 +1464,27 @@ mod tests {
         }
     }
 
-    /// `GetFinalPathNameByHandleW` answers verbatim paths, which the volume
-    /// queries below don't take everywhere.
+    /// `FSCTL_SET_ZERO_DATA` frees sparse ranges in 64 KiB chunks at 64 KiB
+    /// offsets whatever the volume's clusters are ([MS-FSCC]); deriving the
+    /// unit from 16 clusters made it 8, 16 or 32 KiB on 512 B, 1 KiB and
+    /// 2 KiB clusters, and a range aligned to those freed nothing (#232).
     #[test]
-    fn verbatim_paths_lose_their_prefix() {
-        assert_eq!(super::plain_path(r"\\?\C:\a\b"), r"C:\a\b");
-        assert_eq!(
-            super::plain_path(r"\\?\UNC\host\share\a"),
-            r"\\host\share\a"
-        );
-        assert_eq!(super::plain_path(r"C:\a"), r"C:\a");
-        assert_eq!(super::plain_path(r"\\host\share\a"), r"\\host\share\a");
+    fn sparse_punches_use_64_kib_at_small_cluster_sizes() {
+        assert_eq!(super::PUNCH_UNIT, 64 << 10);
+        for cluster in [512u64, 1024, 2048, 4096] {
+            // A start inside the first unit, on a cluster boundary: the punch
+            // must skip the whole unit, not round up to 16 clusters.
+            let offset = super::PUNCH_UNIT + cluster;
+            let (start, end) = super::sparse_range(offset, 3 * super::PUNCH_UNIT);
+            assert_eq!(start, 2 * super::PUNCH_UNIT, "cluster {cluster}");
+            assert_eq!(end, 4 * super::PUNCH_UNIT, "cluster {cluster}");
+
+            // Less than one 64 KiB unit frees nothing, whatever the cluster
+            // size.
+            let (start, end) = super::sparse_range(0, 8 * cluster);
+            assert!(start >= end, "cluster {cluster}: {start}..{end}");
+        }
+        assert_eq!(super::punch_overlap(&std::env::temp_dir()), 64 << 10);
     }
 
     /// The archive handle stays open for the whole run, so a truncation has

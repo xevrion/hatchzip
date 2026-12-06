@@ -4,10 +4,12 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
-    link_count, local_parts, local_time, mode_hides, name_problem, open_exclusive,
-    open_existing_no_follow, open_folder_no_follow, open_read_no_follow, path_len, read_back_open,
-    read_back_read, same_filesystem, set_len_now, sync_dir, unlock_file, unlock_folder,
+    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
+    create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked, link_count,
+    local_parts, local_time, meta_identity, mode_hides, name_problem, names, open_exclusive,
+    open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
+    path_identity, path_len, read_back_open, read_back_read, remove_same, same_file,
+    same_filesystem, set_len_now, symlink_is_ours, sync_dir, unlock_file, unlock_folder,
     unread_cause, zip_link_target, zip_mode,
 };
 
@@ -45,6 +47,193 @@ pub fn special_file(_path: &Path, meta: &std::fs::Metadata) -> Option<&'static s
         "a cloud placeholder whose data is not on this Mac; download it first, or move it out \
          of the folder",
     )
+}
+
+/// Attributes macOS attaches for its own bookkeeping on this Mac, which say
+/// nothing the person put there and which it gives a file again on its own:
+/// which app wrote the file, which apps may open it, and when it was last
+/// opened. Every file an app touches has some of them, so counting them
+/// would refuse every folder.
+const SYSTEM_XATTRS: [&str; 3] = [
+    "com.apple.provenance",
+    "com.apple.macl",
+    "com.apple.lastuseddate#PS",
+];
+
+/// The flags a ZIP has no place for: hidden, and the ones that keep a file
+/// from being changed or removed. `UF_COMPRESSED` and the like only say how
+/// the system stores the file.
+const LOST_FLAGS: u32 = libc::UF_NODUMP
+    | libc::UF_IMMUTABLE
+    | libc::UF_APPEND
+    | libc::UF_OPAQUE
+    | libc::UF_HIDDEN
+    | libc::SF_IMMUTABLE
+    | libc::SF_APPEND;
+
+const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+const ACL_FIRST_ENTRY: libc::c_int = 0;
+
+unsafe extern "C" {
+    fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+    fn acl_get_entry(
+        acl: *mut libc::c_void,
+        entry_id: libc::c_int,
+        entry: *mut *mut libc::c_void,
+    ) -> libc::c_int;
+    fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+}
+
+fn has_acl(path: &Path) -> io::Result<bool> {
+    let c = super::unix::c_path(path)?;
+    // SAFETY: the path is terminated; the list returned is freed below.
+    let acl = unsafe { acl_get_link_np(c.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return Ok(false);
+    }
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: `acl` is a list this call returned and not yet freed.
+    let any = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+    // SAFETY: freed once.
+    unsafe { acl_free(acl) };
+    Ok(any)
+}
+
+/// What the item at `path` carries that a ZIP made by pack does not bring
+/// back: extended attributes (a resource fork, Finder tags and the
+/// quarantine mark are stored as such), an access control list, and file
+/// flags. `meta` is the item's own, not followed.
+pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Vec<super::Lost>> {
+    use std::os::macos::fs::MetadataExt;
+
+    fn list(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
+        // SAFETY: the caller passes a terminated path and a buffer of `len`.
+        unsafe { libc::listxattr(p, buf, len, libc::XATTR_NOFOLLOW) }
+    }
+    let mut names = super::unix::xattr_names(path, list)?;
+    names.retain(|n| !SYSTEM_XATTRS.contains(&n.as_str()));
+    let mut lost: Vec<super::Lost> = Vec::new();
+    let mut other = Vec::new();
+    for name in names {
+        match xattr_kind(&name) {
+            Some(kind) if lost.iter().any(|l| l.kind == kind) => {}
+            Some(kind) => lost.push(super::Lost::of(kind)),
+            None => other.push(name),
+        }
+    }
+    if !other.is_empty() {
+        lost.push(super::Lost {
+            kind: "other extended attributes",
+            detail: super::unix::describe_xattrs(&other),
+        });
+    }
+    if has_acl(path)? {
+        lost.push(super::Lost::of("an access control list"));
+    }
+    if meta.st_flags() & LOST_FLAGS != 0 {
+        lost.push(super::Lost {
+            kind: "file flags",
+            detail: "file flags, such as hidden or locked".into(),
+        });
+    }
+    Ok(lost)
+}
+
+/// What the Finder and the system keep in an extended attribute of this
+/// name, for the ones they are known to write.
+fn xattr_kind(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "com.apple.ResourceFork" => "a resource fork",
+        "com.apple.FinderInfo" => "Finder information (a label, a custom icon or a type)",
+        "com.apple.metadata:_kMDItemUserTags" => "Finder tags",
+        "com.apple.metadata:kMDItemFinderComment" => "a Finder comment",
+        "com.apple.quarantine" => "the quarantine mark of a downloaded file",
+        "com.apple.metadata:kMDItemWhereFroms" => "where it was downloaded from",
+        n if n.starts_with("com.apple.cs.") => "a code signature kept in attributes",
+        _ => return None,
+    })
+}
+
+/// The name of the file system `dir` is on, and whether it is local.
+fn file_system(dir: &Path) -> Option<(String, bool)> {
+    let f = File::open(dir).ok()?;
+    // SAFETY: all zeros is a valid `statfs`, which the call fills.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
+        return None;
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    Some((
+        kind.to_string_lossy().into_owned(),
+        st.f_flags & libc::MNT_LOCAL as u32 != 0,
+    ))
+}
+
+/// Why pack does not remove files from the file system `dir` is on: one
+/// whose flush it cannot rely on, a network or FUSE mount, or one that
+/// cannot tell a changed file from an unchanged one, FAT and exFAT.
+pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
+    // Fails closed: a file system that cannot be asked is not trusted.
+    let Some((kind, local)) = file_system(dir) else {
+        return Some(super::UNKNOWN_FS);
+    };
+    match kind.as_str() {
+        k if k.contains("fuse") => Some(super::FUSE),
+        "msdos" => Some(super::FAT),
+        "exfat" => Some(super::EXFAT),
+        _ => (!local).then_some(super::NETWORK),
+    }
+}
+
+/// The largest file `dir`'s file system holds, when that is less than any
+/// archive may need: 4 GiB less one byte on FAT.
+pub fn max_file_size(dir: &Path) -> Option<u64> {
+    (file_system(dir)?.0 == "msdos").then_some(u32::MAX as u64)
+}
+
+/// The folder of a cloud sync client that `path` is inside, if one can be
+/// told: iCloud Drive, and the File Provider folders OneDrive, Dropbox,
+/// Google Drive and Box are given under `~/Library/CloudStorage`. Removing
+/// a file there can remove it from the cloud and every other device.
+///
+/// Two more signs are looked for that do not depend on those two paths.
+/// Neither could be tried on a Mac that keeps its Desktop and Documents in
+/// iCloud, so neither is promised:
+///
+/// - A link inside iCloud Drive's own folder to a folder elsewhere, which
+///   is how folders kept in iCloud while they stay in the home folder are
+///   expected to be tied to it. A folder inside what such a link points to
+///   is refused.
+/// - The dataless flag on the folder or one above it, which marks a folder
+///   whose contents are in the cloud and not on this Mac. Files with that
+///   flag are refused one by one in any case ([`special_file`]).
+pub fn sync_root(path: &Path) -> Option<String> {
+    use std::os::macos::fs::MetadataExt;
+
+    let home = std::env::home_dir()?;
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    let known = ["Library/Mobile Documents", "Library/CloudStorage"]
+        .into_iter()
+        .map(|dir| home.join(dir))
+        .find(|root| path.starts_with(root));
+    if let Some(root) = known {
+        return Some(root.display().to_string());
+    }
+    let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    let linked = std::fs::read_dir(drive)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+        .find(|target| target.is_dir() && path.starts_with(target));
+    if let Some(root) = linked {
+        return Some(format!("{} (linked from iCloud Drive)", root.display()));
+    }
+    path.ancestors()
+        .find(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.st_flags() & SF_DATALESS != 0))
+        .map(|root| root.display().to_string())
 }
 
 /// `PATH_MAX` is 1024 bytes on macOS, including the terminating NUL;

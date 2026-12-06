@@ -117,9 +117,132 @@ pub(crate) fn forget(archive: &Path) {
     }
 }
 
+/// A pack that removes its sources, started on this computer. Kept apart
+/// from the extraction records, in a folder of its own, so that neither
+/// kind ever vouches for a journal of the other.
+#[derive(Serialize, Deserialize)]
+struct PackRecord {
+    archive: PathBuf,
+    source: PathBuf,
+    /// The id the pack's journal holds too, so this vouches for that
+    /// journal and for no other that names the same two paths.
+    #[serde(default)]
+    id: String,
+}
+
+fn pack_file(archive: &Path) -> Option<PathBuf> {
+    Some(
+        dir()?
+            .join("packs")
+            .join(format!("{:08x}.json", hash(archive))),
+    )
+}
+
+/// Notes that the person started packing `source` into `archive` and
+/// removing its files. A resume removes files, so one that can't be noted
+/// is not started. The record is on disk when this returns, wherever the
+/// system has a way to say so: no file is removed before it.
+pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<()> {
+    let file = pack_file(archive).ok_or_else(|| {
+        anyhow!(
+            "HatchZip cannot find your profile folder to record this pack in, which it needs \
+             to resume it. Nothing was modified"
+        )
+    })?;
+    let record = PackRecord {
+        archive: archive.to_path_buf(),
+        source: source.to_path_buf(),
+        id: id.to_owned(),
+    };
+    let bytes = serde_json::to_vec(&record)?;
+    let parent = file.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| Ok(platform::flush_renamed(&file)?))
+        .with_context(|| {
+            format!(
+                "recording this pack in {}, which HatchZip needs to resume it. Nothing was \
+                 modified",
+                parent.display()
+            )
+        })
+}
+
+/// Whether this computer recorded starting the pack of `source` into
+/// `archive` whose journal holds `id`.
+pub(crate) fn packing(archive: &Path, source: &Path, id: &str) -> bool {
+    pack_file(archive)
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
+        .is_some_and(|r| {
+            fsutil::same_path(&r.archive, archive)
+                && fsutil::same_path(&r.source, source)
+                && r.id == id
+        })
+}
+
+/// The id of the pack into `archive` that this computer recorded starting
+/// from `source`, if it recorded one.
+pub(crate) fn pack_id(archive: &Path, source: &Path) -> Option<String> {
+    pack_file(archive)
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
+        .filter(|r| fsutil::same_path(&r.archive, archive) && fsutil::same_path(&r.source, source))
+        .map(|r| r.id)
+}
+
+/// The archives this computer recorded starting to pack `source` into.
+pub(crate) fn packing_into(source: &Path) -> Vec<PathBuf> {
+    let Some(records) = dir().and_then(|d| fs::read_dir(d.join("packs")).ok()) else {
+        return Vec::new();
+    };
+    records
+        .flatten()
+        .filter_map(|r| fs::read(r.path()).ok())
+        .filter_map(|b| serde_json::from_slice::<PackRecord>(&b).ok())
+        .filter(|r| fsutil::same_path(&r.source, source))
+        .map(|r| r.archive)
+        .collect()
+}
+
+pub(crate) fn forget_pack(archive: &Path) {
+    if let Some(file) = pack_file(archive)
+        && fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
+            .is_some_and(|r| fsutil::same_path(&r.archive, archive))
+    {
+        let _ = fs::remove_file(file);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_record_vouches_for_no_extraction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("site.zip");
+        let source = tmp.path().join("site");
+        remember_pack(&archive, &source, "one").unwrap();
+        assert!(packing(&archive, &source, "one"));
+        assert_eq!(packing_into(&source), std::slice::from_ref(&archive));
+        assert!(!packing(&archive, &tmp.path().join("other"), "one"));
+        assert!(!packing(&tmp.path().join("other.zip"), &source, "one"));
+        // Nor for another pack of the same folder into the same archive.
+        assert!(!packing(&archive, &source, "two"));
+        assert!(!packing(&archive, &source, ""));
+        assert_eq!(pack_id(&archive, &source).as_deref(), Some("one"));
+        // The folder being packed is no output of an extraction.
+        assert!(!chose(&archive, &source));
+        remember(&archive, &source).unwrap();
+        forget(&archive);
+        assert!(packing(&archive, &source, "one"));
+        forget_pack(&archive);
+        assert!(!packing(&archive, &source, "one"));
+    }
 
     #[test]
     fn chosen_record_follows_folder_case_rules() {

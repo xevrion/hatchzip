@@ -63,6 +63,12 @@ pub(crate) fn found(job: &Job, out: &Path) -> Vec<PathBuf> {
 /// Refuses, before anything is touched, what would keep the files `found`
 /// from being moved aside.
 pub(crate) fn check(job: &Job, out: &Path, found: &[PathBuf]) -> Result<()> {
+    check_with(job, out, found, false)
+}
+
+/// [`check`] for a run that may have made the folder itself already, as a
+/// run in a shared folder that moves files aside whenever it finds them.
+pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) -> Result<()> {
     let named = |p: &Path| {
         p.components()
             .next()
@@ -82,7 +88,7 @@ pub(crate) fn check(job: &Job, out: &Path, found: &[PathBuf]) -> Result<()> {
         );
     }
     let aside = folder(out);
-    if fs::symlink_metadata(&aside).is_ok() {
+    if !begun && fs::symlink_metadata(&aside).is_ok() {
         bail!(
             "{} already exists, so existing files cannot be moved there. It may hold files \
              replaced by an earlier extraction; move its contents elsewhere, delete it, then try \
@@ -189,6 +195,191 @@ pub(crate) fn set_aside(job: &Job, out: &Path) -> Result<()> {
     flush(out, &rels)
 }
 
+/// Moves the files at `rels` into the folder and flushes the moves, for a
+/// run in a shared folder. The journal lists every one of them before this
+/// is called, so none is ever in the folder unlisted. Nothing is replaced:
+/// a path that is taken in the folder is an error, with the file left where
+/// it was.
+pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
+    let aside = folder(out);
+    if let Err(e) = fs::create_dir(&aside)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e).with_context(|| format!("creating {}", aside.display()));
+    }
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        bail!(
+            "{} is not a folder, so the files in the way cannot be moved there. Nothing was \
+             extracted",
+            aside.display()
+        );
+    }
+    for rel in rels {
+        let from = out.join(rel);
+        let to = aside.join(rel);
+        if fs::symlink_metadata(&from).is_err() {
+            continue;
+        }
+        if let Some(via) = engine::link_on_the_way(&aside, rel) {
+            bail!(
+                "{} is a link, and {} would be moved through it. Nothing was extracted",
+                aside.join(via).display(),
+                from.display()
+            );
+        }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
+                "{} appeared again while the file that was there before waits in {} to be put \
+                 back. Neither was changed. Move one of them somewhere else, then run the same \
+                 command again",
+                from.display(),
+                aside.display()
+            ),
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("moving {} to {}", from.display(), to.display()));
+            }
+        }
+        engine::crash_point("set-aside");
+    }
+    let rels: Vec<&Path> = rels.iter().map(PathBuf::as_path).collect();
+    flush(out, &rels)
+}
+
+/// Whether two files hold the same bytes.
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    use io::Read;
+    let (ma, mb) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b)?);
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return Ok(false);
+    }
+    let (mut fa, mut fb) = (fs::File::open(a)?, fs::File::open(b)?);
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let n = fa.read(&mut ba)?;
+        if n == 0 {
+            return Ok(fb.read(&mut bb[..1])? == 0);
+        }
+        fb.read_exact(&mut bb[..n])?;
+        if ba[..n] != bb[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Moves `from` to a name next to `to` that nothing has, replacing nothing.
+fn move_beside(from: &Path, to: &Path) -> Result<()> {
+    for _ in 0..16 {
+        let beside = free_name(to);
+        match platform::rename_no_replace(from, &beside) {
+            Ok(()) => return Ok(()),
+            // Taken since it was looked for.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("moving {} to {}", from.display(), beside.display()));
+            }
+        }
+    }
+    bail!("no free name was found next to {}", to.display())
+}
+
+/// [`settle`] in a folder the run shares with its person, where what is at
+/// a path now may be a file of theirs: nothing is replaced unless it holds
+/// the same bytes as what replaces it, and nothing is deleted.
+fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
+    let aside = folder(out);
+    let mut done: Vec<&Path> = Vec::new();
+    for rel in r.keep.iter().chain(&r.both) {
+        let from = aside.join(rel);
+        if fs::symlink_metadata(&from).is_err() {
+            continue;
+        }
+        let to = out.join(rel);
+        if let Some(via) = engine::link_on_the_way(out, rel) {
+            bail!(
+                "{} could not be put back: {} is a link. It is kept in {}. Remove the link, then \
+                 run the same command again",
+                to.display(),
+                out.join(via).display(),
+                aside.display()
+            );
+        }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        if fs::symlink_metadata(&to).is_ok() {
+            // The file that waited is the one the folder had under this
+            // name, so it gets the name back. What is there now is the
+            // archive's copy, or that copy changed since, or something
+            // new: it goes only when it is the same bytes.
+            if same_bytes(&from, &to).unwrap_or(false) {
+                fs::rename(&from, &to).with_context(|| {
+                    format!("moving {} back to {}", from.display(), to.display())
+                })?;
+                engine::crash_point("settle");
+                done.push(rel);
+                continue;
+            }
+            move_beside(&to, &to)?;
+        }
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
+                "{} could not be put back: something else took its name meanwhile. It is kept \
+                 in {}. Run the same command again",
+                to.display(),
+                aside.display()
+            ),
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("moving {} back to {}", from.display(), to.display())
+                });
+            }
+        }
+        engine::crash_point("settle");
+        done.push(rel);
+    }
+    flush(out, &done)
+}
+
+/// Removes the folder once nothing is left in it, for a run in a shared
+/// folder, which deletes no file it finds there.
+pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
+    fn prune(dir: &Path) -> io::Result<bool> {
+        let mut empty = true;
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let is_dir = fs::symlink_metadata(&path)?.is_dir();
+            if !(is_dir && prune(&path)?) {
+                empty = false;
+            }
+        }
+        if empty {
+            fs::remove_dir(dir)?;
+        }
+        Ok(empty)
+    }
+    let aside = folder(out);
+    match fs::symlink_metadata(&aside) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if !m.is_dir() => return Ok(()),
+        _ => {}
+    }
+    if !prune(&aside).with_context(|| format!("removing {}", aside.display()))? {
+        bail!(
+            "{} still holds files that were in the folder and could not be put back. Move them \
+             where they belong, then run the same command again",
+            aside.display()
+        );
+    }
+    Ok(())
+}
+
 /// Moves the files set aside back to their paths, for a restore. A file
 /// whose path is taken stays in the folder, unless `over`: in place, what
 /// was extracted there may be the only copy of that entry. Returns how many
@@ -238,7 +429,10 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
 /// not, so after a crash this runs again until it completes. Nothing is
 /// deleted here; whatever can't go back stays in the folder with an error,
 /// before [`remove`] could take it.
-pub(crate) fn settle(out: &Path, r: &Replace) -> Result<()> {
+pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
+    if shared {
+        return settle_shared(out, r);
+    }
     let aside = folder(out);
     let chosen = r.keep.iter().map(|p| (p, false));
     let mut done: Vec<&Path> = Vec::new();
@@ -290,6 +484,11 @@ fn free_name(path: &Path) -> PathBuf {
         })
         .find(|p| fs::symlink_metadata(p).is_err())
         .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Whether the file at `rel` is still in the folder, waiting to go back.
+pub(crate) fn set_aside_holds(out: &Path, rel: &Path) -> bool {
+    fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
 /// Deletes the files set aside, once the extraction is complete.

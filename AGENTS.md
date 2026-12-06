@@ -12,6 +12,7 @@ HatchZip extracts archives in place: it extracts an archive's units (ZIP entries
 
 - The tool destroys its input. The invariant is absolute: the journal never claims a file before it is durable, and the archive is never truncated past an entry the journal doesn't claim.
 - Anything that can be refused is refused before the archive is touched.
+- `pack --remove-sources` (`crates/core/src/pack/remove.rs`) destroys a folder instead of an archive, under the same invariant: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled, and no file is removed on a path that no test runs.
 - Every number in the README and docs is measured on real hardware, never estimated. Paste the measurement when you change one.
 - A behavior is not finished until it ran for real: a real archive extracted, the output compared byte for byte, the crash tests passing.
 - Never run `extract` on an archive you can't recreate. It deletes it.
