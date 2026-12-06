@@ -2009,3 +2009,50 @@ fn a_streamed_entry_that_decodes_when_read_again_is_extracted() {
     assert_ok(&extract(&archive, &out, &[("HATCHZIP_STREAM_STEP", STEP)]));
     assert_saved(&out, &files, &[]);
 }
+
+#[test]
+fn folders_after_a_decoder_failure_in_a_7z_block_are_created() {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("solid-dir.7z");
+    let files = Files::from([
+        ("a-first.bin".into(), fixture_text(64 * 1024, 1)),
+        ("z-last.bin".into(), fixture_text(16 * 1024, 2)),
+    ]);
+    let mut w = ArchiveWriter::create(&archive).unwrap();
+    w.push_archive_entries(
+        vec![
+            ArchiveEntry::new_file("a-first.bin"),
+            ArchiveEntry::new_directory("nested/sub"),
+            ArchiveEntry::new_file("z-last.bin"),
+        ],
+        vec![
+            SourceReader::new(Cursor::new(files["a-first.bin"].as_slice())),
+            SourceReader::new(Cursor::new(&[][..])),
+            SourceReader::new(Cursor::new(files["z-last.bin"].as_slice())),
+        ],
+    )
+    .unwrap();
+    w.finish().unwrap();
+
+    let blocks = sevenz_blocks(&archive);
+    assert_eq!(blocks.len(), 1);
+    let (start, len) = blocks[0];
+    let mut bytes = fs::read(&archive).unwrap();
+    bytes[start + len / 3] ^= 0x55;
+    fs::write(&archive, bytes).unwrap();
+
+    let out = tmp.path().join("out");
+    let run = skip(&archive, &out, &[]);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{}", text(&run));
+    assert!(out.join("nested/sub").is_dir());
+    let saved = fs::read(damaged_file(&out, "a-first.bin")).unwrap();
+    assert!(!saved.is_empty() && saved.len() < files["a-first.bin"].len());
+    assert_saved(
+        &out,
+        &files,
+        &[("a-first.bin", Some(&saved)), ("z-last.bin", None)],
+    );
+    assert_consumed(&archive);
+}
