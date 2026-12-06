@@ -1040,6 +1040,41 @@ fn an_entry_named_like_a_part_file_is_refused() {
     assert_refused(&archive, "uses a name ending in .hatchzip-pack-part");
 }
 
+/// The copy fallback for hard links and the Windows text link are written
+/// under `<name>.hatchzip-part` too. A file at that name is the person's,
+/// refused before anything runs, and never deleted to make room.
+#[test]
+fn a_file_at_a_pending_links_part_name_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "link-parts.tar",
+        tar_bytes(&[
+            Tar::File("a.txt", b"a\n"),
+            Tar::Symlink("s", "a.txt"),
+            Tar::HardLink("h", "a.txt"),
+        ]),
+    );
+    let before = fs::read(&archive).unwrap();
+    for name in ["s", "h"] {
+        let out = tmp.path().join(format!("out-{name}"));
+        fs::create_dir(&out).unwrap();
+        let part = out.join(format!("{name}.hatchzip-part"));
+        fs::write(&part, b"a file of the person's").unwrap();
+
+        let run = extract(&archive, &out, &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(!run.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("{name}.hatchzip-part already exists")),
+            "{stderr}"
+        );
+        assert_eq!(fs::read(&part).unwrap(), b"a file of the person's");
+        assert!(!out.join(name).exists());
+    }
+    assert_eq!(fs::read(&archive).unwrap(), before, "the archive changed");
+}
+
 /// One name past 255 bytes, counting the `.hatchzip-part` it is written
 /// under first, can't be created anywhere.
 #[test]
@@ -1053,4 +1088,190 @@ fn a_name_longer_than_the_file_system_allows_is_refused_up_front() {
     z.write_all(&[7u8; 30_000]).unwrap();
     let archive = write(tmp.path(), "long.zip", z.finish().unwrap().into_inner());
     assert_refused(&archive, "the name is longer than");
+}
+
+/// A file of the person's that appears at a pending link's path after the
+/// crash is not the run's to replace. The link pass used to overwrite it
+/// without a word, where a folder in the same place was already named.
+#[cfg(unix)]
+#[test]
+fn a_file_at_a_pending_link_path_is_kept_and_named() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "stranger.tar",
+        tar_bytes(&[Tar::File("a.txt", b"a\n"), Tar::Symlink("d", "a.txt")]),
+    );
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success());
+
+    fs::write(out.join("d"), b"someone else's file\n").unwrap();
+    let run = extract(&archive, &out, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("every file is extracted, but 1 link could not be created"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("'d' (symbolic link to 'a.txt'): a file of yours is already there"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(out.join("d")).unwrap(), b"someone else's file\n");
+
+    fs::rename(out.join("d"), out.join("mine.txt")).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read_link(out.join("d")).unwrap(), Path::new("a.txt"));
+    assert_consumed(&archive);
+}
+
+/// A link the run already made is made again on a retry: what sits at its
+/// path then is the run's own link, not a file of the person's to keep.
+#[cfg(unix)]
+#[test]
+fn a_link_the_run_made_is_made_again_on_a_retry() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "remade.tar",
+        tar_bytes(&[
+            Tar::File("a.txt", b"a\n"),
+            Tar::Symlink("soft", "a.txt"),
+            Tar::HardLink("hard", "a.txt"),
+            Tar::HardLink("hard2", "a.txt"),
+        ]),
+    );
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "3"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    // One link blocked by a folder: the pass makes the other two, and the
+    // retry leaves the hard one in place and re-makes the symlink.
+    fs::create_dir(out.join("hard")).unwrap();
+    for _ in 0..2 {
+        let run = extract(&archive, &out, &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("every file is extracted, but 1 link could not be created"),
+            "{stderr}"
+        );
+        assert!(fs::symlink_metadata(out.join("hard")).unwrap().is_dir());
+    }
+    fs::rename(out.join("hard"), out.join("hard-folder")).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read_link(out.join("soft")).unwrap(), Path::new("a.txt"));
+    assert!(fs::symlink_metadata(out.join("hard")).is_ok_and(|m| m.is_file()));
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(
+        fs::metadata(out.join("hard2")).unwrap().ino(),
+        fs::metadata(out.join("a.txt")).unwrap().ino(),
+        "the unblocked hard link is not the target's file"
+    );
+    assert_consumed(&archive);
+}
+
+/// A symlink planted at a pending hard link's path is not the run's own,
+/// even when it points at the target: it is named, and stays.
+#[cfg(unix)]
+#[test]
+fn a_symlink_at_a_pending_hard_link_path_is_kept_and_named() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "hard-symlink.tar",
+        tar_bytes(&[Tar::File("a.txt", b"a\n"), Tar::HardLink("h", "a.txt")]),
+    );
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    // The person's own symlink, pointing at the very file the hard link
+    // names: a file index would match it, so only a regular file counts.
+    std::os::unix::fs::symlink("a.txt", out.join("h")).unwrap();
+
+    let run = extract(&archive, &out, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("'h' (hard link to 'a.txt'): a file of yours is already there"),
+        "{stderr}"
+    );
+    assert!(fs::symlink_metadata(out.join("h")).unwrap().is_symlink());
+
+    fs::remove_file(out.join("h")).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        fs::metadata(out.join("h")).unwrap().ino(),
+        fs::metadata(out.join("a.txt")).unwrap().ino()
+    );
+    assert_consumed(&archive);
+}
+
+/// A file with the target's exact bytes at a pending hard link's path is
+/// the run's own copy on FAT32 and exFAT, and is left alone: re-making it
+/// would change its inode, mode and modified time, and copy it again.
+#[cfg(unix)]
+#[test]
+fn a_same_bytes_file_at_a_pending_hard_link_path_is_left_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "hard-copy.tar",
+        tar_bytes(&[
+            Tar::File("a.txt", b"same bytes\n"),
+            Tar::HardLink("h", "a.txt"),
+        ]),
+    );
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    fs::write(out.join("h"), b"same bytes\n").unwrap();
+    let before = fs::symlink_metadata(out.join("h")).unwrap();
+
+    assert_ok(&extract(&archive, &out, &[]));
+    let after = fs::symlink_metadata(out.join("h")).unwrap();
+    assert_eq!(after.ino(), before.ino(), "the copy was re-made");
+    assert_ne!(
+        after.ino(),
+        fs::metadata(out.join("a.txt")).unwrap().ino(),
+        "the copy was turned into a hard link"
+    );
+    assert_consumed(&archive);
 }

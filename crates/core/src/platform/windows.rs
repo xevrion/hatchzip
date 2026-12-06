@@ -369,7 +369,47 @@ pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
 /// Windows symlinks need admin rights or developer mode, so the target is
 /// stored in a small text file instead, the way Git does it.
 pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
-    fs::write(link, target.to_string_lossy().as_bytes())
+    // Written under the part name and renamed, so a crash mid-write leaves
+    // nothing a resume could mistake for the link.
+    let mut part = link.as_os_str().to_owned();
+    part.push(".hatchzip-part");
+    let part = std::path::PathBuf::from(part);
+    let _ = fs::remove_file(&part);
+    fs::write(&part, target.to_string_lossy().as_bytes())?;
+    fs::rename(&part, link)
+}
+
+/// Whether the file at `path` is the link this run made: the text
+/// [`create_symlink`] stores. The length is checked before the bytes so a
+/// big file is never read.
+pub fn symlink_is_ours(path: &Path, target: &Path) -> bool {
+    let want = target.to_string_lossy();
+    // The link is the regular file create_symlink writes. The length is
+    // checked before the bytes so a big file is never read.
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == want.len() as u64)
+        && fs::read(path).is_ok_and(|b| b == want.as_bytes())
+}
+
+/// Whether two paths name one file, as a hard link and its target do. The
+/// file index is unique per volume, and a hard link shares it.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let id = |p: &Path| -> Option<(u32, u64)> {
+        let f = fs::File::open(p).ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut i) } == 0 {
+            return None;
+        }
+        Some((
+            i.dwVolumeSerialNumber,
+            (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow),
+        ))
+    };
+    id(a).is_some_and(|x| Some(x) == id(b))
 }
 
 /// Makes a real link at `link` to the folder `target`, for tests, which

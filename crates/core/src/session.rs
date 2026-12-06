@@ -542,11 +542,11 @@ fn check_collisions(job: &Job, out: &Path) -> Result<()> {
     for item in job.units.iter().flat_map(|u| &u.items) {
         let dest = out.join(&item.path);
         let part = crate::engine::part_path(&dest);
-        if item.kind == crate::archive::Kind::File && fs::symlink_metadata(&part).is_ok() {
+        if item.kind != crate::archive::Kind::Dir && fs::symlink_metadata(&part).is_ok() {
             bail!(
-                "{} already exists. HatchZip first writes '{}' under that name and does not \
-                 replace a file it did not create. Move it or choose another destination. Nothing \
-                 was modified",
+                "{} already exists. HatchZip may write '{}' under that name while extracting and \
+                 does not replace a file it did not create. Move it or choose another destination. \
+                 Nothing was modified",
                 part.display(),
                 item.path.display()
             );

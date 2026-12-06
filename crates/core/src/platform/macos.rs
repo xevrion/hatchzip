@@ -7,8 +7,8 @@ pub use super::unix::{
     allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
     link_count, local_parts, local_time, mode_hides, name_problem, open_exclusive,
     open_existing_no_follow, open_folder_no_follow, open_read_no_follow, path_len, read_back_open,
-    read_back_read, same_filesystem, set_len_now, sync_dir, unlock_file, unlock_folder,
-    unread_cause, zip_link_target, zip_mode,
+    read_back_read, same_file, same_filesystem, set_len_now, symlink_is_ours, sync_dir,
+    unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
