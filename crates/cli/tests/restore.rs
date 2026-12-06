@@ -402,6 +402,29 @@ fn restores_a_zip() {
     }
 }
 
+/// A restore given the archive through a link to its folder finds the
+/// journal by the archive it names and puts the archive back, as a run
+/// started through either spelling would.
+#[cfg(unix)]
+#[test]
+fn restores_through_another_spelling_of_the_archive_path() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let archive = build_zip(&real, &files, false);
+    let out = real.join("out");
+    crash_extract(&archive, &out, "after-journal", 12);
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+
+    // The helper names `out` next to the path it is given, which is the
+    // same folder through the link.
+    assert_ok(&restore(&tmp.path().join("via/game.zip"), &[]));
+    assert_side_files_gone(&archive);
+    let listing = read_zip(fs::read(&archive).unwrap());
+    assert_split_between(&out, &listing, &files);
+}
+
 fn has_zip64_end(archive: &Path) -> bool {
     fs::read(archive)
         .unwrap()
@@ -657,6 +680,31 @@ fn restores_a_split_7z() {
     let listing = read_7z(joined(&first));
     assert_split_between(&out, &listing, &files);
     check_with_7z(&first, &listing);
+}
+
+// Made by 7-Zip, whose header packs smaller than the one restore writes back.
+#[test]
+fn restores_a_7z_whose_new_header_is_larger_than_the_old() {
+    let tmp = TempDir::new().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/restore/grows.7z");
+    let archive = tmp.path().join("game.7z");
+    fs::copy(&src, &archive).unwrap();
+    let original = read_7z(fs::read(&archive).unwrap());
+    let size = fs::metadata(&archive).unwrap().len();
+    let out = tmp.path().join("out");
+
+    crash_extract(&archive, &out, "after-journal", 0);
+    assert_ok(&restore(&archive, &[]));
+    assert_side_files_gone(&archive);
+    assert!(fs::metadata(&archive).unwrap().len() > size);
+
+    let listing = read_7z(fs::read(&archive).unwrap());
+    assert_split_between(&out, &listing, &original.files);
+    check_with_7z(&archive, &listing);
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &original.files);
+    assert_consumed(&archive);
 }
 
 type Build = fn(&Path, &Files) -> PathBuf;

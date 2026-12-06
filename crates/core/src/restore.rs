@@ -16,16 +16,19 @@
 //! 3. Delete output files of batches that were never committed, as a resume
 //!    does: those entries are still in the archive. Make the links the
 //!    journal holds for entries already cut off.
-//! 4. Save the journal with `restoring` set to the bytes step 6 overwrites.
+//! 4. Save the journal with `restoring` set to the bytes step 5 overwrites.
 //!    From here on, any HatchZip run that finds the journal first cuts the
 //!    archive back to `committed_len` and puts those bytes back.
-//! 5. Append the new index at `committed_len` and flush it. A native split
+//! 5. Overwrite what has to change below `committed_len` (only the 7z start
+//!    header) and flush it. This comes before the append: a new index can be
+//!    larger than the one extraction cut off, and once the archive is longer
+//!    than it started, a write below its end is refused as a sign that
+//!    another program changed it.
+//! 6. Append the new index at `committed_len` and flush it. A native split
 //!    ZIP whose `.zip` is gone gets a new `.zip` holding only the index
 //!    instead, created where nothing is, as the disk after the last one
 //!    left; undoing that is deleting it, as for any part past
 //!    `committed_len`.
-//! 6. Overwrite what has to change below it (only the 7z start header) and
-//!    flush it.
 //! 7. Open the result as a fresh archive with the same parsers extraction
 //!    uses, and check it lists exactly the entries left. If not, undo.
 //! 8. If the extraction replaced files, move them back to the paths step 3
@@ -87,6 +90,15 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         );
     }
     let (mut journal, tail) = Journal::load(&paths)?;
+    if journal.shared {
+        bail!(
+            "{} is being put back into {} by `hatchzip pack --restore`. Run `hatchzip pack \
+             --restore {}` to complete it. Nothing was modified",
+            primary.display(),
+            journal.output.display(),
+            primary.display()
+        );
+    }
     // `-o` is the only way to give a folder here, so one given is named.
     let given = output.map_or(session::Output::Default, |o| {
         session::Output::Named(o.to_path_buf())
@@ -108,7 +120,7 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         }
         bail!("every entry is already extracted; run extract to complete the cleanup");
     }
-    if !journal.parts[0].0.exists() {
+    if !journal.active_parts()[0].0.exists() {
         session::check_first_part_gone(&journal)?;
         bail!("all entries are already extracted. Run extract to complete the cleanup");
     }
@@ -235,6 +247,12 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         journal.restoring = Some(undo);
         journal.save(&paths)?;
 
+        // Patched before the append, which can leave the archive longer than write_at allows.
+        for (at, bytes) in &index.patches {
+            job.storage
+                .write_at(*at, bytes)
+                .context("writing the new index")?;
+        }
         let written = match &new_last {
             Some(last) => match write_new_part(last, &index.append) {
                 // Another program put a file there after the check above.
@@ -261,11 +279,6 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         };
         written.context("writing the new index")?;
         engine::crash_point("restore-appended");
-        for (at, bytes) in &index.patches {
-            job.storage
-                .write_at(*at, bytes)
-                .context("writing the new index")?;
-        }
         engine::crash_point("restore-written");
 
         let found = reopen(&primary, &job, keep);
@@ -315,7 +328,7 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
 /// where they replaced a file: the archive still holds them, so the
 /// replaced file goes back.
 fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Restored> {
-    let primary = journal.parts[0].0.clone();
+    let primary = journal.active_parts()[0].0.clone();
     let mut restored = Restored {
         archive: primary.clone(),
         format: "",

@@ -145,7 +145,7 @@ fn case_pair(paths: &[PathBuf]) -> Option<(&Path, &Path)> {
 /// Moves every file at the path of an entry of `job` into the folder, then
 /// flushes the moves. A resume runs it again until the journal says it is
 /// done; a file already moved is no longer at its path, so it moves once.
-pub(crate) fn set_aside(job: &Job, out: &Path) -> Result<()> {
+pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> {
     let aside = folder(out);
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
@@ -181,7 +181,7 @@ pub(crate) fn set_aside(job: &Job, out: &Path) -> Result<()> {
             );
         }
         // A rename moves a link itself, never what it points to.
-        fs::rename(&from, &to)
+        platform::rename_flushed(&from, &to, flush_names)
             .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
         engine::crash_point("set-aside");
     }
@@ -318,7 +318,7 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
             // archive's copy, or that copy changed since, or something
             // new: it goes only when it is the same bytes.
             if same_bytes(&from, &to).unwrap_or(false) {
-                fs::rename(&from, &to).with_context(|| {
+                platform::rename_flushed(&from, &to, true).with_context(|| {
                     format!("moving {} back to {}", from.display(), to.display())
                 })?;
                 engine::crash_point("settle");
@@ -412,7 +412,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
                 continue;
             }
         }
-        fs::rename(&from, &to)
+        platform::rename_flushed(&from, &to, true)
             .with_context(|| format!("moving {} back to {}", from.display(), to.display()))?;
     }
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -457,11 +457,11 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
         }
         if both && fs::symlink_metadata(&to).is_ok() {
             let beside = free_name(&to);
-            fs::rename(&to, &beside)
+            platform::rename_flushed(&to, &beside, true)
                 .with_context(|| format!("moving {} to {}", to.display(), beside.display()))?;
         }
         // A rename over the extracted file replaces it in one step.
-        fs::rename(&from, &to)
+        platform::rename_flushed(&from, &to, true)
             .with_context(|| format!("moving {} back to {}", from.display(), to.display()))?;
         engine::crash_point("settle");
         done.push(rel);

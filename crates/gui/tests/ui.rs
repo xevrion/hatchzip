@@ -310,12 +310,19 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     });
 
     ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    let measured = ui.get_plan();
     click_control(&ui, "Test");
     let w = ui.as_weak();
     wait_until("the test", move || {
         w.unwrap().get_task().phase == Phase::Done
     });
     assert!(ui.get_task().message == "Test passed: 35 entries verified.");
+    // A task update that carries no plan of its own must not clear the
+    // measured one, or Extract is disabled once the test is over.
+    let plan = ui.get_plan();
+    assert!(plan.ready, "the measured plan was cleared by a task update");
+    assert_eq!(plan.needed, measured.needed);
+    assert_eq!(plan.fits, measured.fits);
     inside_window(&ui, "Back");
     shot(ui.window(), &format!("{tag}-4-tested"));
     ui.invoke_back();

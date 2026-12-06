@@ -166,11 +166,24 @@ fn a_journal_in_an_old_format_without_its_record_is_refused() {
 
 /// Where a run notes the folder of the extraction it starts.
 fn records(archive: &Path) -> Vec<PathBuf> {
-    let raw = crc32fast::hash(archive.as_os_str().as_encoded_bytes());
-    let folded = crc32fast::hash(archive.to_string_lossy().to_lowercase().as_bytes());
-    let mut out = vec![state_dir().join(format!("{raw:08x}.json"))];
-    if folded != raw {
-        out.push(state_dir().join(format!("{folded:08x}.json")));
+    let mut keys = vec![
+        crc32fast::hash(archive.as_os_str().as_encoded_bytes()),
+        crc32fast::hash(archive.to_string_lossy().to_lowercase().as_bytes()),
+    ];
+    // The record is keyed on the archive as the disk resolves it, which
+    // on macOS spells the temp folder /private/var rather than /var.
+    if let Ok(c) = fs::canonicalize(archive) {
+        keys.push(crc32fast::hash(
+            c.to_string_lossy().to_lowercase().as_bytes(),
+        ));
+        keys.push(crc32fast::hash(c.as_os_str().as_encoded_bytes()));
+    }
+    let mut out = Vec::new();
+    for k in keys {
+        let p = state_dir().join(format!("{k:08x}.json"));
+        if !out.contains(&p) {
+            out.push(p);
+        }
     }
     out
 }
@@ -522,4 +535,146 @@ fn a_tail_past_the_index_bound_is_refused_unread() {
     assert!(!run.status.success());
     assert!(stderr.contains("larger than any saved index"), "{stderr}");
     assert!(journal.exists() && tail.exists(), "nothing was removed");
+}
+
+/// A run started through one spelling of the archive's path resumes
+/// through another. The record that vouches for the journal is keyed on
+/// the archive itself, not on how its folder was written: a shortened
+/// form was refused with advice to delete the journal, the only index
+/// that could rebuild the archive.
+#[test]
+fn a_run_resumes_through_another_spelling_of_the_path() {
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(tmp.path().join("x")).unwrap();
+    let archive = tar_of(&real, "game.tar", &files());
+
+    let shortened = tmp.path().join("x/../real/game.tar");
+    assert!(!extract_here(&shortened, &crash()).status.success());
+    let out = real.join("game");
+    assert!(!out.join("one.txt").exists(), "the run barely started");
+
+    assert_ok(&extract_here(&archive, &[]));
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert_consumed(&archive);
+}
+
+/// The same through a symlinked folder, which is how `/tmp` reaches
+/// `/private/tmp` on macOS.
+#[cfg(unix)]
+#[test]
+fn a_run_resumes_through_a_symlinked_folder() {
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+    let archive = tar_of(&real, "game.tar", &files());
+
+    assert!(
+        !extract_here(&tmp.path().join("via/game.tar"), &crash())
+            .status
+            .success()
+    );
+    assert_ok(&extract_here(&archive, &[]));
+    let out = real.join("game");
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert_consumed(&archive);
+}
+
+/// The other direction: a run started in the real folder resumes through a
+/// link to it, so the last name stays as written while the folder resolves.
+#[cfg(unix)]
+#[test]
+fn a_run_started_in_the_real_folder_resumes_through_a_link_to_it() {
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let archive = tar_of(&real, "game.tar", &files());
+    assert!(!extract_here(&archive, &crash()).status.success());
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+
+    assert_ok(&extract_here(&tmp.path().join("via/game.tar"), &[]));
+    let out = real.join("game");
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert_consumed(&archive);
+}
+
+/// A link at the archive's own name is a different file, whatever it
+/// points at. A journal next to it must not take the archive behind it for
+/// this one and cut it away.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_archive_path_is_not_taken_for_the_archive() {
+    let tmp = TempDir::new().unwrap();
+    let archive = half_extracted(tmp.path());
+    let before = fs::read(&archive).unwrap();
+    let link = tmp.path().join("link.tar");
+    std::os::unix::fs::symlink(&archive, &link).unwrap();
+    let [journal, tail] = side_files(&archive);
+    let [link_journal, link_tail] = side_files(&link);
+    fs::copy(&journal, &link_journal).unwrap();
+    fs::copy(&tail, &link_tail).unwrap();
+    if folders_file(&archive).exists() {
+        fs::copy(folders_file(&archive), folders_file(&link)).unwrap();
+    }
+
+    assert_refused(&extract_here(&link, &[]), "does not belong to");
+    assert_refused(&restore(&link, None), "does not belong to");
+    assert_eq!(fs::read(&archive).unwrap(), before);
+    assert!(link_journal.exists());
+    assert!(side_files(&archive)[0].exists());
+}
+
+/// The record and the journal come from the same run, so the folder is
+/// compared as it was written. One spelled through a link was not written
+/// by the run the record describes.
+#[cfg(unix)]
+#[test]
+fn a_journal_output_spelled_through_a_link_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let archive = half_extracted(tmp.path());
+    let before = fs::read(&archive).unwrap();
+    std::os::unix::fs::symlink(tmp.path(), tmp.path().join("via")).unwrap();
+    let through = tmp.path().join("via").join("game");
+    edit_journal(&archive, |j| j["output"] = serde_json::json!(through));
+
+    assert_refused(&extract_here(&archive, &[]), "no record of starting it");
+    assert_refused(&restore(&archive, None), "no record of starting it");
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}
+
+/// A native split set started through one spelling of its `.z01` resumes
+/// through another, each segment matched and then named as it was opened.
+#[cfg(unix)]
+#[test]
+fn a_split_set_resumes_through_another_spelling_of_its_path() {
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+    let first = split_zip_of(
+        &real,
+        &files(),
+        &Split {
+            size: 20_000,
+            ..Split::default()
+        },
+    );
+    let through = tmp.path().join("via").join(first.file_name().unwrap());
+    assert!(!extract_here(&through, &crash()).status.success());
+    assert!(side_files(&first)[0].exists());
+
+    assert_ok(&extract_here(&first, &[]));
+    let out = real.join("game");
+    assert_tree(&out, &files());
+    assert_consumed(&first);
+    assert!(split_zip_parts(&first).is_empty(), "segments left");
+    assert!(!real.join("game.zip.hatchzip").exists(), "stub left");
 }

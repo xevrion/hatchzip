@@ -626,7 +626,9 @@ export component MainWindow inherits Window {
                 plan-panel := SpacePanel {
                     width: space-scroll.visible-width;
                     plan: root.plan;
-                    stale: root.task.phase == Phase.done || root.task.phase == Phase.failed;
+                    stale: root.task.phase == Phase.done
+                        || root.task.phase == Phase.failed
+                        || root.task.phase == Phase.no_space;
                 }
                 // While there is more below, the last visible row fades out
                 // instead of ending cut through the middle of a line. It

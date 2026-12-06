@@ -25,7 +25,6 @@ struct Fingerprint {
 pub(crate) struct VolumeBinding {
     id: platform::FileId,
     prefix: Vec<u8>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fingerprints: Vec<Fingerprint>,
     #[cfg(feature = "rar")]
     #[serde(skip)]
@@ -87,12 +86,7 @@ impl VolumeBinding {
         if !self.prefix.starts_with(&prefix[..count]) {
             return Ok(false);
         }
-        if self.fingerprints.is_empty() {
-            // An older record has no longer fingerprint to compare.
-            if platform::legacy_file_id(file)? != self.id {
-                return Ok(false);
-            }
-        } else if !self.check_fingerprint(file, available)? {
+        if self.fingerprints.is_empty() || !self.check_fingerprint(file, available)? {
             return Ok(false);
         }
         check_link_count(file)?;

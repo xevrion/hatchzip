@@ -66,6 +66,8 @@ pub(crate) const DAMAGED_VERSION: u32 = 10;
 const SHARED_VERSION: u32 = 11;
 /// A kept RAR extraction with volumes selected in separate locations.
 const RAR_VOLUMES_VERSION: u32 = 12;
+/// An in-place extraction with selected RAR volumes records which files
+/// it may shorten or remove when it resumes.
 const RAR_IN_PLACE_VERSION: u32 = 13;
 const READABLE: [u32; 12] = [
     2,
@@ -537,7 +539,7 @@ impl Journal {
         if self.version != RAR_IN_PLACE_VERSION {
             return Ok(None);
         }
-        crate::chosen::rar_bindings(&self.parts[0].0, &self.output, &self.parts)
+        crate::chosen::rar_bindings(&self.active_parts()[0].0, &self.output, &self.parts)
             .map(Some)
             .context("HatchZip could not confirm the original selected RAR volumes")
     }
@@ -551,30 +553,39 @@ impl Journal {
     }
 
     #[cfg(feature = "rar")]
-    pub(crate) fn kept_rar_samples(&self) -> Option<Vec<[u8; 32]>> {
-        if self.version != RAR_VOLUMES_VERSION {
-            return None;
-        }
-        crate::chosen::kept_rar_samples(&self.parts[0].0, &self.output, &self.parts)
+    pub(crate) fn kept_rar_samples(&self) -> Result<Vec<[u8; 32]>> {
+        crate::chosen::kept_rar_samples(&self.active_parts()[0].0, &self.output, &self.parts)
+            .context("HatchZip could not confirm the original kept RAR volumes")
     }
 
     #[cfg(feature = "rar")]
     pub(crate) fn can_locate_rar_volumes(&self) -> bool {
-        self.selected_rar()
-            && !self.done
-            && self.restoring.is_none()
-            && (!self.keep || self.kept_rar_samples().is_some())
+        self.selected_rar() && !self.done && self.restoring.is_none()
     }
 
-    fn read_rar_locations(&mut self) -> Result<()> {
+    fn read_rar_locations(&mut self, archive: &Path) -> Result<()> {
         if !self.selected_rar() {
             return Ok(());
         }
-        let replacements =
-            crate::chosen::rar_replacements(&self.parts[0].0, &self.output, &self.parts)
-                .context("HatchZip could not confirm the selected RAR volume locations")?;
-        if !replacements.is_empty() {
+        let replacements = crate::chosen::rar_replacements(archive, &self.output, &self.parts)
+            .context("HatchZip could not confirm the selected RAR volume locations")?;
+        if !replacements.is_empty() || self.parts[0].0 != archive {
             let mut parts = self.parts.clone();
+            // Keep the record's original spelling in the journal. Recovery
+            // uses the path the user opened, as with other archive formats.
+            let original_parent = self.parts[0].0.parent();
+            if let Some(parent) = archive.parent()
+                && original_parent != Some(parent)
+            {
+                for (path, _) in &mut parts[1..] {
+                    if path.parent() == original_parent
+                        && let Some(name) = path.file_name()
+                    {
+                        *path = parent.join(name);
+                    }
+                }
+            }
+            parts[0].0 = archive.to_path_buf();
             for (index, path) in replacements {
                 let (old, _) = parts
                     .get_mut(index)
@@ -800,7 +811,7 @@ impl Journal {
             );
         }
         journal.check_bound(paths)?;
-        journal.read_rar_locations()?;
+        journal.read_rar_locations(&paths.archive)?;
         // A file past what a saved index can hold is not one HatchZip
         // wrote, and reading it whole would take the memory before any
         // check could run: journals are read before their owner is.
@@ -879,7 +890,8 @@ impl Journal {
     /// only be what an extraction of this archive touches: the archive's own
     /// volumes, and links inside the output folder. The output folder itself
     /// is checked by [`crate::session::check_output`].
-    fn check_bound(&self, paths: &Paths) -> Result<()> {
+    fn check_bound(&mut self, paths: &Paths) -> Result<()> {
+        let side_files = self.side_files(paths);
         let foreign = || {
             anyhow!(
                 "{} does not belong to {}, so it was not used and nothing was modified. If the \
@@ -887,7 +899,7 @@ impl Journal {
                  delete {}",
                 paths.journal.display(),
                 paths.archive.display(),
-                self.side_files(paths)
+                side_files
             )
         };
         if self.parts.is_empty() {
@@ -906,19 +918,22 @@ impl Journal {
                 || self.restoring.as_ref().is_some_and(|undo| !undo.is_empty())
                 || !self.links.is_empty()
                 || !paths.beside_archive()
-                || !fsutil::same_path(&paths.archive, &self.parts[0].0)
                 || !self.chosen_rar(&paths.archive)
             {
                 return Err(foreign());
             }
         } else {
             let count = self.parts.len();
-            for (i, (part, _)) in self.parts.iter().enumerate() {
-                if !storage::volume_path_in(&paths.archive, i, count)
-                    .is_some_and(|v| fsutil::same_path(&v, part))
-                {
+            for i in 0..count {
+                let Some(volume) = storage::volume_path_in(&paths.archive, i, count) else {
+                    return Err(foreign());
+                };
+                if !fsutil::same_path(&volume, &self.parts[i].0) {
                     return Err(foreign());
                 }
+                // Everything opened, cut or deleted after this uses the path the
+                // person opened, not the journal's spelling of it.
+                self.parts[i].0 = volume;
             }
         }
         // Restore only ever saves bytes it overwrites inside the archive.
@@ -982,6 +997,89 @@ mod tests {
         );
         fs::write(&paths.journal, json).unwrap();
         paths
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn selected_rar_versions_accept_only_their_own_settings() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("game.part1.rar");
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let continuation = other.join("game.part2.rar");
+        let output = dir.path().join("out");
+        let parts = vec![(archive.clone(), 5), (continuation, 5)];
+        for (part, _) in &parts {
+            fs::write(part, b"input").unwrap();
+        }
+        let paths = Paths::for_archive(&archive);
+        fs::write(&paths.tail, []).unwrap();
+
+        for (version, keep) in [(RAR_VOLUMES_VERSION, true), (RAR_IN_PLACE_VERSION, false)] {
+            let files: Vec<_> = parts
+                .iter()
+                .map(|(path, _)| fs::File::open(path).unwrap())
+                .collect();
+            let bindings: Vec<_> = files
+                .iter()
+                .map(|file| VolumeBinding::capture(file).unwrap())
+                .collect();
+            let samples = if keep {
+                files
+                    .iter()
+                    .map(|file| crate::archive::bound_volume::kept_sample(file, 5).unwrap())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            crate::chosen::remember(
+                &archive,
+                &output,
+                Some(parts.clone()),
+                (!keep).then_some(bindings.as_slice()),
+                samples,
+            )
+            .unwrap();
+            let record = json!({
+                "version": version,
+                "format": crate::archive::RAR,
+                "parts": &parts,
+                "tail_start": 10,
+                "tail_crc": crc32fast::hash(&[]),
+                "output": &output,
+                "total_size": 0,
+                "committed_len": 10,
+                "links": [],
+                "keep": keep,
+            });
+            fs::write(&paths.journal, serde_json::to_vec(&record).unwrap()).unwrap();
+            let (journal, _) = Journal::load(&paths).unwrap();
+            assert_eq!(journal.version, version);
+            assert_eq!(journal.keep, keep);
+            assert_eq!(journal.active_parts(), parts);
+
+            for (field, value) in [
+                ("shared", json!(true)),
+                ("skip_damaged", json!(true)),
+                (
+                    "damaged",
+                    json!([{"path":"file","size":4,"saved":2,"why":"decode"}]),
+                ),
+                ("keep", json!(!keep)),
+            ] {
+                let mut incompatible = record.clone();
+                incompatible[field] = value;
+                fs::write(&paths.journal, serde_json::to_vec(&incompatible).unwrap()).unwrap();
+                let error = Journal::load(&paths).err().expect("the setting is refused");
+                assert!(
+                    error.to_string().contains("is damaged"),
+                    "{version} {field}: {error}"
+                );
+            }
+        }
+        crate::chosen::forget(&archive);
     }
 
     /// The stub of a split ZIP's extraction never goes over the journal of

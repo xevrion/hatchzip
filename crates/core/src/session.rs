@@ -338,7 +338,7 @@ fn open_any(
         // With every entry out, or the archive gone, this is no resume: it
         // only finishes, and a lost list costs the folders' permissions and
         // times, which the finish warns about.
-        if writable && !journal.done && journal.parts[0].0.exists() {
+        if writable && !journal.done && journal.active_parts()[0].0.exists() {
             journal.check_folders(paths)?;
         }
         // Only a writable open deletes or writes anything in the folder.
@@ -357,7 +357,7 @@ fn open_any(
             }
             crate::restore::recover(&mut journal, paths)?;
         }
-        if !journal.parts[0].0.exists() {
+        if !journal.active_parts()[0].0.exists() {
             check_first_part_gone(&journal)?;
             if journal.keep {
                 // Only the person could have removed an archive this run
@@ -365,7 +365,7 @@ fn open_any(
                 bail!(
                     "{} was moved or deleted during an extraction that keeps it. Put it back \
                      to resume, or delete {} to discard the progress",
-                    journal.parts[0].0.display(),
+                    journal.active_parts()[0].0.display(),
                     paths.journal.display()
                 );
             }
@@ -379,7 +379,7 @@ fn open_any(
                 bail!(
                     "{} was moved or deleted before the extraction finished. Put it back to \
                      resume, or delete {} to discard the progress",
-                    journal.parts[0].0.display(),
+                    journal.active_parts()[0].0.display(),
                     paths.journal.display()
                 );
             }
@@ -650,7 +650,7 @@ pub(crate) fn check_first_part_gone(journal: &Journal) -> Result<()> {
     if journal.selected_rar() {
         bail!(
             "{} is missing and the RAR extraction has work left. Put the first volume back to resume. Nothing was modified",
-            journal.parts[0].0.display()
+            journal.active_parts()[0].0.display()
         );
     }
     let mut start = 0u64;
@@ -659,7 +659,7 @@ pub(crate) fn check_first_part_gone(journal: &Journal) -> Result<()> {
             bail!(
                 "{} was moved or deleted during the extraction, but {} and the rest of the \
                  archive still need it. Put it back to resume. Nothing was modified",
-                journal.parts[0].0.display(),
+                journal.active_parts()[0].0.display(),
                 part.display()
             );
         }

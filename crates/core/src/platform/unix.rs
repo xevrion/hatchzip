@@ -303,11 +303,6 @@ pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
     Ok([0, file.metadata()?.ino()])
 }
 
-pub(crate) fn legacy_file_id(file: &File) -> io::Result<super::FileId> {
-    let meta = file.metadata()?;
-    Ok([meta.dev(), meta.ino()])
-}
-
 /// Unix filesystems take any name without `/` or NUL, which path parsing
 /// already rules out, up to 255 bytes. A file is first written under its
 /// name plus `.hatchzip-part`, so that has to fit too.
@@ -419,6 +414,19 @@ pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::R
 /// rename durable here, so there is nothing more to do.
 pub fn flush_renamed(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Renames `from` to `to`, replacing what is at `to` like `fs::rename`.
+/// The folder flush the callers run is what makes the new name durable
+/// here, so `flush` changes nothing.
+pub fn rename_flushed(from: &Path, to: &Path, _flush: bool) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Whether the journal save on `dir`'s volume also orders an earlier rename
+/// there. Unix folders are flushed after the renames, so the skip is unused.
+pub fn journal_save_orders_renames(_dir: &Path) -> bool {
+    true
 }
 
 /// Makes a symbolic link where nothing is, failing with `AlreadyExists`

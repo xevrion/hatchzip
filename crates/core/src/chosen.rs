@@ -19,6 +19,12 @@ use crate::platform;
 struct Record {
     archive: PathBuf,
     output: PathBuf,
+    /// The archive's path as it resolved when the run started. A later
+    /// spelling must resolve to the same place; re-resolving `archive`
+    /// instead would follow a folder link to wherever it points now.
+    /// Records written before this have none and match by `archive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rar_parts: Option<Vec<(PathBuf, u64)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +56,12 @@ fn hash(archive: &Path) -> u32 {
     crc32fast::hash(&platform::path_key(archive))
 }
 
+/// What builds before paths were resolved against the disk hashed, so
+/// their records are still looked up and removed.
+fn lexical_hash(archive: &Path) -> u32 {
+    crc32fast::hash(&platform::lexical_path_key(archive))
+}
+
 fn legacy_hash(archive: &Path) -> u32 {
     crc32fast::hash(archive.as_os_str().as_encoded_bytes())
 }
@@ -64,19 +76,31 @@ fn file(archive: &Path) -> Option<PathBuf> {
 
 fn read_at(file: PathBuf, archive: &Path) -> Option<(PathBuf, Record)> {
     let record: Record = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
-    fsutil::same_path(&record.archive, archive).then_some((file, record))
+    let found = match &record.key {
+        Some(key) => *key == platform::path_key(archive),
+        None => fsutil::same_path(&record.archive, archive),
+    };
+    found.then_some((file, record))
 }
 
 fn read(archive: &Path) -> Option<(PathBuf, Record)> {
-    let primary = hash(archive);
-    if let Some(found) = read_at(file_for(primary)?, archive) {
-        return Some(found);
-    }
-    let legacy = legacy_hash(archive);
-    if legacy != primary {
-        return read_at(file_for(legacy)?, archive);
+    for key in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
+        if let Some(found) = read_at(file_for(key)?, archive) {
+            return Some(found);
+        }
     }
     None
+}
+
+/// `keys` without repeats, in their order.
+fn dedup(keys: [u32; 3]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(3);
+    for k in keys {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
 }
 
 /// Notes that the person chose `output` for `archive`. An extraction that
@@ -98,6 +122,7 @@ pub(crate) fn remember(
     let record = Record {
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),
+        key: Some(platform::path_key(archive)),
         rar_parts,
         rar_bindings: rar_bindings.map(<[VolumeBinding]>::to_vec),
         kept_rar_samples,
@@ -119,7 +144,12 @@ pub(crate) fn remember(
 
 pub(crate) fn chose(archive: &Path, output: &Path) -> bool {
     read(archive)
-        .is_some_and(|(_, r)| r.rar_parts.is_none() && fsutil::same_path(&r.output, output))
+        .is_some_and(|(_, record)| record.rar_parts.is_none() && records_output(&record, output))
+}
+
+fn records_output(record: &Record, output: &Path) -> bool {
+    // The profile and journal were written with the same output spelling.
+    platform::lexical_path_key(&record.output) == platform::lexical_path_key(output)
 }
 
 fn rar_record(
@@ -128,12 +158,15 @@ fn rar_record(
     parts: &[(PathBuf, u64)],
 ) -> Option<(PathBuf, Record)> {
     read(archive).filter(|(_, record)| {
-        fsutil::same_path(&record.output, output) && record.rar_parts.as_deref() == Some(parts)
+        record.key.is_some()
+            && records_output(record, output)
+            && record.rar_parts.as_deref() == Some(parts)
     })
 }
 
 pub(crate) fn chose_rar_parts(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> bool {
-    rar_record(archive, output, parts).is_some_and(|(_, r)| r.rar_bindings.is_none())
+    rar_record(archive, output, parts)
+        .is_some_and(|(_, r)| r.rar_bindings.is_none() && r.kept_rar_samples.len() == parts.len())
 }
 
 pub(crate) fn rar_bindings(
@@ -163,14 +196,7 @@ pub(crate) fn rar_replacements(
     output: &Path,
     parts: &[(PathBuf, u64)],
 ) -> Option<Vec<(usize, PathBuf)>> {
-    let (_, record) = rar_record(archive, output, parts)?;
-    if !record.rar_replacements.is_empty()
-        && record.rar_bindings.is_none()
-        && record.kept_rar_samples.len() != parts.len()
-    {
-        return None;
-    }
-    Some(record.rar_replacements)
+    rar_record(archive, output, parts).map(|(_, record)| record.rar_replacements)
 }
 
 #[cfg(feature = "rar")]
@@ -186,6 +212,7 @@ pub(crate) fn remember_rar_replacements(
         .iter()
         .zip(locations)
         .enumerate()
+        .skip(1)
         .filter(|(_, (original, current))| original.0 != current.0)
         .map(|(i, (_, current))| (i, current.0.clone()))
         .collect();
@@ -202,12 +229,7 @@ pub(crate) fn remember_rar_replacements(
 }
 
 pub(crate) fn forget(archive: &Path) {
-    let primary = hash(archive);
-    let legacy = legacy_hash(archive);
-    for h in [Some(primary), (legacy != primary).then_some(legacy)]
-        .into_iter()
-        .flatten()
-    {
+    for h in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
         if let Some(file) = file_for(h)
             && let Some((path, _)) = read_at(file, archive)
         {
@@ -343,6 +365,34 @@ mod tests {
         assert!(!packing(&archive, &source, "one"));
     }
 
+    /// A run started through a folder link belongs to the archive the link
+    /// led to then. Once the link points elsewhere, the record no longer
+    /// matches that spelling, even when it is the file looked at.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_stays_with_the_archive_a_folder_link_led_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["a", "b"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+            fs::write(tmp.path().join(d).join("game.zip"), b"zip").unwrap();
+        }
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("a"), &link).unwrap();
+        let archive = link.join("game.zip");
+        let output = tmp.path().join("out");
+        remember(&archive, &output, None, None, Vec::new()).unwrap();
+        let record = file(&archive).unwrap();
+        assert!(chose(&archive, &output));
+        assert!(chose(&tmp.path().join("a").join("game.zip"), &output));
+
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("b"), &link).unwrap();
+        assert!(read_at(record.clone(), &archive).is_none());
+        assert!(!chose(&archive, &output));
+        assert!(read_at(record, &tmp.path().join("a").join("game.zip")).is_some());
+        forget(&tmp.path().join("a").join("game.zip"));
+    }
+
     #[test]
     fn chosen_record_follows_folder_case_rules() {
         let tmp = tempfile::tempdir().unwrap();
@@ -366,6 +416,7 @@ mod tests {
             let bytes = serde_json::to_vec(&Record {
                 archive: archive.clone(),
                 output: output.clone(),
+                key: None,
                 rar_parts: None,
                 rar_bindings: None,
                 kept_rar_samples: Vec::new(),

@@ -582,6 +582,14 @@ fn file_system_name(dir: &Path) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..len]))
 }
 
+/// Whether the journal save on `dir`'s volume also orders an earlier rename
+/// there: NTFS and ReFS keep a log that the journal's flush writes through.
+/// FAT, exFAT and network file systems keep none, so each rename there needs
+/// its own flush.
+pub fn journal_save_orders_renames(dir: &Path) -> bool {
+    unreliable_filesystem(dir).is_none()
+}
+
 /// Why pack does not remove files from the file system `dir` is on. A
 /// network share, mapped to a drive letter or not, is one whose flush it
 /// cannot rely on. And only NTFS and ReFS are taken: nothing here can flush
@@ -764,20 +772,48 @@ pub fn path_len(path: &Path) -> usize {
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
+/// Nothing to do: [`SYNC_EACH_FILE`] flushes every file, and
+/// [`rename_flushed`] flushes the new name of every rename.
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Directory handles can't be flushed here; NTFS journals renames itself.
+/// A folder cannot be flushed dependably on Windows. A rename flushes the
+/// renamed entry itself, except on an NTFS or ReFS volume with the journal,
+/// where the journal save orders it; the folder is only the fallback for an
+/// entry that cannot be opened for writing.
 pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Flushes a file that was just renamed into place. A folder cannot be
-/// flushed here, but flushing a file makes NTFS write its log, which holds
-/// the rename, to the drive.
+/// Flushes the entry `path` names, which commits a rename's new name to the
+/// volume: `FlushFileBuffers` makes the metadata transaction behind it
+/// reach the disk. A read handle is not enough, so the entry is opened for
+/// writing; a read-only entry, or one another program holds without write
+/// sharing, falls back to flushing its folder.
 pub fn flush_renamed(path: &Path) -> io::Result<()> {
-    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let entry = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
+    match entry {
+        Ok(file) => file.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied || is_held(&e) => {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(dir)?
+                .sync_all()
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Truncates through `SetEndOfFile`, which makes NTFS free the clusters at
@@ -1028,14 +1064,47 @@ pub fn punch_overlap(_dir: &Path) -> u64 {
     PUNCH_UNIT
 }
 
+/// `path` as a NUL-terminated wide string with a verbatim prefix, which is
+/// what raw Win32 calls need to reach past MAX_PATH: Rust's std adds it to
+/// its own calls, but `GetCompressedFileSizeW` takes the string as given.
+/// Relative paths are made absolute against the current directory first, and
+/// a path that already has a prefix keeps it once: a `\\.\` device path stays
+/// as it is, since putting `\\?\` in front of it makes a name that
+/// `GetCompressedFileSizeW` refuses.
+fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Prefix;
+
+    let absolute = std::path::absolute(path)?;
+    let mut wide: Vec<u16> = Vec::with_capacity(absolute.as_os_str().len() + 8);
+    let mut skip = 0;
+    match absolute.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::UNC(..) => {
+                wide.extend(r"\\?\UNC\".encode_utf16());
+                // The absolute form starts with the `\\` the prefix now has.
+                skip = 2;
+            }
+            Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..) | Prefix::Verbatim(_) => {}
+            // `\\.\C:\a` is a device path, not a long one: `\\?\\\.\C:\a`
+            // names nothing `GetCompressedFileSizeW` can open.
+            Prefix::DeviceNS(_) => {}
+            _ => wide.extend(r"\\?\".encode_utf16()),
+        },
+        _ => wide.extend(r"\\?\".encode_utf16()),
+    }
+    wide.extend(absolute.as_os_str().encode_wide().skip(skip));
+    wide.push(0);
+    Ok(wide)
+}
+
 /// Bytes the file really occupies on disk, which for a sparse file is less
 /// than its length.
 pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 
     const INVALID_FILE_SIZE: u32 = u32::MAX;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wide = verbatim_wide(path)?;
     let mut high = 0u32;
     let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
     if low == INVALID_FILE_SIZE {
@@ -1176,9 +1245,7 @@ pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
 }
 
 #[cfg(feature = "rar")]
-pub(crate) use legacy_file_id as file_id;
-
-pub(crate) fn legacy_file_id(file: &File) -> io::Result<super::FileId> {
+pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
     let info = file_info(file)?;
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     if index == 0 {
@@ -1326,18 +1393,30 @@ fn reparse_tag(path: &Path) -> Option<u32> {
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`: `fs::rename` passes
-/// `MOVEFILE_REPLACE_EXISTING`, this does not.
+/// `MOVEFILE_REPLACE_EXISTING`, this does not. The new name is flushed
+/// before the call returns, like [`rename_flushed`].
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
     let (f, t) = (wide(from), wide(to));
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    flush_renamed(to)
+}
+
+/// Renames `from` to `to`, replacing what is at `to` like `fs::rename`.
+/// `flush` flushes the new name before returning. It is false only when the
+/// output is on the journal's volume and that volume is NTFS or ReFS: their
+/// journal save writes through the log that holds the rename. `MOVEFILE_WRITE_THROUGH`
+/// is not used either way: Microsoft documents its flush only for moves done
+/// as copy and delete, not for a same-volume rename.
+pub fn rename_flushed(from: &Path, to: &Path, flush: bool) -> io::Result<()> {
+    fs::rename(from, to)?;
+    if flush { flush_renamed(to) } else { Ok(()) }
 }
 
 /// A link target as a ZIP entry stores it, with `/` between components so
@@ -1713,5 +1792,110 @@ mod tests {
         assert_ne!(share, super::volume_prefix(r"\\?\UNC\host\other\a"));
 
         assert_eq!(super::volume_prefix(r"relative\path"), None);
+    }
+
+    /// Raw Win32 calls need the `\\?\` form to reach past MAX_PATH, so the
+    /// one behind `allocated_bytes` gets it from a relative path too, and
+    /// never twice.
+    #[test]
+    fn raw_win32_paths_take_one_verbatim_prefix() {
+        use std::path::Path;
+
+        let text = |wide: Vec<u16>| {
+            assert_eq!(wide.last(), Some(&0));
+            String::from_utf16_lossy(&wide[..wide.len() - 1])
+        };
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"C:\a\b")).unwrap()),
+            r"\\?\C:\a\b"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\?\C:\a\b")).unwrap()),
+            r"\\?\C:\a\b"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\host\share\a")).unwrap()),
+            r"\\?\UNC\host\share\a"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\?\UNC\host\share\a")).unwrap()),
+            r"\\?\UNC\host\share\a"
+        );
+        // A device path takes no `\\?\` in front: the result would not open.
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\.\C:\a\b")).unwrap()),
+            r"\\.\C:\a\b"
+        );
+        assert_eq!(
+            text(super::verbatim_wide(Path::new(r"\\.\COM1")).unwrap()),
+            r"\\.\COM1"
+        );
+        let relative = std::path::absolute("relative").unwrap();
+        assert_eq!(
+            text(super::verbatim_wide(Path::new("relative")).unwrap()),
+            format!(r"\\?\{}", relative.display())
+        );
+    }
+
+    /// An archive past MAX_PATH must still reach its file: `fs::create_dir_all`
+    /// and `fs::write` add the prefix themselves, `GetCompressedFileSizeW`
+    /// does not.
+    #[test]
+    fn allocated_bytes_reads_files_past_max_path() {
+        use std::path::{Path, PathBuf};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = tmp.path().to_path_buf();
+        while super::path_len(&dir) <= 260 {
+            dir.push("long-path-section-0123456789");
+        }
+        let file = dir.join("archive.bin");
+        let verbatim = |p: &Path| -> PathBuf { format!(r"\\?\{}", p.display()).into() };
+        fs::create_dir_all(verbatim(&dir)).unwrap();
+        let noise: Vec<u8> = (0..1usize << 20)
+            .map(|i| (i * 31 % 251) as u8 + 1)
+            .collect();
+        fs::write(verbatim(&file), &noise).unwrap();
+
+        let allocated = super::allocated_bytes(&file).unwrap();
+        assert!(allocated >= 1 << 20, "only {allocated} bytes allocated");
+
+        // NTFS frees punched space, but the runner's temp filesystem may not;
+        // only a probe that works on the short path makes the long one required.
+        if crate::fsutil::can_punch(tmp.path()) {
+            assert!(
+                crate::fsutil::can_punch(&dir),
+                "punching was off for an archive past MAX_PATH"
+            );
+        }
+
+        fs::remove_dir_all(verbatim(&dir)).unwrap();
+    }
+
+    /// `FlushFileBuffers` needs a write handle. A read-only entry, or one
+    /// another program holds without write sharing, falls back to flushing
+    /// its folder, so the rename is still durable.
+    #[test]
+    fn flushing_a_renamed_entry_survives_read_only_and_shared_opens() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("entry.bin");
+        fs::write(&path, b"data").unwrap();
+
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        super::flush_renamed(&path).unwrap();
+        fs::set_permissions(&path, original).unwrap();
+
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(super::FILE_SHARE_READ | super::FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap();
+        super::flush_renamed(&path).unwrap();
+        drop(held);
     }
 }

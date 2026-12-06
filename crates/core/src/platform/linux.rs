@@ -7,16 +7,16 @@ use std::path::Path;
 pub(crate) use super::unix::decode_rar_path;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::file_id;
-pub(crate) use super::unix::{file_link_count, legacy_file_id};
+pub(crate) use super::unix::file_link_count;
 
 pub use super::unix::{
     LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked, link_count,
-    local_parts, local_time, meta_identity, mode_hides, name_problem, names, open_exclusive,
-    open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
-    path_identity, path_len, read_back_open, read_back_read, remove_same, same_file,
-    same_filesystem, set_len_now, symlink_is_ours, sync_dir, unlock_file, unlock_folder,
-    unread_cause, zip_link_target, zip_mode,
+    create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked,
+    journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
+    name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
+    open_read_no_follow, open_source, path_identity, path_len, read_back_open, read_back_read,
+    remove_same, rename_flushed, same_file, same_filesystem, set_len_now, symlink_is_ours,
+    sync_dir, unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -141,10 +141,11 @@ fn lost_flags(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String
             _ => Err(e),
         };
     }
-    // The kernel writes an `int`; the rest of the `long` stays zero.
+    // The kernel writes an `int`, so only its 32 bits count; a mask of them
+    // does not fit where `long` is 32 bits itself, as on 32-bit ARM.
     let set: String = LOST
         .iter()
-        .filter(|(bit, _)| flags & 0xFFFF_FFFF & bit != 0)
+        .filter(|(bit, _)| flags as u32 & *bit as u32 != 0)
         .map(|(_, letter)| *letter)
         .collect();
     Ok((!set.is_empty()).then_some(set))

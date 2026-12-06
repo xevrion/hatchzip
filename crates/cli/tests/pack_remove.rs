@@ -2160,6 +2160,35 @@ fn extract_leaves_a_restore_to_pack() {
     assert_restored(&t, "after extract was refused");
 }
 
+#[test]
+fn restore_leaves_a_pack_restore_to_pack() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let killed = restore(
+        &t,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!killed.status.success(), "should have crashed");
+    let before = manifest(&t.src);
+    let archive_before = fs::read(&t.archive).unwrap();
+    let mut extraction = t.archive.as_os_str().to_os_string();
+    extraction.push(".hatchzip");
+    let journal = fs::read(&extraction).unwrap();
+    let archive = fs::canonicalize(&t.archive).unwrap();
+    let out = hatchzip(&["restore", s(&archive)], &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("pack --restore"), "{out:?}");
+    assert_eq!(manifest(&t.src), before);
+    assert_eq!(fs::read(&t.archive).unwrap(), archive_before);
+    assert_eq!(fs::read(&extraction).unwrap(), journal);
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "after restore was refused");
+}
+
 /// A restore never goes past damage: a damaged file saved under another
 /// name would leave the folder without it. Asking for that on a restore
 /// that stopped changes nothing, and the restore still completes.
