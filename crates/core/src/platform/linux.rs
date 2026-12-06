@@ -135,10 +135,11 @@ fn lost_flags(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String
             _ => Err(e),
         };
     }
-    // The kernel writes an `int`; the rest of the `long` stays zero.
+    // The kernel writes an `int`, so only its 32 bits count; a mask of them
+    // does not fit where `long` is 32 bits itself, as on 32-bit ARM.
     let set: String = LOST
         .iter()
-        .filter(|(bit, _)| flags & 0xFFFF_FFFF & bit != 0)
+        .filter(|(bit, _)| flags as u32 & *bit as u32 != 0)
         .map(|(_, letter)| *letter)
         .collect();
     Ok((!set.is_empty()).then_some(set))
