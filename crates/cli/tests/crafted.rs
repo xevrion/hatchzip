@@ -463,3 +463,84 @@ fn entries_named_like_progress_files_are_refused() {
         assert!(!out.exists(), "{entry}: nothing should be written");
     }
 }
+
+/// An end record that names no entries and points its empty central
+/// directory at itself, the way a ZIP comment can hold one.
+fn empty_end_record(at: usize) -> Vec<u8> {
+    let mut r = 0x0605_4b50u32.to_le_bytes().to_vec();
+    r.extend_from_slice(&[0; 8]); // disks and counts
+    r.extend_from_slice(&0u32.to_le_bytes()); // central directory size
+    r.extend_from_slice(&(at as u32).to_le_bytes());
+    r.extend_from_slice(&0u16.to_le_bytes()); // comment length
+    r
+}
+
+/// `zip` with `comment` as the comment of its end record.
+fn with_comment(zip: &Path, comment: &[u8]) {
+    let mut b = fs::read(zip).unwrap();
+    let real = b.len() - 22;
+    assert_eq!(b[real..real + 4], 0x0605_4b50u32.to_le_bytes());
+    b[real + 20..real + 22].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+    b.extend_from_slice(comment);
+    fs::write(zip, b).unwrap();
+}
+
+/// A plain ZIP whose comment holds an empty end record reads as an empty
+/// archive, as it does to other tools. Extracting it in place would delete
+/// every entry with nothing extracted, so that is refused; keeping the
+/// archive still reads it as it reads.
+#[test]
+fn an_empty_end_record_in_the_comment_does_not_delete_the_zip() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "game.zip", &sample_files());
+    let len = fs::metadata(&archive).unwrap().len() as usize;
+    with_comment(&archive, &empty_end_record(len));
+
+    let out = tmp.path().join("out");
+    refused(&archive, &out, "Nothing was modified");
+    assert!(!out.exists(), "nothing should be written");
+
+    let before = fs::read(&archive).unwrap();
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let kept = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+        &[],
+    );
+    assert_ok(&kept);
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}
+
+/// An empty ZIP holds nothing to lose, with or without a comment, and a
+/// real ZIP whose comment holds the end record signature in passing is
+/// read by its own record: both extract in place as before.
+#[test]
+fn empty_zips_and_stray_signatures_still_extract() {
+    let tmp = TempDir::new().unwrap();
+    for (name, comment) in [
+        ("bare.zip", &b""[..]),
+        ("commented.zip", &b"nothing in here"[..]),
+    ] {
+        let archive = tmp.path().join(name);
+        let mut b = empty_end_record(0);
+        b[20..22].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        b.extend_from_slice(comment);
+        fs::write(&archive, b).unwrap();
+        assert_ok(&extract(
+            &archive,
+            &tmp.path().join(format!("{name}.out")),
+            &[],
+        ));
+        assert!(!archive.exists(), "{name} should be removed");
+    }
+
+    let files = sample_files();
+    let archive = zip_of(tmp.path(), "game.zip", &files);
+    let mut stray = b"see PK".to_vec();
+    stray.extend_from_slice(&[5, 6]);
+    stray.extend_from_slice(b" and nothing after it");
+    with_comment(&archive, &stray);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
