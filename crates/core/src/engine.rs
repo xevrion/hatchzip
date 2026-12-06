@@ -4304,10 +4304,16 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// the links, so once the cause is fixed a resumed run makes them and
 /// finishes.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
-    let made = match shared {
-        true => make_each(links, &|link| make_new_link(link, out)),
-        false => make_links(links, out),
-    };
+    let made = make_each(links, &|link| {
+        if shared {
+            make_new_link(link, out)?;
+        } else {
+            make_link(link, out)?;
+        }
+        // The journal may be on another volume and cannot flush this name.
+        let path = out.join(&link.path);
+        platform::flush_renamed(&path).with_context(|| format!("flushing {}", path.display()))
+    });
     made.map_err(|e| {
         anyhow!(
             "every file is extracted, but {e:#}\nThe links are kept. Resolve the problem shown for \

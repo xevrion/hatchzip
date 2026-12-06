@@ -794,6 +794,48 @@ fn links_next_to_folders_still_extract() {
     assert_consumed(&archive);
 }
 
+/// Finishing after a crash before the folder metadata leaves both links in place.
+#[test]
+fn links_survive_a_crash_before_the_journal_is_removed() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "links.tar",
+        tar_bytes(&[
+            Tar::Dir("files"),
+            Tar::File("files/target.txt", b"target content\n"),
+            Tar::Symlink("files/soft", "target.txt"),
+            Tar::HardLink("files/hard", "files/target.txt"),
+        ]),
+    );
+    let out = tmp.path().join("out");
+    let check_links = || {
+        let soft = out.join("files/soft");
+        if fs::symlink_metadata(&soft).unwrap().is_symlink() {
+            assert_eq!(fs::read_link(&soft).unwrap(), Path::new("target.txt"));
+        } else {
+            assert_eq!(fs::read(&soft).unwrap(), b"target.txt");
+        }
+        assert_eq!(
+            fs::read(out.join("files/target.txt")).unwrap(),
+            b"target content\n"
+        );
+        assert_eq!(
+            fs::read(out.join("files/hard")).unwrap(),
+            b"target content\n"
+        );
+    };
+
+    let crashed = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "before-folders")]);
+    assert!(!crashed.status.success(), "should have crashed");
+    assert!(side_files(&archive)[0].exists());
+    check_links();
+
+    assert_ok(&extract(&archive, &out, &[]));
+    check_links();
+    assert_consumed(&archive);
+}
+
 /// The reporter's collision.zip: two entries named `dup.txt`. The zip crate
 /// keys entries by name and keeps the last, so this is checked on the raw
 /// central directory.
