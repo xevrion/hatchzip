@@ -232,14 +232,27 @@ pub fn write_promise(source: &Source, entry: &Path, dest: &Path) -> Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let result = extract(source, &[entry.to_path_buf()], &work).and_then(|_| {
-        let from = extracted(&work, entry);
-        fs::rename(&from, dest)
-            .with_context(|| format!("moving {} to {}", from.display(), dest.display()))
-    });
+    let result = extract(source, &[entry.to_path_buf()], &work)
+        .and_then(|_| move_into_place(&extracted(&work, entry), dest));
     let cleaned = fs::remove_dir_all(&work);
+    // The extraction's error is the one to show: a failed cleanup usually
+    // follows from it, and a hidden folder is not worth hiding it for.
     result?;
     cleaned.with_context(|| format!("removing {}", work.display()))
+}
+
+/// Moves an extracted entry into `dest`, refusing if something took the path
+/// while the extraction ran. The Finder chooses the path before the request
+/// reaches this process, and on macOS a rename replaces whatever is there
+/// without a word, so the path is checked again right before the move.
+fn move_into_place(from: &Path, dest: &Path) -> Result<()> {
+    // A dangling symlink counts: moving over it would put a file where the
+    // Finder is showing a link.
+    if dest.symlink_metadata().is_ok() {
+        bail!("{} already exists", dest.display());
+    }
+    fs::rename(from, dest)
+        .with_context(|| format!("moving {} to {}", from.display(), dest.display()))
 }
 
 /// Removes this process's folder of dragged entries. Called when the app
@@ -427,6 +440,21 @@ mod tests {
         let err = write_promise(&source(&archive), Path::new("game/data"), &dest).unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err:#}");
         assert_eq!(fs::read(dest.join("1.bin")).unwrap(), vec![1; 10_000]);
+    }
+
+    #[test]
+    fn a_file_that_appears_after_the_extraction_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("extracted.txt");
+        fs::write(&from, b"dragged\n").unwrap();
+        // As if something wrote the path the Finder was promised while the
+        // entry was being extracted.
+        let dest = dir.path().join("promised.txt");
+        fs::write(&dest, b"in the way\n").unwrap();
+        let err = move_into_place(&from, &dest).unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err:#}");
+        assert_eq!(fs::read(&dest).unwrap(), b"in the way\n");
+        assert_eq!(fs::read(&from).unwrap(), b"dragged\n");
     }
 
     #[test]
