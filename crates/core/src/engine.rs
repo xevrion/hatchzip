@@ -2610,10 +2610,9 @@ impl Run<'_> {
         let selected = |i: &&Item| self.job.selection().is_none_or(|o| picks(o, &i.path));
         let after = whole.items.iter().enumerate().skip(sink.watch.handed);
         for (index, item) in after.filter(|(_, i)| selected(i)) {
-            match item.kind {
-                Kind::Dir => {}
-                // An empty file has no data to lose: it is made as always.
-                Kind::File if item.size == 0 => sink
+            match (&item.kind, item.size) {
+                // Folders and empty files have no data to lose.
+                (Kind::Dir, _) | (Kind::File, 0) => sink
                     .write(index, item, &mut io::empty())
                     .with_context(|| format!("extracting '{}'", item.path.display()))?,
                 _ => self.job.note_damaged(item, 0, Damage::AfterDamage, 0),
