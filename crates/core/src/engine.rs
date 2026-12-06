@@ -92,8 +92,9 @@ fn always_stream() -> bool {
 const MAX_TOTAL_SIZE: u64 = 1 << 62;
 
 /// The most an archive may hold after its last unit: the index and whatever
-/// else is saved before the extraction starts.
-fn max_tail() -> u64 {
+/// else is saved before the extraction starts. Journals use it too, so a
+/// saved tail larger than any index is refused before it is read.
+pub(crate) fn max_tail() -> u64 {
     test_knob("HATCHZIP_MAX_TAIL").map_or(1_000_000_000, u64::from)
 }
 
@@ -143,6 +144,8 @@ pub struct Job {
     /// The damaged entries of the batch being extracted, until its commit
     /// puts them in the journal.
     found: Mutex<Vec<DamagedEntry>>,
+    /// Paths of links already recorded in the journal, made only at the end.
+    pending_links: Vec<PathBuf>,
 }
 
 /// A file that was not at an entry's path when the run looked is there now,
@@ -426,8 +429,10 @@ fn first_not_apart<'a>(
 }
 
 /// The tail is read into memory when the extraction begins and stays there
-/// until it ends. An index is nowhere near [`max_tail`], so a fresh
-/// extraction of an archive that holds more after its last unit is refused.
+/// until it ends. An index is nowhere near [`max_tail`], so a new
+/// extraction of an archive that holds more after its last unit is refused,
+/// and a journal checks its saved tail against the same bound before
+/// reading it.
 pub(crate) fn check_tail(len: u64, tail_start: u64) -> Result<()> {
     if len.saturating_sub(tail_start) > max_tail() {
         bail!(
@@ -694,8 +699,10 @@ impl Job {
         let storage = Arc::new(storage);
         let opened = archive::open(&storage, None, password)?;
         let top = storage.original_len();
-        // A run that already began has the tail loaded, so only a new one
-        // is refused.
+        // The tail is read into memory when the extraction begins and stays
+        // there until it ends. An index is nowhere near this big. A run
+        // that already began is refused at its journal, which checks the
+        // saved tail against the same bound before reading it.
         check_tail(top, opened.tail_start)?;
         Self::build(storage, opened, top)
     }
@@ -749,6 +756,7 @@ impl Job {
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
         job.skipped = journal.skip_damaged;
+        job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
         if let Some(r) = &journal.resume {
@@ -791,6 +799,7 @@ impl Job {
             skip: false,
             skipped: false,
             found: Mutex::default(),
+            pending_links: Vec::new(),
         })
     }
 
@@ -833,9 +842,12 @@ impl Job {
         let key = |p: &Path| fsutil::fold_name(&p.to_string_lossy());
         let items = || self.units.iter().flat_map(|u| &u.items);
         let mut taken = HashSet::new();
-        for item in items() {
-            for path in item.path.ancestors() {
-                if path.as_os_str().is_empty() || !taken.insert(key(path)) {
+        for path in items()
+            .map(|i| i.path.as_path())
+            .chain(self.pending_links.iter().map(PathBuf::as_path))
+        {
+            for p in path.ancestors() {
+                if p.as_os_str().is_empty() || !taken.insert(key(p)) {
                     break;
                 }
             }
@@ -2261,6 +2273,56 @@ impl OpenFile {
     }
 }
 
+/// Whether two files hold the same bytes, read in chunks so a big target
+/// is not held in memory: the copy fallback for hard links makes a file
+/// that is the run's own without sharing its index.
+fn same_content(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+
+    let (mut fa, mut fb) = match (fs::File::open(a), fs::File::open(b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => return false,
+    };
+    let (la, lb) = match (fa.metadata(), fb.metadata()) {
+        (Ok(a), Ok(b)) => (a.len(), b.len()),
+        _ => return false,
+    };
+    if la != lb {
+        return false;
+    }
+    // A short read is not a difference: both buffers are filled before
+    // they are compared.
+    fn fill(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut done = 0;
+        while done < buf.len() {
+            match f.read(&mut buf[done..]) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(done)
+    }
+    let (mut ba, mut bb) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    loop {
+        let na = match fill(&mut fa, &mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let nb = match fill(&mut fb, &mut bb) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+}
+
 /// The output just before `written`, which a deflate stream may refer back
 /// to. It is on disk, flushed before the point was journaled, so the
 /// journal doesn't have to carry it.
@@ -2899,7 +2961,14 @@ impl Run<'_> {
         let step = stream_step();
         let mut punching = self.job.punch_support();
         let what = format!("'{}'", item.path.display());
-        self.ensure_room(out, &what, item.size - written, punching)?;
+        let left = item.size.checked_sub(written).ok_or_else(|| {
+            anyhow!(
+                "the journal records more of '{}' written than the archive holds. The archive \
+                 will not be modified",
+                item.path.display()
+            )
+        })?;
+        self.ensure_room(out, &what, left, punching)?;
 
         let mut buf = vec![0; BUF_SIZE];
         loop {
@@ -3210,7 +3279,9 @@ impl Run<'_> {
                     let f = open
                         .take()
                         .ok_or_else(|| anyhow!("the tar stream ends a file it never began"))?;
-                    let pad = f.item.size.next_multiple_of(4096) - f.item.size;
+                    let pad = f.item.size.checked_next_multiple_of(4096).ok_or_else(|| {
+                        anyhow!("'{}' has a size HatchZip cannot pad", f.item.path.display())
+                    })? - f.item.size;
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);
@@ -4149,7 +4220,23 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
         let links = make_way_for_links(journal, paths, out)?;
         make_final_links(&links, out, true)?;
     } else {
-        make_final_links(&journal.links, out, false)?;
+        // A file the person chose to keep goes back after the links are made,
+        // and over them. One a crashed run already put back, whose copy in the
+        // folder is gone, is not in the way: its link is left out, or the pass
+        // would ask for the person's own file to be moved.
+        let put_back = |rel: &Path| {
+            journal.replace.as_ref().is_some_and(|r| {
+                (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
+                    && !replace::set_aside_holds(out, rel)
+            })
+        };
+        let links: Vec<Link> = journal
+            .links
+            .iter()
+            .filter(|l| !put_back(&l.path))
+            .cloned()
+            .collect();
+        make_final_links(&links, out, false)?;
     }
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
@@ -4215,8 +4302,8 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 }
 
 /// Makes `links`. Each one is tried, and the error lists every one that
-/// failed and why. Links that were made are made again by the next call,
-/// replacing themselves.
+/// failed and why. A symbolic link that was made is made again by the next
+/// call, replacing itself; a hard link already in place is left as it is.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
     make_each(links, &|link| make_link(link, out))
 }
@@ -4316,8 +4403,33 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
         );
     }
     let path = out.join(&link.path);
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+    let existing = fs::symlink_metadata(&path);
+    if existing.as_ref().is_ok_and(|m| m.is_dir()) {
         bail!("a folder already exists at this location");
+    }
+    // Whatever is at the path now must be a link this run made on an
+    // earlier attempt. Only a regular file can be a hard link, or the copy
+    // FAT32 and exFAT get instead, and the platform knows what its own
+    // symbolic link looks like: anything else is the person's, whatever it
+    // holds. Opening it could follow a link or wait on a pipe.
+    if let Ok(meta) = &existing {
+        let target = out.join(&link.target);
+        let ours = if link.hard {
+            meta.is_file() && (platform::same_file(&path, &target) || same_content(&path, &target))
+        } else {
+            // A symlink on Unix, a small text file on Windows: the
+            // platform decides, so a run finds its own link again.
+            platform::symlink_is_ours(&path, &link.target)
+        };
+        if !ours {
+            bail!("a file of yours is already there. Move it away, then run again");
+        }
+        // A hard link already in place is the result wanted: re-making it
+        // would change its inode, mode and modified time, and on FAT32 or
+        // exFAT a copy would be repeated in full.
+        if link.hard {
+            return Ok(());
+        }
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -4330,9 +4442,45 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        let _ = fs::remove_file(&path);
-        // FAT32 and exFAT have no hard links; a copy is the next best thing.
-        fs::hard_link(&target, &path).or_else(|_| fs::copy(&target, &path).map(|_| ()))?;
+        match fs::hard_link(&target, &path) {
+            Ok(()) => {}
+            // A file appeared at the path after the check above. Falling
+            // back to a copy would replace it, so this is refused instead.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "a file appeared at {} while the link was being made, so it was left \
+                         in place. Run again",
+                        path.display()
+                    )
+                });
+            }
+            // FAT32 and exFAT have no hard links; a copy is the next best
+            // thing. It is written under the part name and renamed without
+            // replacing a file that appeared meanwhile, so a crash or a
+            // race leaves nothing a resume could mistake for the person's
+            // file.
+            Err(_) => {
+                let part = part_path(&path);
+                let _ = fs::remove_file(&part);
+                if let Err(e) = fs::copy(&target, &part)
+                    .with_context(|| format!("copying {} to {}", target.display(), part.display()))
+                {
+                    let _ = fs::remove_file(&part);
+                    return Err(e);
+                }
+                if let Err(e) = platform::rename_no_replace(&part, &path) {
+                    let _ = fs::remove_file(&part);
+                    return Err(e).with_context(|| {
+                        format!(
+                            "a file appeared at {} while the copy was being made, so it was left \
+                             in place. Run again",
+                            path.display()
+                        )
+                    });
+                }
+            }
+        }
     } else {
         platform::create_symlink(&path, &link.target)?;
     }
@@ -6147,5 +6295,26 @@ mod space_errors {
             assert!(msg.contains("extracting 'game/a'"), "{msg}");
             assert!(!msg.contains("Progress is saved"), "{msg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::same_content;
+
+    /// A hard link's copy fallback (FAT32, exFAT) makes a file whose bytes
+    /// are the target's but whose index is its own: equal bytes count as
+    /// the run's own, so a retry re-makes it instead of refusing.
+    #[test]
+    fn a_copy_of_the_target_counts_as_the_runs_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"same bytes").unwrap();
+        std::fs::write(&b, b"same bytes").unwrap();
+        assert!(same_content(&a, &b));
+        std::fs::write(&b, b"other").unwrap();
+        assert!(!same_content(&a, &b));
+        std::fs::write(&b, b"same bytez").unwrap();
+        assert!(!same_content(&a, &b));
     }
 }

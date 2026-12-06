@@ -486,6 +486,11 @@ fn free_name(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// Whether the file at `rel` is still in the folder, waiting to go back.
+pub(crate) fn set_aside_holds(out: &Path, rel: &Path) -> bool {
+    fs::symlink_metadata(folder(out).join(rel)).is_ok()
+}
+
 /// Deletes the files set aside, once the extraction is complete.
 pub(crate) fn remove(out: &Path) -> Result<()> {
     let aside = folder(out);

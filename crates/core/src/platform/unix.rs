@@ -407,6 +407,20 @@ pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Whether the symlink at `path` is one this run made, pointing at
+/// `target` as the archive names it.
+pub fn symlink_is_ours(path: &Path, target: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        && fs::read_link(path).is_ok_and(|t| t == target)
+}
+
+/// Whether two paths name one file, as a hard link and its target do.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|x| Some(x) == id(b))
+}
+
 /// A moment as local wall-clock time: year, month, day, hour, minute and
 /// second, as a ZIP entry's MS-DOS time records it.
 // `time_t` is 32 bits on some systems.

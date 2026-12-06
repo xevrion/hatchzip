@@ -334,6 +334,9 @@ msgstr[0] "Сделать то же для ещё {} файла"
 msgstr[1] "Сделать то же для ещё {} файлов"
 msgstr[2] "Сделать то же для ещё {} файлов"
 
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "После проверки папки назначения в ней появились файлы. Ничего не изменено. Попробуйте ещё раз."
+
 msgid "Destination: {}"
 msgstr "Папка назначения: {}"
 
