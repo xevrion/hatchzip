@@ -1200,3 +1200,39 @@ fn points_closer_than_a_block_still_free_space() {
         "only {freed} bytes freed of {before}; points 50 KiB apart inside a 64 KiB punch unit freed nothing"
     );
 }
+
+/// A journal whose stream point names a file too large to pad is refused
+/// with an error. Sizing the padding panicked on it, and a journal is
+/// read before anything proves where it came from.
+#[test]
+fn a_journal_pointing_at_an_impossible_file_size_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let files = files();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+
+    let saved = side_files(&archive)[0].clone();
+    let mut j = journal(&archive);
+    let at = &mut j["resume"]["stream"]["at"];
+    assert!(
+        at.get("file").is_some(),
+        "the fixture's points must fall inside a file: {at}"
+    );
+    at["file"]["size"] = serde_json::json!(u64::MAX);
+    fs::write(&saved, serde_json::to_vec(&j).unwrap()).unwrap();
+
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("too large to pad"), "{stderr}");
+    assert!(stderr.contains("will not be modified"), "{stderr}");
+}

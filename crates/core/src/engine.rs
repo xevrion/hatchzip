@@ -92,8 +92,9 @@ fn always_stream() -> bool {
 const MAX_TOTAL_SIZE: u64 = 1 << 62;
 
 /// The most an archive may hold after its last unit: the index and whatever
-/// else is saved before the extraction starts.
-fn max_tail() -> u64 {
+/// else is saved before the extraction starts. Journals use it too, so a
+/// saved tail larger than any index is refused before it is read.
+pub(crate) fn max_tail() -> u64 {
     test_knob("HATCHZIP_MAX_TAIL").map_or(1_000_000_000, u64::from)
 }
 
@@ -371,8 +372,10 @@ fn first_not_apart<'a>(
 }
 
 /// The tail is read into memory when the extraction begins and stays there
-/// until it ends. An index is nowhere near [`max_tail`], so a fresh
-/// extraction of an archive that holds more after its last unit is refused.
+/// until it ends. An index is nowhere near [`max_tail`], so a new
+/// extraction of an archive that holds more after its last unit is refused,
+/// and a journal checks its saved tail against the same bound before
+/// reading it.
 pub(crate) fn check_tail(len: u64, tail_start: u64) -> Result<()> {
     if len.saturating_sub(tail_start) > max_tail() {
         bail!(
@@ -635,8 +638,10 @@ impl Job {
         let storage = Arc::new(storage);
         let opened = archive::open(&storage, None, password)?;
         let top = storage.original_len();
-        // A run that already began has the tail loaded, so only a new one
-        // is refused.
+        // The tail is read into memory when the extraction begins and stays
+        // there until it ends. An index is nowhere near this big. A run
+        // that already began is refused at its journal, which checks the
+        // saved tail against the same bound before reading it.
         check_tail(top, opened.tail_start)?;
         Self::build(storage, opened, top)
     }
@@ -2585,7 +2590,14 @@ impl Run<'_> {
         let step = stream_step();
         let mut punching = self.job.punch_support();
         let what = format!("'{}'", item.path.display());
-        self.ensure_room(out, &what, item.size - written, punching)?;
+        let left = item.size.checked_sub(written).ok_or_else(|| {
+            anyhow!(
+                "the journal records more of '{}' written than the archive holds. The archive \
+                 will not be modified",
+                item.path.display()
+            )
+        })?;
+        self.ensure_room(out, &what, left, punching)?;
 
         let mut buf = vec![0; BUF_SIZE];
         loop {
@@ -2885,7 +2897,9 @@ impl Run<'_> {
                     let f = open
                         .take()
                         .ok_or_else(|| anyhow!("the tar stream ends a file it never began"))?;
-                    let pad = f.item.size.next_multiple_of(4096) - f.item.size;
+                    let pad = f.item.size.checked_next_multiple_of(4096).ok_or_else(|| {
+                        anyhow!("'{}' has a size HatchZip cannot pad", f.item.path.display())
+                    })? - f.item.size;
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);

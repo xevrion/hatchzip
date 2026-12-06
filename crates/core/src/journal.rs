@@ -656,11 +656,29 @@ impl Journal {
             journal.skip_damaged,
         );
         journal.check_bound(paths)?;
+        // A file past what a saved index can hold is not one HatchZip
+        // wrote, and reading it whole would take the memory before any
+        // check could run: journals are read before their owner is.
+        let tail_size = fs::metadata(&paths.tail)
+            .with_context(|| format!("reading {}", paths.tail.display()))?
+            .len();
+        if tail_size > crate::engine::max_tail() {
+            bail!(
+                "{} is larger than any saved index HatchZip writes, so it does not belong to \
+                 {}. Nothing was modified",
+                paths.tail.display(),
+                paths.archive.display()
+            );
+        }
         let tail =
             fs::read(&paths.tail).with_context(|| format!("reading {}", paths.tail.display()))?;
-        let len: u64 = journal.parts.iter().map(|(_, l)| l).sum();
+        let len = journal
+            .parts
+            .iter()
+            .try_fold(0u64, |sum, (_, l)| sum.checked_add(*l))
+            .ok_or_else(|| anyhow!("{} is damaged", paths.journal.display()))?;
         if crc32fast::hash(&tail) != journal.tail_crc
-            || journal.tail_start + tail.len() as u64 != len
+            || journal.tail_start.checked_add(tail.len() as u64) != Some(len)
         {
             bail!("{} does not match its journal", paths.tail.display());
         }
@@ -742,7 +760,11 @@ impl Journal {
             }
         }
         // Restore only ever saves bytes it overwrites inside the archive.
-        let len: u64 = self.parts.iter().map(|(_, l)| l).sum();
+        let len = self
+            .parts
+            .iter()
+            .try_fold(0u64, |sum, (_, l)| sum.checked_add(*l))
+            .ok_or_else(|| anyhow!("{} is damaged", paths.journal.display()))?;
         let within = |(at, bytes): &(u64, Vec<u8>)| {
             at.checked_add(bytes.len() as u64)
                 .is_some_and(|end| end <= len)
