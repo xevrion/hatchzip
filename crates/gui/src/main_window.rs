@@ -317,6 +317,12 @@ pub fn build(
             // Through `show_task`: it also keeps File > Open in step with
             // whether the run is writing.
             show_task(&ui, text::localize(task, &ui.global::<Messages>()));
+            // A run can stop for no space after the plan was measured. Show
+            // the plan it stopped on, not the earlier one that said it fit.
+            // Until a task has a plan of its own, keep the measured one.
+            if task.plan.ready {
+                ui.set_plan(task.plan.clone());
+            }
         }
     });
     let app = Rc::new(App {
