@@ -331,6 +331,9 @@ msgid "Do the same for the next file"
 msgid_plural "Do the same for the next {} files"
 msgstr[0] "对接下来的 {} 个文件执行相同操作"
 
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "HatchZip 检查目标位置后，其中出现了文件。未做任何修改。请重试。"
+
 msgid "Destination: {}"
 msgstr "目标位置：{}"
 

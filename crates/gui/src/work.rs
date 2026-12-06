@@ -184,6 +184,9 @@ pub struct Failure {
     /// The person closed the password or replace prompt before anything
     /// started. The window has its own translated sentence for this one.
     pub cancelled: bool,
+    /// Files appeared at paths the archive writes after they were listed,
+    /// so no choice covers them. The window has its own translated sentence.
+    pub appeared: bool,
 }
 
 /// Runs a request to the end, a pause or an error. Errors are reported as an
@@ -254,6 +257,7 @@ pub fn run(
             message,
             resumable,
             cancelled,
+            appeared: false,
         }));
     }
 }
@@ -442,6 +446,7 @@ fn extract(
                                 message: String::new(),
                                 resumable: false,
                                 cancelled: true,
+                                appeared: false,
                             }));
                             return Ok(());
                         };
@@ -449,7 +454,7 @@ fn extract(
                     }
                     Existing::Replace => Some(hatchzip_core::replace::Choices::default()),
                     Existing::Skip => Some(hatchzip_core::replace::Choices {
-                        keep: found,
+                        keep: found.clone(),
                         both: Vec::new(),
                     }),
                 }
@@ -477,6 +482,21 @@ fn extract(
                     send(Update::Paused);
                     return Ok(());
                 }
+            }
+            // A file written while the prompt was open or the archive was
+            // verified is at the path of an entry but was never offered. It
+            // is not in any keep choice, so set_aside would move it and
+            // settle would not put it back. Refuse before the journal exists,
+            // while nothing has been moved or extracted.
+            let now = session::existing(&job, &out)?;
+            if now.iter().any(|path| !found.contains(path)) {
+                send(Update::Failed(Failure {
+                    message: String::new(),
+                    resumable: false,
+                    cancelled: false,
+                    appeared: true,
+                }));
+                return Ok(());
             }
             let journal = session::begin(&job, &paths, out, keep_archive, choices.as_ref())?;
             (job, journal)
@@ -1313,6 +1333,7 @@ mod tests {
             } => format!("restored {entries}, {set_aside} set aside"),
             Update::Restored { kept: true, .. } => "progress discarded".to_string(),
             Update::Failed(f) if f.cancelled => "failed: cancelled".to_string(),
+            Update::Failed(f) if f.appeared => "failed: appeared".to_string(),
             Update::Failed(f) => format!("failed: {}", f.message),
         }
     }
@@ -1687,6 +1708,46 @@ mod tests {
             assert!(out.join("data/file19.bin").exists());
             assert!(!hatchzip_core::replace::folder(&out).exists());
         }
+    }
+
+    /// A file created while the replace prompt is open was never offered. It
+    /// must be refused, not moved aside and deleted with no choice covering
+    /// it.
+    #[test]
+    fn a_file_that_appears_while_the_prompt_is_open_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path(), None);
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(out.join("data")).unwrap();
+        std::fs::write(out.join("data/file3.bin"), b"old").unwrap();
+        let request = extract(&archive, Some(out.clone()), false);
+        let counters = Arc::new(Counters::default());
+        let seen = Mutex::new(Vec::new());
+        let mut asked = 0;
+        run(
+            &request,
+            &counters,
+            &|u| seen.lock().unwrap().push(name(u)),
+            &mut |_| None,
+            &mut |found, _, _| {
+                asked += found.len();
+                std::fs::write(out.join("data/file4.bin"), b"new").unwrap();
+                Some(Default::default())
+            },
+        );
+        assert_eq!(asked, 1);
+        assert_eq!(
+            seen.into_inner().unwrap(),
+            ["checking", "planned", "failed: appeared"]
+        );
+        assert_eq!(std::fs::read(out.join("data/file3.bin")).unwrap(), b"old");
+        assert_eq!(std::fs::read(out.join("data/file4.bin")).unwrap(), b"new");
+        assert!(archive.exists(), "nothing was extracted");
+        assert!(
+            !session::locate(&archive).unwrap().1.exists(),
+            "no journal was written"
+        );
+        assert!(!hatchzip_core::replace::folder(&out).exists());
     }
 
     /// Paused after the files were moved aside, then stopped for good: they
