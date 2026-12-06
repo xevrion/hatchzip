@@ -17,7 +17,7 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Release workflow: static binaries for Windows x64, macOS arm64 and x64, Linux x64 and arm64, smoke tested, with SHA-256 checksums (dry run passed on all five)
 - [x] First release: v0.1.0 on GitHub Releases, 11 downloads with checksums; the one-line installer tested against it
 - [x] One-line install: `install.sh` for Linux and macOS (tested locally, including a tampered checksum and uninstall), `install.ps1` for Windows
-- [ ] Test `install.ps1` on a real Windows machine against a published release
+- [x] Test `install.ps1` on a real Windows machine against a published release (Windows 11 with PowerShell 5.1 and 7.7, against 0.1.14: install, update, a pinned older version, an unknown version, another `hz` on PATH, uninstall; #248 came out of it)
 - [x] Archive over 4 GB with 64-bit offsets, including a crash and resume past 4 GiB (sparse test archive)
 - [ ] Real run on a big real-world archive and on a real Windows machine
 - [ ] Demo GIF at the top of the README: `unzip` fails on a nearly full disk, HatchZip finishes
