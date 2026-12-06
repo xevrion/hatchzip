@@ -90,6 +90,15 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         );
     }
     let (mut journal, tail) = Journal::load(&paths)?;
+    if journal.shared {
+        bail!(
+            "{} is being put back into {} by `hatchzip pack --restore`. Run `hatchzip pack \
+             --restore {}` to complete it. Nothing was modified",
+            primary.display(),
+            journal.output.display(),
+            primary.display()
+        );
+    }
     // `-o` is the only way to give a folder here, so one given is named.
     let given = output.map_or(session::Output::Default, |o| {
         session::Output::Named(o.to_path_buf())
