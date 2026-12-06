@@ -167,8 +167,6 @@ impl std::fmt::Display for InTheWay {
 
 impl std::error::Error for InTheWay {}
 
-/// Gives a finished file its name. In a shared folder nothing already at
-/// that name is replaced.
 /// Whether an output rename must flush its new name: when the output is on
 /// another volume from the journal, or on a file system whose journal save
 /// does not order the rename.
@@ -177,6 +175,9 @@ fn names_need_flush(job: &Job, out: &Path) -> bool {
         && platform::journal_save_orders_renames(out))
 }
 
+/// Gives a finished file its name. In a shared folder nothing already at
+/// that name is replaced. `flush` flushes the new name; see
+/// [`names_need_flush`].
 fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Result<()> {
     if !shared {
         return Ok(platform::rename_flushed(part, dest, flush)?);
@@ -2480,8 +2481,8 @@ impl Run<'_> {
         let out = self.journal.output.clone();
         fs::create_dir_all(&out)
             .with_context(|| format!("creating output folder {}", out.display()))?;
-        // On one volume the journal save that follows each rename flushes
-        // the same log; only another volume needs a flush per rename.
+        // On one NTFS or ReFS volume the journal save that follows each
+        // rename flushes the same log; anywhere else each rename is flushed.
         let flush_names = names_need_flush(&self.job, &out);
 
         // Keeping the archive frees nothing, which is exactly the case of an

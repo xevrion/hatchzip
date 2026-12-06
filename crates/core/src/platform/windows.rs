@@ -582,6 +582,14 @@ fn file_system_name(dir: &Path) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..len]))
 }
 
+/// Whether the journal save on `dir`'s volume also orders an earlier rename
+/// there: NTFS and ReFS keep a log that the journal's flush writes through.
+/// FAT, exFAT and network file systems keep none, so each rename there needs
+/// its own flush.
+pub fn journal_save_orders_renames(dir: &Path) -> bool {
+    unreliable_filesystem(dir).is_none()
+}
+
 /// Why pack does not remove files from the file system `dir` is on. A
 /// network share, mapped to a drive letter or not, is one whose flush it
 /// cannot rely on. And only NTFS and ReFS are taken: nothing here can flush
@@ -592,14 +600,6 @@ fn file_system_name(dir: &Path) -> Option<String> {
 /// seconds and no time of change. Windows has no common mark for a
 /// user-space file system, so one that calls itself anything else is
 /// refused with the rest.
-/// Whether the journal save on `dir`'s volume also orders an earlier rename
-/// there: NTFS and ReFS keep a log that the journal's flush writes through.
-/// FAT, exFAT and network file systems keep none, so each rename there needs
-/// its own flush.
-pub fn journal_save_orders_renames(dir: &Path) -> bool {
-    unreliable_filesystem(dir).is_none()
-}
-
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     use std::path::Prefix;
     let Ok(real) = fs::canonicalize(dir) else {
