@@ -26,6 +26,8 @@ struct Zip {
     passwords: Option<Vec<Vec<u8>>>,
     /// Which of `passwords` is right, once `settle_password` has found out.
     known: OnceLock<usize>,
+    /// Why this archive may only be extracted while it is kept, if so.
+    refusal: Option<String>,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -58,11 +60,14 @@ pub fn open(
     }
     let resuming = tail.clone();
     let mut zip = open_archive(move || storage.reader(tail.clone()))?;
-    let tail_start = match resuming {
-        Some(t) => t.start,
-        None => fresh_checks(&mut zip, storage.reader(None))?,
+    let (tail_start, refusal) = match resuming {
+        Some(t) => (t.start, None),
+        None => (
+            fresh_checks(&mut zip, storage.reader(None))?,
+            index_doubt(storage, &zip)?,
+        ),
     };
-    listing("zip", storage, zip, tail_start, password)
+    listing("zip", storage, zip, tail_start, password, refusal)
 }
 
 /// Refusals made before anything is touched, and where the tail starts:
@@ -91,6 +96,7 @@ fn listing<R: Read + Seek>(
     mut zip: ZipArchive<R>,
     tail_start: u64,
     password: Option<&str>,
+    refusal: Option<String>,
 ) -> Result<Opened> {
     let units = units(&mut zip)?;
     Ok(Opened {
@@ -100,6 +106,7 @@ fn listing<R: Read + Seek>(
             meta: zip.metadata(),
             passwords: password.map(zip_password_bytes),
             known: OnceLock::new(),
+            refusal,
         }),
         units,
         tail_start,
@@ -222,6 +229,10 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
 }
 
 impl Format for Zip {
+    fn refuses_in_place(&self) -> Option<String> {
+        self.refusal.clone()
+    }
+
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
         // Safety: the metadata was parsed from this same archive, and workers
         // only read entries below the current truncation point.
@@ -484,6 +495,63 @@ fn refuse_lone_segment(storage: &Storage) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Why the index the zip crate read may not be trusted to cut and remove
+/// the archive by, if it may not: it names no entries while the file holds
+/// bytes before it, or another end record that fits holds together as
+/// well. A comment can hold a whole end record of its own, and the crate takes
+/// the one nearest the end. Reading the archive while it is kept goes by
+/// that record as other tools do; only cutting it needs the doubt settled.
+/// The rule is the one [`rebuild_index`] applies to the saved tail.
+fn index_doubt<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result<Option<String>> {
+    if zip.is_empty() && zip.central_directory_start() > zip.offset() {
+        return Ok(Some(
+            "this ZIP's index names no entries, yet the file holds data before it, so \
+             extracting it in place would only delete it. Nothing was modified"
+                .into(),
+        ));
+    }
+    let len = storage.original_len();
+    let want = len.min(END_SEARCH);
+    let base = len - want;
+    let mut r = storage.reader(None);
+    let t = read_at(&mut r, base, want as usize)?;
+    let candidates = eocd_candidates(&t);
+    if candidates.len() < 2 {
+        return Ok(None);
+    }
+    let two = "this ZIP ends in more than one readable index, so the real one cannot be told \
+               from one in its comment. Nothing was modified";
+    if candidates.len() > MAX_END_RECORDS {
+        return Ok(Some(two.into()));
+    }
+    // Every central directory a record claims is read in one go, from the
+    // lowest, as far back as a saved tail may reach. A record whose
+    // directory lies further back is not counted as holding together.
+    let lowest = len.saturating_sub(crate::engine::max_tail());
+    let claimed = |at: usize| -> Option<u64> {
+        let (end, size) = if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) {
+            let record = zip64_end_in(&t, at - 20)?;
+            (record, u64_at(&t, record + 40)?)
+        } else {
+            (at, u64::from(u32_at(&t, at + 12)?))
+        };
+        (base + end as u64).checked_sub(size)
+    };
+    let from = candidates
+        .iter()
+        .filter_map(|&at| claimed(at))
+        .filter(|&start| start >= lowest)
+        .min()
+        .unwrap_or(base)
+        .min(base);
+    let all = read_at(&mut r, from, (len - from) as usize)?;
+    let holding = candidates
+        .iter()
+        .filter(|&&at| rebuild_from(&all, from, (base - from) as usize + at, len).is_ok())
+        .count();
+    Ok((holding > 1).then(|| two.into()))
 }
 
 const CDFH: u32 = 0x0201_4b50;
@@ -1263,7 +1331,7 @@ pub fn open_split(
     if !same {
         return Err(damaged("the zip library reads it differently"));
     }
-    listing(SPLIT, storage, zip, tail_start, password)
+    listing(SPLIT, storage, zip, tail_start, password, None)
 }
 
 /// [`rebuild_index`] for a native split ZIP. The records of the entries
@@ -1439,6 +1507,7 @@ mod tests {
             meta,
             passwords: Some(candidates),
             known: OnceLock::new(),
+            refusal: None,
         };
         (tmp, format, unit)
     }
@@ -2073,5 +2142,93 @@ mod tests {
         archive.extend(rebuilt);
         let z = ZipArchive::new(Cursor::new(archive)).unwrap();
         assert_eq!(z.len(), files.len());
+    }
+
+    /// Why a ZIP of `bytes` would be refused in place, opened fresh.
+    fn in_place_refusal(bytes: &[u8]) -> Option<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.zip");
+        std::fs::write(&path, bytes).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        open(&storage, None, None)
+            .unwrap()
+            .format
+            .refuses_in_place()
+    }
+
+    /// An end record naming no entries whose empty central directory sits
+    /// at `at`, as a comment can hold one.
+    fn empty_end_record(at: usize) -> Vec<u8> {
+        let mut r = EOCD.to_le_bytes().to_vec();
+        r.extend_from_slice(&[0; 12]);
+        r.extend_from_slice(&(at as u32).to_le_bytes());
+        r.extend_from_slice(&0u16.to_le_bytes());
+        r
+    }
+
+    fn with_comment(mut zip: Vec<u8>, comment: &[u8]) -> Vec<u8> {
+        let real = zip.len() - 22;
+        assert_eq!(u32_at(&zip, real), Some(EOCD));
+        zip[real + 20..real + 22].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        zip.extend_from_slice(comment);
+        zip
+    }
+
+    /// The zip crate takes the record in the comment and reads an empty
+    /// archive. That stays readable, but cutting the file by it would
+    /// remove every entry with nothing extracted.
+    #[test]
+    fn an_empty_end_record_in_the_comment_refuses_in_place() {
+        let zip = stored_zip(4096);
+        let len = zip.len();
+        let bytes = with_comment(zip, &empty_end_record(len));
+        let why = in_place_refusal(&bytes).expect("in place should be refused");
+        assert!(why.contains("Nothing was modified"), "{why}");
+    }
+
+    /// A whole ZIP in the comment holds together where it lies too, and its
+    /// entries are not the archive's.
+    #[test]
+    fn a_whole_zip_in_the_comment_refuses_in_place() {
+        let bytes = with_comment(stored_zip(4096), &stored_zip(100));
+        let why = in_place_refusal(&bytes).expect("in place should be refused");
+        assert!(why.contains("more than one readable index"), "{why}");
+    }
+
+    /// With no second record to contradict it, an empty index still
+    /// accounts for none of the bytes before it.
+    #[test]
+    fn an_empty_index_after_data_refuses_in_place() {
+        let mut bytes = stored_zip(4096);
+        let cut = bytes.len() - 22;
+        bytes.truncate(cut);
+        bytes.extend_from_slice(&empty_end_record(cut));
+        let why = in_place_refusal(&bytes).expect("in place should be refused");
+        assert!(why.contains("names no entries"), "{why}");
+    }
+
+    /// An empty ZIP, bare or with a comment, and a ZIP whose comment holds
+    /// a signature that does not hold together, extract in place as before.
+    #[test]
+    fn empty_zips_and_stray_signatures_extract_in_place() {
+        let mut commented = empty_end_record(0);
+        commented[20..22].copy_from_slice(&5u16.to_le_bytes());
+        commented.extend_from_slice(b"hello");
+        assert_eq!(in_place_refusal(&empty_end_record(0)), None);
+        assert_eq!(in_place_refusal(&commented), None);
+
+        let mut stray = EOCD.to_le_bytes().to_vec();
+        stray.extend_from_slice(&[0xFF; 30]);
+        assert_eq!(
+            in_place_refusal(&with_comment(stored_zip(4096), &stray)),
+            None
+        );
+        // A record that fits but claims a directory that is not there.
+        let mut broken = empty_end_record(0);
+        broken[12..16].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(
+            in_place_refusal(&with_comment(stored_zip(4096), &broken)),
+            None
+        );
     }
 }
