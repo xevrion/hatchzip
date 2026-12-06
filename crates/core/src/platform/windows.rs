@@ -592,6 +592,14 @@ fn file_system_name(dir: &Path) -> Option<String> {
 /// seconds and no time of change. Windows has no common mark for a
 /// user-space file system, so one that calls itself anything else is
 /// refused with the rest.
+/// Whether the journal save on `dir`'s volume also orders an earlier rename
+/// there: NTFS and ReFS keep a log that the journal's flush writes through.
+/// FAT, exFAT and network file systems keep none, so each rename there needs
+/// its own flush.
+pub fn journal_save_orders_renames(dir: &Path) -> bool {
+    unreliable_filesystem(dir).is_none()
+}
+
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     use std::path::Prefix;
     let Ok(real) = fs::canonicalize(dir) else {
@@ -764,20 +772,48 @@ pub fn path_len(path: &Path) -> usize {
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
+/// Nothing to do: [`SYNC_EACH_FILE`] flushes every file, and
+/// [`rename_flushed`] flushes the new name of every rename.
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Directory handles can't be flushed here; NTFS journals renames itself.
+/// A folder cannot be flushed dependably on Windows. A rename flushes the
+/// renamed entry itself, except on an NTFS or ReFS volume with the journal,
+/// where the journal save orders it; the folder is only the fallback for an
+/// entry that cannot be opened for writing.
 pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Flushes a file that was just renamed into place. A folder cannot be
-/// flushed here, but flushing a file makes NTFS write its log, which holds
-/// the rename, to the drive.
+/// Flushes the entry `path` names, which commits a rename's new name to the
+/// volume: `FlushFileBuffers` makes the metadata transaction behind it
+/// reach the disk. A read handle is not enough, so the entry is opened for
+/// writing; a read-only entry, or one another program holds without write
+/// sharing, falls back to flushing its folder.
 pub fn flush_renamed(path: &Path) -> io::Result<()> {
-    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let entry = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
+    match entry {
+        Ok(file) => file.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied || is_held(&e) => {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(dir)?
+                .sync_all()
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Truncates through `SetEndOfFile`, which makes NTFS free the clusters at
@@ -1335,18 +1371,30 @@ fn reparse_tag(path: &Path) -> Option<u32> {
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`: `fs::rename` passes
-/// `MOVEFILE_REPLACE_EXISTING`, this does not.
+/// `MOVEFILE_REPLACE_EXISTING`, this does not. The new name is flushed
+/// before the call returns, like [`rename_flushed`].
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
     let (f, t) = (wide(from), wide(to));
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    flush_renamed(to)
+}
+
+/// Renames `from` to `to`, replacing what is at `to` like `fs::rename`.
+/// `flush` flushes the new name before returning. It is false only when the
+/// output is on the journal's volume and that volume is NTFS or ReFS: their
+/// journal save writes through the log that holds the rename. `MOVEFILE_WRITE_THROUGH`
+/// is not used either way: Microsoft documents its flush only for moves done
+/// as copy and delete, not for a same-volume rename.
+pub fn rename_flushed(from: &Path, to: &Path, flush: bool) -> io::Result<()> {
+    fs::rename(from, to)?;
+    if flush { flush_renamed(to) } else { Ok(()) }
 }
 
 /// A link target as a ZIP entry stores it, with `/` between components so
@@ -1795,5 +1843,32 @@ mod tests {
         }
 
         fs::remove_dir_all(verbatim(&dir)).unwrap();
+    }
+
+    /// `FlushFileBuffers` needs a write handle. A read-only entry, or one
+    /// another program holds without write sharing, falls back to flushing
+    /// its folder, so the rename is still durable.
+    #[test]
+    fn flushing_a_renamed_entry_survives_read_only_and_shared_opens() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("entry.bin");
+        fs::write(&path, b"data").unwrap();
+
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        super::flush_renamed(&path).unwrap();
+        fs::set_permissions(&path, original).unwrap();
+
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(super::FILE_SHARE_READ | super::FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap();
+        super::flush_renamed(&path).unwrap();
+        drop(held);
     }
 }
