@@ -460,21 +460,7 @@ fn refuse_lone_segment(storage: &Storage) -> Result<()> {
     {
         // Searched for in what was read, so a self-extractor's offsets do
         // not matter; else where the locator says, if it ends there.
-        let found = match zip64_end_in(&t, l) {
-            Some(i) => Some(t[i..i + 56].to_vec()),
-            None => {
-                let loc_at = len - want + l as u64;
-                u64_at(&t, l + 8)
-                    .filter(|&o| o.checked_add(56).is_some_and(|e| e <= loc_at))
-                    .and_then(|o| Some((o, read_at(&mut r, o, 56).ok()?)))
-                    .filter(|(o, b)| {
-                        u32_at(b, 0) == Some(ZIP64_EOCD)
-                            && u64_at(b, 4).and_then(|n| o.checked_add(12)?.checked_add(n))
-                                == Some(loc_at)
-                    })
-                    .map(|(_, b)| b)
-            }
-        };
+        let found = zip64_end_for_locator(&mut r, &t, len - want, l).map(|(_, rec)| rec);
         if let Some(rec) = found {
             if this == 0xFFFF {
                 this = u32_at(&rec, 16).unwrap_or(0xFFFF);
@@ -505,19 +491,29 @@ fn refuse_lone_segment(storage: &Storage) -> Result<()> {
 /// that record as other tools do; only cutting it needs the doubt settled.
 /// The rule is the one [`rebuild_index`] applies to the saved tail.
 fn index_doubt<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result<Option<String>> {
-    if zip.is_empty() && zip.central_directory_start() > zip.offset() {
-        return Ok(Some(
-            "this ZIP's index names no entries, yet the file holds data before it, so \
-             extracting it in place would only delete it. Nothing was modified"
-                .into(),
-        ));
-    }
     let len = storage.original_len();
     let want = len.min(END_SEARCH);
     let base = len - want;
     let mut r = storage.reader(None);
     let t = read_at(&mut r, base, want as usize)?;
     let candidates = eocd_candidates(&t);
+    if zip.is_empty() {
+        let end_start = match candidates.first() {
+            Some(&at) if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) => {
+                zip64_end_for_locator(&mut r, &t, base, at - 20)
+                    .map_or(base + at as u64, |(o, _)| o)
+            }
+            Some(&at) => base + at as u64,
+            None => 0,
+        };
+        if end_start > 0 || zip.central_directory_start() > zip.offset() {
+            return Ok(Some(
+                "this ZIP's index names no entries, yet the file holds data before it, so \
+                 extracting it in place would only delete it. Nothing was modified"
+                    .into(),
+            ));
+        }
+    }
     if candidates.len() < 2 {
         return Ok(None);
     }
@@ -530,22 +526,18 @@ fn index_doubt<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result
     // lowest, as far back as a saved tail may reach. A record whose
     // directory lies further back is not counted as holding together.
     let lowest = len.saturating_sub(crate::engine::max_tail());
-    let claimed = |at: usize| -> Option<u64> {
-        let (end, size) = if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) {
-            let record = zip64_end_in(&t, at - 20)?;
-            (record, u64_at(&t, record + 40)?)
+    let mut from = base;
+    for &at in &candidates {
+        let claimed = if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) {
+            zip64_end_for_locator(&mut r, &t, base, at - 20)
+                .and_then(|(end, rec)| end.checked_sub(u64_at(&rec, 40)?))
         } else {
-            (at, u64::from(u32_at(&t, at + 12)?))
+            u32_at(&t, at + 12).and_then(|s| (base + at as u64).checked_sub(u64::from(s)))
         };
-        (base + end as u64).checked_sub(size)
-    };
-    let from = candidates
-        .iter()
-        .filter_map(|&at| claimed(at))
-        .filter(|&start| start >= lowest)
-        .min()
-        .unwrap_or(base)
-        .min(base);
+        if let Some(start) = claimed.filter(|&start| start >= lowest) {
+            from = from.min(start);
+        }
+    }
     let all = read_at(&mut r, from, (len - from) as usize)?;
     let holding = candidates
         .iter()
@@ -589,8 +581,28 @@ fn eocd_candidates(t: &[u8]) -> Vec<usize> {
 fn zip64_end_in(t: &[u8], locator: usize) -> Option<usize> {
     (0..locator.saturating_sub(55)).rev().find(|&i| {
         u32_at(t, i) == Some(ZIP64_EOCD)
-            && u64_at(t, i + 4).is_some_and(|n| i as u64 + 12 + n == locator as u64)
+            && u64_at(t, i + 4).and_then(|n| (i as u64).checked_add(12)?.checked_add(n))
+                == Some(locator as u64)
     })
+}
+
+/// File offset and 56-byte fixed header of the ZIP64 end record named by the
+/// locator at `locator` in `t` (where `t` begins at `base`).
+fn zip64_end_for_locator(
+    r: &mut Reader,
+    t: &[u8],
+    base: u64,
+    locator: usize,
+) -> Option<(u64, [u8; 56])> {
+    if let Some(i) = zip64_end_in(t, locator) {
+        return Some((base + i as u64, t[i..i + 56].try_into().ok()?));
+    }
+    let loc_at = base + locator as u64;
+    let o = u64_at(t, locator + 8).filter(|&o| o.checked_add(56).is_some_and(|e| e <= loc_at))?;
+    let buf: [u8; 56] = read_at(r, o, 56).ok()?.try_into().ok()?;
+    (u32_at(&buf, 0) == Some(ZIP64_EOCD)
+        && u64_at(&buf, 4).and_then(|n| o.checked_add(12)?.checked_add(n)) == Some(loc_at))
+    .then_some((o, buf))
 }
 
 fn read_at(r: &mut Reader, at: u64, len: usize) -> Result<Vec<u8>> {
@@ -2190,8 +2202,21 @@ mod tests {
     /// entries are not the archive's.
     #[test]
     fn a_whole_zip_in_the_comment_refuses_in_place() {
-        let bytes = with_comment(stored_zip(4096), &stored_zip(100));
+        let decoy = stored_zip(100);
+        let bytes = with_comment(stored_zip(4096), &decoy);
         let why = in_place_refusal(&bytes).expect("in place should be refused");
+        assert!(why.contains("more than one readable index"), "{why}");
+
+        // ZIP64 archive whose ~65 KiB comment puts the real ZIP64 EOCD past END_SEARCH.
+        let mut zip64 = stored_zip(4096);
+        let eocd = zip64.len() - 22;
+        let cd_size = u64::from(u32_at(&zip64, eocd + 12).unwrap());
+        let cd_offset = u64::from(u32_at(&zip64, eocd + 16).unwrap());
+        zip64.truncate(eocd);
+        let mut comment = vec![b'x'; 65_500 - decoy.len()];
+        comment.extend_from_slice(&decoy);
+        end_records(&mut zip64, true, 0, 1, cd_size, cd_offset, &comment);
+        let why = in_place_refusal(&zip64).expect("ZIP64 with decoy should be refused");
         assert!(why.contains("more than one readable index"), "{why}");
     }
 
@@ -2199,12 +2224,34 @@ mod tests {
     /// accounts for none of the bytes before it.
     #[test]
     fn an_empty_index_after_data_refuses_in_place() {
+        let empty64 = |prefix: &[u8]| {
+            let mut b = prefix.to_vec();
+            end_records(&mut b, true, 0, 0, 0, prefix.len() as u64, &[]);
+            let rec = prefix.len();
+            b[rec + 48..rec + 56].copy_from_slice(&0u64.to_le_bytes());
+            let eocd = b.len() - 22;
+            b[eocd + 8..eocd + 12].copy_from_slice(&[0xFF; 4]);
+            b[eocd + 12..eocd + 20].copy_from_slice(&[0xFF; 8]);
+            b
+        };
+        assert_eq!(in_place_refusal(&empty64(&[])), None);
+
         let mut bytes = stored_zip(4096);
         let cut = bytes.len() - 22;
         bytes.truncate(cut);
-        bytes.extend_from_slice(&empty_end_record(cut));
-        let why = in_place_refusal(&bytes).expect("in place should be refused");
-        assert!(why.contains("names no entries"), "{why}");
+        let with = |end: &[u8]| {
+            let mut b = bytes.clone();
+            b.extend_from_slice(end);
+            b
+        };
+        for bad in [
+            with(&empty_end_record(cut)),
+            with(&empty_end_record(0)),
+            empty64(&bytes),
+        ] {
+            let why = in_place_refusal(&bad).expect("in place should be refused");
+            assert!(why.contains("names no entries"), "{why}");
+        }
     }
 
     /// An empty ZIP, bare or with a comment, and a ZIP whose comment holds
@@ -2225,6 +2272,8 @@ mod tests {
         );
         // A record that fits but claims a directory that is not there.
         let mut broken = empty_end_record(0);
+        broken[8..10].copy_from_slice(&1u16.to_le_bytes());
+        broken[10..12].copy_from_slice(&1u16.to_le_bytes());
         broken[12..16].copy_from_slice(&64u32.to_le_bytes());
         assert_eq!(
             in_place_refusal(&with_comment(stored_zip(4096), &broken)),
