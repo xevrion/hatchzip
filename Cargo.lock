@@ -1983,7 +1983,7 @@ dependencies = [
  "flate2",
  "hatchzip-core",
  "indicatif",
- "lzma-rust2",
+ "lzma-rust2 0.25.0",
  "rpassword",
  "serde",
  "serde_json",
@@ -2010,7 +2010,7 @@ dependencies = [
  "fs4",
  "libc",
  "libz-rs-sys",
- "lzma-rust2",
+ "lzma-rust2 0.25.0",
  "pbkdf2",
  "rayon",
  "serde",
@@ -3071,6 +3071,12 @@ checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
 dependencies = [
  "sha2",
 ]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
 
 [[package]]
 name = "memchr"
@@ -4477,9 +4483,9 @@ dependencies = [
 
 [[package]]
 name = "sevenz-rust2"
-version = "0.25.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e465701779cbc6d0d10cf907f175035cfdd50b8d3cb628d7f1f435ef02972f"
+checksum = "2e668242e054ba8b7360918104c30c6685bdedf847909a784cf267d002f40a6a"
 dependencies = [
  "aes",
  "brotli",
@@ -4490,7 +4496,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "lz4_flex",
- "lzma-rust2",
+ "lzma-rust2 0.26.0",
  "ppmd-rust",
  "sha2",
  "wasm-bindgen",
@@ -6594,7 +6600,7 @@ dependencies = [
  "hmac",
  "indexmap",
  "libc",
- "lzma-rust2",
+ "lzma-rust2 0.25.0",
  "memchr",
  "nix",
  "pbkdf2",

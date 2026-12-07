@@ -85,7 +85,7 @@ lzma-rust2 = { version = "0.25.0", default-features = false, features = [
     "encoder",
     "xz",
 ] }
-sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["compress"] }
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }
 # Checks pack's round trip file by file; already in the tree through zip.
 sha2 = "0.11.1"
 tar.workspace = true
