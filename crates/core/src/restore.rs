@@ -229,8 +229,8 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
     let make: Vec<Link> = make.into_iter().cloned().collect();
     engine::make_links(&make, &out).map_err(|e| {
         anyhow::anyhow!(
-            "{e:#}\nThe archive was not modified. Resolve the problem shown for each link, then \
-             run restore again"
+            "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \
+             each link, then run restore again"
         )
     })?;
 

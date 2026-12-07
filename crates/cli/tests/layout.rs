@@ -794,9 +794,9 @@ fn links_next_to_folders_still_extract() {
     assert_consumed(&archive);
 }
 
-/// Finishing after a crash before the folder metadata leaves both links in place.
+/// A failure to flush a link leaves enough progress to finish on resume.
 #[test]
-fn links_survive_a_crash_before_the_journal_is_removed() {
+fn a_link_flush_failure_keeps_the_extraction_journal() {
     let tmp = TempDir::new().unwrap();
     let archive = write(
         tmp.path(),
@@ -826,14 +826,37 @@ fn links_survive_a_crash_before_the_journal_is_removed() {
         );
     };
 
+    let failed = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+    assert!(
+        !failed.status.success(),
+        "a failed flush must stop extraction"
+    );
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("simulated link flush failure"), "{stderr}");
+    let journal = hatchzip_core::journal::Paths::for_archive(&archive).journal;
+    assert!(journal.exists());
+    check_links();
+
+    // Once flushing works, a process interruption before folder metadata is
+    // recoverable too.
     let crashed = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "before-folders")]);
     assert!(!crashed.status.success(), "should have crashed");
-    assert!(side_files(&archive)[0].exists());
+    assert!(journal.exists());
     check_links();
 
     assert_ok(&extract(&archive, &out, &[]));
     check_links();
     assert_consumed(&archive);
+
+    let target = out.join("files/target.txt");
+    // Filesystems without hard links get a copy instead.
+    if fs::hard_link(&target, out.join("files/probe")).is_ok() {
+        fs::write(&target, b"same underlying file\n").unwrap();
+        assert_eq!(
+            fs::read(out.join("files/hard")).unwrap(),
+            b"same underlying file\n"
+        );
+    }
 }
 
 /// The reporter's collision.zip: two entries named `dup.txt`. The zip crate

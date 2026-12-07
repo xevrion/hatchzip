@@ -4300,34 +4300,28 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 }
 
 /// The last step of a run, when every file is extracted and the archive is
-/// gone: a link that can't be made is all that is left. The journal keeps
-/// the links, so once the cause is fixed a resumed run makes them and
-/// finishes.
+/// gone: links still need to be made and flushed. The journal keeps the
+/// links so a resumed run can finish them.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
-    let made = make_each(links, &|link| {
-        if shared {
-            make_new_link(link, out)?;
-        } else {
-            make_link(link, out)?;
-        }
-        // The journal may be on another volume and cannot flush this name.
-        let path = out.join(&link.path);
-        platform::flush_renamed(&path).with_context(|| format!("flushing {}", path.display()))
-    });
+    let made = if shared {
+        make_each(links, out, &|link| make_new_link(link, out))
+    } else {
+        make_links(links, out)
+    };
     made.map_err(|e| {
         anyhow!(
             "every file is extracted, but {e:#}\nThe links are kept. Resolve the problem shown for \
              each one, for example by moving or renaming a folder that is in the way, then \
-             resume the extraction to create them"
+             resume the extraction"
         )
     })
 }
 
-/// Makes `links`. Each one is tried, and the error lists every one that
-/// failed and why. A symbolic link that was made is made again by the next
-/// call, replacing itself; a hard link already in place is left as it is.
+/// Makes and flushes `links` for extraction and restore. A symbolic link
+/// that was made is made again on retry. A hard link already in place is
+/// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, &|link| make_link(link, out))
+    make_each(links, out, &|link| make_link(link, out))
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -4385,17 +4379,22 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     Ok(todo)
 }
 
-fn make_each(links: &[Link], make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
+fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
-        .filter_map(|link| make(link).err().map(|e| (link, e)))
+        .filter_map(|link| {
+            make(link)
+                .and_then(|()| flush_link(&out.join(&link.path)))
+                .err()
+                .map(|e| (link, e))
+        })
         .collect();
     if failed.is_empty() {
         return Ok(());
     }
     let mut msg = match failed.len() {
-        1 => "1 link could not be created:".to_string(),
-        n => format!("{n} links could not be created:"),
+        1 => "1 link could not be created or flushed:".to_string(),
+        n => format!("{n} links could not be created or flushed:"),
     };
     for (link, e) in failed.iter().take(10) {
         let kind = if link.hard {
@@ -4413,6 +4412,16 @@ fn make_each(links: &[Link], make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
         msg.push_str(&format!("\n  and {} more", failed.len() - 10));
     }
     Err(anyhow!(msg))
+}
+
+fn flush_link(path: &Path) -> Result<()> {
+    // The journal may be on another volume and cannot flush this name.
+    let result = if test_knob("HATCHZIP_FAIL_LINK_FLUSH").is_some() {
+        Err(io::Error::other("simulated link flush failure"))
+    } else {
+        platform::flush_renamed(path)
+    };
+    result.with_context(|| format!("flushing {}", path.display()))
 }
 
 fn make_link(link: &Link, out: &Path) -> Result<()> {
@@ -5831,6 +5840,26 @@ mod tests {
             .unwrap();
         assert!(err.to_string().contains("no longer a file"), "{err}");
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn shared_link_finalization_preserves_an_existing_file() {
+        let out = tempfile::tempdir().unwrap();
+        fs::write(out.path().join("target"), b"archive data").unwrap();
+        fs::write(out.path().join("occupied"), b"user data").unwrap();
+        let links = ["occupied", "new"].map(|name| Link {
+            path: name.into(),
+            target: "target".into(),
+            hard: false,
+        });
+
+        let err = make_final_links(&links, out.path(), true).unwrap_err();
+        assert!(err.to_string().contains("1 link could not be created"));
+        assert_eq!(fs::read(out.path().join("occupied")).unwrap(), b"user data");
+        assert!(platform::symlink_is_ours(
+            &out.path().join("new"),
+            Path::new("target")
+        ));
     }
 
     /// A hard link that falls back to a copy never writes into a leftover

@@ -574,6 +574,23 @@ fn restores_a_tar_and_puts_back_hard_links_to_what_is_left() {
     let out = tmp.path().join("out");
 
     crash_extract(&archive, &out, "after-journal", 6);
+    let before = fs::read(&archive).unwrap();
+    let journal = hatchzip_core::journal::Paths::for_archive(&archive).journal;
+    let progress = fs::read(&journal).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&progress).unwrap();
+    let committed = usize::try_from(saved["committed_len"].as_u64().unwrap()).unwrap();
+    let failed = restore(&archive, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+    assert!(!failed.status.success(), "a failed flush must stop restore");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("simulated link flush failure"), "{stderr}");
+    assert!(out.join(SYMLINK).symlink_metadata().is_ok());
+    // Opening for restore finishes the extraction's pending truncation.
+    assert!(
+        fs::read(&archive).unwrap() == before[..committed],
+        "restore must leave the committed archive prefix intact"
+    );
+    assert_eq!(fs::read(&journal).unwrap(), progress);
+
     assert_ok(&restore(&archive, &[]));
     assert_side_files_gone(&archive);
 
