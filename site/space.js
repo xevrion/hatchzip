@@ -790,9 +790,9 @@
     let t = String(input.value).trim().replace(/\s/g, '');
     // 1,500 or 1,500.5 is thousands; a lone comma is a decimal point (1,5).
     t = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(t) ? t.replace(/,/g, '') : t.replace(',', '.');
-    const v = parseFloat(t);
-    if (!Number.isFinite(v) || v < 0) return null;
-    return v * unitScale(unit.value);
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+    const bytes = Number(t) * unitScale(unit.value);
+    return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
   }
 
   function render() {
