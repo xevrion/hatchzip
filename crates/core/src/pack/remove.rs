@@ -852,7 +852,7 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
         let Ok(name) = std::str::from_utf8(name) else {
             break;
         };
-        let (mut compressed, size) = (u32_at(18), u32_at(22));
+        let (mut compressed, mut size) = (u32_at(18), u32_at(22));
         if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
             let mut found = false;
             while extra.len() >= 4 {
@@ -862,6 +862,7 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
                     break;
                 };
                 if tag == 0x0001 && field_len >= 16 {
+                    size = u64::from_le_bytes(field[..8].try_into().expect("8 bytes"));
                     compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
                     found = true;
                     break;
@@ -872,7 +873,12 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
                 break;
             }
         }
-        let next = at + writer::LOCAL_FIXED + name_len + extra_len + compressed;
+        let Some(next) = at
+            .checked_add(writer::LOCAL_FIXED + name_len + extra_len)
+            .and_then(|n| n.checked_add(compressed))
+        else {
+            break;
+        };
         // A folder's entry: folders are only ever removed at the very end.
         let folder = name.ends_with('/');
         if !folder && !name.is_empty() {
@@ -2516,4 +2522,61 @@ fn put_back(
         said: warning,
     };
     Ok((journal, back))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zip64_local(name: &[u8], compressed: u64, size: u64) -> Vec<u8> {
+        let mut h = Vec::new();
+        h.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        h.extend_from_slice(&45u16.to_le_bytes());
+        h.extend_from_slice(&[0u8; 12]);
+        h.extend_from_slice(&u32::MAX.to_le_bytes());
+        h.extend_from_slice(&u32::MAX.to_le_bytes());
+        h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        h.extend_from_slice(&20u16.to_le_bytes());
+        h.extend_from_slice(name);
+        h.extend_from_slice(&0x0001u16.to_le_bytes());
+        h.extend_from_slice(&16u16.to_le_bytes());
+        h.extend_from_slice(&size.to_le_bytes());
+        h.extend_from_slice(&compressed.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn refuse_stale_stops_at_unpatched_zip64_entry_and_handles_overflow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("src");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("nested.zip"), b"not empty").unwrap();
+        let archive = tmp.path().join("out.zip");
+        let places = Places {
+            source: source.clone(),
+            archive: archive.clone(),
+            work: tmp.path().join("out.zip.hatchzip-packing"),
+            journal: tmp.path().join("out.zip.hatchzip-pack"),
+        };
+        let journal = Journal::new(
+            "id".into(),
+            &source,
+            &archive,
+            crate::pack::Method::Store,
+            true,
+            Vec::new(),
+            None,
+        );
+
+        let mut work = zip64_local(b"nested.zip", 0, 0);
+        work.extend_from_slice(&zip64_local(b"inner/only-inside.txt", 4, 4));
+        fs::write(&places.work, &work).unwrap();
+        let file = File::open(&places.work).unwrap();
+        refuse_stale(&file, &places, &journal, work.len() as u64).unwrap();
+
+        let overflow = zip64_local(b"nested.zip", u64::MAX, 1);
+        fs::write(&places.work, &overflow).unwrap();
+        let file = File::open(&places.work).unwrap();
+        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+    }
 }
