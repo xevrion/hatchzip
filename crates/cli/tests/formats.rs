@@ -344,6 +344,41 @@ fn tar_reads_the_modified_time_from_a_pax_record() {
 }
 
 #[test]
+fn refuses_pax_sparse_entries_in_tar_and_targz() {
+    use std::io::Write;
+
+    let tmp = TempDir::new().unwrap();
+    let record = b"22 GNU.sparse.major=1\n";
+    let mut b = tar::Builder::new(Vec::new());
+    let mut pax = tar::Header::new_ustar();
+    pax.set_entry_type(tar::EntryType::XHeader);
+    pax.set_size(record.len() as u64);
+    b.append_data(&mut pax, "PaxHeaders/sparse.bin", &record[..])
+        .unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(4);
+    h.set_mode(0o644);
+    b.append_data(&mut h, "sparse.bin", &b"data"[..]).unwrap();
+    let tar_bytes = b.into_inner().unwrap();
+
+    let tar_path = tmp.path().join("sparse.tar");
+    fs::write(&tar_path, &tar_bytes).unwrap();
+    let tgz_path = tmp.path().join("sparse.tar.gz");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar_bytes).unwrap();
+    let tgz_bytes = gz.finish().unwrap();
+    fs::write(&tgz_path, &tgz_bytes).unwrap();
+
+    for (path, orig) in [(&tar_path, &tar_bytes), (&tgz_path, &tgz_bytes)] {
+        let out = extract(path, &tmp.path().join("out"), &[]);
+        assert!(!out.status.success(), "{path:?} should be refused");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("sparse"), "{stderr}");
+        assert_eq!(&fs::read(path).unwrap(), orig);
+    }
+}
+
+#[test]
 fn list_json_handles_pax_timestamps_outside_rfc3339_range() {
     let tmp = TempDir::new().unwrap();
     let mut b = tar::Builder::new(Vec::new());
