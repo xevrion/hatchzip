@@ -85,7 +85,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
 pub(super) fn describe<R: Read>(
     e: &mut ::tar::Entry<'_, R>,
 ) -> Result<Option<(Item, Option<Vec<u8>>)>> {
-    let pax_mtime = pax_mtime(e);
+    let (pax_mtime, pax_sparse) = pax_fields(e)?;
     let header = e.header();
     let name = String::from_utf8_lossy(&e.path_bytes()).into_owned();
     let kind = match header.entry_type() {
@@ -109,6 +109,9 @@ pub(super) fn describe<R: Read>(
         }
         other => bail!("'{name}' is a {other:?} entry, which cannot be created"),
     };
+    if pax_sparse {
+        bail!("'{name}' is a sparse file, which is not supported");
+    }
     let Some(path) = safe_path(&name) else {
         // "./" at the top of many tarballs names the output folder itself.
         if kind == Kind::Dir {
@@ -147,18 +150,30 @@ pub(super) fn describe<R: Read>(
     )))
 }
 
-/// The pax `mtime` record, in whole seconds rounded down. Pax archives keep
-/// a time the header field can't hold (before 1970, after 2242) only there.
-fn pax_mtime<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Option<i64> {
-    let extensions = e.pax_extensions().ok()??;
-    let value = extensions
-        .filter_map(|x| x.ok())
-        .find(|x| x.key_bytes() == b"mtime")?
-        .value()
-        .ok()?
-        .parse::<f64>()
-        .ok()?;
-    value.is_finite().then(|| value.floor() as i64)
+/// The pax `mtime` record (in whole seconds rounded down) and whether any
+/// `GNU.sparse.` extension marks the entry as sparse.
+fn pax_fields<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<(Option<i64>, bool)> {
+    let Some(extensions) = e.pax_extensions()? else {
+        return Ok((None, false));
+    };
+    let (mut mtime, mut sparse) = (None, false);
+    for ext in extensions {
+        let ext = ext?;
+        let key = ext.key_bytes();
+        if key.starts_with(b"GNU.sparse.") {
+            sparse = true;
+        } else if mtime.is_none()
+            && key == b"mtime"
+            && let Some(secs) = ext
+                .value()
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+        {
+            mtime = Some(secs.floor() as i64);
+        }
+    }
+    Ok((mtime, sparse))
 }
 
 impl Format for Tar {
