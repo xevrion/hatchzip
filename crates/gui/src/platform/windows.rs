@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
@@ -37,6 +37,67 @@ pub const IN_WINDOW_MENU: bool = false;
 /// (OpenGL) leaves an empty black window on machines where the driver cannot
 /// present the swapchain, so Windows defaults to the software renderer.
 pub const DEFAULT_RENDERER: Option<&str> = Some("software");
+
+/// How this copy of the app was installed, as far as its folder can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    /// The Inno setup, run by hand or by winget or Chocolatey.
+    Setup,
+    /// The MSI, which installs into the same folder without an uninstaller.
+    Msi,
+    /// The portable zip, unzipped anywhere.
+    Portable,
+}
+
+/// The setup and the MSI both install into `%LOCALAPPDATA%\Programs\HatchZip`;
+/// only the setup leaves Inno's uninstaller next to the app. Two layouts
+/// mislead it: a portable copy unzipped into that folder reads as the MSI,
+/// and a copy placed next to another Inno app's `unins000.exe` reads as the
+/// setup. Checking that one name keeps the second rare.
+pub fn install_kind(exe_dir: &Path, local_appdata: Option<&Path>) -> InstallKind {
+    if exe_dir.join("unins000.exe").is_file() {
+        return InstallKind::Setup;
+    }
+    let Some(default) = local_appdata.map(|base| base.join("Programs").join("HatchZip")) else {
+        return InstallKind::Portable;
+    };
+    if same_path(exe_dir, &default) {
+        InstallKind::Msi
+    } else {
+        InstallKind::Portable
+    }
+}
+
+/// Windows paths are case-insensitive, and the folder may be spelled with
+/// either separator.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let a = a.to_string_lossy();
+    let b = b.to_string_lossy();
+    let a = a.trim_end_matches(['\\', '/']);
+    let b = b.trim_end_matches(['\\', '/']);
+    a.eq_ignore_ascii_case(b)
+}
+
+/// Help > Check for updates opens the file that installs the newer build
+/// the same way as this one, or the release page when the folder cannot
+/// tell. The app itself never connects to the network.
+pub fn update_url() -> String {
+    let exe = std::env::current_exe().ok();
+    let dir = exe.as_deref().and_then(Path::parent);
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    update_url_for(dir, local.as_deref())
+}
+
+fn update_url_for(exe_dir: Option<&Path>, local_appdata: Option<&Path>) -> String {
+    let Some(dir) = exe_dir else {
+        return super::RELEASES.to_owned();
+    };
+    match install_kind(dir, local_appdata) {
+        InstallKind::Setup => super::download_url("HatchZip-x64-setup.exe"),
+        InstallKind::Msi => super::download_url("HatchZip-x64.msi"),
+        InstallKind::Portable => super::download_url("HatchZip-x64-portable.zip"),
+    }
+}
 
 /// The system's UI face for each script. Left to itself, the software
 /// renderer drew Latin text in Arial, and Simplified Chinese in a Japanese
@@ -239,4 +300,87 @@ fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
         let _ = GlobalUnlock(block);
     }
     Ok(block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn local_appdata(root: &Path) -> PathBuf {
+        root.join("AppData").join("Local")
+    }
+
+    fn default_folder(root: &Path) -> PathBuf {
+        local_appdata(root).join("Programs").join("HatchZip")
+    }
+
+    fn setup_folder(root: &Path) -> PathBuf {
+        let app = default_folder(root);
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("unins000.exe"), b"MZ").unwrap();
+        app
+    }
+
+    fn msi_folder(root: &Path) -> PathBuf {
+        let app = default_folder(root);
+        fs::create_dir_all(&app).unwrap();
+        app
+    }
+
+    #[test]
+    fn a_setup_install_opens_the_setup_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = setup_folder(tmp.path());
+        let local = local_appdata(tmp.path());
+        assert_eq!(
+            update_url_for(Some(app.as_path()), Some(local.as_path())),
+            "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe"
+        );
+    }
+
+    #[test]
+    fn an_msi_install_opens_the_msi_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = msi_folder(tmp.path());
+        let local = local_appdata(tmp.path());
+        assert_eq!(
+            update_url_for(Some(app.as_path()), Some(local.as_path())),
+            "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64.msi"
+        );
+    }
+
+    #[test]
+    fn the_portable_zip_opens_the_portable_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("Downloads").join("HatchZip");
+        fs::create_dir_all(&app).unwrap();
+        let local = local_appdata(tmp.path());
+        assert_eq!(
+            update_url_for(Some(app.as_path()), Some(local.as_path())),
+            "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-portable.zip"
+        );
+    }
+
+    #[test]
+    fn the_default_folder_matches_in_any_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = msi_folder(tmp.path());
+        let other_case = tmp.path().join("appdata").join("local");
+        assert_eq!(
+            update_url_for(Some(app.as_path()), Some(other_case.as_path())),
+            "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64.msi"
+        );
+    }
+
+    #[test]
+    fn a_missing_executable_path_opens_the_release_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = local_appdata(tmp.path());
+        assert_eq!(
+            update_url_for(None, Some(local.as_path())),
+            "https://github.com/xevrion/hatchzip/releases/latest"
+        );
+    }
 }

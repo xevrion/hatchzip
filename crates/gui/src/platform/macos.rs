@@ -32,6 +32,22 @@ pub const IN_WINDOW_MENU: bool = false;
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
 
+/// The dmg for the architecture of this build. The releases ship one per
+/// Mac architecture, and the newer app must match the one being replaced.
+fn dmg_for(aarch64: bool) -> &'static str {
+    if aarch64 {
+        "HatchZip-aarch64.dmg"
+    } else {
+        "HatchZip-x86_64.dmg"
+    }
+}
+
+/// Help > Check for updates opens the dmg for this Mac. The app itself
+/// never connects to the network.
+pub fn update_url() -> String {
+    super::download_url(dmg_for(cfg!(target_arch = "aarch64")))
+}
+
 /// The faces with real bold weights for these scripts. `""` keeps the
 /// system font.
 ///
@@ -327,4 +343,32 @@ fn start_drag(window: &slint::winit_030::winit::window::Window, drag: &Drag) -> 
     );
     SOURCE.with(|s| *s.borrow_mut() = Some(source));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_silicon_downloads_the_aarch64_dmg() {
+        assert_eq!(dmg_for(true), "HatchZip-aarch64.dmg");
+    }
+
+    #[test]
+    fn intel_downloads_the_x86_64_dmg() {
+        assert_eq!(dmg_for(false), "HatchZip-x86_64.dmg");
+    }
+
+    #[test]
+    fn the_menu_opens_the_dmg_for_this_mac() {
+        let asset = if cfg!(target_arch = "aarch64") {
+            "HatchZip-aarch64.dmg"
+        } else {
+            "HatchZip-x86_64.dmg"
+        };
+        assert_eq!(
+            update_url(),
+            format!("https://github.com/xevrion/hatchzip/releases/latest/download/{asset}")
+        );
+    }
 }
