@@ -548,7 +548,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                             code,
                         )
                     }
-                    Err(error) => check_json_failure(metadata, error),
+                    Err(error) => check_json_failure(metadata, error, None),
                 }
             }
 
@@ -564,8 +564,10 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
 
                 let refusal = job.in_place_refusal();
 
+                let damaged_entries = Some(journal.damaged.iter().map(Into::into).collect());
+
                 match session::keeps_archive(&journal, keep) {
-                    Err(error) => check_json_failure(metadata, error),
+                    Err(error) => check_json_failure(metadata, error, damaged_entries),
 
                     Ok(keep) => {
                         match session::plan(&job, &journal.output, true, space.keep_free, keep) {
@@ -593,15 +595,13 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                             in_place_refusal_reason: refusal,
                                         }),
                                         solid_blocks: blocks,
-                                        damaged_entries: Some(
-                                            journal.damaged.iter().map(Into::into).collect(),
-                                        ),
+                                        damaged_entries,
                                         error: None,
                                     },
                                     code,
                                 )
                             }
-                            Err(error) => check_json_failure(metadata, error),
+                            Err(error) => check_json_failure(metadata, error, damaged_entries),
                         }
                     }
                 }
@@ -635,7 +635,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                     remaining_uncompressed_size_bytes: None,
                 };
 
-                check_json_failure(metadata, error)
+                check_json_failure(metadata, error, None)
             }
         };
 
@@ -796,6 +796,7 @@ fn no_restart_points(block: &BlockRestarts) -> String {
 fn check_json_failure(
     metadata: json::ArchiveMetadata,
     error: anyhow::Error,
+    damaged_entries: Option<Vec<json::DamagedJson>>,
 ) -> (json::CheckArchive, u8) {
     let message = format!("{error:#}");
     let code = fail(&error);
@@ -805,7 +806,7 @@ fn check_json_failure(
             archive: metadata,
             space_plan: None,
             solid_blocks: None,
-            damaged_entries: None,
+            damaged_entries,
             error: Some(message),
         },
         code,

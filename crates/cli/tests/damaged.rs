@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::*;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -605,6 +606,35 @@ fn a_resume_without_the_flag_stops_at_damage_again() {
     // Decoded a second time whole, not from a resume point.
     assert_eq!(damaged[0]["reread_from_byte"], 0);
 
+    let refused = hatchzip(
+        &[
+            "check",
+            case.archive.to_str().unwrap(),
+            "--json",
+            "--keep-archive",
+        ],
+        &[],
+    );
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    let doc: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let result = doc.get("archives").unwrap().get(0).unwrap();
+    assert_eq!(result.get("state"), Some(&json!("resuming")), "{doc}");
+    let error = result.get("error").and_then(Value::as_str).unwrap();
+    assert!(error.contains("it cannot be kept"), "{doc}");
+    assert_eq!(result.get("space_plan"), Some(&Value::Null), "{doc}");
+    let damaged = result
+        .get("damaged_entries")
+        .and_then(Value::as_array)
+        .expect("damage list");
+    assert_eq!(damaged.len(), 1, "{doc}");
+    assert_eq!(damaged[0].get("path"), Some(&json!(STORED)), "{doc}");
+    assert_eq!(
+        damaged[0].get("saved_bytes"),
+        Some(&json!(200_000)),
+        "{doc}"
+    );
+    assert_eq!(damaged[0].get("reason"), Some(&json!("checksum")), "{doc}");
+
     let one_at_a_time = [("HATCHZIP_BATCH_ENTRIES", "1")];
     let run = extract(&case.archive, &case.out, &one_at_a_time);
     let said = text(&run);
@@ -626,13 +656,45 @@ fn a_resume_without_the_flag_stops_at_damage_again() {
     assert_consumed(&case.archive);
 }
 
+#[test]
+fn check_json_reports_empty_damage_list_when_resume_planning_fails() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "clean.zip", &zip_files());
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success(), "{}", text(&crashed));
+    assert!(side_files(&archive)[0].exists());
+
+    // The journal can still be read, but its destination is now a file.
+    fs::rename(&out, tmp.path().join("moved-out")).unwrap();
+    fs::write(&out, b"not a folder").unwrap();
+    let refused = hatchzip(&["check", archive.to_str().unwrap(), "--json"], &[]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    let doc: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let result = doc.get("archives").unwrap().get(0).unwrap();
+    assert_eq!(result.get("state"), Some(&json!("resuming")), "{doc}");
+    let error = result.get("error").and_then(Value::as_str).unwrap();
+    assert!(error.contains("is a file, not a folder"), "{doc}");
+    assert_eq!(result.get("space_plan"), Some(&Value::Null), "{doc}");
+    assert_eq!(result.get("damaged_entries"), Some(&json!([])), "{doc}");
+}
+
 /// A fresh archive's JSON has no damaged entries to report.
 #[test]
 fn check_json_has_no_damaged_entries_for_a_fresh_archive() {
     let case = damaged_zip();
     let json = hatchzip(&["check", case.archive.to_str().unwrap(), "--json"], &[]);
-    let doc: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert!(doc["archives"][0]["damaged_entries"].is_null(), "{doc}");
+    let doc: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let result = doc.get("archives").unwrap().get(0).unwrap();
+    assert_eq!(result.get("state"), Some(&json!("fresh")), "{doc}");
+    assert_eq!(result.get("damaged_entries"), Some(&Value::Null), "{doc}");
 }
 
 /// Restore after a run that went past damage: the entries left become an
