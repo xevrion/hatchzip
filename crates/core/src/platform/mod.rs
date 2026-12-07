@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(crate) type FileId = [u64; 2];
+
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]

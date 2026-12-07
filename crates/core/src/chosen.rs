@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::bound_volume::VolumeBinding;
 use crate::fsutil;
 use crate::platform;
 
@@ -24,6 +25,14 @@ struct Record {
     /// Records written before this have none and match by `archive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rar_parts: Option<Vec<(PathBuf, u64)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rar_bindings: Option<Vec<VolumeBinding>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept_rar_samples: Vec<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rar_replacements: Vec<(usize, PathBuf)>,
 }
 
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
@@ -97,7 +106,13 @@ fn dedup(keys: [u32; 3]) -> Vec<u32> {
 /// Notes that the person chose `output` for `archive`. An extraction that
 /// can't be noted is not started: nothing could tell its journal from one
 /// planted next to the archive, so it could never be resumed.
-pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
+pub(crate) fn remember(
+    archive: &Path,
+    output: &Path,
+    rar_parts: Option<Vec<(PathBuf, u64)>>,
+    rar_bindings: Option<&[VolumeBinding]>,
+    kept_rar_samples: Vec<[u8; 32]>,
+) -> Result<()> {
     let file = file(archive).ok_or_else(|| {
         anyhow!(
             "HatchZip cannot find your profile folder to record this extraction in, which it \
@@ -108,6 +123,10 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),
         key: Some(platform::path_key(archive)),
+        rar_parts,
+        rar_bindings: rar_bindings.map(<[VolumeBinding]>::to_vec),
+        kept_rar_samples,
+        rar_replacements: Vec::new(),
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -124,12 +143,89 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
 }
 
 pub(crate) fn chose(archive: &Path, output: &Path) -> bool {
-    read(archive).is_some_and(|(_, r)| {
-        // The record and the journal come from the same run, so their
-        // spellings agree; resolving here would let another spelling of the
-        // folder pass for the one that run chose.
-        platform::lexical_path_key(&r.output) == platform::lexical_path_key(output)
+    read(archive)
+        .is_some_and(|(_, record)| record.rar_parts.is_none() && records_output(&record, output))
+}
+
+fn records_output(record: &Record, output: &Path) -> bool {
+    // The profile and journal were written with the same output spelling.
+    platform::lexical_path_key(&record.output) == platform::lexical_path_key(output)
+}
+
+fn rar_record(
+    archive: &Path,
+    output: &Path,
+    parts: &[(PathBuf, u64)],
+) -> Option<(PathBuf, Record)> {
+    read(archive).filter(|(_, record)| {
+        record.key.is_some()
+            && records_output(record, output)
+            && record.rar_parts.as_deref() == Some(parts)
     })
+}
+
+pub(crate) fn chose_rar_parts(archive: &Path, output: &Path, parts: &[(PathBuf, u64)]) -> bool {
+    rar_record(archive, output, parts)
+        .is_some_and(|(_, r)| r.rar_bindings.is_none() && r.kept_rar_samples.len() == parts.len())
+}
+
+pub(crate) fn rar_bindings(
+    archive: &Path,
+    output: &Path,
+    parts: &[(PathBuf, u64)],
+) -> Option<Vec<VolumeBinding>> {
+    rar_record(archive, output, parts)?
+        .1
+        .rar_bindings
+        .filter(|ids| ids.len() == parts.len())
+}
+
+#[cfg(feature = "rar")]
+pub(crate) fn kept_rar_samples(
+    archive: &Path,
+    output: &Path,
+    parts: &[(PathBuf, u64)],
+) -> Option<Vec<[u8; 32]>> {
+    rar_record(archive, output, parts)
+        .map(|(_, record)| record.kept_rar_samples)
+        .filter(|samples| samples.len() == parts.len())
+}
+
+pub(crate) fn rar_replacements(
+    archive: &Path,
+    output: &Path,
+    parts: &[(PathBuf, u64)],
+) -> Option<Vec<(usize, PathBuf)>> {
+    rar_record(archive, output, parts).map(|(_, record)| record.rar_replacements)
+}
+
+#[cfg(feature = "rar")]
+pub(crate) fn remember_rar_replacements(
+    archive: &Path,
+    output: &Path,
+    parts: &[(PathBuf, u64)],
+    locations: &[(PathBuf, u64)],
+) -> Result<()> {
+    let (path, mut record) = rar_record(archive, output, parts)
+        .context("HatchZip could not confirm the original selected RAR volumes")?;
+    let replacements = parts
+        .iter()
+        .zip(locations)
+        .enumerate()
+        .skip(1)
+        .filter(|(_, (original, current))| original.0 != current.0)
+        .map(|(i, (_, current))| (i, current.0.clone()))
+        .collect();
+    if record.rar_replacements != replacements {
+        record.rar_replacements = replacements;
+        fsutil::write_atomic(&path, &serde_json::to_vec(&record)?).with_context(|| {
+            format!(
+                "recording the new RAR volume locations in {}",
+                path.display()
+            )
+        })?;
+    }
+    Ok(())
 }
 
 pub(crate) fn forget(archive: &Path) {
@@ -262,7 +358,7 @@ mod tests {
         assert_eq!(pack_id(&archive, &source).as_deref(), Some("one"));
         // The folder being packed is no output of an extraction.
         assert!(!chose(&archive, &source));
-        remember(&archive, &source).unwrap();
+        remember(&archive, &source, None, None, Vec::new()).unwrap();
         forget(&archive);
         assert!(packing(&archive, &source, "one"));
         forget_pack(&archive);
@@ -284,7 +380,7 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path().join("a"), &link).unwrap();
         let archive = link.join("game.zip");
         let output = tmp.path().join("out");
-        remember(&archive, &output).unwrap();
+        remember(&archive, &output, None, None, Vec::new()).unwrap();
         let record = file(&archive).unwrap();
         assert!(chose(&archive, &output));
         assert!(chose(&tmp.path().join("a").join("game.zip"), &output));
@@ -306,7 +402,7 @@ mod tests {
         let alt_output = tmp.path().join("outdir");
 
         if platform::ignores_case(tmp.path()) {
-            remember(&archive, &output).unwrap();
+            remember(&archive, &output, None, None, Vec::new()).unwrap();
             assert!(chose(&archive, &output));
             assert!(chose(&alt_archive, &alt_output));
             forget(&alt_archive);
@@ -321,6 +417,10 @@ mod tests {
                 archive: archive.clone(),
                 output: output.clone(),
                 key: None,
+                rar_parts: None,
+                rar_bindings: None,
+                kept_rar_samples: Vec::new(),
+                rar_replacements: Vec::new(),
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();
@@ -329,12 +429,12 @@ mod tests {
             forget(&archive);
             assert!(!legacy_file.exists());
         } else {
-            remember(&archive, &output).unwrap();
+            remember(&archive, &output, None, None, Vec::new()).unwrap();
             assert!(chose(&archive, &output));
             assert!(!chose(&alt_archive, &output));
             assert!(!chose(&archive, &alt_output));
 
-            remember(&alt_archive, &alt_output).unwrap();
+            remember(&alt_archive, &alt_output, None, None, Vec::new()).unwrap();
             assert!(chose(&archive, &output));
             assert!(chose(&alt_archive, &alt_output));
 

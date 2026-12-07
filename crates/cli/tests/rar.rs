@@ -1463,14 +1463,132 @@ fn rar4_solid_check_json_reports_in_place_refusal() {
 }
 #[test]
 fn a_missing_volume_is_refused_untouched() {
-    let tmp = TempDir::new().unwrap();
-    let archive = copy_set("rar5", tmp.path());
-    fs::remove_file(tmp.path().join("set.part4.rar")).unwrap();
-    let before = snapshot_dir(tmp.path());
-    let out = extract(&archive, &tmp.path().join("out"), &[]);
-    assert!(!out.status.success());
+    use hatchzip_core::{archive::MissingRarVolume, engine::Job};
+
+    for (set, name) in [
+        ("rar4", "set.r00"),
+        ("rar4", "set.r05"),
+        ("rar5", "set.part4.rar"),
+        ("rar5", "set.part7.rar"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let missing = tmp.path().join(name);
+        fs::remove_file(&missing).unwrap();
+        let before = snapshot_dir(tmp.path());
+        let Err(error) = Job::open(&archive, false, None, Default::default()) else {
+            panic!("opened {set} without {name}");
+        };
+        let volume = error.downcast_ref::<MissingRarVolume>().unwrap();
+        assert_eq!(volume.expected, missing);
+
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains(&format!("{name} is missing")));
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
+}
+
+#[test]
+fn selected_rar_volumes_can_be_listed_and_verified() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use hatchzip_core::{archive::MissingRarVolume, session};
+
+    for (set, second, third) in [
+        ("rar4", "set.r00", "set.r01"),
+        ("rar5", "set.part2.rar", "set.part3.rar"),
+    ] {
+        let source = TempDir::new().unwrap();
+        let alternate = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        let primary = copy_set(set, source.path());
+        let reads = Default::default();
+        let normal = session::inspect_rar(&primary, &[], None, &reads).unwrap();
+        let inventory = |report: &session::RarInspection| {
+            report
+                .entries()
+                .map(|item| (item.path.clone(), item.size))
+                .collect::<Vec<_>>()
+        };
+        let expected = inventory(&normal);
+        drop(normal);
+
+        let other_folder = other.path().join("naïve résumé 日本語");
+        fs::create_dir(&other_folder).unwrap();
+        let selected = alternate.path().join(second);
+        let selected_after = other_folder.join(third);
+        fs::rename(source.path().join(second), &selected).unwrap();
+        fs::rename(source.path().join(third), &selected_after).unwrap();
+        let Err(error) = session::inspect_rar(&primary, &[], None, &reads) else {
+            panic!("opened {set} without {second}");
+        };
+        assert_eq!(
+            error.downcast_ref::<MissingRarVolume>().unwrap().expected,
+            source.path().join(second)
+        );
+
+        let before_source = snapshot_dir(source.path());
+        let before_alternate = snapshot_dir(alternate.path());
+        let before_other = snapshot_dir(&other_folder);
+        let choices = [selected, selected_after];
+        let opened = session::inspect_rar(&primary, &choices, None, &reads).unwrap();
+        assert_eq!(inventory(&opened), expected);
+        let verified = AtomicU64::new(0);
+        opened
+            .verify(&|bytes| {
+                verified.fetch_add(bytes, Ordering::Relaxed);
+            })
+            .unwrap();
+        assert_eq!(
+            verified.load(Ordering::Relaxed),
+            expected.iter().map(|(_, size)| size).sum::<u64>()
+        );
+        assert_unchanged(&before_source);
+        assert_unchanged(&before_alternate);
+        assert_unchanged(&before_other);
+
+        // After switching directories UnRAR may try a sibling there first.
+        // Even an identical copy must not replace the path the parser used.
+        fs::copy(&choices[1], alternate.path().join(third)).unwrap();
+        let grouped = session::inspect_rar(&primary, &choices[..1], None, &reads).unwrap();
+        assert_eq!(inventory(&grouped), expected);
+        grouped.verify(&|_| {}).unwrap();
+        assert!(session::inspect_rar(&primary, &choices, None, &reads).is_err());
+    }
+}
+
+#[test]
+fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
+    use hatchzip_core::session;
+
+    let source = TempDir::new().unwrap();
+    let alternate = TempDir::new().unwrap();
+    let primary = copy_set("rar5", source.path());
+    let original = source.path().join("set.part2.rar");
+    let selected = alternate.path().join("set.part2.rar");
+    fs::rename(&original, &selected).unwrap();
+    let genuine = fs::read(&selected).unwrap();
+    fs::copy(&primary, &selected).unwrap();
+    let before = snapshot_dir(alternate.path());
+
+    let Err(error) = session::inspect_rar(
+        &primary,
+        std::slice::from_ref(&selected),
+        None,
+        &Default::default(),
+    ) else {
+        panic!("the first volume was accepted in position two");
+    };
+    assert!(format!("{error:#}").contains("volume 1 of its set, found in position 2"));
     assert_unchanged(&before);
-    refused_untouched(tmp.path(), &out);
+
+    fs::write(&selected, genuine).unwrap();
+    session::inspect_rar(&primary, &[selected], None, &Default::default())
+        .unwrap()
+        .verify(&|_| {})
+        .unwrap();
 }
 
 #[test]

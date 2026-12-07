@@ -627,3 +627,10 @@ msgstr "macOS bunları kapalı olarak ekler. Bir kez açın: Finder'da bir arşi
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunları bir kez işaretleyin."
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "{} adlı RAR parçasını seçin"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "{} RAR parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."

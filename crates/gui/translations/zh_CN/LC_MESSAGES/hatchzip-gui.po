@@ -615,3 +615,10 @@ msgstr "macOS 添加时默认关闭这些操作。请开启一次：在“访达
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "要显示它们，请在“访达”中打开“快速操作”里的“自定…”，勾选一次。"
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "选择 RAR 分卷 {}"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "仍缺少 RAR 分卷 {}。请重新打开压缩包再试一次。"

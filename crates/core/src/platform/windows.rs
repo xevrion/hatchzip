@@ -1237,17 +1237,39 @@ pub fn local_time(
 
 /// How many names the file has on its filesystem.
 pub fn link_count(path: &Path) -> io::Result<u64> {
+    Ok(file_info(&File::open(path)?)?.nNumberOfLinks.into())
+}
+
+pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
+    Ok(file_info(file)?.nNumberOfLinks.into())
+}
+
+#[cfg(feature = "rar")]
+pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
+    let info = file_info(file)?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if index == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the filesystem did not provide a file ID",
+        ));
+    }
+    Ok([u64::from(info.dwVolumeSerialNumber), index])
+}
+
+fn file_info(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
 
-    let file = File::open(path)?;
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(info.nNumberOfLinks.into())
+    Ok(info)
 }
 
 /// A moment as local wall-clock time: year, month, day, hour, minute and
@@ -1428,6 +1450,11 @@ pub fn system_folders() -> Vec<std::path::PathBuf> {
 /// An archive path as UnRAR's C interface takes it: a wide string here.
 #[cfg(feature = "rar")]
 pub struct RarName(Vec<unrar_ng_sys::WCHAR>);
+
+#[cfg(feature = "rar")]
+pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
+    String::from_utf16(name).ok()
+}
 
 #[cfg(feature = "rar")]
 impl RarName {

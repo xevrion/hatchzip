@@ -627,3 +627,10 @@ msgstr "macOS इन्हें बंद करके जोड़ता ह�
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "इन्हें देखने के लिए Finder में Quick Actions, Customise… में इन पर एक बार टिक लगाएँ।"
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "RAR वॉल्यूम {} चुनें"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "RAR वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"

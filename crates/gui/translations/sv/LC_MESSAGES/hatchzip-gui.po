@@ -627,3 +627,10 @@ msgstr "I macOS är åtgärderna avstängda när de läggs till. Högerklicka p�
 
 msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
 msgstr "Välj Snabbåtgärder och sedan Anpassa… i Finder. Markera HatchZip-åtgärderna för att visa dem. Det behöver du bara göra en gång."
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "Välj RAR-volym {}"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "RAR-volymen {} saknas fortfarande. Öppna arkivet igen för att försöka på nytt."
