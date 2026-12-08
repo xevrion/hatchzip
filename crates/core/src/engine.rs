@@ -54,7 +54,7 @@ use crate::archive::storage::{Reads, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
 use crate::archive::{
     self, BlockRestarts, Codec, DamagedData, Fault, Format, Item, Kind, PasswordCheck, Proof, Sink,
-    SolidWalker, Stream, Unit, Worker, lzma2,
+    SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::{folders, fsutil, platform, replace};
@@ -1339,6 +1339,21 @@ impl Job {
             .filter(|r| r.unit == self.units[i].start)
     }
 
+    /// The stream `units[i]` is, if the format decodes it as one.
+    fn solid_of(&self, i: usize) -> Option<&dyn SolidStream> {
+        self.format.solid_unit(&self.units[i])
+    }
+
+    /// Where `units[i]`'s bytes end: the top of the archive for the first
+    /// unit, otherwise where the unit extracted before it begins.
+    fn unit_end(&self, i: usize) -> u64 {
+        if i == 0 {
+            self.top
+        } else {
+            self.units[i - 1].start
+        }
+    }
+
     /// Where the data of `units[i]` lies, if it is one file whose decoding
     /// can be resumed from the middle.
     fn stream_of(&self, i: usize) -> Option<Stream> {
@@ -1371,7 +1386,7 @@ impl Job {
     /// saved yet; `reclaims` that freed archive space lands on the output's
     /// disk.
     pub fn space_needed(&self, fresh: bool, reclaims: bool) -> (u64, i128) {
-        let streamed = |i: usize, span: i128| match self.format.solid() {
+        let streamed = |i: usize, span: i128| match self.solid_of(i) {
             Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims)),
             None => self
                 .streams(i, reclaims)
@@ -1480,8 +1495,11 @@ impl Job {
             Some(_) => on_disk(&self.units[i]),
             None => p.files + p.links,
         } as i128;
-        // Assumed punched already, as for a single streamed file.
-        let freed = self.resumed(i).map_or(0, |r| r.bit / 8) as i128;
+        // Assumed punched already, as for a single streamed file. The
+        // unit's own bytes start at its start, not at the archive's.
+        let freed =
+            self.resumed(i)
+                .map_or(0, |r| (r.bit / 8).saturating_sub(self.units[i].start)) as i128;
         let net = if reclaims {
             out_left - (span - freed)
         } else {
@@ -1499,9 +1517,10 @@ impl Job {
         (rise.max(net), net)
     }
 
-    /// The entry a resume point stopped inside of, if any: the first item of
-    /// the first unit, whose part file holds `written` bytes.
-    fn open_entry(&self) -> Option<&Item> {
+    /// The unit a resume point stopped inside of a file of, if any: the one
+    /// that starts where the point says. A load checks that this is the
+    /// first one left.
+    fn open_unit(&self) -> Option<usize> {
         let r = self.resume.as_ref()?;
         let inside = match &r.stream {
             Some(s) => matches!(s.at, TarAt::File { .. }),
@@ -1510,7 +1529,13 @@ impl Job {
         if !inside {
             return None;
         }
-        self.units.first().and_then(|u| u.items.first())
+        self.units.iter().position(|u| u.start == r.unit)
+    }
+
+    /// The entry a resume point stopped inside of, if any: the first item
+    /// of its unit, whose part file holds `written` bytes.
+    fn open_entry(&self) -> Option<&Item> {
+        self.units[self.open_unit()?].items.first()
     }
 
     /// Output a crashed run wrote for units it never committed. Nothing was
@@ -1540,11 +1565,13 @@ impl Job {
         if !self.started {
             return Vec::new();
         }
-        let open = preserve_open && self.open_entry().is_some();
+        let open = self
+            .open_unit()
+            .filter(|&i| preserve_open && !self.units[i].items.is_empty());
         let mut found = Vec::new();
         for (i, u) in self.units.iter().enumerate() {
             for (k, item) in u.items.iter().enumerate() {
-                if item.kind != Kind::File || (open && i == 0 && k == 0) {
+                if item.kind != Kind::File || (open == Some(i) && k == 0) {
                     continue;
                 }
                 let dest = out.join(&item.path);
@@ -2678,7 +2705,7 @@ impl Run<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Paused);
             }
-            if let Some(solid) = self.job.format.solid() {
+            if let Some(solid) = self.job.solid_of(next) {
                 let walk = solid.walk(self.job.resumed(next))?;
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
                 let extracted = self.stream_solid(next, walk, reclaims, &out);
@@ -2930,7 +2957,10 @@ impl Run<'_> {
         // wrote one file after the other and is read back the same way, so
         // that a disk is never asked for more files at once than it was
         // given.
-        let together = !self.job.format.serial() && self.job.format.solid().is_none();
+        let together = !self.job.format.serial()
+            && batch
+                .iter()
+                .all(|u| self.job.format.solid_unit(u).is_none());
         match read_back(&written, self.checking(out), together) {
             Err(e) if is_interrupt(&e) => return Ok(false),
             done => done?,
@@ -3324,6 +3354,7 @@ impl Run<'_> {
         out: &Path,
     ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
+        let end = self.job.unit_end(i);
         let step = stream_step();
         let reads_back = self.reads_back();
         let flush_names = names_need_flush(&self.job, out);
@@ -3332,7 +3363,7 @@ impl Run<'_> {
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
-        let profile = match self.job.format.solid() {
+        let profile = match self.job.solid_of(i) {
             Some(s) => s.profile().clone(),
             None => bail!("the archive is not a compressed stream"),
         };
@@ -3342,10 +3373,11 @@ impl Run<'_> {
         };
         // A file left out of the selection is read past, not written.
         let mut skipping = false;
-        // This run hasn't punched anything yet. Its first punch starts at 0,
+        // This run hasn't punched anything yet. Its first punch starts at the
+        // unit's start (0 for a compressed tar, which is the whole archive),
         // in case the last run stopped between journaling a point and
         // punching up to it.
-        let mut punched = 0;
+        let mut punched = unit;
         let mut since_point = 0u64;
         let mut checked = 0u64;
         let mut open: Option<OpenFile> = None;
@@ -3492,6 +3524,7 @@ impl Run<'_> {
                         punching,
                         &mut punched,
                         &written,
+                        end,
                     ) {
                         Ok(punching) => punching,
                         // A stop request during the read back: the point
@@ -3535,6 +3568,7 @@ impl Run<'_> {
         punching: Option<Punch>,
         punched: &mut u64,
         written: &[Written],
+        unit_end: u64,
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
             f.file
@@ -3569,6 +3603,7 @@ impl Run<'_> {
         read_back(written, self.checking(out), false)?;
 
         let byte = point.bit / 8;
+        let start = point.unit;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
         self.journal.save(&self.paths)?;
@@ -3589,7 +3624,9 @@ impl Run<'_> {
             // earlier covers it; it still never reaches `byte`, the point a
             // resume parses.
             *punched = byte.saturating_sub(punch.overlap);
-            (self.progress.on_commit)(self.job.top - byte);
+            // What is left of the archive: the unit's end less what was
+            // freed inside it, which is `top - byte` for a whole archive.
+            (self.progress.on_commit)(unit_end - (byte - start));
         }
         crash_point("stream-after-punch");
         Ok(punching)
@@ -5795,6 +5832,100 @@ mod tests {
             units,
             tail_start,
         }
+    }
+
+    /// Three units at 40, 20 and 0 of a 64 byte archive, as a job holds them.
+    fn three_units(test: &str) -> (PathBuf, Job) {
+        let (dir, storage) = storage(test);
+        let units = vec![unit(40, "c", 24), unit(20, "b", 20), unit(0, "a", 20)];
+        (dir, Job::build(storage, opened(units, 60), 64).unwrap())
+    }
+
+    fn point(unit: u64, bit: u64) -> Resume {
+        Resume {
+            unit,
+            written: 3,
+            bit,
+            crc: 0,
+            stream: None,
+        }
+    }
+
+    /// A unit's bytes end where the unit extracted before it begins, and the
+    /// first one's at the top of the archive.
+    #[test]
+    fn a_unit_ends_where_the_one_before_it_begins() {
+        let (dir, job) = three_units("unit-end");
+        assert_eq!(
+            [job.unit_end(0), job.unit_end(1), job.unit_end(2)],
+            [64, 40, 20]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A resume point names its unit by offset, and it need not be the first
+    /// one left.
+    #[test]
+    fn a_resume_point_finds_its_unit_by_offset() {
+        let (dir, mut job) = three_units("open-unit");
+        assert_eq!(job.open_unit(), None);
+        job.resume = Some(point(20, 200));
+        assert_eq!(job.open_unit(), Some(1));
+        assert_eq!(job.open_entry().unwrap().path, Path::new("b"));
+        assert_eq!(job.open_path(), Some(Path::new("b")));
+        assert!(job.resumed(1).is_some() && job.resumed(0).is_none());
+        // A point at no unit's start is no open file.
+        job.resume = Some(point(21, 200));
+        assert_eq!(job.open_unit(), None);
+        assert!(job.open_entry().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The crashed output a run keeps is the open file of the unit the point
+    /// is in, wherever that unit is; the others' go.
+    #[test]
+    fn uncommitted_output_keeps_the_open_file_of_a_later_unit() {
+        let (dir, mut job) = three_units("uncommitted-open");
+        let out = scratch("uncommitted-open-out");
+        for name in ["a", "b", "c"] {
+            fs::write(out.join(name), b"x").unwrap();
+        }
+        job.started = true;
+        job.resume = Some(point(20, 200));
+        let names = |found: Vec<(PathBuf, u64)>| {
+            let mut n: Vec<_> = found.into_iter().map(|(p, _)| p).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(job.uncommitted(&out)), [out.join("a"), out.join("c")]);
+        assert_eq!(
+            names(job.discarded_output(&out)),
+            [out.join("a"), out.join("b"), out.join("c")]
+        );
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a resume point already freed is counted from its unit's start,
+    /// not the archive's.
+    #[test]
+    fn a_resumed_unit_has_freed_only_what_is_past_its_start() {
+        let (dir, mut job) = three_units("solid-cost");
+        job.punch.set(None).ok();
+        let profile = Profile {
+            files: 100,
+            links: 0,
+            lead: 0,
+            gap: 0,
+        };
+        // Nothing freed yet, then 10 bytes into the unit at 20.
+        assert_eq!(job.solid_cost(1, &profile, 50, true).1, 50);
+        job.resume = Some(point(20, 30 * 8));
+        assert_eq!(job.solid_cost(1, &profile, 50, true).1, 60);
+        // A point before the unit's start frees nothing of it.
+        job.resume = Some(point(20, 10 * 8));
+        assert_eq!(job.solid_cost(1, &profile, 50, true).1, 50);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An empty folder of this test's own, under the system's temporary one.
