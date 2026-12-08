@@ -27,5 +27,6 @@ pub mod replace;
 pub mod restore;
 pub mod session;
 mod sfv;
+pub mod sha256;
 
 pub use engine::human;

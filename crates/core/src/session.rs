@@ -1600,6 +1600,17 @@ pub fn check_sfv(storage: &Storage, cancelled: &dyn Fn() -> bool) -> Result<Opti
     crate::sfv::check_volumes_cancellable(storage, cancelled)
 }
 
+/// Compares the archive's bytes (all volumes joined, in order) with a
+/// SHA-256 the person has. Only for an archive not yet started: once it has
+/// been cut, its bytes are no longer the ones the hash was made of.
+pub fn check_sha256(
+    storage: &Storage,
+    expected: &crate::sha256::Sha256Sum,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    crate::sha256::check_sha256(storage, expected, cancelled)
+}
+
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
 pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {
