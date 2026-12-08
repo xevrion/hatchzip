@@ -1687,6 +1687,15 @@ pub fn check_sha256(
     crate::sha256::check_sha256(storage, expected, cancelled)
 }
 
+/// A checksum file next to the archive that lists it (`SHA256SUMS`,
+/// `sha256sums.txt`, `<archive>.sha256`), to check with
+/// [`ChecksumFile::check`](crate::sha256::ChecksumFile::check) before
+/// anything is modified. Like [`check_sha256`], only for an archive not yet
+/// started, and only ever a reason to stop.
+pub fn find_checksum_file(storage: &Storage) -> Option<crate::sha256::ChecksumFile> {
+    crate::sha256::ChecksumFile::find(storage)
+}
+
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
 pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {

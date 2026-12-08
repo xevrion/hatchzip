@@ -28,7 +28,7 @@ use hatchzip_core::human;
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, display_name, locate};
-use hatchzip_core::sha256::Sha256Sum;
+use hatchzip_core::sha256::{ChecksumFile, Sha256Sum};
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -279,6 +279,7 @@ fn run(mut command: Command) -> Result<u8> {
             replace,
             verify_first,
             sha256,
+            no_checksum_file,
             space,
             yes,
             nested,
@@ -303,6 +304,7 @@ fn run(mut command: Command) -> Result<u8> {
                 skip_existing: replace.skip_existing,
                 verify_first,
                 sha256,
+                no_checksum_file,
                 keep_free: space.keep_free,
                 yes,
                 several: false,
@@ -1202,13 +1204,53 @@ fn check_sha256(storage: &Storage, expected: &Sha256Sum) -> Result<()> {
     result
 }
 
+/// The same check against a checksum file found next to the archive. Says
+/// which file before the read starts, since nobody asked for it, and gives
+/// back what matched.
+fn check_checksum_file(storage: &Storage, file: &ChecksumFile) -> Result<String> {
+    let name = file.path().file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    say!("Found {name}: checking the archive against it (--no-checksum-file skips this).");
+    let reads = storage.reads();
+    reads.reset();
+    let reading = Reading::show(&reads);
+    let result = file.check(storage, &|| STOP.load(Ordering::Relaxed));
+    reading.finish();
+    // The file was not asked for, and may be stale or for another download.
+    if let Err(e) = &result
+        && !STOP.load(Ordering::Relaxed)
+    {
+        bail!("{e:#}. If {name} is not for this archive, --no-checksum-file skips it");
+    }
+    result?;
+    Ok(match file.whole() {
+        Some(sum) => format!("the archive is {sum}, as {name} lists it."),
+        None => format!(
+            "{} of {} volumes checked against {name}.",
+            file.volumes(),
+            storage.parts().len()
+        ),
+    })
+}
+
 /// A resumed extraction has cut the archive already, so no hash of the
-/// original can match it any more.
-fn skip_sha256_note(opts: &Options) {
+/// original can match it any more. `storage` is what is left of it.
+fn skip_sha256_note(opts: &Options, storage: Option<&Storage>) {
     if opts.sha256.is_some() {
         say!(
             "Skipping --sha256: this extraction was started already, so the archive is no longer \
              as it was."
+        );
+    } else if !opts.no_checksum_file
+        && let Some(file) = storage.and_then(session::find_checksum_file)
+    {
+        say!(
+            "Skipping the check against {}: this extraction was started already, so the archive \
+             is no longer as it was.",
+            file.path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
         );
     }
 }
@@ -1981,6 +2023,8 @@ struct Options {
     verify_first: bool,
     /// The SHA-256 the archive has to have before anything is modified.
     sha256: Option<Sha256Sum>,
+    /// Checksum files next to the archive are not looked for.
+    no_checksum_file: bool,
     keep_free: u64,
     yes: bool,
     /// Several archives: the summary says how to continue, not each one.
@@ -2301,7 +2345,7 @@ fn extract(
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
-            skip_sha256_note(opts);
+            skip_sha256_note(opts, None);
             let done = engine::finish_orphaned(&mut journal, &paths)?;
             if let Some(warning) = &done.warning {
                 eprintln!("warning: {warning}");
@@ -2330,7 +2374,7 @@ fn extract(
             });
         }
         State::Resume(mut job, mut journal) => {
-            skip_sha256_note(opts);
+            skip_sha256_note(opts, Some(&job.storage));
             let keep = session::keeps_archive(&journal, opts.keep)?;
             if journal.only.is_some() && opts.only.is_none() {
                 say!(
@@ -2404,21 +2448,33 @@ fn extract(
                     existing_files(found.len())
                 );
             }
-            if let Some(expected) = &opts.sha256 {
-                match check_sha256(&job.storage, expected) {
-                    Ok(()) => say!("{GOOD}SHA-256 matches:{GOOD:#} the archive is {expected}."),
-                    Err(e) => {
-                        eprintln!("{ERROR}error:{ERROR:#} {e:#}");
-                        return Ok(Ended::Stopped {
-                            code: if STOP.load(Ordering::Relaxed) {
-                                EXIT_PAUSED
-                            } else {
-                                EXIT_DAMAGED
-                            },
-                            saved: false,
-                        });
-                    }
+            // A hash that was typed wins over a file that happens to be
+            // there. Either can only stop the run here.
+            let hashed = if let Some(expected) = &opts.sha256 {
+                Some(
+                    check_sha256(&job.storage, expected)
+                        .map(|()| format!("the archive is {expected}.")),
+                )
+            } else if opts.no_checksum_file {
+                None
+            } else {
+                session::find_checksum_file(&job.storage)
+                    .map(|file| check_checksum_file(&job.storage, &file))
+            };
+            match hashed {
+                Some(Ok(what)) => say!("{GOOD}SHA-256 matches:{GOOD:#} {what}"),
+                Some(Err(e)) => {
+                    eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+                    return Ok(Ended::Stopped {
+                        code: if STOP.load(Ordering::Relaxed) {
+                            EXIT_PAUSED
+                        } else {
+                            EXIT_DAMAGED
+                        },
+                        saved: false,
+                    });
                 }
+                None => {}
             }
             if opts.verify_first
                 && let Err(e) = verify(&job, opts.skip_damaged)

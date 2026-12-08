@@ -179,6 +179,14 @@ pub enum Command {
             `cat game.7z.* | sha256sum` gives it. An extraction that is being resumed has \
             already cut the archive, so its hash can no longer match: the check is skipped \
             with a note.\n\n\
+            Without --sha256, a checksum file next to the archive is used the same way when \
+            it lists the archive by name: ARCHIVE.sha256, SHA256SUMS or sha256sums.txt, the \
+            first of them that does, with lines as sha256sum writes them (`HEX  NAME` or \
+            `HEX *NAME`; ARCHIVE.sha256 may hold the hash alone). For a split set, a line \
+            for a volume is that volume's hash, and a line for the name without the volume \
+            number (game.7z for game.7z.001) is the hash of all volumes joined. Volumes the \
+            file does not list are not checked. The file can only stop a run: nothing else \
+            is skipped because it matched. --no-checksum-file turns this off.\n\n\
             With --only, only the entries given, and everything inside the folders among \
             them, are extracted, with paths as list shows them. The archive is kept, as with \
             --keep-archive, which --only implies: the entries left out remain in it. A hard \
@@ -237,6 +245,11 @@ pub enum Command {
         /// order. Skipped when resuming. Takes one archive
         #[arg(long, value_name = "HEX")]
         sha256: Option<Sha256Sum>,
+        /// Do not look for SHA256SUMS, sha256sums.txt or ARCHIVE.sha256 next to
+        /// the archive, which is otherwise checked like --sha256 when it lists
+        /// the archive
+        #[arg(long)]
+        no_checksum_file: bool,
         #[command(flatten)]
         space: Space,
         /// Skip the confirmation prompt (required outside a terminal, unless
