@@ -246,15 +246,86 @@ pub fn sync_root(path: &Path) -> Option<String> {
 /// `.hatchzip-part` is added to a file's path while it is written.
 pub const MAX_PATH_LEN: usize = 1023 - ".hatchzip-part".len();
 
-/// macOS has no `syncfs`. `File::sync_all` issues `F_FULLFSYNC` there, which
-/// is the only call that gets data past the drive's own cache.
+/// macOS has no `syncfs`, so every file and folder of a batch is handed to
+/// the drive on its own ([`stage_file`], [`stage_dir`]) before
+/// [`sync_batch`].
 pub const SYNC_EACH_FILE: bool = true;
 
-/// Each file is flushed as it is finished.
+/// Each file is flushed or staged as it is finished.
 pub const DEFER_FILE_SYNC: bool = false;
 
-pub fn sync_batch(_output: &Path) -> io::Result<()> {
-    Ok(())
+/// Whether a file system of this name keeps what fcntl(2) says of
+/// `F_FULLFSYNC`: it "drains the entire queue of the device", so "data that
+/// had been fsync'd on the same device before is guaranteed to be persisted
+/// when this call returns". APFS and HFS+ are the two that Git's
+/// `core.fsyncMethod=batch`, which flushes the same way, is documented to
+/// be as safe on as a flush per file. Every other one keeps a flush of its
+/// own per file.
+fn flushes_together(kind: &[u8]) -> bool {
+    matches!(kind, b"apfs" | b"hfs")
+}
+
+/// Whether one `F_FULLFSYNC` of the folder `out` also covers `file`: both
+/// are on one volume, and it is one of [`flushes_together`]. A folder below
+/// `out` can be another volume's mount point.
+fn staged_with(file: &File, out: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: all zeros is a valid `statfs`, which the call fills.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    let (dev, out_dev) = (file.metadata()?.dev(), std::fs::metadata(out)?.dev());
+    Ok(covered(kind.to_bytes(), dev, out_dev))
+}
+
+/// [`staged_with`] once the file system's name and both devices are known.
+fn covered(kind: &[u8], dev: u64, out_dev: u64) -> bool {
+    flushes_together(kind) && dev == out_dev
+}
+
+/// Hands a file or folder a batch is done with to the drive. `fsync` moves
+/// its data and attributes there and reports a failed write, without asking
+/// the drive to empty its own cache, which is what makes `F_FULLFSYNC` slow:
+/// one per file is where an archive of many small files spent its time.
+/// Nothing staged is durable until [`sync_batch`] has returned for `out`.
+/// What that call would not cover is flushed in full here instead.
+fn stage(file: &File, out: &Path) -> io::Result<()> {
+    if !staged_with(file, out)? {
+        return file.sync_all();
+    }
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// Stages a file a batch has finished writing; see [`stage`].
+pub fn stage_file(file: &File, out: &Path) -> io::Result<()> {
+    stage(file, out)
+}
+
+/// Stages a folder that holds new names of a batch; see [`stage`].
+pub fn stage_dir(dir: &Path, out: &Path) -> io::Result<()> {
+    stage(&File::open(dir)?, out)
+}
+
+/// Makes durable everything staged for the batch in `out`: one
+/// `F_FULLFSYNC`, which `File::sync_all` issues here and which is the only
+/// call that gets data past the drive's own cache. It is asked of `out`
+/// itself, so the folder is flushed by it as well. Where nothing was only
+/// staged, it is one flush more than needed.
+pub fn sync_batch(out: &Path) -> io::Result<()> {
+    File::open(out)?.sync_all()
 }
 
 /// Whether this system can treat different names as one file on a case-sensitive
@@ -407,5 +478,59 @@ impl RarName {
 
     pub fn open_data(&self, mode: std::ffi::c_uint) -> unrar_ng_sys::OpenArchiveDataEx {
         unrar_ng_sys::OpenArchiveDataEx::new(self.0.as_ptr(), mode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::Write;
+
+    /// One flush for a batch is only relied on where it is documented.
+    /// FAT, exFAT, a network share and a FUSE volume keep one per file.
+    #[test]
+    fn only_apfs_and_hfs_flush_a_batch_together() {
+        for kind in ["apfs", "hfs"] {
+            assert!(super::flushes_together(kind.as_bytes()), "{kind}");
+        }
+        for kind in ["msdos", "exfat", "smbfs", "nfs", "macfuse", "udf", ""] {
+            assert!(!super::flushes_together(kind.as_bytes()), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_batch_is_staged_and_flushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        let mut file = File::create(out.join("file")).unwrap();
+        file.write_all(b"data").unwrap();
+        let (kind, _) = super::file_system(out).unwrap();
+        assert_eq!(
+            super::staged_with(&file, out).unwrap(),
+            super::flushes_together(kind.as_bytes()),
+            "{kind}"
+        );
+        super::stage_file(&file, out).unwrap();
+        super::stage_dir(out, out).unwrap();
+        super::sync_batch(out).unwrap();
+    }
+
+    /// A flush of the output folder says nothing about a file on another
+    /// volume, which a mount point below it can lead to, so such a file is
+    /// never left to it. A second APFS volume with a device of its own is
+    /// not cheap to get in a unit test: the system volume shares its device
+    /// number with the data volume, and mounting a disk image is too heavy
+    /// here. So the device check is tested through [`super::covered`], and
+    /// a real file only for a file system outside the list, devfs.
+    #[test]
+    fn a_file_on_another_volume_is_not_left_to_the_batch_flush() {
+        assert!(super::covered(b"apfs", 7, 7));
+        assert!(!super::covered(b"apfs", 7, 8));
+        assert!(!super::covered(b"hfs", 8, 7));
+        assert!(!super::covered(b"msdos", 7, 7));
+
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = File::open("/dev/null").unwrap();
+        assert!(!super::staged_with(&elsewhere, dir.path()).unwrap());
     }
 }

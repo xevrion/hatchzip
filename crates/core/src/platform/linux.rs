@@ -230,6 +230,18 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Flushes a file a batch has finished writing, where `SYNC_EACH_FILE` says
+/// each one is, as on Android. Nothing there flushes several files at once,
+/// so the file is durable when this returns.
+pub fn stage_file(file: &File, _out: &Path) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Flushes a folder that holds new names of a batch; see [`stage_file`].
+pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
+    sync_dir(dir)
+}
+
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
 /// `Ok(false)` when the filesystem can't, as FAT32 and exFAT can't. The
 /// kernel zeroes partial blocks at either end and frees the whole ones in

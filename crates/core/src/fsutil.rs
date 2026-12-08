@@ -103,6 +103,13 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
     platform::sync_dir(dir).with_context(|| format!("syncing directory {}", dir.display()))
 }
 
+/// [`sync_dir`] for a folder of a batch extracted into `out`. Where the
+/// system flushes a batch's files and folders together, the folder is
+/// durable only once `platform::sync_batch(out)` has returned as well.
+pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
+    platform::stage_dir(dir, out).with_context(|| format!("syncing directory {}", dir.display()))
+}
+
 /// Whether punching holes in files in `dir` really gives space back. The
 /// answer depends on the filesystem, and a call can succeed without freeing
 /// anything (NTFS on a file not marked sparse), so it is tried on a scratch
