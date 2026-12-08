@@ -64,7 +64,7 @@ pub fn open(
         Some(t) => (t.start, None),
         None => (
             fresh_checks(&mut zip, storage.reader(None))?,
-            index_doubt(storage, &zip)?,
+            index_doubt(storage, &mut zip)?,
         ),
     };
     listing("zip", storage, zip, tail_start, password, refusal)
@@ -486,11 +486,15 @@ fn refuse_lone_segment(storage: &Storage) -> Result<()> {
 /// Why the index the zip crate read may not be trusted to cut and remove
 /// the archive by, if it may not: it names no entries while the file holds
 /// bytes before it, or another end record that fits holds together as
-/// well. A comment can hold a whole end record of its own, and the crate takes
+/// well and is not part of an entry's data. A comment can hold a whole end
+/// record of its own, and the crate takes
 /// the one nearest the end. Reading the archive while it is kept goes by
 /// that record as other tools do; only cutting it needs the doubt settled.
 /// The rule is the one [`rebuild_index`] applies to the saved tail.
-fn index_doubt<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result<Option<String>> {
+fn index_doubt<R: Read + Seek>(
+    storage: &Storage,
+    zip: &mut ZipArchive<R>,
+) -> Result<Option<String>> {
     let len = storage.original_len();
     let want = len.min(END_SEARCH);
     let base = len - want;
@@ -527,23 +531,61 @@ fn index_doubt<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result
     // directory lies further back is not counted as holding together.
     let lowest = len.saturating_sub(crate::engine::max_tail());
     let mut from = base;
+    let mut claimed = Vec::with_capacity(candidates.len());
     for &at in &candidates {
-        let claimed = if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) {
+        let start = if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) {
             zip64_end_for_locator(&mut r, &t, base, at - 20)
                 .and_then(|(end, rec)| end.checked_sub(u64_at(&rec, 40)?))
         } else {
             u32_at(&t, at + 12).and_then(|s| (base + at as u64).checked_sub(u64::from(s)))
         };
-        if let Some(start) = claimed.filter(|&start| start >= lowest) {
+        if let Some(start) = start.filter(|&start| start >= lowest) {
             from = from.min(start);
         }
+        claimed.push(start);
     }
     let all = read_at(&mut r, from, (len - from) as usize)?;
-    let holding = candidates
+    // Each record that holds together, as the bytes it spans: from its
+    // central directory to the end of its comment.
+    let mut holding: Vec<(Option<u64>, u64)> = candidates
         .iter()
-        .filter(|&&at| rebuild_from(&all, from, (base - from) as usize + at, len).is_ok())
-        .count();
-    Ok((holding > 1).then(|| two.into()))
+        .zip(claimed)
+        .filter(|&(&at, _)| rebuild_from(&all, from, (base - from) as usize + at, len).is_ok())
+        .map(|(&at, start)| {
+            let comment = u64::from(u16_at(&t, at + 20).unwrap_or(0));
+            (start, base + at as u64 + 22 + comment)
+        })
+        .collect();
+    if holding.len() < 2 {
+        return Ok(None);
+    }
+    // A ZIP whose last entries are stored ZIPs (a .jar, an .apk) has their
+    // end records near its own, and each holds together. One that lies
+    // wholly inside an entry's data in the index the crate read is that
+    // entry's content. The crate refuses entries that run into its central
+    // directory, so such a record lies before that directory and cannot be
+    // in its comment. Only counted when the crate's record is one of those
+    // that hold, so the entries it read are measured against a record this
+    // check accepts.
+    let own = zip.central_directory_start();
+    if holding.iter().any(|&(start, _)| start == Some(own)) {
+        let mut data = Vec::with_capacity(zip.len());
+        for i in 0..zip.len() {
+            let f = zip.by_index_raw(i)?;
+            let start = f.data_start().unwrap_or(f.header_start());
+            if let Some(end) = start.checked_add(f.compressed_size()) {
+                data.push(start..end);
+            }
+        }
+        holding.retain(|&(start, end)| {
+            start == Some(own)
+                || !start.is_some_and(|start| {
+                    data.iter()
+                        .any(|d| d.start <= start && end <= d.end && d.end <= own)
+                })
+        });
+    }
+    Ok((holding.len() > 1).then(|| two.into()))
 }
 
 const CDFH: u32 = 0x0201_4b50;
@@ -2218,6 +2260,67 @@ mod tests {
         end_records(&mut zip64, true, 0, 1, cd_size, cd_offset, &comment);
         let why = in_place_refusal(&zip64).expect("ZIP64 with decoy should be refused");
         assert!(why.contains("more than one readable index"), "{why}");
+    }
+
+    /// A ZIP of stored entries named and filled as given, in that order.
+    fn stored_entries(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            w.start_file(
+                *name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// A stored ZIP as the last entry puts its end record near the
+    /// archive's own, where it holds together too. It is the entry's
+    /// data, so the archive still extracts in place, with or without a
+    /// comment of its own or of the archive.
+    #[test]
+    fn a_stored_zip_as_the_last_entry_extracts_in_place() {
+        let big = vec![0x5A; 200_000];
+        let inner = stored_zip(100);
+        let inner_commented = with_comment(stored_zip(100), b"inner comment");
+        let nested = stored_entries(&[("a.zip", &with_comment(stored_zip(50), b"x"))]);
+        for (name, data) in [
+            ("inner.zip", &inner),
+            ("lib.jar", &inner_commented),
+            ("nested.zip", &nested),
+        ] {
+            let bytes = stored_entries(&[("big.bin", &big), (name, data)]);
+            assert_eq!(in_place_refusal(&bytes), None, "{name}");
+            let bytes = with_comment(bytes, b"outer comment");
+            assert_eq!(in_place_refusal(&bytes), None, "{name} with a comment");
+        }
+        // The same with only the inner ZIP stored, so the archive's own
+        // records are the only bytes after it.
+        let bytes = stored_entries(&[("lib.jar", &inner)]);
+        assert_eq!(in_place_refusal(&bytes), None);
+    }
+
+    /// An entry's data does not excuse a whole ZIP in the comment: it lies
+    /// past the archive's central directory, so it is still counted.
+    #[test]
+    fn a_zip_in_the_comment_refuses_with_a_stored_zip_entry_too() {
+        let bytes = stored_entries(&[("big.bin", &[0x5A; 4096]), ("lib.jar", &stored_zip(100))]);
+        let bytes = with_comment(bytes, &stored_zip(100));
+        let why = in_place_refusal(&bytes).expect("in place should be refused");
+        assert!(why.contains("more than one readable index"), "{why}");
+    }
+
+    /// The inner ZIP's record names one part, so a split set whose last
+    /// entry is a stored ZIP reads through its own record alone.
+    #[test]
+    fn a_split_set_with_a_stored_zip_as_the_last_entry_parses() {
+        let zip = stored_entries(&[("big.bin", &[0x5A; 20_000]), ("lib.jar", &stored_zip(100))]);
+        let (joined, parts) = split_set(&zip, 7_000, false);
+        assert!(parts.len() > 2);
+        let index = parse_split(&mut read_joined(&joined), 0, &parts).unwrap();
+        assert_eq!(index.entries.len(), 2);
     }
 
     /// With no second record to contradict it, an empty index still
