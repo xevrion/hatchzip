@@ -1,3 +1,6 @@
+//! Linux. Android runs the same kernel, so `android.rs` takes everything
+//! here except the few items marked for Linux alone.
+
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -8,15 +11,17 @@ pub(crate) use super::unix::decode_rar_path;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
+#[cfg(target_os = "linux")]
+pub use super::unix::open_exclusive;
 
 pub use super::unix::{
     LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
     create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
-    name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, path_identity, path_len, read_back_open, read_back_read,
-    remove_same, rename_flushed, same_file, same_filesystem, set_len_now, symlink_is_ours,
-    sync_dir, unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
+    name_problem, names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow,
+    open_source, path_identity, path_len, read_back_open, read_back_read, remove_same,
+    rename_flushed, same_file, same_filesystem, set_len_now, symlink_is_ours, sync_dir,
+    unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -50,6 +55,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// `$XDG_STATE_HOME/hatchzip`, defaulting to `~/.local/state/hatchzip`.
+#[cfg(target_os = "linux")]
 pub fn state_dir() -> Option<std::path::PathBuf> {
     Some(
         super::absolute_env("XDG_STATE_HOME")
@@ -208,8 +214,10 @@ pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
 
 /// One `syncfs` per batch replaces an fsync per file, which matters when a
 /// batch holds thousands of small files.
+#[cfg(target_os = "linux")]
 pub const SYNC_EACH_FILE: bool = false;
 
+#[cfg(target_os = "linux")]
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     let f = File::open(output)?;
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
@@ -222,6 +230,7 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
 /// `Ok(false)` when the filesystem can't, as FAT32 and exFAT can't. The
 /// kernel zeroes partial blocks at either end and frees the whole ones in
 /// between, so the range needs no alignment.
+#[cfg(target_os = "linux")]
 pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     if len == 0 {
         return Ok(true);
