@@ -826,16 +826,24 @@ fn a_link_flush_failure_keeps_the_extraction_journal() {
         );
     };
 
-    let failed = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
-    assert!(
-        !failed.status.success(),
-        "a failed flush must stop extraction"
-    );
-    let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("simulated link flush failure"), "{stderr}");
     let journal = hatchzip_core::journal::Paths::for_archive(&archive).journal;
-    assert!(journal.exists());
-    check_links();
+    for (knob, said) in [
+        ("HATCHZIP_FAIL_LINK_FLUSH", "simulated link flush failure"),
+        (
+            "HATCHZIP_FAIL_LINK_FOLDER_FLUSH",
+            "simulated link folder flush failure",
+        ),
+    ] {
+        let failed = extract(&archive, &out, &[(knob, "1")]);
+        assert!(
+            !failed.status.success(),
+            "a failed flush must stop extraction"
+        );
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(stderr.contains(said), "{stderr}");
+        assert!(journal.exists());
+        check_links();
+    }
 
     // Once flushing works, a process interruption before folder metadata is
     // recoverable too.

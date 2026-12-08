@@ -39,7 +39,7 @@
 //! such as a solid 7z block, is still decoded whole, and what was not
 //! selected is read and discarded.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -4553,7 +4553,7 @@ fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> 
         })
         .collect();
     if failed.is_empty() {
-        return Ok(());
+        return flush_link_folders(links, out);
     }
     let mut msg = match failed.len() {
         1 => "1 link could not be created or flushed:".to_string(),
@@ -4585,6 +4585,32 @@ fn flush_link(path: &Path) -> Result<()> {
         platform::flush_renamed(path)
     };
     result.with_context(|| format!("flushing {}", path.display()))
+}
+
+/// On Linux and macOS a link's name is durable once its folder is flushed,
+/// and so is a folder made for it. The journal may be on another volume,
+/// so its removal orders neither. One `syncfs` on Linux, each folder on
+/// macOS; Windows flushed each name in [`flush_link`].
+fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    if test_knob("HATCHZIP_FAIL_LINK_FOLDER_FLUSH").is_some() {
+        bail!("simulated link folder flush failure");
+    }
+    platform::sync_batch(out).with_context(|| format!("flushing {}", out.display()))?;
+    if !platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    let dirs: BTreeSet<PathBuf> = links
+        .iter()
+        .flat_map(|link| link.path.ancestors().skip(1))
+        .map(|dir| out.join(dir))
+        .collect();
+    for dir in dirs {
+        fsutil::sync_dir(&dir)?;
+    }
+    Ok(())
 }
 
 fn make_link(link: &Link, out: &Path) -> Result<()> {
@@ -4666,7 +4692,14 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                     }
                     _ => {}
                 }
-                if let Err(e) = fs::copy(&target, &part)
+                // Linux flushes the copy with its folder's `syncfs`.
+                let copied =
+                    fs::copy(&target, &part).and_then(|_| match platform::SYNC_EACH_FILE {
+                        // Windows flushes only through a handle that can write.
+                        true => fs::OpenOptions::new().write(true).open(&part)?.sync_all(),
+                        false => Ok(()),
+                    });
+                if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
                 {
                     let _ = fs::remove_file(&part);
