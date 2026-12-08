@@ -574,6 +574,124 @@ mod tests {
         assert_eq!(plan_view(&resumed).normal, "-");
     }
 
+    /// The list of damaged entries picks the reason from what the engine
+    /// recorded, and the offer asks first only when the archive's data is
+    /// being removed. The one test in this crate that needs a window
+    /// platform, so it installs the testing one.
+    #[test]
+    fn damaged_entries_are_listed_with_their_reason() {
+        use crate::work::{Failure, Update, Written};
+        use crate::{Phase, TaskWindow};
+        use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+        use slint::ComponentHandle;
+
+        slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            mock_time: false,
+            threading: true,
+            renderer_name: Some("software".into()),
+        })))
+        .unwrap();
+        let ui = TaskWindow::new().unwrap();
+        let messages = ui.global::<Messages>();
+        let entry = |path: &str, size: u64, saved: u64, why: Damage| DamagedEntry {
+            path: path.into(),
+            size,
+            saved,
+            why,
+            reread_from: 0,
+        };
+        let damaged = vec![
+            entry("a.bin", 2_000, 0, Damage::Decode),
+            entry("b.bin", 2_000, 0, Damage::Checksum),
+            entry("c.bin", 2_000, 1_000, Damage::Decode),
+            entry("d.bin", 2_000, 2_000, Damage::Decode),
+            entry("e.bin", 2_000, 2_000, Damage::Checksum),
+            entry("f.bin", 2_000, 0, Damage::AfterDamage),
+        ];
+        let mut task = Task::extract("game.zip", Some(Path::new("/out")), true);
+        task.apply(Update::Extracted {
+            output: "/out".into(),
+            keep: true,
+            selected: false,
+            warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
+            damaged,
+            list: Some("/out/hatchzip-damaged-entries.txt".into()),
+        });
+        let view = localize(&task, &messages);
+        assert_eq!(view.phase, Phase::Done);
+        assert_eq!(view.message, messages.invoke_damaged_done());
+        assert_eq!(
+            view.damaged_summary,
+            messages.invoke_damaged_count(6, "6".into())
+        );
+        assert_eq!(
+            view.damaged_where,
+            messages.invoke_damaged_list_saved("/out/hatchzip-damaged-entries.txt".into())
+        );
+        let line = |path: &str, kind: i32, saved: &str, size: &str| {
+            messages.invoke_damaged_line(
+                path.into(),
+                kind,
+                saved.into(),
+                size.into(),
+                format!("{path}.damaged").into(),
+            )
+        };
+        let expected = [
+            line("a.bin", 0, "0 B", "2.0 KB"),
+            line("b.bin", 0, "0 B", "2.0 KB"),
+            line("c.bin", 3, "1.0 KB", "2.0 KB"),
+            line("d.bin", 4, "2.0 KB", "2.0 KB"),
+            line("e.bin", 2, "2.0 KB", "2.0 KB"),
+            line("f.bin", 1, "0 B", "2.0 KB"),
+        ]
+        .map(|l| l.to_string())
+        .join("\n");
+        assert_eq!(view.damaged_list, expected);
+        let lines: Vec<_> = expected.lines().collect();
+        assert!(lines[0].contains("nothing could be decoded"), "{expected}");
+        assert!(lines[1].contains("nothing could be decoded"), "{expected}");
+        assert!(lines[2].contains("1.0 KB of 2.0 KB"), "{expected}");
+        assert!(lines[3].contains("did not decode cleanly"), "{expected}");
+        assert!(lines[4].contains("checksum"), "{expected}");
+        assert!(lines[5].contains("follows a damaged entry"), "{expected}");
+
+        // A run with none shows none of it.
+        let mut task = Task::extract("game.zip", Some(Path::new("/out")), true);
+        task.apply(Update::Extracted {
+            output: "/out".into(),
+            keep: true,
+            selected: false,
+            warning: None,
+            nested: Vec::new(),
+            nested_partial: false,
+            written: Written::default(),
+            damaged: Vec::new(),
+            list: None,
+        });
+        let view = localize(&task, &messages);
+        assert!(view.damaged_list.is_empty() && view.damaged_summary.is_empty());
+
+        // Going past damage asks first when the archive's data is removed.
+        for keep in [true, false] {
+            let mut task = Task::extract("game.zip", Some(Path::new("/out")), keep);
+            task.apply(Update::Failed(Failure {
+                message: "damaged".into(),
+                resumable: true,
+                cancelled: false,
+                appeared: false,
+                damaged: true,
+            }));
+            let view = localize(&task, &messages);
+            assert!(view.damaged_offer);
+            assert_eq!(view.damaged_confirm, !keep);
+            assert_eq!(view.damaged_note, messages.invoke_damaged_offer(keep));
+        }
+    }
+
     #[test]
     fn plans_read_plainly() {
         let fits = plan_view(&plan(10_000_000_000, 3_000_000_000, 2_000_000_000));

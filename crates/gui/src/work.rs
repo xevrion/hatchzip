@@ -515,7 +515,7 @@ fn extract(
             session::clear_uncommitted(&job, &journal.output)?;
             (job, journal)
         }
-        State::Fresh(mut job, out) => {
+        State::Fresh(job, out) => {
             let out = match out.parent() {
                 Some(next_to) if here && session::single_root(&job) => {
                     session::retarget(&job, next_to)?
@@ -595,17 +595,7 @@ fn extract(
                 }));
                 return Ok(());
             }
-            // A run asked to go past damage before it started, which the
-            // window does after a restore. Refused before the journal exists
-            // when it cannot, as on the command line.
-            if skip_damaged {
-                session::check_skip_damaged(&job, &out, !found.is_empty())?;
-            }
-            let mut journal = session::begin(&job, &paths, out, keep_archive, choices.as_ref())?;
-            if skip_damaged && let Err(e) = session::skip_damaged(&mut job, &mut journal, &paths) {
-                paths.remove()?;
-                return Err(e);
-            }
+            let journal = session::begin(&job, &paths, out, keep_archive, choices.as_ref())?;
             (job, journal)
         }
     };
@@ -1729,9 +1719,21 @@ mod tests {
         counters.reset();
         go(&request, &counters);
         let done = seen.lock().unwrap().pop();
-        let Some(Update::Extracted { damaged, list, .. }) = done else {
+        let Some(Update::Extracted {
+            damaged,
+            list,
+            nested,
+            written,
+            ..
+        }) = done
+        else {
             panic!("the run goes past the damaged entry");
         };
+        // Nothing is at the damaged entry's own path, so the files the run
+        // wrote, which each nested archive is checked against, leave it out.
+        assert!(written.contains(&out.join("data/file6.bin")));
+        assert!(!written.contains(&out.join("data/file7.bin")));
+        assert!(nested.is_empty());
         let [entry] = &damaged[..] else {
             panic!("{damaged:?}");
         };
@@ -1743,27 +1745,9 @@ mod tests {
         assert!(!session::locate(&archive).unwrap().1.exists());
     }
 
-    /// With the archive kept, a run allowed to go past damage from the
-    /// start extracts a new archive past it.
-    #[test]
-    fn a_run_allowed_to_go_past_damage_does_not_stop_at_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = make_damaged_zip(dir.path());
-        let mut request = keep(&archive, Some(dir.path().join("out")));
-        assert!(!request.skips_damaged());
-        assert!(request.set_skip_damaged());
-        assert!(request.skips_damaged());
-        let counters = Arc::new(Counters::default());
-        let updates = collect(&request, &counters);
-        assert_eq!(
-            updates.last().map(String::as_str),
-            Some("extracted, archive kept")
-        );
-    }
-
-    /// Nor is such an extraction stopped here, where the restore would end
-    /// as an ordinary one without a word about the damaged entries: it
-    /// fails with a message that names `hatchzip restore`, and stays as it
+    /// A restore of an extraction that went past damage is not done here,
+    /// where it would end as an ordinary one without a word about the
+    /// damaged entries: it fails with a message that names `hatchzip restore`, and stays as it
     /// was.
     #[test]
     fn an_extraction_that_goes_past_damage_is_restored_from_the_command_line() {

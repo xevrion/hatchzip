@@ -218,8 +218,19 @@ fn build_in(
             {
                 let _ = open::that_detached(out);
             }
-            // Hiding the only window ends the app, as the close button does.
-            if close && let Some(ui) = weak.upgrade() {
+            // The list of damaged entries is what the person has to read, so
+            // a run that went past damage stays open. Hiding the only window
+            // ends the app, as the close button does.
+            let damaged = r.upgrade().is_some_and(|r| {
+                r.task
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| !t.damaged.is_empty())
+            });
+            if close
+                && !damaged
+                && let Some(ui) = weak.upgrade()
+            {
                 let _ = ui.hide();
             }
         });
