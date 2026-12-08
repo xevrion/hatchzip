@@ -100,6 +100,7 @@ pub(crate) fn job_for(
                 only: None,
                 nested: None,
                 selected_rar: Vec::new(),
+                skip_damaged: false,
             },
         ),
         None => (
@@ -144,6 +145,7 @@ pub(crate) fn nested_job(
             only: None,
             nested: Some(written),
             selected_rar: Vec::new(),
+            skip_damaged: false,
         },
     )
 }
@@ -275,6 +277,8 @@ fn build_in(
     ui.on_give_back(move || r.give_back());
     let r = runner.clone();
     ui.on_lower_reserve(move || r.lower_reserve());
+    let r = runner.clone();
+    ui.on_skip_damaged(move || r.skip_damaged());
     crate::password::host_in!(ui);
     crate::replace::host_in!(ui);
     let r = runner.clone();

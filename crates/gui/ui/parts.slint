@@ -1,4 +1,4 @@
-import { Button, CheckBox, LineEdit, Spinner, Palette } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
 import { Theme, Meter } from "theme.slint";
 
 export enum Phase {
@@ -82,6 +82,17 @@ export struct TaskView {
     // amount to name in it. An empty amount means it fits with no reserve.
     lower-reserve: bool,
     reserve-amount: string,
+    // The run stopped at a damaged entry and can go on past it. `damaged-note`
+    // says what that means; `damaged-confirm` asks first, since it removes the
+    // entries' data from the archive.
+    damaged-offer: bool,
+    damaged-confirm: bool,
+    damaged-note: string,
+    // After a run that went past damaged entries: how many, one line each,
+    // and where the list was saved.
+    damaged-summary: string,
+    damaged-list: string,
+    damaged-where: string,
 }
 
 component Row inherits HorizontalLayout {
@@ -305,6 +316,37 @@ export component Outcome inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
+    if root.task.damaged-offer: Text {
+        text: root.task.damaged-note;
+        wrap: word-wrap;
+        height: self.preferred-height;
+        font-size: Theme.small-size;
+    }
+    if root.task.damaged-summary != "": Text {
+        text: root.task.damaged-summary;
+        wrap: word-wrap;
+        height: self.preferred-height;
+        font-weight: 600;
+        color: Theme.danger;
+    }
+    // A long list scrolls instead of pushing the buttons out of the window.
+    if root.task.damaged-summary != "": ScrollView {
+        height: min(damaged-lines.preferred-height, 110px);
+        content-height: damaged-lines.preferred-height;
+        damaged-lines := Text {
+            width: parent.width - 14px;
+            text: root.task.damaged-list;
+            wrap: word-wrap;
+            font-size: Theme.small-size;
+        }
+    }
+    if root.task.damaged-where != "": Text {
+        text: root.task.damaged-where;
+        wrap: word-wrap;
+        height: self.preferred-height;
+        color: Theme.muted;
+        font-size: Theme.small-size;
+    }
 }
 
 export component Busy inherits HorizontalLayout {
@@ -338,25 +380,44 @@ export component TaskButtons inherits HorizontalLayout {
     callback back();
     callback give-back();
     callback lower-reserve();
+    callback skip-damaged();
+    // The person pressed "Continue past damaged entries" and is being asked
+    // to confirm; nothing else is offered until they answer.
+    property <bool> asking: false;
 
     alignment: end;
     spacing: 8px;
 
-    if root.task.can-give-back: Button {
+    if root.asking: Button {
+        text: @tr("Cancel");
+        clicked => {
+            root.asking = false;
+        }
+    }
+    if root.asking: Button {
+        text: @tr("Remove their data and continue");
+        primary: true;
+        clicked => {
+            root.asking = false;
+            root.skip-damaged();
+        }
+    }
+
+    if !root.asking && root.task.can-give-back: Button {
         text: @tr("Restore archive");
         clicked => {
             root.give-back();
         }
     }
 
-    if !root.closable && (root.task.phase == Phase.paused || root.task.phase == Phase.failed || root.task.phase == Phase.no-space || (root.task.phase == Phase.done && !root.task.can-open-folder)): Button {
+    if !root.asking && !root.closable && (root.task.phase == Phase.paused || root.task.phase == Phase.failed || root.task.phase == Phase.no-space || (root.task.phase == Phase.done && !root.task.can-open-folder)): Button {
         text: @tr("Back");
         clicked => {
             root.back();
         }
     }
     // Checking and testing are safe to cut short, so they can be cancelled.
-    if root.closable && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
+    if !root.asking && root.closable && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
         text: root.task.phase == Phase.checking || root.task.phase == Phase.verifying ? @tr("Cancel") : @tr("Close");
         clicked => {
             root.close();
@@ -376,12 +437,24 @@ export component TaskButtons inherits HorizontalLayout {
             root.resume();
         }
     }
-    if root.task.can-retry && (root.task.phase == Phase.failed || root.task.phase == Phase.no-space): Button {
+    if !root.asking && root.task.can-retry && (root.task.phase == Phase.failed || root.task.phase == Phase.no-space): Button {
         text: root.task.phase == Phase.no-space ? @tr("Check again") : @tr("Retry");
-        // The way forward, unless the offer of a smaller reserve is.
-        primary: !(root.offer-reserve && root.task.lower-reserve);
+        // The way forward, unless the offer of a smaller reserve or of going
+        // past damage is.
+        primary: !(root.offer-reserve && root.task.lower-reserve) && !root.task.damaged-offer;
         clicked => {
             root.resume();
+        }
+    }
+    if !root.asking && root.task.damaged-offer && root.task.phase == Phase.failed: Button {
+        text: @tr("Continue past damaged entries");
+        primary: true;
+        clicked => {
+            if (root.task.damaged-confirm) {
+                root.asking = true;
+            } else {
+                root.skip-damaged();
+            }
         }
     }
     if root.offer-reserve && root.task.lower-reserve: Button {
@@ -391,13 +464,13 @@ export component TaskButtons inherits HorizontalLayout {
             root.lower-reserve();
         }
     }
-    if root.task.phase == Phase.done && root.task.inside != "": Button {
+    if !root.asking && root.task.phase == Phase.done && root.task.inside != "": Button {
         text: root.task.inside;
         clicked => {
             root.extract-inside();
         }
     }
-    if root.task.phase == Phase.done && root.task.can-open-folder: Button {
+    if !root.asking && root.task.phase == Phase.done && root.task.can-open-folder: Button {
         text: @tr("Open folder");
         primary: true;
         clicked => {

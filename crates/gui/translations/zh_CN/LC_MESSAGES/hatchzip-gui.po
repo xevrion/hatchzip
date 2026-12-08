@@ -622,3 +622,40 @@ msgstr "选择 RAR 分卷 {}"
 
 msgid "RAR volume {} is still missing. Reopen the archive to try again."
 msgstr "仍缺少 RAR 分卷 {}。请重新打开压缩包再试一次。"
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "解压完成，但损坏的条目除外。"
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "压缩包中有 {} 个条目已损坏，未能完整解压。"
+
+msgid "This list is saved in {}."
+msgstr "此列表已保存在 {} 中。"
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "压缩包中有条目已损坏，其数据无法解码。HatchZip 可以跳过损坏的条目继续：每个条目能解码的部分会以在原名后加 .damaged 的名称保存，其余条目照常解压。压缩包会保留，因此不会丢失任何内容。"
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "压缩包中有条目已损坏，其数据无法解码。HatchZip 可以跳过损坏的条目继续：每个条目能解码的部分会以在原名后加 .damaged 的名称保存，其余条目照常解压。之后，损坏条目的数据会连同其余数据一起从压缩包中移除，其他程序也就无法再尝试读取。在固实块中，位于无法解码的数据之后的文件会丢失，且不会保存任何内容。"
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}：无法解码任何内容，因此未保存任何数据。"
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}：已丢失且未保存任何内容，因为它位于同一固实块中某个损坏条目之后。"
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}：已将 {} 保存为 {}，但其数据与校验和不符，因此其中一部分有误。"
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{0}：{2} 中的 {1} 已保存为 {3}，其数据解码到此为止。"
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}：已将 {} 保存为 {}，但其数据未能无误地解码到末尾。"
+
+msgid "Remove their data and continue"
+msgstr "移除其数据并继续"
+
+msgid "Continue past damaged entries"
+msgstr "跳过损坏的条目并继续"

@@ -554,6 +554,8 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_resume(move || a.runner.retry());
     let a = app.clone();
+    ui.on_skip_damaged(move || a.runner.skip_damaged());
+    let a = app.clone();
     ui.on_open_folder(move || a.open_folder());
     let a = app.clone();
     ui.on_back(move || a.back());
@@ -1410,6 +1412,7 @@ impl App {
             only: None,
             nested: None,
             selected_rar: self.selected_rar(),
+            skip_damaged: false,
         };
         let mut task = Task::extract(&self.name.borrow(), Some(&output), keep);
         if self.mode.get() == Mode::Resume && self.selected_run.get() {
@@ -1495,6 +1498,7 @@ impl App {
             only: Some(only),
             nested: None,
             selected_rar: self.selected_rar(),
+            skip_damaged: false,
         };
         let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
         self.start_extraction(task, request);

@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use hatchzip_core::engine::damaged_path;
 use hatchzip_core::human;
+use hatchzip_core::journal::{Damage, DamagedEntry};
 use hatchzip_core::session::SpacePlan;
 use slint::SharedString;
 
@@ -207,6 +209,26 @@ pub(crate) fn plural_count(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
+/// One line of the list of damaged entries, in the window's language.
+fn damaged_line(d: &DamagedEntry, messages: &Messages) -> String {
+    let kind = match d.why {
+        Damage::AfterDamage => 1,
+        _ if d.saved == 0 => 0,
+        Damage::Checksum => 2,
+        Damage::Decode if d.saved == d.size => 4,
+        Damage::Decode => 3,
+    };
+    messages
+        .invoke_damaged_line(
+            d.path.display().to_string().into(),
+            kind,
+            human(d.saved).into(),
+            human(d.size).into(),
+            damaged_path(&d.path).display().to_string().into(),
+        )
+        .into()
+}
+
 /// The task view with every message in the window's language. The engine's
 /// text stays English; everything the app builds itself comes from `@tr`.
 pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
@@ -274,6 +296,24 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
         }
         _ => {}
     }
+    if !task.damaged.is_empty() && view.phase == crate::Phase::Done {
+        view.message = messages.invoke_damaged_done();
+        view.damaged_summary = messages.invoke_damaged_count(
+            plural_count(task.damaged.len()),
+            count(task.damaged.len()).into(),
+        );
+        view.damaged_list = task
+            .damaged
+            .iter()
+            .map(|d| damaged_line(d, messages))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        if let Some(list) = &task.damaged_list {
+            view.damaged_where =
+                messages.invoke_damaged_list_saved(list.display().to_string().into());
+        }
+    }
     if task.nested_partial && !task.nested.is_empty() {
         view.message = messages.invoke_joined(view.message, messages.invoke_inside_partial());
     }
@@ -296,6 +336,10 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     }
     if task.appeared {
         view.message = messages.invoke_files_appeared();
+    }
+    if view.damaged_offer {
+        view.damaged_confirm = !task.keeps_archive();
+        view.damaged_note = messages.invoke_damaged_offer(task.keeps_archive());
     }
     if let Some((entries, output, kept, aside)) = &task.restore_result {
         let held = messages.invoke_restore_held(plural_count(*entries), count(*entries).into());
