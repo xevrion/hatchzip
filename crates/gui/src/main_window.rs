@@ -1424,10 +1424,19 @@ impl App {
         self.folder_opened.set(false);
         // On Windows our read handle would block the exclusive one the
         // extraction takes, so the worker closes it first, waiting out any
-        // plan still being worked out.
+        // plan still being worked out. A compressed tar was decoded whole to
+        // list it; what that measured goes on to the run, which would
+        // otherwise decode it all again under "Checking disk space".
         let job = self.job.replace(SharedJob::default());
         self.runner.start_after(
-            move || drop(job.lock().map(|mut j| j.take())),
+            move |counters| {
+                let scan = job
+                    .lock()
+                    .ok()
+                    .and_then(|mut j| j.take())
+                    .and_then(|j| j.storage.reads().scanned());
+                counters.reading.keep_scan(scan);
+            },
             task,
             request,
         );
@@ -1647,7 +1656,7 @@ impl App {
         // for an extraction.
         let job = self.job.replace(SharedJob::default());
         self.runner.start_after(
-            move || drop(job.lock().map(|mut j| j.take())),
+            move |_| drop(job.lock().map(|mut j| j.take())),
             Task::restore(&name),
             Request::Restore { archive },
         );

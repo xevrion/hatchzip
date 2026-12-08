@@ -190,7 +190,7 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
             .original_len()
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
-    let (items, profile) = super::scan(&solid, from)
+    let (items, profile) = super::scan(storage, &solid, from)
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
