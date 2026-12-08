@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>7-Zip 提示磁盘空间不足：原因与解决方法</title>
-<meta name="description" content="7-Zip 为什么提示磁盘空间不足：拖放解压会先经过 Windows 临时文件夹，FAT32 不能存放 4 GiB 及以上的文件，或者压缩包和解压出的文件放不下。附实测数据。">
+<meta name="description" content="7-Zip 为什么提示磁盘空间不足：拖放解压会先经过 Windows 临时文件夹，FAT32 不能存放 4 GiB 及以上的文件，或者压缩包和解压出的文件放不下。也解释“Cannot set length for output file”。附实测数据。">
 <link rel="canonical" href="https://hatchzip.dev/zh-7zip-not-enough-space.html">
 <link rel="alternate" hreflang="en" href="https://hatchzip.dev/7zip-not-enough-space.html">
 <link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-7zip-not-enough-space.html">
@@ -21,10 +21,10 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="HatchZip：解压超大压缩包，无需双倍磁盘空间。">
 <meta property="article:published_time" content="2026-10-25">
-<meta property="article:modified_time" content="2026-11-20">
+<meta property="article:modified_time" content="2026-12-08">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"7-Zip 提示磁盘空间不足的原因","description":"拖放解压经过临时文件夹、FAT32 的 4 GiB 单文件上限，或者压缩包和解压出的文件放不下：如何判断是哪一种，以及各自的解决方法。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-11-28","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-7zip-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"7-Zip 提示磁盘空间不足","item":"https://hatchzip.dev/zh-7zip-not-enough-space.html"}]}]}
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"7-Zip 提示磁盘空间不足的原因","description":"拖放解压经过临时文件夹、FAT32 的 4 GiB 单文件上限，或者压缩包和解压出的文件放不下：如何判断是哪一种，以及各自的解决方法。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-08","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-7zip-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"7-Zip 提示磁盘空间不足","item":"https://hatchzip.dev/zh-7zip-not-enough-space.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=7">
@@ -69,13 +69,24 @@
 <h1>7-Zip 提示磁盘空间不足的原因</h1>
 </header>
 <main>
-<p class="answer">如果 7-Zip 提示“There is not enough space on the disk”（中文版 Windows 显示为“磁盘空间不足”），而你选的驱动器明明还有空间，请检查三点：从 7-Zip 文件管理器把文件拖到文件资源管理器时，文件会先解压到 Windows 临时文件夹，通常位于 C: 盘；FAT32 驱动器无法存放 4 GiB 及以上的文件；压缩包和解压出的文件可能无法同时放下。</p>
-<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-11-28">2026-11-28</time>。</p>
+<p class="answer">如果 7-Zip 提示“There is not enough space on the disk”（中文版 Windows 显示为“磁盘空间不足”），或者以这个原因提示“Cannot set length for output file”，而你选的驱动器明明还有空间，请检查三点：从 7-Zip 文件管理器把文件拖到文件资源管理器时，文件会先解压到 Windows 临时文件夹，通常位于 C: 盘；FAT32 驱动器无法存放 4 GiB 及以上的文件；压缩包和解压出的文件可能无法同时放下。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-12-08">2026-12-08</time>。</p>
 
 <section aria-labelledby="message">
 <h2 id="message">7-Zip 提示“磁盘空间不足”是什么意思？</h2>
 <p>这是 Windows 针对磁盘已满的提示，即<a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">微软错误代码列表（英文）</a>中的系统错误 112。Windows 拒绝写入时，7-Zip 就会显示这条消息。消息里不会写明是哪个驱动器，所以满的那个驱动器不一定是你要解压到的驱动器。</p>
 <p>Linux 上的 7-Zip 遇到同样的问题时，提示为“No space left on device”。</p>
+</section>
+
+<section aria-labelledby="set-length">
+<h2 id="set-length">“Cannot set length for output file”是什么意思？</h2>
+<p>意思是 Windows 拒绝把一个文件设成它解压后的完整大小。在 Windows 上，对于大于 4 KiB 且压缩包记录了大小的文件，7-Zip 会在写入任何数据之前先把输出文件设为完整大小（<a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.cpp">ArchiveExtractCallback.cpp</a>；该设置在 Windows 上默认开启，见 <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.h">ArchiveExtractCallback.h</a>）。这一步失败时，7-Zip 会显示“Cannot set length for output file”、Windows 给出的原因（这里是“There is not enough space on the disk”，中文版 Windows 显示为“磁盘空间不足”）以及该文件的路径。</p>
+<p>所以这个错误出现在某个文件开始写入之前，只与这一个文件有关。这也是它看起来像是随机出错的原因：小文件都能解压出来，第一个放不下的大文件才会失败。请看消息中的路径：</p>
+<ul>
+<li>路径位于临时文件夹中、文件夹名称以 <code>7zE</code> 或 <code>7zO</code> 开头：说明是拖放或直接打开了文件。请看<a href="#drag">下一节</a>，改用“Extract”（提取）。</li>
+<li>路径位于 FAT32 驱动器上：该文件很可能有 4 GiB 或更大。在 FAT32 上把文件大小设为 4 GiB 及以上，会以同样的“磁盘已满”状态被拒绝（见微软 <a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/fileinfo.c">FAT 驱动示例（英文）</a>中的 <code>FatSetEndOfFileInfo</code>），无论剩余空间有多少。请看 <a href="#fat32">FAT32</a> 一节。</li>
+<li>其他情况：路径所在的驱动器确实放不下这个文件。把它的剩余空间与 7-Zip 中该文件的“大小”列比较，并参阅<a href="#real">7-Zip 需要多少空间</a>。</li>
+</ul>
 </section>
 
 <section aria-labelledby="drag">
@@ -120,8 +131,8 @@
 <h2 id="sources">资料来源</h2>
 <p class="note">核实于 2026-10-25。</p>
 <ul>
-<li>7-Zip：<a href="https://www.7-zip.org/faq.html">常见问题（英文）</a>，“Why does drag-and-drop archive extraction from 7-Zip to Explorer use temp files?”；GitHub 上的源代码，<a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelDrag.cpp">PanelDrag.cpp</a> 和 <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelItemOpen.cpp">PanelItemOpen.cpp</a>。</li>
-<li>微软：<a href="https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison">File system functionality comparison（英文）</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">System error codes 0 to 499（英文）</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw">GetTempPath（英文）</a>、<a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/write.c">fastfat write.c</a>。</li>
+<li>7-Zip：<a href="https://www.7-zip.org/faq.html">常见问题（英文）</a>，“Why does drag-and-drop archive extraction from 7-Zip to Explorer use temp files?”；GitHub 上的源代码，<a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelDrag.cpp">PanelDrag.cpp</a> 和 <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelItemOpen.cpp">PanelItemOpen.cpp</a>；关于“Cannot set length for output file”，见 <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.cpp">ArchiveExtractCallback.cpp</a> 和 <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.h">ArchiveExtractCallback.h</a>（核实于 2026-12-08）。</li>
+<li>微软：<a href="https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison">File system functionality comparison（英文）</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">System error codes 0 to 499（英文）</a>、<a href="https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw">GetTempPath（英文）</a>、<a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/write.c">fastfat write.c</a>、<a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/fileinfo.c">fastfat fileinfo.c</a>。</li>
 </ul>
 </section>
 
