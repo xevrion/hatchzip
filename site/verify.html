@@ -6,21 +6,21 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>Is HatchZip safe? Verify your download</title>
-<meta name="description" content="Is HatchZip safe? Open source, no network connections, and the Mac app is notarized by Apple. How to check any download's SHA-256 checksum or provenance.">
+<title>Is HatchZip safe? What it does and how to verify a download</title>
+<meta name="description" content="HatchZip is open source and has no network code. The Mac app is signed and notarized by Apple; the Windows files are not code-signed yet. Every download has a SHA-256 checksum and signed build provenance.">
 <link rel="canonical" href="https://hatchzip.dev/verify.html">
 <meta property="og:url" content="https://hatchzip.dev/verify.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="HatchZip">
-<meta property="og:title" content="Verify your HatchZip download">
-<meta property="og:description" content="Checksums, signed build provenance and building from source: how to check that a HatchZip download is genuine.">
+<meta property="og:title" content="Is HatchZip safe? What it does and how to verify a download">
+<meta property="og:description" content="Open source, no network code, a signed and notarized Mac app, and a checksum and signed build provenance for every download. How to check that a HatchZip download is genuine.">
 <meta property="og:image" content="https://hatchzip.dev/img/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Verify your download","item":"https://hatchzip.dev/verify.html"}]}
+{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Is HatchZip safe?","item":"https://hatchzip.dev/verify.html"}]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is HatchZip safe?","acceptedAnswer":{"@type":"Answer","text":"HatchZip is free, open-source software under the MIT or Apache-2.0 license. It works only with files on your computer: it has no networking code, no telemetry and no accounts, and CI checks every change and every release for networking libraries. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple. The Windows files are not code-signed yet, so Windows SmartScreen and a few antivirus engines can warn about them; HatchZip has applied to the SignPath Foundation for Windows signing. Every release file has a SHA-256 checksum, and from 0.1.3 signed build provenance, which show that it is the file built from the public source. Download it only from github.com/xevrion/hatchzip, hatchzip.dev or the package managers listed in the README."}}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=7">
@@ -37,6 +37,8 @@
 <li><a href="#antivirus">Antivirus warnings</a></li>
 <li><a href="#check">Check a download</a></li>
 <li><a href="#files">Release files</a></li>
+<li><a href="code-signing.html">Code signing</a></li>
+<li><a href="android.html">Android status</a></li>
 <li><a href="https://github.com/xevrion/hatchzip/security/policy">Security policy</a></li>
 <li><a href="https://github.com/xevrion/hatchzip">Source code</a></li>
 </ul>
@@ -52,12 +54,19 @@
 <div class="content">
 <header class="top">
 <div>
-<h1>Verify your download</h1>
-<p class="lead">How to check that a HatchZip download is the one built from its public source, and what it does on your computer.</p>
+<h1>Is HatchZip safe?</h1>
+<p class="lead">What HatchZip does on your computer, and how to check that a download is the one built from its public source.</p>
 </div>
 </header>
 <main>
-<p>HatchZip is a free, open-source archive extractor that works only with files on your computer and does not use the network. From 0.1.12 its macOS downloads are signed with a Developer ID and notarized by Apple. The Windows files are not code-signed yet, so Windows SmartScreen and a few antivirus engines can warn about them. Every release file has a SHA-256 checksum, and from 0.1.3 on signed build provenance, which show that it is the file built from the public source.</p>
+<p class="answer">HatchZip is a free, open-source archive extractor that works only with files on your computer and does not use the network. Here is what you can check for yourself:</p>
+<ul>
+<li>Open source: all of the code is public on <a href="https://github.com/xevrion/hatchzip">GitHub</a> under the MIT or Apache-2.0 license.</li>
+<li>No network code: it has no networking library, no telemetry and no accounts, and CI checks every change and every release for networking libraries (<a href="#what-it-does">details below</a>).</li>
+<li>macOS: from 0.1.12 the app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple.</li>
+<li>Windows: the files are not code-signed yet, so Windows SmartScreen and a few antivirus engines can warn about them. HatchZip has applied to the SignPath Foundation for signing (<a href="code-signing.html">code signing policy</a>).</li>
+<li>Every download: each release file has a SHA-256 checksum, and from 0.1.3 on signed build provenance, which show that it is the file built from the public source. <a href="#check">How to check a download</a>.</li>
+</ul>
 <p>HatchZip is only distributed from <a href="https://github.com/xevrion/hatchzip/releases">github.com/xevrion/hatchzip</a>, from this site, and through the package managers listed in the <a href="https://github.com/xevrion/hatchzip#package-managers">README</a>. Other sites using the name, such as hatchzip.com, are not affiliated with this project.</p>
 
 <section aria-labelledby="what-it-does">

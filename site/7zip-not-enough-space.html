@@ -6,25 +6,25 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>7-Zip not enough space on disk: causes and fixes</title>
-<meta name="description" content="Why 7-Zip says there is not enough space on the disk: drag and drop through the Windows temp folder, the FAT32 4 GiB file limit, or an archive and files that don't fit together. With a measured test.">
+<title>7-Zip "There is not enough space on the disk": causes and fixes</title>
+<meta name="description" content="Why 7-Zip says &quot;There is not enough space on the disk&quot; or &quot;Cannot set length for output file&quot; when the drive has room: drag and drop through the temp folder, the FAT32 4 GiB file limit, or files that don't fit.">
 <link rel="canonical" href="https://hatchzip.dev/7zip-not-enough-space.html">
 <link rel="alternate" hreflang="en" href="https://hatchzip.dev/7zip-not-enough-space.html">
 <link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-7zip-not-enough-space.html">
 <link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/7zip-not-enough-space.html">
 <meta property="og:url" content="https://hatchzip.dev/7zip-not-enough-space.html">
 <meta property="og:type" content="article">
-<meta property="og:title" content="7-Zip says there is not enough space on the disk: the causes">
-<meta property="og:description" content="Drag and drop through the temp folder, FAT32's 4 GiB file limit, or an archive and files that don't fit together: how to tell which, and the fix for each.">
+<meta property="og:title" content="7-Zip says &quot;There is not enough space on the disk&quot;: causes and fixes">
+<meta property="og:description" content="Drag and drop through the temp folder, FAT32's 4 GiB file limit, or an archive and files that don't fit together: how to tell which, and the fix for each. Also covers &quot;Cannot set length for output file&quot;.">
 <meta property="og:image" content="https://hatchzip.dev/img/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
 <meta property="article:published_time" content="2026-10-25">
-<meta property="article:modified_time" content="2026-11-12">
+<meta property="article:modified_time" content="2026-12-08">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"7-Zip says there is not enough space on the disk: the causes","description":"Drag and drop through the temp folder, FAT32's 4 GiB file limit, or an archive and files that don't fit together: how to tell which, and the fix for each.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-11-28","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/7zip-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"7-Zip says there is not enough space on the disk","item":"https://hatchzip.dev/7zip-not-enough-space.html"}]}]}
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"7-Zip says \"There is not enough space on the disk\": causes and fixes","description":"Drag and drop through the temp folder, FAT32's 4 GiB file limit, or an archive and files that don't fit together: how to tell which, and the fix for each. Also covers \"Cannot set length for output file\".","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-08","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/7zip-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"7-Zip says there is not enough space on the disk","item":"https://hatchzip.dev/7zip-not-enough-space.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=7">
@@ -48,6 +48,7 @@
 <p class="label">Project</p>
 <ul>
 <li><a href="verify.html">Verify a download</a></li>
+<li><a href="android.html">Android status</a></li>
 <li><a href="https://github.com/xevrion/hatchzip">Source code</a></li>
 <li><a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a></li>
 </ul>
@@ -66,16 +67,27 @@
 <li aria-current="page">7-Zip says there is not enough space on the disk</li>
 </ol>
 </nav>
-<h1>7-Zip says there is not enough space on the disk: the causes</h1>
+<h1>7-Zip says "There is not enough space on the disk": causes and fixes</h1>
 </header>
 <main>
-<p class="answer">If 7-Zip says "There is not enough space on the disk" while the drive you chose has room, check three things. Dragging files from 7-Zip File Manager into Explorer extracts them to the Windows temporary folder first, usually on C:. A FAT32 drive cannot hold a file of 4 GiB or more. And the archive and its files may not fit together.</p>
-<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-11-28">2026-11-28</time>.</p>
+<p class="answer">If 7-Zip says "There is not enough space on the disk", or "Cannot set length for output file" with that reason, while the drive you chose has room, check three things. Dragging files from 7-Zip File Manager into Explorer extracts them to the Windows temporary folder first, usually on C:. A FAT32 drive cannot hold a file of 4 GiB or more. And the archive and its files may not fit together.</p>
+<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-08">2026-12-08</time>.</p>
 
 <section aria-labelledby="message">
 <h2 id="message">What does "There is not enough space on the disk" mean in 7-Zip?</h2>
 <p>It is Windows' message for a full drive, system error 112 <a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">in Microsoft's list</a>, and 7-Zip shows it when Windows refuses a write. The message does not name the drive, so the full one may not be the drive you are extracting to.</p>
 <p>7-Zip on Linux reports the same failure as "No space left on device".</p>
+</section>
+
+<section aria-labelledby="set-length">
+<h2 id="set-length">What does "Cannot set length for output file" mean?</h2>
+<p>It means Windows refused to make a file as large as it will be once extracted. On Windows, 7-Zip sets each output file to its full size before it writes any data into it, for files larger than 4 KiB whose size the archive records (<a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.cpp">ArchiveExtractCallback.cpp</a>, with the setting on by default for Windows in <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.h">ArchiveExtractCallback.h</a>). When that fails, 7-Zip shows "Cannot set length for output file", the reason Windows gave, here "There is not enough space on the disk", and the path of the file.</p>
+<p>So the error comes at the start of a file, before any of it is written, and it is about that one file. That is why it can look random: small files extract, and the first file too large for the space that is left fails. Read the path in the message:</p>
+<ul>
+<li>A path in the temporary folder, in a folder whose name starts with <code>7zE</code> or <code>7zO</code>, means a drag or an opened file. See <a href="#drag">the next section</a> and use Extract.</li>
+<li>A path on a FAT32 drive means the file is probably 4 GiB or more. Setting a file's size to 4 GiB or more on FAT32 is refused with the same disk-full status (<code>FatSetEndOfFileInfo</code> in Microsoft's <a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/fileinfo.c">FAT driver sample</a>), however much space is free. See <a href="#fat32">FAT32</a>.</li>
+<li>Otherwise the drive in the path does not have room for that file. Compare its free space with the file's size in 7-Zip's Size column, and see <a href="#real">how much space 7-Zip needs</a>.</li>
+</ul>
 </section>
 
 <section aria-labelledby="drag">
@@ -120,16 +132,16 @@
 <h2 id="sources">Sources</h2>
 <p class="note">Checked 2026-10-25.</p>
 <ul>
-<li>7-Zip: <a href="https://www.7-zip.org/faq.html">FAQ</a>, "Why does drag-and-drop archive extraction from 7-Zip to Explorer use temp files?"; source code on GitHub, <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelDrag.cpp">PanelDrag.cpp</a> and <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelItemOpen.cpp">PanelItemOpen.cpp</a>.</li>
-<li>Microsoft: <a href="https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison">File system functionality comparison</a>, <a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">System error codes 0 to 499</a>, <a href="https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw">GetTempPath</a>, <a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/write.c">fastfat write.c</a>.</li>
+<li>7-Zip: <a href="https://www.7-zip.org/faq.html">FAQ</a>, "Why does drag-and-drop archive extraction from 7-Zip to Explorer use temp files?"; source code on GitHub, <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelDrag.cpp">PanelDrag.cpp</a> and <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/FileManager/PanelItemOpen.cpp">PanelItemOpen.cpp</a>; <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.cpp">ArchiveExtractCallback.cpp</a> and <a href="https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Common/ArchiveExtractCallback.h">ArchiveExtractCallback.h</a> for "Cannot set length for output file" (checked 2026-12-08).</li>
+<li>Microsoft: <a href="https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison">File system functionality comparison</a>, <a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">System error codes 0 to 499</a>, <a href="https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw">GetTempPath</a>, <a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/write.c">fastfat write.c</a>, <a href="https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/fileinfo.c">fastfat fileinfo.c</a>.</li>
 </ul>
 </section>
 
 <section aria-labelledby="related">
 <h2 id="related">Related guides</h2>
 <ul>
-<li><a href="not-enough-space-to-extract.html">Not enough disk space to extract a ZIP, RAR or 7z: how to fix it</a></li>
-<li><a href="winrar-not-enough-space.html">WinRAR says not enough space on disk when there is: the causes</a></li>
+<li><a href="not-enough-space-to-extract.html">How to extract a ZIP, RAR or 7z without enough disk space</a></li>
+<li><a href="winrar-not-enough-space.html">WinRAR says not enough space on disk when there is space: 4 causes</a></li>
 <li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
 </ul>
 </section>
