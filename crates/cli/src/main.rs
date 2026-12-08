@@ -27,6 +27,7 @@ use hatchzip_core::human;
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, display_name, locate};
+use hatchzip_core::sha256::Sha256Sum;
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -194,6 +195,7 @@ fn run(command: Command) -> Result<u8> {
             keep,
             replace,
             verify_first,
+            sha256,
             space,
             yes,
             nested,
@@ -208,6 +210,7 @@ fn run(command: Command) -> Result<u8> {
                 replace: replace.replace,
                 skip_existing: replace.skip_existing,
                 verify_first,
+                sha256,
                 keep_free: space.keep_free,
                 yes,
                 several: false,
@@ -1073,6 +1076,27 @@ fn check_sfv(storage: &Storage) -> Result<Option<PathBuf>> {
     result
 }
 
+/// Reads the whole archive, with the same bar as the `.sfv` check.
+fn check_sha256(storage: &Storage, expected: &Sha256Sum) -> Result<()> {
+    let reads = storage.reads();
+    reads.reset();
+    let reading = Reading::show(&reads);
+    let result = session::check_sha256(storage, expected, &|| STOP.load(Ordering::Relaxed));
+    reading.finish();
+    result
+}
+
+/// A resumed extraction has cut the archive already, so no hash of the
+/// original can match it any more.
+fn skip_sha256_note(opts: &Options) {
+    if opts.sha256.is_some() {
+        say!(
+            "Skipping --sha256: this extraction was started already, so the archive is no longer \
+             as it was."
+        );
+    }
+}
+
 /// `old-site` packs into `old-site.zip`, next to it.
 fn default_pack_output(folder: &Path) -> PathBuf {
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
@@ -1709,6 +1733,8 @@ struct Options {
     replace: bool,
     skip_existing: bool,
     verify_first: bool,
+    /// The SHA-256 the archive has to have before anything is modified.
+    sha256: Option<Sha256Sum>,
     keep_free: u64,
     yes: bool,
     /// Several archives: the summary says how to continue, not each one.
@@ -1724,6 +1750,9 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     opts.several = archives.len() > 1;
     if opts.several && opts.only.is_some() {
         bail!("--only selects entries of one archive; give a single archive with it");
+    }
+    if opts.several && opts.sha256.is_some() {
+        bail!("--sha256 is the hash of one archive; give a single archive with it");
     }
     // A mistyped name is cheap to catch before the first archive is
     // removed, rather than halfway through.
@@ -1847,6 +1876,8 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             // person could look at beforehand. One found inside stops at
             // damage, and can be extracted on its own with the flag.
             nested_opts.skip_damaged = false;
+            // The hash was of the archive given.
+            nested_opts.sha256 = None;
             let mut nested_done = 0;
             for (i, archive) in nested.iter().enumerate() {
                 say!();
@@ -2016,6 +2047,7 @@ fn extract(
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
+            skip_sha256_note(opts);
             let done = engine::finish_orphaned(&mut journal, &paths)?;
             if let Some(warning) = &done.warning {
                 eprintln!("warning: {warning}");
@@ -2044,6 +2076,7 @@ fn extract(
             });
         }
         State::Resume(mut job, mut journal) => {
+            skip_sha256_note(opts);
             let keep = session::keeps_archive(&journal, opts.keep)?;
             if journal.only.is_some() && opts.only.is_none() {
                 say!(
@@ -2113,6 +2146,22 @@ fn extract(
                     "  {DIM}note: {} will be replaced, and deleted when the extraction completes{DIM:#}",
                     existing_files(found.len())
                 );
+            }
+            if let Some(expected) = &opts.sha256 {
+                match check_sha256(&job.storage, expected) {
+                    Ok(()) => say!("{GOOD}SHA-256 matches:{GOOD:#} the archive is {expected}."),
+                    Err(e) => {
+                        eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+                        return Ok(Ended::Stopped {
+                            code: if STOP.load(Ordering::Relaxed) {
+                                EXIT_PAUSED
+                            } else {
+                                EXIT_DAMAGED
+                            },
+                            saved: false,
+                        });
+                    }
+                }
             }
             if opts.verify_first
                 && let Err(e) = verify(&job, opts.skip_damaged)

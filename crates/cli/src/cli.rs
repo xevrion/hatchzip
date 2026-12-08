@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use hatchzip_core::sha256::Sha256Sum;
 
 pub const EXIT_FAILURE: u8 = 1;
 pub const EXIT_NO_SPACE: u8 = 3;
@@ -152,6 +153,13 @@ pub enum Command {
             its own folder next to it. One level only: archives inside those are not scanned. \
             A split set counts once, by its first volume, and only names with an archive \
             extension are considered, so a .jar or a .docx is left alone.\n\n\
+            With --sha256, the archive is read once in full before anything is modified, and \
+            the run stops with nothing changed if its SHA-256 differs from the one given, \
+            which usually means a partial or different download. For a single file it is the \
+            file's hash; for a split set it is the hash of all volumes joined in order, as \
+            `cat game.7z.* | sha256sum` gives it. An extraction that is being resumed has \
+            already cut the archive, so its hash can no longer match: the check is skipped \
+            with a note.\n\n\
             With --only, only the entries given, and everything inside the folders among \
             them, are extracted, with paths as list shows them. The archive is kept, as with \
             --keep-archive, which --only implies: the entries left out remain in it. A hard \
@@ -194,6 +202,11 @@ pub enum Command {
         /// Verify every entry before modifying the archive
         #[arg(long)]
         verify_first: bool,
+        /// Read the whole archive first and stop, with nothing modified, unless its
+        /// SHA-256 is HEX. For a split set, the hash of all volumes joined in
+        /// order. Skipped when resuming. Takes one archive
+        #[arg(long, value_name = "HEX")]
+        sha256: Option<Sha256Sum>,
         #[command(flatten)]
         space: Space,
         /// Skip the confirmation prompt (required outside a terminal, unless
