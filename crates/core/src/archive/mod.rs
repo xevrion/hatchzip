@@ -386,6 +386,8 @@ pub trait Format: Send + Sync {
     /// only from its front, whose bytes the engine frees while it is
     /// extracted, starting at the unit's start. For a compressed tar the
     /// one unit is the whole archive, which is what the default says.
+    /// [`Format::solid`] stays "the whole archive is one stream": a format
+    /// that overrides only this one has streamed units but is not a stream.
     fn solid_unit(&self, _unit: &Unit) -> Option<&dyn SolidStream> {
         self.solid()
     }

@@ -1566,9 +1566,8 @@ impl Job {
             return Vec::new();
         }
         let open = self
-            .open_entry()
-            .and(self.open_unit())
-            .filter(|_| preserve_open);
+            .open_unit()
+            .filter(|&i| preserve_open && !self.units[i].items.is_empty());
         let mut found = Vec::new();
         for (i, u) in self.units.iter().enumerate() {
             for (k, item) in u.items.iter().enumerate() {
@@ -2694,7 +2693,7 @@ impl Run<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Paused);
             }
-            if let Some(solid) = self.solid_now(next, reclaims, &out)? {
+            if let Some(solid) = self.job.solid_of(next) {
                 let walk = solid.walk(self.job.resumed(next))?;
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
                 let extracted = self.stream_solid(next, walk, reclaims, &out);
@@ -3002,28 +3001,6 @@ impl Run<'_> {
         }
         let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
         Ok((on_disk(&self.job.units[i]) > avail).then_some(stream))
-    }
-
-    /// The stream `units[i]` is extracted as, if it is extracted that way
-    /// now. A compressed tar is one stream and has no other way. For a unit
-    /// among others it is the same as for a single file in [`stream_now`]:
-    /// always if it is half streamed already, otherwise if it can free its
-    /// bytes and its output wouldn't fit whole in the space there is.
-    fn solid_now(&self, i: usize, reclaims: bool, out: &Path) -> Result<Option<&dyn SolidStream>> {
-        let Some(solid) = self.job.solid_of(i) else {
-            return Ok(None);
-        };
-        if self.job.is_stream() || self.job.resumed(i).is_some() {
-            return Ok(Some(solid));
-        }
-        if !reclaims || self.job.punch_support().is_none() {
-            return Ok(None);
-        }
-        if always_stream() {
-            return Ok(Some(solid));
-        }
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-        Ok((on_disk(&self.job.units[i]) > avail).then_some(solid))
     }
 
     /// Extracts the one file of `units[i]` while freeing the archive bytes
@@ -5821,6 +5798,100 @@ mod tests {
             units,
             tail_start,
         }
+    }
+
+    /// Three units at 40, 20 and 0 of a 64 byte archive, as a job holds them.
+    fn three_units(test: &str) -> (PathBuf, Job) {
+        let (dir, storage) = storage(test);
+        let units = vec![unit(40, "c", 24), unit(20, "b", 20), unit(0, "a", 20)];
+        (dir, Job::build(storage, opened(units, 60), 64).unwrap())
+    }
+
+    fn point(unit: u64, bit: u64) -> Resume {
+        Resume {
+            unit,
+            written: 3,
+            bit,
+            crc: 0,
+            stream: None,
+        }
+    }
+
+    /// A unit's bytes end where the unit extracted before it begins, and the
+    /// first one's at the top of the archive.
+    #[test]
+    fn a_unit_ends_where_the_one_before_it_begins() {
+        let (dir, job) = three_units("unit-end");
+        assert_eq!(
+            [job.unit_end(0), job.unit_end(1), job.unit_end(2)],
+            [64, 40, 20]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A resume point names its unit by offset, and it need not be the first
+    /// one left.
+    #[test]
+    fn a_resume_point_finds_its_unit_by_offset() {
+        let (dir, mut job) = three_units("open-unit");
+        assert_eq!(job.open_unit(), None);
+        job.resume = Some(point(20, 200));
+        assert_eq!(job.open_unit(), Some(1));
+        assert_eq!(job.open_entry().unwrap().path, Path::new("b"));
+        assert_eq!(job.open_path(), Some(Path::new("b")));
+        assert!(job.resumed(1).is_some() && job.resumed(0).is_none());
+        // A point at no unit's start is no open file.
+        job.resume = Some(point(21, 200));
+        assert_eq!(job.open_unit(), None);
+        assert!(job.open_entry().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The crashed output a run keeps is the open file of the unit the point
+    /// is in, wherever that unit is; the others' go.
+    #[test]
+    fn uncommitted_output_keeps_the_open_file_of_a_later_unit() {
+        let (dir, mut job) = three_units("uncommitted-open");
+        let out = scratch("uncommitted-open-out");
+        for name in ["a", "b", "c"] {
+            fs::write(out.join(name), b"x").unwrap();
+        }
+        job.started = true;
+        job.resume = Some(point(20, 200));
+        let names = |found: Vec<(PathBuf, u64)>| {
+            let mut n: Vec<_> = found.into_iter().map(|(p, _)| p).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(job.uncommitted(&out)), [out.join("a"), out.join("c")]);
+        assert_eq!(
+            names(job.discarded_output(&out)),
+            [out.join("a"), out.join("b"), out.join("c")]
+        );
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a resume point already freed is counted from its unit's start,
+    /// not the archive's.
+    #[test]
+    fn a_resumed_unit_has_freed_only_what_is_past_its_start() {
+        let (dir, mut job) = three_units("solid-cost");
+        job.punch.set(None).ok();
+        let profile = Profile {
+            files: 100,
+            links: 0,
+            lead: 0,
+            gap: 0,
+        };
+        // Nothing freed yet, then 10 bytes into the unit at 20.
+        assert_eq!(job.solid_cost(1, &profile, 50, true).1, 50);
+        job.resume = Some(point(20, 30 * 8));
+        assert_eq!(job.solid_cost(1, &profile, 50, true).1, 60);
+        // A point before the unit's start frees nothing of it.
+        job.resume = Some(point(20, 10 * 8));
+        assert_eq!(job.solid_cost(1, &profile, 50, true).1, 50);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An empty folder of this test's own, under the system's temporary one.
