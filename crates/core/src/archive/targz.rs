@@ -883,6 +883,7 @@ mod tests {
         )
         .unwrap();
         let reads = Arc::new(crate::archive::storage::Reads::default());
+        reads.remember_scans();
         let listed = crate::engine::Job::open(&path, false, None, reads.clone()).unwrap();
         assert!(reads.done.load(std::sync::atomic::Ordering::Relaxed) > 0);
         drop(listed);
@@ -895,6 +896,20 @@ mod tests {
         assert_eq!(names(&again), ["one.txt", "two.txt"]);
     }
 
+    /// A caller that did not ask to keep the pass (the command line) does
+    /// not hold a second copy of the entry list.
+    #[test]
+    fn a_pass_is_not_kept_unless_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.gz");
+        std::fs::write(&path, tar_gz(&[("one.txt", b"first")])).unwrap();
+        let reads = Arc::new(crate::archive::storage::Reads::default());
+        drop(crate::engine::Job::open(&path, false, None, reads.clone()).unwrap());
+        assert!(reads.scanned().is_none());
+        drop(crate::engine::Job::open(&path, true, None, reads.clone()).unwrap());
+        assert!(reads.done.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    }
+
     /// A file that changed after it was listed is read again: the old
     /// listing says nothing about it.
     #[test]
@@ -903,6 +918,7 @@ mod tests {
         let path = dir.path().join("a.tar.gz");
         std::fs::write(&path, tar_gz(&[("one.txt", b"first")])).unwrap();
         let reads = Arc::new(crate::archive::storage::Reads::default());
+        reads.remember_scans();
         drop(crate::engine::Job::open(&path, false, None, reads.clone()).unwrap());
 
         // Same size and inode, only the modification time moved.

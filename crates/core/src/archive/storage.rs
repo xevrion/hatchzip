@@ -67,9 +67,23 @@ pub struct Reads {
     /// that lists an archive and extracts it later hands this to the open
     /// that follows, which then does not decode the stream again.
     scanned: Mutex<Option<Arc<super::Scanned>>>,
+    /// Whether a whole pass is kept in `scanned`. Off unless a front end
+    /// that opens the same archive twice asks, since keeping it holds the
+    /// entry list a second time.
+    remember: AtomicBool,
 }
 
 impl Reads {
+    /// Makes the whole passes over a compressed tar that use these reads
+    /// available to a later open (see [`Self::scanned`]).
+    pub fn remember_scans(&self) {
+        self.remember.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn remembers(&self) -> bool {
+        self.remember.load(Ordering::Relaxed)
+    }
+
     pub fn scanned(&self) -> Option<Arc<super::Scanned>> {
         self.scanned
             .lock()

@@ -589,7 +589,8 @@ pub struct NewIndex {
 /// stops the run.
 ///
 /// A pass from the start of a single-file archive is remembered in the
-/// storage's [`storage::Reads`]. A later open of the same file with the same
+/// storage's [`storage::Reads`] when a front end asked for that with
+/// [`storage::Reads::remember_scans`]. A later open of the same file with the same
 /// `Reads` reuses it instead of decoding the stream again, but only when the
 /// file is exactly as it was when the pass began (see [`Scanned`]).
 fn scan(
@@ -605,7 +606,9 @@ fn scan(
         return Ok((known.items.clone(), known.profile.clone()));
     }
     let (items, profile) = walk_scan(solid, from)?;
-    if let Some(identity) = identity {
+    if let Some(identity) = identity
+        && storage.reads().remembers()
+    {
         storage.reads().keep_scan(Some(Arc::new(Scanned {
             identity,
             items: items.clone(),

@@ -643,6 +643,8 @@ impl App {
         // Opening a compressed tar reads all of it, which takes minutes for
         // a large one; say how far it has got.
         let reads = Arc::new(Reads::default());
+        // The run that follows reuses what this listing measures.
+        reads.remember_scans();
         let (watched, weak, start) = (reads.clone(), ui.as_weak(), Instant::now());
         self.loading_timer
             .start(TimerMode::Repeated, Duration::from_millis(100), move || {
