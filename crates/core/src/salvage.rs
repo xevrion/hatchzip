@@ -1,0 +1,995 @@
+//! Salvage: the complete entries of a ZIP whose end is missing or whose
+//! index is damaged, such as a download that stopped early.
+//!
+//! Every other path reads a ZIP through its central directory, the index at
+//! the very end, and refuses an archive without a sound one. Salvage reads
+//! the local headers from the front instead, as the entries were written,
+//! and keeps an entry only when all of its data is there and its CRC-32
+//! matches. The archive is only ever read: nothing is truncated, so nothing
+//! of it is lost by trying.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use flate2::{Decompress, FlushDecompress, Status};
+
+use crate::archive::safe_path;
+use crate::engine::{self, part_path};
+use crate::journal::Paths;
+use crate::{fsutil, platform, session};
+
+const LOCAL: [u8; 4] = *b"PK\x03\x04";
+const CENTRAL: [u8; 4] = *b"PK\x01\x02";
+const END: [u8; 4] = *b"PK\x05\x06";
+const END64: [u8; 4] = *b"PK\x06\x06";
+const DESCRIPTOR: [u8; 4] = *b"PK\x07\x08";
+
+const CHUNK: usize = 1 << 20;
+
+/// Why an entry was not salvaged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loss {
+    /// The archive ends before the entry does.
+    Cut,
+    /// Every byte decoded, and the CRC-32 does not match.
+    Checksum,
+    /// The data does not decode, or does not end where its header says.
+    Decode,
+    Encrypted,
+    /// A compression method salvage does not decode.
+    Method(u16),
+    /// The name cannot be written inside the output folder, and why.
+    Name(&'static str),
+    /// Something is already at the entry's path, which is never replaced.
+    Exists,
+    /// Bytes that are not an entry header, skipped to the next one found.
+    Unreadable {
+        len: u64,
+    },
+}
+
+impl Loss {
+    fn reason(&self) -> String {
+        match self {
+            Loss::Cut => "the archive ends inside it".into(),
+            Loss::Checksum => "its data does not match its CRC-32".into(),
+            Loss::Decode => "its data does not decode".into(),
+            Loss::Encrypted => "it is encrypted, and salvage does not decrypt".into(),
+            Loss::Method(m) => {
+                format!("compression method {m} is not one salvage decodes (stored and deflate)")
+            }
+            Loss::Name(why) => (*why).into(),
+            Loss::Exists => "something is already at its path in the output folder, and \
+                             salvage never replaces anything"
+                .into(),
+            Loss::Unreadable { len } => {
+                format!("{len} bytes that are not an entry header were skipped")
+            }
+        }
+    }
+}
+
+/// One entry, or stretch of bytes, salvage did not write.
+#[derive(Debug, Clone)]
+pub struct Lost {
+    /// The entry's name as stored, or a description for bytes without one.
+    pub name: String,
+    /// Where its local header starts in the archive.
+    pub at: u64,
+    pub why: Loss,
+}
+
+impl Lost {
+    pub fn line(&self) -> String {
+        format!("{} (at byte {}): {}", self.name, self.at, self.why.reason())
+    }
+}
+
+/// What [`salvage_zip`] did.
+#[derive(Debug)]
+pub struct Salvaged {
+    pub output: PathBuf,
+    pub files: u64,
+    pub bytes: u64,
+    pub folders: u64,
+    pub lost: Vec<Lost>,
+    /// Whether the scan ended at the central directory, so every entry the
+    /// archive was written with was looked at. When it did not, entries
+    /// stored past the end of the file are gone without a name.
+    pub index_reached: bool,
+    /// The archive's length when it was read.
+    pub archive_len: u64,
+    /// The list of what was lost, left in the output folder when salvage
+    /// did not get everything ([`engine::DAMAGED_LIST`]).
+    pub list: Option<PathBuf>,
+}
+
+impl Salvaged {
+    /// Every entry of the archive was written.
+    pub fn complete(&self) -> bool {
+        self.lost.is_empty() && self.index_reached
+    }
+}
+
+/// Writes every complete, intact entry of the ZIP at `archive` into
+/// `output`, or the default folder next to it, and lists the rest.
+/// `archive` is opened for reading only. Nothing in the output folder is
+/// ever replaced. `keep_free` is the space left free on the output's disk:
+/// the run stops before an entry would take it.
+pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<Salvaged> {
+    let archive =
+        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let paths = Paths::for_archive(&archive);
+    if paths.journal.exists() {
+        bail!(
+            "{} is being extracted in place, so it is not the archive as it was downloaded. Run \
+             the same extract command to finish, or `hatchzip restore` to stop. Nothing was \
+             modified",
+            archive.display()
+        );
+    }
+    let file = File::open(&archive).with_context(|| format!("opening {}", archive.display()))?;
+    let len = file
+        .metadata()
+        .with_context(|| format!("reading {}", archive.display()))?
+        .len();
+    let mut src = Source { file, len };
+
+    let out = match output {
+        Some(o) => o.to_path_buf(),
+        None => {
+            let out = session::default_output(&archive);
+            session::refuse_linked_default(&out)?;
+            out
+        }
+    };
+    session::check_destination(&out, false)?;
+
+    let Some(first) = first_entry(&mut src)? else {
+        bail!(
+            "{} holds no ZIP entry that salvage can read: it is not a ZIP archive, or it ends \
+             before its first entry's header. Nothing was written",
+            archive.display()
+        );
+    };
+    fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
+
+    let mut done = Salvaged {
+        output: out.clone(),
+        files: 0,
+        bytes: 0,
+        folders: 0,
+        lost: Vec::new(),
+        index_reached: false,
+        archive_len: len,
+        list: None,
+    };
+    let mut at = first;
+    loop {
+        let mut sig = [0; 4];
+        if src.read_at(at, &mut sig)? < 4 {
+            break;
+        }
+        match sig {
+            LOCAL => {}
+            CENTRAL | END | END64 => {
+                done.index_reached = true;
+                break;
+            }
+            _ => {
+                let next = next_entry(&mut src, at + 1)?;
+                let (stop, index) = match next {
+                    Some(n) => (n, false),
+                    None => match find_index(&mut src, at + 1)? {
+                        Some(n) => (n, true),
+                        None => (len, false),
+                    },
+                };
+                done.lost.push(Lost {
+                    name: "(damaged bytes)".into(),
+                    at,
+                    why: Loss::Unreadable { len: stop - at },
+                });
+                done.index_reached = index;
+                match next {
+                    Some(n) => {
+                        at = n;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+        }
+        let header = match read_header(&mut src, at)? {
+            Parsed::Header(h) => h,
+            Parsed::Cut(name) => {
+                done.lost.push(Lost {
+                    name: name.unwrap_or_else(|| "(entry without a name yet)".into()),
+                    at,
+                    why: Loss::Cut,
+                });
+                break;
+            }
+        };
+        match salvage_one(&mut src, &header, &out, keep_free, &mut done)? {
+            Next::At(n) => at = n,
+            Next::Search => match next_entry(&mut src, header.data_start)? {
+                Some(n) => at = n,
+                None => {
+                    done.index_reached = find_index(&mut src, header.data_start)?.is_some();
+                    break;
+                }
+            },
+            Next::Stop => break,
+        }
+    }
+
+    if !done.complete() {
+        let name = archive.file_name().unwrap_or_default().to_string_lossy();
+        done.list = Some(engine::leave_list(&lost_list(&name, &done), &out)?);
+    }
+    Ok(done)
+}
+
+/// What [`engine::DAMAGED_LIST`] says after a salvage.
+fn lost_list(archive: &str, done: &Salvaged) -> String {
+    let mut text = format!(
+        "Entries of {archive} that HatchZip could not salvage (--salvage).\n\
+         The archive was only read, and is unchanged.\n"
+    );
+    if !done.index_reached {
+        text.push_str(&format!(
+            "The archive ends at byte {} without its index (central directory), so entries \
+             stored after that point are not in the file and cannot be named here.\n",
+            done.archive_len
+        ));
+    }
+    text.push('\n');
+    for l in &done.lost {
+        text.push_str(&l.line());
+        text.push('\n');
+    }
+    text
+}
+
+/// Where the scan goes after an entry.
+enum Next {
+    At(u64),
+    /// The entry's end is unknown: look for the next header after its start.
+    Search,
+    Stop,
+}
+
+/// What becomes of an entry's data.
+enum Dest {
+    File(PathBuf),
+    Folder(PathBuf),
+    Drop(Loss),
+}
+
+fn salvage_one(
+    src: &mut Source,
+    h: &Header,
+    out: &Path,
+    keep_free: u64,
+    done: &mut Salvaged,
+) -> Result<Next> {
+    let lose = |done: &mut Salvaged, why: Loss| {
+        done.lost.push(Lost {
+            name: h.name.clone(),
+            at: h.at,
+            why,
+        })
+    };
+    // Sizes the local header gives. With a data descriptor most writers
+    // leave them zero and put the real ones after the data.
+    let sized = !h.descriptor() || h.csize != 0;
+    let after = |src: &mut Source, end: u64| -> Result<u64> {
+        Ok(if h.descriptor() {
+            end + skip_descriptor(src, end)?
+        } else {
+            end
+        })
+    };
+
+    if h.flags & 1 != 0 || h.method == 99 {
+        lose(done, Loss::Encrypted);
+        return Ok(match sized {
+            true => Next::At(after(src, h.data_start + h.csize)?),
+            false => Next::Search,
+        });
+    }
+    if h.method != 0 && h.method != 8 {
+        lose(done, Loss::Method(h.method));
+        return Ok(match sized {
+            true => Next::At(after(src, h.data_start + h.csize)?),
+            false => Next::Search,
+        });
+    }
+
+    let dest = destination(h, out);
+    let part = match &dest {
+        Dest::File(path) => {
+            let need = keep_free.saturating_add(if sized { h.usize } else { 0 });
+            let free = fsutil::available_space(out)?;
+            if free < need {
+                bail!(
+                    "{} has {} free, and writing '{}' would leave less than the {} to keep \
+                     free. {} files were salvaged before it; the archive was not modified",
+                    out.display(),
+                    engine::human(free),
+                    h.name,
+                    engine::human(keep_free),
+                    done.files
+                );
+            }
+            let part = part_path(path);
+            // Folders made for an entry that then fails are taken away
+            // again, so a cut entry leaves nothing behind.
+            let parent = path.parent().unwrap_or(out);
+            let made = parent
+                .ancestors()
+                .take_while(|a| a.starts_with(out) && fs::symlink_metadata(a).is_err())
+                .last()
+                .map(Path::to_path_buf);
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            match platform::create_new_no_follow(&part) {
+                Ok(f) => Some((part, f, made)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(e) => return Err(e).with_context(|| format!("creating {}", part.display())),
+            }
+        }
+        _ => None,
+    };
+    let dest = match (dest, &part) {
+        (Dest::File(_), None) => Dest::Drop(Loss::Exists),
+        (d, _) => d,
+    };
+    let mut part = part;
+    let drop_part = |part: &mut Option<(PathBuf, File, Option<PathBuf>)>| {
+        if let Some((p, f, made)) = part.take() {
+            drop(f);
+            discard(&p, made.as_deref());
+        }
+    };
+
+    let result = match decode(src, h, sized, part.as_ref().map(|(_, f, _)| f)) {
+        Ok(r) => r,
+        Err(e) => {
+            drop_part(&mut part);
+            return Err(e);
+        }
+    };
+    let (next, failed, size) = match result {
+        Ok((end, size)) => (Next::At(end), None, size),
+        Err(Fail { why, end }) => {
+            let next = match (&why, end) {
+                (Loss::Cut, _) => Next::Stop,
+                (_, Some(end)) => Next::At(end),
+                (_, None) => Next::Search,
+            };
+            (next, Some(why), 0)
+        }
+    };
+
+    match (dest, failed) {
+        (_, Some(why)) => {
+            drop_part(&mut part);
+            lose(done, why);
+        }
+        (Dest::Drop(why), None) => lose(done, why),
+        (Dest::Folder(path), None) => {
+            if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
+                lose(done, Loss::Exists);
+            } else {
+                fs::create_dir_all(&path)
+                    .with_context(|| format!("creating {}", path.display()))?;
+                done.folders += 1;
+            }
+        }
+        (Dest::File(path), None) => {
+            let (p, f, made) = part.take().expect("a file entry has its part file");
+            if let Some(t) = h.mtime {
+                let _ = f.set_modified(t);
+            }
+            // Only a checked file gets its own name, and only once its
+            // bytes are on disk. Windows renames no file that is open.
+            let synced = f.sync_data();
+            drop(f);
+            if let Err(e) = synced {
+                discard(&p, made.as_deref());
+                return Err(e).with_context(|| format!("writing {}", p.display()));
+            }
+            match platform::rename_no_replace(&p, &path) {
+                Ok(()) => {
+                    done.files += 1;
+                    done.bytes += size;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    discard(&p, made.as_deref());
+                    lose(done, Loss::Exists);
+                }
+                Err(e) => {
+                    discard(&p, made.as_deref());
+                    return Err(e).with_context(|| format!("renaming {}", p.display()));
+                }
+            }
+        }
+    }
+    Ok(next)
+}
+
+/// Removes a part file, and the folders up to `made` that were created for
+/// it, as far as they are empty.
+fn discard(part: &Path, made: Option<&Path>) {
+    let _ = fs::remove_file(part);
+    if let Some(top) = made {
+        for dir in part.ancestors().skip(1) {
+            if fs::remove_dir(dir).is_err() || dir == top {
+                break;
+            }
+        }
+    }
+}
+
+/// Where an entry goes, or why it cannot. Names follow the same rules as an
+/// extraction's: nothing outside the output folder, nothing the system
+/// cannot create, and never through a link.
+fn destination(h: &Header, out: &Path) -> Dest {
+    let folder = h.name.ends_with('/') || h.name.ends_with('\\');
+    let Some(rel) = safe_path(&h.name) else {
+        return Dest::Drop(Loss::Name(
+            "its name would be written outside the output folder",
+        ));
+    };
+    if let Some(why) = rel
+        .iter()
+        .find_map(|part| platform::name_problem(&part.to_string_lossy()))
+    {
+        return Dest::Drop(Loss::Name(why));
+    }
+    let path = out.join(&rel);
+    if platform::path_len(&path) > platform::MAX_PATH_LEN {
+        return Dest::Drop(Loss::Name(
+            "its full path would be longer than this system allows",
+        ));
+    }
+    for parent in rel.ancestors().skip(1) {
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        match fs::symlink_metadata(out.join(parent)) {
+            Ok(m) if m.is_symlink() => {
+                return Dest::Drop(Loss::Name(
+                    "a link is on the way to its path in the output folder",
+                ));
+            }
+            Ok(m) if !m.is_dir() => return Dest::Drop(Loss::Exists),
+            _ => {}
+        }
+    }
+    if folder {
+        return Dest::Folder(path);
+    }
+    if fs::symlink_metadata(&path).is_ok() {
+        return Dest::Drop(Loss::Exists);
+    }
+    Dest::File(path)
+}
+
+/// An entry that could not be salvaged, and where its data ends if known.
+struct Fail {
+    why: Loss,
+    end: Option<u64>,
+}
+
+/// Decodes `h`'s data into `sink`, checking its CRC-32 and sizes. Returns
+/// where the next header should start and the entry's size. The outer error
+/// is a failed read or write, which stops the run.
+fn decode(
+    src: &mut Source,
+    h: &Header,
+    sized: bool,
+    sink: Option<&File>,
+) -> Result<Result<(u64, u64), Fail>> {
+    let got = match (h.method, sized) {
+        (0, true) => stored(src, h.data_start, h.csize, sink)?,
+        (0, false) => return stored_to_descriptor(src, h, sink),
+        _ => deflated(src, h.data_start, sized.then_some(h.csize), sink)?,
+    };
+    // Past the data of an entry whose values cannot be checked, the
+    // descriptor is skipped by its layout alone.
+    let past = |src: &mut Source, end: u64| -> Result<u64> {
+        Ok(match h.descriptor() {
+            true => end + skip_descriptor(src, end)?,
+            false => end,
+        })
+    };
+    let got = match got {
+        Ok(got) => got,
+        Err(Fail { why, end }) => {
+            let end = match end {
+                Some(e) => Some(past(src, e)?),
+                None => None,
+            };
+            return Ok(Err(Fail { why, end }));
+        }
+    };
+    // A deflate stream that ends before the size its header gives leaves
+    // bytes that belong to no entry. Its CRC-32 may still match, but the
+    // header and data disagree, which is damage.
+    let end = h.data_start + if sized { h.csize } else { got.csize };
+    if sized && got.csize != h.csize {
+        return Ok(Err(Fail {
+            why: Loss::Decode,
+            end: Some(past(src, end)?),
+        }));
+    }
+    let (crc, usize, next) = if h.descriptor() {
+        match descriptor_at(src, end, &got, h.zip64)? {
+            Some(len) => (got.crc, got.usize, end + len),
+            None => {
+                let truncated = src.len < end + 16;
+                return Ok(Err(Fail {
+                    why: if truncated { Loss::Cut } else { Loss::Checksum },
+                    end: Some(past(src, end)?),
+                }));
+            }
+        }
+    } else {
+        (h.crc, h.usize, end)
+    };
+    if got.crc != crc || got.usize != usize {
+        return Ok(Err(Fail {
+            why: Loss::Checksum,
+            end: Some(next),
+        }));
+    }
+    Ok(Ok((next, got.usize)))
+}
+
+/// What came out of an entry's data.
+struct Got {
+    crc: u32,
+    csize: u64,
+    usize: u64,
+}
+
+fn put(sink: Option<&File>, bytes: &[u8]) -> Result<()> {
+    if let Some(mut f) = sink {
+        f.write_all(bytes).context("writing a salvaged file")?;
+    }
+    Ok(())
+}
+
+fn stored(
+    src: &mut Source,
+    start: u64,
+    len: u64,
+    sink: Option<&File>,
+) -> Result<Result<Got, Fail>> {
+    let mut crc = crc32fast::Hasher::new();
+    let mut buf = vec![0; CHUNK];
+    let mut done = 0;
+    while done < len {
+        let want = (len - done).min(CHUNK as u64) as usize;
+        let n = src.read_at(start + done, &mut buf[..want])?;
+        if n == 0 {
+            return Ok(Err(Fail {
+                why: Loss::Cut,
+                end: None,
+            }));
+        }
+        crc.update(&buf[..n]);
+        put(sink, &buf[..n])?;
+        done += n as u64;
+    }
+    Ok(Ok(Got {
+        crc: crc.finalize(),
+        csize: len,
+        usize: len,
+    }))
+}
+
+/// A stored entry whose size is only in the data descriptor after it. Its
+/// end is the first descriptor signature whose CRC-32 and sizes match the
+/// bytes before it, which a signature that is part of the data cannot do
+/// short of a CRC collision. When none does, the first one whose sizes
+/// alone match is where damaged data ends.
+fn stored_to_descriptor(
+    src: &mut Source,
+    h: &Header,
+    sink: Option<&File>,
+) -> Result<Result<(u64, u64), Fail>> {
+    const AHEAD: usize = 24;
+    let start = h.data_start;
+    let mut crc = crc32fast::Hasher::new();
+    let mut buf = vec![0; CHUNK + AHEAD];
+    let mut pos = start;
+    let mut sized_only = None;
+    loop {
+        let n = src.read_at(pos, &mut buf)?;
+        let last = n < buf.len();
+        let scan = if last { n } else { CHUNK };
+        let mut hashed = 0;
+        for i in 0..scan {
+            if !buf[i..n].starts_with(&DESCRIPTOR) {
+                continue;
+            }
+            crc.update(&buf[hashed..i]);
+            put(sink, &buf[hashed..i])?;
+            hashed = i;
+            let size = pos + i as u64 - start;
+            let mut got = Got {
+                crc: crc.clone().finalize(),
+                csize: size,
+                usize: size,
+            };
+            let fields = &buf[i + 4..n];
+            if let Some(len) = descriptor_fields(fields, &got, h.zip64) {
+                return Ok(Ok((start + size + 4 + len as u64, size)));
+            }
+            if sized_only.is_none()
+                && let Some(stored) = u32_at(fields, 0)
+            {
+                got.crc = stored;
+                sized_only = descriptor_fields(fields, &got, h.zip64)
+                    .map(|len| start + size + 4 + len as u64);
+            }
+        }
+        crc.update(&buf[hashed..scan]);
+        put(sink, &buf[hashed..scan])?;
+        pos += scan as u64;
+        if last {
+            return Ok(Err(Fail {
+                why: if sized_only.is_some() {
+                    Loss::Checksum
+                } else {
+                    Loss::Cut
+                },
+                end: sized_only,
+            }));
+        }
+    }
+}
+
+fn deflated(
+    src: &mut Source,
+    start: u64,
+    limit: Option<u64>,
+    sink: Option<&File>,
+) -> Result<Result<Got, Fail>> {
+    let mut d = Decompress::new(false);
+    let mut crc = crc32fast::Hasher::new();
+    let mut input = vec![0; CHUNK];
+    let mut output = vec![0; CHUNK];
+    let (mut have, mut used) = (0, 0);
+    let mut read = 0u64;
+    let mut eof = false;
+    loop {
+        if used == have && !eof {
+            let want = limit.map_or(CHUNK as u64, |l| (l - read).min(CHUNK as u64)) as usize;
+            let n = match want {
+                0 => 0,
+                w => src.read_at(start + read, &mut input[..w])?,
+            };
+            read += n as u64;
+            (have, used) = (n, 0);
+            eof = n == 0;
+        }
+        let (was_in, was_out) = (d.total_in(), d.total_out());
+        let status = match d.decompress(&input[used..have], &mut output, FlushDecompress::None) {
+            Ok(s) => s,
+            Err(_) => {
+                return Ok(Err(Fail {
+                    why: Loss::Decode,
+                    end: limit.map(|l| start + l),
+                }));
+            }
+        };
+        let took = (d.total_in() - was_in) as usize;
+        let made = (d.total_out() - was_out) as usize;
+        used += took;
+        crc.update(&output[..made]);
+        put(sink, &output[..made])?;
+        if status == Status::StreamEnd {
+            return Ok(Ok(Got {
+                crc: crc.finalize(),
+                csize: d.total_in(),
+                usize: d.total_out(),
+            }));
+        }
+        if took == 0 && made == 0 && (eof || used < have) {
+            // Out of input before the stream ended: the file ends, or the
+            // entry does where its header says while the stream goes on.
+            let cut = eof && limit.is_none_or(|l| read < l);
+            return Ok(Err(Fail {
+                why: if cut { Loss::Cut } else { Loss::Decode },
+                end: limit.map(|l| start + l),
+            }));
+        }
+    }
+}
+
+/// The data descriptor that should be at `at`, if it matches `got`, and its
+/// length.
+fn descriptor_at(src: &mut Source, at: u64, got: &Got, zip64: bool) -> Result<Option<u64>> {
+    let mut b = [0; 24];
+    let n = src.read_at(at, &mut b)?;
+    let b = &b[..n];
+    let (skip, rest) = match b.strip_prefix(&DESCRIPTOR) {
+        Some(rest) => (4, rest),
+        None => (0, b),
+    };
+    Ok(descriptor_fields(rest, got, zip64).map(|len| (skip + len) as u64))
+}
+
+/// The length of the descriptor fields in `b` (after any signature) when
+/// they hold `got`'s CRC-32 and sizes, in the 32-bit or the ZIP64 layout.
+fn descriptor_fields(b: &[u8], got: &Got, zip64: bool) -> Option<usize> {
+    let short = || {
+        (u32_at(b, 0)? == got.crc
+            && u64::from(u32_at(b, 4)?) == got.csize
+            && u64::from(u32_at(b, 8)?) == got.usize)
+            .then_some(12)
+    };
+    let long = || {
+        (u32_at(b, 0)? == got.crc && u64_at(b, 4)? == got.csize && u64_at(b, 12)? == got.usize)
+            .then_some(20)
+    };
+    match zip64 {
+        true => long().or_else(short),
+        false => short().or_else(long),
+    }
+}
+
+/// How many bytes a data descriptor at `at` takes, for an entry whose
+/// values cannot be checked against it: the layout after which a header
+/// signature follows, or the usual one.
+fn skip_descriptor(src: &mut Source, at: u64) -> Result<u64> {
+    let mut b = [0; 28];
+    let n = src.read_at(at, &mut b)?;
+    let b = &b[..n];
+    let signed = b.starts_with(&DESCRIPTOR);
+    let lens: &[usize] = if signed { &[16, 24] } else { &[12, 20] };
+    for &len in lens {
+        if b.get(len..len + 4)
+            .is_some_and(|s| [LOCAL, CENTRAL, END, END64].iter().any(|sig| s == sig))
+        {
+            return Ok(len as u64);
+        }
+    }
+    Ok(lens[0] as u64)
+}
+
+struct Header {
+    at: u64,
+    flags: u16,
+    method: u16,
+    crc: u32,
+    csize: u64,
+    usize: u64,
+    zip64: bool,
+    name: String,
+    data_start: u64,
+    mtime: Option<SystemTime>,
+}
+
+impl Header {
+    fn descriptor(&self) -> bool {
+        self.flags & 8 != 0
+    }
+}
+
+enum Parsed {
+    Header(Header),
+    /// The archive ends inside the header; the name, if it got that far.
+    Cut(Option<String>),
+}
+
+fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
+    let mut fixed = [0; 30];
+    if src.read_at(at, &mut fixed)? < 30 {
+        return Ok(Parsed::Cut(None));
+    }
+    let u16_ = |o| u16::from_le_bytes([fixed[o], fixed[o + 1]]);
+    let u32_ = |o| u32_at(&fixed, o).expect("in the fixed header");
+    let (flags, method) = (u16_(6), u16_(8));
+    let (time, date) = (u16_(10), u16_(12));
+    let crc = u32_(14);
+    let (mut csize, mut usize) = (u64::from(u32_(18)), u64::from(u32_(22)));
+    let (name_len, extra_len) = (usize::from(u16_(26)), usize::from(u16_(28)));
+    let mut var = vec![0; name_len + extra_len];
+    let n = src.read_at(at + 30, &mut var)?;
+    let raw_name = &var[..name_len.min(n)];
+    let mut name = decode_name(raw_name, flags);
+    if n < var.len() {
+        return Ok(Parsed::Cut((n >= name_len).then_some(name)));
+    }
+    let mut zip64 = false;
+    let mut mtime = zip::DateTime::try_from_msdos(date, time)
+        .ok()
+        .and_then(fsutil::zip_time);
+    let mut extra = &var[name_len..];
+    while extra.len() >= 4 {
+        let id = u16::from_le_bytes([extra[0], extra[1]]);
+        let size = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+        let Some(field) = extra.get(4..4 + size) else {
+            break;
+        };
+        match id {
+            0x0001 => {
+                zip64 = true;
+                let (wide_u, wide_c) = (usize == 0xFFFF_FFFF, csize == 0xFFFF_FFFF);
+                // The local header's ZIP64 field holds both sizes, the
+                // uncompressed one first, though some writers put in only
+                // the ones that overflow.
+                if wide_u && let Some(v) = u64_at(field, 0) {
+                    usize = v;
+                }
+                if wide_c {
+                    let o = if wide_u || field.len() >= 16 { 8 } else { 0 };
+                    if let Some(v) = u64_at(field, o) {
+                        csize = v;
+                    }
+                }
+            }
+            // The extended timestamp, in UTC, as Info-ZIP writes it.
+            0x5455 if field.first().is_some_and(|f| f & 1 != 0) => {
+                if let Some(secs) = u32_at(field, 1) {
+                    mtime = Some(UNIX_EPOCH + Duration::from_secs(secs.into()));
+                }
+            }
+            // Info-ZIP's Unicode path, valid while the CRC-32 of the name
+            // beside it matches.
+            0x7075 if field.first() == Some(&1) && field.len() > 5 => {
+                if u32_at(field, 1) == Some(crc32fast::hash(raw_name))
+                    && let Ok(s) = std::str::from_utf8(&field[5..])
+                {
+                    name = s.to_string();
+                }
+            }
+            _ => {}
+        }
+        extra = &extra[4 + size..];
+    }
+    Ok(Parsed::Header(Header {
+        at,
+        flags,
+        method,
+        crc,
+        csize,
+        usize,
+        zip64,
+        name,
+        data_start: at + 30 + (name_len + extra_len) as u64,
+        mtime,
+    }))
+}
+
+/// A header found by searching rather than by following the one before it
+/// has to look like one: a version and a method a writer uses, and a name.
+fn plausible(fixed: &[u8]) -> bool {
+    let u16_ = |o: usize| u16::from_le_bytes([fixed[o], fixed[o + 1]]);
+    fixed.len() >= 30
+        && fixed.starts_with(&LOCAL)
+        && u16_(4) & 0xFF <= 63
+        && matches!(u16_(8), 0..=20 | 93..=99)
+        && u16_(26) > 0
+}
+
+/// The first local header at or after `from` that looks like one. One the
+/// file ends inside is taken too, so it is listed as cut.
+fn next_entry(src: &mut Source, from: u64) -> Result<Option<u64>> {
+    find(src, from, |b| {
+        b.starts_with(&LOCAL) && (b.len() < 30 || plausible(b))
+    })
+}
+
+/// The start of a central directory or end record at or after `from`.
+fn find_index(src: &mut Source, from: u64) -> Result<Option<u64>> {
+    find(src, from, |b| {
+        [CENTRAL, END, END64].iter().any(|s| b.starts_with(s))
+    })
+}
+
+/// The first offset at or after `from` where `hit` holds for the bytes
+/// there (30 of them, fewer at the end of the file).
+fn find(src: &mut Source, from: u64, hit: impl Fn(&[u8]) -> bool) -> Result<Option<u64>> {
+    const AHEAD: usize = 30;
+    let mut buf = vec![0; CHUNK + AHEAD];
+    let mut pos = from;
+    loop {
+        let n = src.read_at(pos, &mut buf)?;
+        if n < 4 {
+            return Ok(None);
+        }
+        let scan = if n == buf.len() { CHUNK } else { n - 3 };
+        for i in 0..scan {
+            if buf[i] == b'P' && hit(&buf[i..n.min(i + AHEAD)]) {
+                return Ok(Some(pos + i as u64));
+            }
+        }
+        if n < buf.len() {
+            return Ok(None);
+        }
+        pos += CHUNK as u64;
+    }
+}
+
+/// Where the entries start: at 0 in a plain ZIP, later behind a
+/// self-extractor's program or a split archive's marker.
+fn first_entry(src: &mut Source) -> Result<Option<u64>> {
+    let mut sig = [0; 4];
+    if src.read_at(0, &mut sig)? == 4 && sig == LOCAL {
+        return Ok(Some(0));
+    }
+    next_entry(src, 0)
+}
+
+/// Names are UTF-8 when the header says so, and IBM code page 437
+/// otherwise, as the ZIP format specifies.
+fn decode_name(raw: &[u8], flags: u16) -> String {
+    if flags & 0x800 != 0 {
+        return String::from_utf8_lossy(raw).into_owned();
+    }
+    raw.iter()
+        .map(|&b| match b {
+            0..0x80 => char::from(b),
+            _ => CP437_HIGH[usize::from(b - 0x80)],
+        })
+        .collect()
+}
+
+const CP437_HIGH: [char; 128] = [
+    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', //
+    'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', //
+    'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', //
+    '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', //
+    '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', //
+    '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐', '▀', //
+    'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩', //
+    '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
+];
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn u64_at(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// The archive, read at offsets. Its length is taken once, so a file still
+/// being written to is read as it was when salvage began.
+struct Source {
+    file: File,
+    len: u64,
+}
+
+impl Source {
+    fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<usize> {
+        if at >= self.len {
+            return Ok(0);
+        }
+        let want = buf
+            .len()
+            .min(usize::try_from(self.len - at).unwrap_or(usize::MAX));
+        self.file
+            .seek(SeekFrom::Start(at))
+            .context("reading the archive")?;
+        let mut n = 0;
+        while n < want {
+            match self.file.read(&mut buf[n..want]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e).context("reading the archive"),
+            }
+        }
+        Ok(n)
+    }
+}

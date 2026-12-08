@@ -199,7 +199,15 @@ fn run(command: Command) -> Result<u8> {
             nested,
             only,
             skip_damaged,
+            salvage,
         } => {
+            if salvage {
+                let archives = distinct(&target.archives)?;
+                let out = target.output.as_deref();
+                return Ok(each(&archives, true, |a| {
+                    salvage_zip(a, out, space.keep_free)
+                }));
+            }
             let opts = Options {
                 // The entries left out stay in the archive, so it is kept.
                 keep: keep.keep_archive || !only.is_empty(),
@@ -1635,6 +1643,40 @@ fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+/// `extract --salvage`: the complete entries of a ZIP without a sound
+/// index. Status 6 when anything was lost or may be.
+fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<u8> {
+    let done = hatchzip_core::salvage::salvage_zip(archive, output, keep_free)?;
+    say!(
+        "{GOOD}Salvaged {} ({}) and {} into {}.{GOOD:#}",
+        count(done.files, "file", "files"),
+        human(done.bytes),
+        count(done.folders, "folder", "folders"),
+        done.output.display()
+    );
+    if !done.lost.is_empty() {
+        eprintln!(
+            "{ERROR}{} could not be salvaged:{ERROR:#}",
+            entries(done.lost.len())
+        );
+        for l in &done.lost {
+            eprintln!("  {}", l.line());
+        }
+    }
+    if !done.index_reached {
+        eprintln!(
+            "The archive ends at byte {} without its index (central directory), so entries \
+             stored after that point are not in the file.",
+            done.archive_len
+        );
+    }
+    if let Some(list) = &done.list {
+        eprintln!("This list is also in {}.", list.display());
+    }
+    say!("The archive was not modified.");
+    Ok(if done.complete() { 0 } else { EXIT_SKIPPED })
 }
 
 /// One line for each damaged entry: what was saved of it and where, and why
