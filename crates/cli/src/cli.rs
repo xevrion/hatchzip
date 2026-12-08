@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::sha256::Sha256Sum;
 
 pub const EXIT_FAILURE: u8 = 1;
@@ -73,6 +74,8 @@ Examples:
                                        Save what decodes of damaged entries as NAME.damaged
   hatchzip extract partial.zip --salvage
                                        Recover the complete entries of a cut-off ZIP
+  hatchzip list old.zip --name-encoding cp932
+                                       Read names not marked as UTF-8 as Shift-JIS
   hatchzip test game.7z                Verify every entry without writing files
   hatchzip restore game.zip            Restore a partially extracted archive
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
@@ -555,6 +558,16 @@ pub struct Secret {
     /// clone and held in memory only.
     #[arg(skip)]
     pub typed: Rc<RefCell<Option<String>>>,
+    /// How to read ZIP entry names that are not marked as UTF-8: cp437,
+    /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251 or utf-8.
+    /// Detected from the names when omitted. An interrupted extraction
+    /// resumes with the encoding it started with
+    #[arg(long, value_name = "ENCODING", value_parser = parse_name_encoding)]
+    pub name_encoding: Option<NameEncoding>,
+}
+
+fn parse_name_encoding(s: &str) -> Result<NameEncoding, String> {
+    s.parse()
 }
 
 #[derive(Args)]

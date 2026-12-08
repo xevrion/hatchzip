@@ -12,6 +12,7 @@ use ::zip::result::ZipError;
 use ::zip::{CompressionMethod, ZipArchive};
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::names::NameEncoding;
 use super::storage::{self, Part, Reader, Storage, Tail};
 use super::{
     Codec, Damaged, Format, Item, Kind, Opened, PasswordNeeded, Proof, Sink, Stream, Unit,
@@ -28,6 +29,8 @@ struct Zip {
     known: OnceLock<usize>,
     /// Why this archive may only be extracted while it is kept, if so.
     refusal: Option<String>,
+    /// What names that are not UTF-8 were read as, if there are any.
+    names: Option<NameEncoding>,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -66,10 +69,12 @@ where
     }
 }
 
+/// `names` is how names that are not UTF-8 are read: detected when `None`.
 pub fn open(
     storage: &Arc<Storage>,
     tail: Option<Arc<Tail>>,
     password: Option<&str>,
+    names: Option<NameEncoding>,
 ) -> Result<Opened> {
     if tail.is_none() {
         refuse_lone_segment(storage)?;
@@ -83,7 +88,7 @@ pub fn open(
             index_doubt(storage, &mut zip)?,
         ),
     };
-    listing("zip", storage, zip, tail_start, password, refusal)
+    listing("zip", storage, zip, tail_start, password, refusal, names)
 }
 
 /// Refusals made before anything is touched, and where the tail starts:
@@ -113,8 +118,9 @@ fn listing<R: Read + Seek>(
     tail_start: u64,
     password: Option<&str>,
     refusal: Option<String>,
+    names: Option<NameEncoding>,
 ) -> Result<Opened> {
-    let units = units(&mut zip)?;
+    let (units, names) = units(&mut zip, names)?;
     Ok(Opened {
         name,
         format: Box::new(Zip {
@@ -123,6 +129,7 @@ fn listing<R: Read + Seek>(
             passwords: password.map(zip_password_bytes),
             known: OnceLock::new(),
             refusal,
+            names,
         }),
         units,
         tail_start,
@@ -139,10 +146,15 @@ pub(crate) fn read_back<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<V
     if zip.has_overlapping_entries()? {
         bail!("entries in the archive overlap");
     }
-    units(&mut zip)
+    units(&mut zip, None).map(|(units, _)| units)
 }
 
-fn units<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<Unit>> {
+/// The units, and the encoding names that are not UTF-8 were read in, if
+/// there are any: `names`, or what [`super::names::detect`] makes of them.
+fn units<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    names: Option<NameEncoding>,
+) -> Result<(Vec<Unit>, Option<NameEncoding>)> {
     // The extended timestamp field (written by Info-ZIP zip) and the NTFS
     // field (written by 7-Zip and Windows tools) hold the modification time
     // in UTC; the DOS time beside them has no zone. An entry already
@@ -162,20 +174,51 @@ fn units<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<Unit>> {
         .collect();
 
     let meta = zip.metadata();
+    // Names the archive does not say the encoding of; see `names`. A name
+    // with a matching Unicode Path field arrives here as UTF-8 and flagged.
+    let legacy: Vec<Option<Vec<u8>>> = (0..meta.len())
+        .map(|index| {
+            let e = meta.entry(index).ok()?;
+            let flagged = e.flags().as_u16() & UTF8_FLAG != 0;
+            let raw = e.name_raw();
+            (!flagged && std::str::from_utf8(raw).is_err()).then(|| raw.to_vec())
+        })
+        .collect();
+    let found: Vec<&[u8]> = legacy.iter().flatten().map(Vec::as_slice).collect();
+    let chosen = (!found.is_empty()).then(|| names.unwrap_or_else(|| super::names::detect(&found)));
+    let decoder = chosen.and_then(NameEncoding::decoder);
+
     let mut units = Vec::with_capacity(meta.len());
-    for index in 0..meta.len() {
+    for (index, raw) in legacy.iter().enumerate() {
         let e = meta.entry(index)?;
-        let name = e.name().map(|n| n.into_owned()).unwrap_or_default();
+        let decoded = decoder
+            .zip(raw.as_deref())
+            .map(|(d, raw)| d.decode_without_bom_handling(raw).0.into_owned());
+        let name = match &decoded {
+            Some(name) => name.clone(),
+            None => e.name().map(|n| n.into_owned()).unwrap_or_default(),
+        };
+        // The crate tells a folder by a trailing `/` or `\` in the raw
+        // bytes, but in CP932 and Big5 `\` is also the second byte of
+        // characters such as `表`.
+        let is_dir = match &decoded {
+            Some(name) => name.ends_with(['/', '\\']),
+            None => e.is_dir(),
+        };
         // A name such as `dir/..` resolves to the destination folder itself,
         // where no file or link can be made. From zip 9.1 on, `enclosed_name`
         // also returns None for a component Windows cannot create (`CON.txt`,
         // a trailing dot); saying that would hide the reason the name is
         // refused. When the name stays under the destination, `name_problem`
         // is why it still cannot be written; otherwise it is the traversal.
-        let path = e
-            .enclosed_name()
-            .or_else(|| drive_like_inside(&name))
-            .filter(|p| e.is_dir() || !p.as_os_str().is_empty())
+        // A name decoded here gets HatchZip's own rules only, the crate's
+        // knowing nothing of it.
+        let enclosed = match &decoded {
+            Some(name) => own_rules(name),
+            None => e.enclosed_name().or_else(|| drive_like_inside(&name)),
+        };
+        let path = enclosed
+            .filter(|p| is_dir || !p.as_os_str().is_empty())
             .ok_or_else(|| {
                 let why = safe_path(&name).and_then(|p| {
                     p.iter().find_map(|part| {
@@ -191,7 +234,7 @@ fn units<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<Unit>> {
                     ),
                 }
             })?;
-        let kind = if e.is_dir() {
+        let kind = if is_dir {
             Kind::Dir
         } else if e.is_symlink() {
             Kind::Symlink
@@ -215,7 +258,20 @@ fn units<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<Unit>> {
             encrypted: e.encrypted(),
         });
     }
-    Ok(units)
+    Ok((units, chosen))
+}
+
+/// The language encoding flag, general purpose bit 11: the name is UTF-8.
+const UTF8_FLAG: u16 = 1 << 11;
+
+/// [`drive_like_inside`]'s rules, for a name the crate never saw: relative
+/// once leading slashes are dropped, free of `..` and drives, and creatable
+/// on this system.
+fn own_rules(name: &str) -> Option<PathBuf> {
+    let path = safe_path(name)?;
+    path.iter()
+        .all(|part| crate::platform::name_problem(&part.to_string_lossy()).is_none())
+        .then_some(path)
 }
 
 /// zip 9.5 reads every name with Windows rules on every system, so a later
@@ -247,6 +303,10 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
 impl Format for Zip {
     fn refuses_in_place(&self) -> Option<String> {
         self.refusal.clone()
+    }
+
+    fn name_encoding(&self) -> Option<NameEncoding> {
+        self.names
     }
 
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
@@ -1324,6 +1384,7 @@ pub fn open_split(
     storage: &Arc<Storage>,
     saved: Option<Arc<Tail>>,
     password: Option<&str>,
+    names: Option<NameEncoding>,
 ) -> Result<Opened> {
     let parts = storage.parts();
     if let Some(p) = parts.iter().find(|p| p.len == 0) {
@@ -1413,7 +1474,7 @@ pub fn open_split(
     if !same {
         return Err(damaged("the zip library reads it differently"));
     }
-    listing(SPLIT, storage, zip, tail_start, password, None)
+    listing(SPLIT, storage, zip, tail_start, password, None, names)
 }
 
 /// [`rebuild_index`] for a native split ZIP. The records of the entries
@@ -1583,13 +1644,14 @@ mod tests {
         let storage = Arc::new(Storage::open(&path, false).unwrap());
         let zip = open_archive(|| storage.reader(None)).unwrap();
         let meta = zip.metadata();
-        let unit = open(&storage, None, None).unwrap().units.remove(0);
+        let unit = open(&storage, None, None, None).unwrap().units.remove(0);
         let format = Zip {
             storage,
             meta,
             passwords: Some(candidates),
             known: OnceLock::new(),
             refusal: None,
+            names: None,
         };
         (tmp, format, unit)
     }
@@ -2003,7 +2065,7 @@ mod tests {
         let path = dir.path().join("outer.zip");
         std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        let opened = open(&storage, None, None).unwrap();
+        let opened = open(&storage, None, None, None).unwrap();
         assert_eq!(opened.units.len(), parts.len());
     }
 
@@ -2232,7 +2294,7 @@ mod tests {
         let path = tmp.path().join("a.zip");
         std::fs::write(&path, bytes).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        open(&storage, None, None)
+        open(&storage, None, None, None)
             .unwrap()
             .format
             .refuses_in_place()

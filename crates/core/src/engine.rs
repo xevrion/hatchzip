@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 
+use crate::archive::names::NameEncoding;
 use crate::archive::resumable::{self, Decoder};
 use crate::archive::storage::{Reads, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
@@ -707,7 +708,20 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        let mut job = Self::open_as_is(path, writable, password, reads)?;
+        Self::open_names(path, writable, password, None, reads)
+    }
+
+    /// [`Job::open`], reading the names a ZIP does not mark as UTF-8 as
+    /// `names`, or as what they are detected to be when `None`.
+    pub fn open_names(
+        path: &Path,
+        writable: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        let storage = Storage::open(path, writable)?;
+        let mut job = Self::open_storage(storage, password, names, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -722,7 +736,7 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        Self::open_storage(Storage::open(path, writable)?, password, reads)
+        Self::open_storage(Storage::open(path, writable)?, password, None, reads)
     }
 
     #[cfg(feature = "rar")]
@@ -744,7 +758,7 @@ impl Job {
         if keep || !writable {
             storage.protect();
         }
-        let mut job = Self::open_storage(storage, password, reads)?;
+        let mut job = Self::open_storage(storage, password, None, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -758,17 +772,18 @@ impl Job {
             .map(|part| part.path.clone())
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_rar_selection();
-        Self::open_storage(storage, None, Default::default())
+        Self::open_storage(storage, None, None, Default::default())
     }
 
     fn open_storage(
         mut storage: Storage,
         password: Option<&str>,
+        names: Option<NameEncoding>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let opened = archive::open(&storage, None, password)?;
+        let opened = archive::open(&storage, None, password, names)?;
         let top = storage.original_len();
         // The tail is read into memory when the extraction begins and stays
         // there until it ends. An index is nowhere near this big. A run
@@ -857,11 +872,22 @@ impl Job {
             );
         }
         let point = journal.resume.as_ref();
+        // Names are read as the run that began recorded, whatever detection
+        // would say now: the paths of the entries left, and of files a batch
+        // wrote but never committed, must be the ones it used. A journal
+        // without a record read them as CP437, which every build before
+        // detection did.
+        let names = Some(journal.names.unwrap_or(NameEncoding::Cp437));
         let opened = if journal.selected_rar() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open(&storage, None, password)?
+            archive::open(&storage, None, password, names)?
         } else {
-            archive::open(&storage, Some((&journal.format, tail, point)), password)?
+            archive::open(
+                &storage,
+                Some((&journal.format, tail, point)),
+                password,
+                names,
+            )?
         };
         let mut job = Self::build(storage, opened, journal.committed_len)?;
         if let Some(only) = &journal.only {
@@ -1329,6 +1355,11 @@ impl Job {
         }
         let unit = self.smallest_encrypted()?;
         Some((unit.items.first()?.path.as_path(), unit.size()))
+    }
+
+    /// What names a ZIP does not mark as UTF-8 were read as, if it has any.
+    pub fn name_encoding(&self) -> Option<NameEncoding> {
+        self.format.name_encoding()
     }
 
     /// Why the archive can't be extracted in place, if it can't. It can

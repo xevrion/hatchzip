@@ -498,6 +498,19 @@ hatchzip test game.7z    # read every file and verify its checksum, writing noth
 
 Plain tar has no checksums for file contents, so `test` on a tar only proves every file can be read in full.
 
+### File names from Japanese, Chinese, Korean and Russian systems
+
+ZIPs made by Windows Explorer, WinRAR and older tools on Japanese, Chinese, Korean or Russian Windows store names in the system's code page without saying so. Most tools read such names as CP437 and show garbled text. HatchZip looks at every such name in the archive together and reads them as CP932 (Shift-JIS), GBK, Big5, EUC-KR or CP866 when the names leave no doubt; otherwise it keeps CP437, as before. Names marked as UTF-8, or carrying an Info-ZIP Unicode Path field that matches them, are always read as UTF-8. `check`, `extract` and `list` say which encoding was used when it is not CP437.
+
+To choose the encoding yourself:
+
+```sh
+hatchzip list old.zip --name-encoding cp932
+hatchzip extract old.zip --name-encoding gbk
+```
+
+`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251` and `utf-8`. An interrupted extraction resumes with the encoding it started with, and refuses a different one. The desktop app detects the encoding the same way, but cannot change it yet.
+
 ### Pack a folder into a ZIP
 
 `pack` writes a new ZIP from a folder. Every run names one of two modes. `--keep-source` keeps the folder unchanged, so free space is required for the whole archive. `--remove-sources` removes each file once it is safely in the archive, for a folder there is no room to copy; see [Pack a folder there is no room to copy](#pack-a-folder-there-is-no-room-to-copy). Neither is a backup: an archive on the same disk as its files is one copy of them, and after `--remove-sources` it is the only copy.
@@ -751,7 +764,7 @@ gh attestation verify HatchZip-x64-setup.exe --repo xevrion/hatchzip
 
 | Format | Status | Freed in steps of |
 |---|---|---|
-| ZIP, ZIP64, self-extracting `.exe` ZIPs | Supported. Tested: Stored, Deflate, Deflate64, bzip2, LZMA, PPMd, XZ and Zstandard, including archives made by 7-Zip itself, and entries past the 4 GiB mark. | One file |
+| ZIP, ZIP64, self-extracting `.exe` ZIPs | Supported. Tested: Stored, Deflate, Deflate64, bzip2, LZMA, PPMd, XZ and Zstandard, including archives made by 7-Zip itself, and entries past the 4 GiB mark. Names not marked as UTF-8 are read in the code page they were written in; see [File names](#file-names-from-japanese-chinese-korean-and-russian-systems). | One file |
 | 7z, solid and non-solid | Supported. Tested with archives made by 7-Zip 25.01: LZMA2 (its default), LZMA, BCJ with LZMA2, bzip2, Deflate and PPMd; Zstandard with an archive made by py7zr, since 7-Zip has no Zstandard coder for the 7z format; and LZ4 and Brotli with archives made by 7-Zip ZS 25.01, the 7-Zip build that adds those coders. A coder this build has no decoder for is refused before anything is touched. | One solid block |
 | tar (uncompressed) | Supported, including long names, symlinks and hard links | One file |
 | `.tar.gz`, `.tgz` | Supported, including multi-member gzip (`bgzip`, `pigz -i`) and split `.tar.gz.001` sets. Extracted from the front, freeing the compressed bytes behind the decoder where the filesystem can punch holes; every gzip CRC-32 and length is checked before anything is touched. Tested with archives from GNU tar with gzip, and pigz. Elsewhere (FAT32, exFAT) it still extracts and resumes, but needs room for the archive and every file at once, and `check` says so. | 256 MiB of output |

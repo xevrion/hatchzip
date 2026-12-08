@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 
 use crate::archive::Unit;
+use crate::archive::names::NameEncoding;
 use crate::archive::storage::{self, Reads, Storage};
 use crate::engine::Job;
 use crate::fsutil;
@@ -296,7 +297,7 @@ pub fn open(
     reads: &Arc<Reads>,
 ) -> Result<State> {
     open_any(
-        primary, paths, output, only, writable, password, reads, false,
+        primary, paths, output, only, writable, password, None, reads, false,
     )
 }
 
@@ -308,9 +309,12 @@ pub(crate) fn open_shared(
     output: Output,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    open_any(primary, paths, output, None, true, None, reads, true)
+    open_any(primary, paths, output, None, true, None, None, reads, true)
 }
 
+/// `names` is how a ZIP's names that are not UTF-8 are read in a fresh
+/// run, detected when `None`. A half-extracted archive goes on reading them
+/// as its journal records, and one given here must be the same.
 #[allow(clippy::too_many_arguments)]
 fn open_any(
     primary: &Path,
@@ -319,6 +323,7 @@ fn open_any(
     only: Option<&[PathBuf]>,
     writable: bool,
     password: Option<&str>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
     shared: bool,
 ) -> Result<State> {
@@ -395,11 +400,30 @@ fn open_any(
             check_same_selection(&journal, given)?;
         }
         let job = Job::resume(&journal, tail, writable, password, reads.clone())?;
+        if let Some(given) = names {
+            check_same_names(&job, given)?;
+        }
         check_no_links_on_the_way(&job, &journal.output)?;
         return Ok(State::Resume(job, journal));
     }
-    let job = Job::open(primary, writable, password, reads.clone())?;
+    let job = Job::open_names(primary, writable, password, names, reads.clone())?;
     open_fresh(job, paths, output, only, writable)
+}
+
+/// Refuses an encoding for names other than the one the extraction `job`
+/// resumes reads them as: the entries extracted so far have their names,
+/// and the rest must come out the same way. An archive whose names are all
+/// UTF-8 reads none, and then what is given changes nothing.
+fn check_same_names(job: &Job, given: NameEncoding) -> Result<()> {
+    match job.name_encoding() {
+        Some(used) if used != given => bail!(
+            "the extraction of {} began reading its names as {used}. Run it again without \
+             --name-encoding, or with --name-encoding {}, to continue it. Nothing was modified",
+            job.storage.primary().display(),
+            used.name()
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Previews a paused RAR extraction at the locations picked for
@@ -825,6 +849,7 @@ pub fn open_encrypted(
         only,
         writable,
         password,
+        None,
         reads,
         ask,
         |_, _| {},
@@ -874,7 +899,8 @@ pub fn password_from_file(path: &Path) -> Result<String> {
 
 /// [`open_encrypted`], calling `slow` with a file and its size before a
 /// password check that decodes all of it (see [`Job::slow_password_check`]),
-/// so a front end can say it may take a while.
+/// so a front end can say it may take a while. `names` is how a ZIP's names
+/// that are not UTF-8 are read, detected when `None`; see [`NameEncoding`].
 #[allow(clippy::too_many_arguments)]
 pub fn open_encrypted_noting(
     primary: &Path,
@@ -883,20 +909,23 @@ pub fn open_encrypted_noting(
     only: Option<&[PathBuf]>,
     writable: bool,
     mut password: Option<String>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
     mut ask: impl FnMut(bool) -> Option<String>,
     mut slow: impl FnMut(&Path, u64),
 ) -> Result<(State, Option<String>)> {
     let mut wrong = false;
     loop {
-        let attempt = open(
+        let attempt = open_any(
             primary,
             paths,
             output.clone(),
             only,
             writable,
             password.as_deref(),
+            names,
             reads,
+            false,
         );
         let failure = match attempt {
             Ok(State::Orphan(j)) => return Ok((State::Orphan(j), password)),
@@ -1581,6 +1610,7 @@ fn begin_with(
         folders,
         only: job.selection().map(<[PathBuf]>::to_vec),
         shared,
+        names: job.name_encoding(),
     };
     Journal::create(paths, &job.storage, plan)
 }

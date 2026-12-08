@@ -18,6 +18,7 @@ use cli::{
     Cli, Command, EXIT_DAMAGED, EXIT_FAILURE, EXIT_NO_SPACE, EXIT_PASSWORD, EXIT_PAUSED,
     EXIT_SKIPPED, Replace, Secret, Space, Target,
 };
+use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
     BlockRestarts, Damaged, Kind, PasswordNeeded, Restarts, WrongPassword,
@@ -153,6 +154,7 @@ fn open(
         only,
         writable,
         secret.password.clone(),
+        secret.name_encoding,
         &reads,
         |wrong| {
             // The bar would draw over the prompt.
@@ -513,6 +515,7 @@ fn report_short(
             human(j.total_size)
         );
     }
+    say_names(job);
     say!("  available                    {}", human(plan.free));
     if plan.keep_archive {
         say!(
@@ -970,6 +973,14 @@ fn check(
     Ok(if fits { 0 } else { EXIT_NO_SPACE })
 }
 
+/// What names the archive does not mark as UTF-8 are read as, when that is
+/// not CP437, what every ZIP tool reads them as without being told.
+fn say_names(job: &Job) {
+    if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
+        say!("  names                        {names}");
+    }
+}
+
 /// On a partially extracted archive: how many entries an earlier run went
 /// past as damaged. The run that completes the extraction lists them.
 fn say_damaged_so_far(journal: &Journal) {
@@ -1031,6 +1042,9 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
         human(job.storage.original_len()),
         job.format_name
     );
+    if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
+        say!("{DIM}names read as {names}{DIM:#}");
+    }
     Ok(0)
 }
 

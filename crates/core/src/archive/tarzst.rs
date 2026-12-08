@@ -1110,7 +1110,7 @@ mod tests {
     #[test]
     fn a_bare_zstd_file_is_not_an_archive() {
         let (_dir, storage) = storage_of("notar", "notar.zst");
-        let err = match super::super::open(&storage, None, None) {
+        let err = match super::super::open(&storage, None, None, None) {
             Ok(_) => panic!("a plain zstd file opened as an archive"),
             Err(e) => format!("{e:#}"),
         };
