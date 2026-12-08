@@ -340,6 +340,11 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
             // macOS 27's FAT32 driver (fskit) answers ENOTTY, where older
             // releases answered ENOTSUP.
             Some(libc::ENOTSUP | libc::EINVAL | libc::ENOSPC | libc::ENOTTY) => {
+                // A refusal turns freeing off for the rest of the run and
+                // nothing else says why, so debug builds name the error.
+                if cfg!(debug_assertions) {
+                    eprintln!("hatchzip: F_PUNCHHOLE refused {len} bytes at {off}: {e}");
+                }
                 return Ok(false);
             }
             _ => return Err(e),
