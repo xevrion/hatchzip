@@ -55,6 +55,7 @@ The desktop app is translated; `crates/gui/translations/README.md` has the detai
 
 - README and docs are clear, neutral, professional English, sentence case headings, no first person.
 - No em dashes and no unicode arrows anywhere: code, comments, commits, docs, CLI output.
+- Every commit is signed off for the DCO: commit with `git commit -s`, scripts and agents included (CONTRIBUTING.md, "Sign your commits").
 
 ## Commands
 

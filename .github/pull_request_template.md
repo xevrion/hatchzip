@@ -17,3 +17,4 @@ If it affects speed or memory, paste the measured before and after.
 - [ ] `cargo test` passes
 - [ ] Any change to extraction, the journal or the truncation order was run against the crash tests
 - [ ] Any number in the README this changes was re-measured
+- [ ] Every commit is signed off (`git commit -s`, see [CONTRIBUTING.md](https://github.com/xevrion/hatchzip/blob/main/CONTRIBUTING.md#sign-your-commits))

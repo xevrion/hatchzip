@@ -6,6 +6,7 @@ Thank you for your interest in contributing. HatchZip deletes people's archives 
 
 - [Before you start](#before-you-start)
 - [Contribution terms](#contribution-terms)
+- [Sign your commits](#sign-your-commits)
 - [Development setup](#development-setup)
 - [Project structure](#project-structure)
 - [Engineering standards](#engineering-standards)
@@ -24,6 +25,26 @@ Thank you for your interest in contributing. HatchZip deletes people's archives 
 ## Contribution terms
 
 HatchZip is dual licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at the user's option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in HatchZip by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+## Sign your commits
+
+HatchZip uses the [Developer Certificate of Origin](https://developercertificate.org/) (DCO): a short statement that you wrote the change, or otherwise have the right to submit it under the project's licenses. You agree to it by adding a `Signed-off-by` line to each commit, which `git commit -s` does for you:
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
+
+The name and email come from your `git config user.name` and `user.email`, and the email must match the commit's author. A check on every pull request looks for the line.
+
+If you already pushed commits without it, sign them off and push again:
+
+```sh
+git fetch origin
+git rebase --signoff origin/main
+git push --force-with-lease
+```
+
+This applies to commits from now on. Earlier contributions stay as they are.
 
 ## Development setup
 

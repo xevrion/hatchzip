@@ -1,0 +1,73 @@
+name: dco
+
+on:
+  pull_request:
+
+# Reading the commits is all this needs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every commit in a pull request carries a Developer Certificate of Origin
+# sign-off (`git commit -s`) whose email is the commit's author or committer.
+# Merge commits are skipped, so "Update branch" doesn't fail a pull request,
+# and so are the bots that open pull requests here.
+jobs:
+  sign-off:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          missing=0
+          for sha in $(git rev-list --no-merges --reverse "$BASE..$HEAD"); do
+            name=$(git log -1 --format=%an "$sha")
+            case "$name" in
+              'dependabot[bot]' | 'github-actions[bot]')
+                echo "skip $sha by $name"
+                continue
+                ;;
+            esac
+            author=$(lower "$(git log -1 --format=%ae "$sha")")
+            committer=$(lower "$(git log -1 --format=%ce "$sha")")
+            signed=no
+            while IFS= read -r line; do
+              email=$(lower "$(printf '%s' "$line" | sed -n 's/.*<\(.*\)>.*/\1/p')")
+              if [ -n "$email" ] && { [ "$email" = "$author" ] || [ "$email" = "$committer" ]; }; then
+                signed=yes
+              fi
+            done <<< "$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")"
+            if [ "$signed" = yes ]; then
+              echo "ok   $sha"
+            else
+              echo "FAIL $sha has no Signed-off-by line for $author"
+              missing=1
+            fi
+          done
+          if [ "$missing" = 1 ]; then
+            cat <<'EOF'
+
+          Some commits are not signed off. HatchZip asks every commit to carry a
+          Developer Certificate of Origin sign-off (https://developercertificate.org/),
+          with the same email as the commit's author. To add it to every commit on
+          this branch:
+
+              git fetch origin
+              git rebase --signoff origin/main
+              git push --force-with-lease
+
+          New commits get it with `git commit -s`. See CONTRIBUTING.md.
+          EOF
+            echo "::error::Commits without a DCO sign-off; see the log for how to add it."
+            exit 1
+          fi
