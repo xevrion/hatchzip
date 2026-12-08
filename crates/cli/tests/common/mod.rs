@@ -182,6 +182,25 @@ pub fn sample(root: &Path) -> PathBuf {
 }
 
 pub fn hatchzip(args: &[&str], env: &[(&str, &str)]) -> Output {
+    command(args, env).output().unwrap()
+}
+
+/// [`hatchzip`] with `input` on its standard input.
+pub fn hatchzip_input(args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = command(args, env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A run that exits before reading closes the pipe; that is its answer.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
     cmd.args(args);
     cmd.env("HATCHZIP_STATE_DIR", state_dir());
@@ -192,7 +211,7 @@ pub fn hatchzip(args: &[&str], env: &[(&str, &str)]) -> Output {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    cmd
 }
 
 pub fn extract(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {

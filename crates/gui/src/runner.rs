@@ -142,7 +142,7 @@ impl Runner {
     }
 
     pub fn start(&self, task: Task, request: Request) {
-        self.start_after(|| {}, task, request);
+        self.start_after(|_| {}, task, request);
     }
 
     /// Runs each in turn, the next once the last is done. One that pauses,
@@ -205,10 +205,11 @@ impl Runner {
     }
 
     /// Like [`Self::start`], with `before` run first on the worker thread,
-    /// for cleanup that may have to wait on the disk.
+    /// for cleanup that may have to wait on the disk. It gets the run's
+    /// counters, which is where a scan of the archive is handed on.
     pub fn start_after(
         &self,
-        before: impl FnOnce() + Send + 'static,
+        before: impl FnOnce(&Counters) + Send + 'static,
         task: Task,
         request: Request,
     ) {
@@ -223,7 +224,7 @@ impl Runner {
         if self.running() || self.request.borrow().is_none() {
             return;
         }
-        self.launch(|| {});
+        self.launch(|_| {});
     }
 
     /// Runs the last extraction again with less reserved space, as the
@@ -242,7 +243,7 @@ impl Runner {
             .as_mut()
             .is_some_and(|r| r.set_keep_free(offer));
         if lowered {
-            self.launch(|| {});
+            self.launch(|_| {});
         }
     }
 
@@ -266,11 +267,11 @@ impl Runner {
                 .as_mut()
                 .is_some_and(Request::set_skip_damaged);
         if allowed {
-            self.launch(|| {});
+            self.launch(|_| {});
         }
     }
 
-    fn launch(&self, before: impl FnOnce() + Send + 'static) {
+    fn launch(&self, before: impl FnOnce(&Counters) + Send + 'static) {
         let Some(request) = self.request.borrow().clone() else {
             return;
         };
@@ -283,7 +284,7 @@ impl Runner {
             .as_ref()
             .map_or_else(String::new, |t| t.name().to_string());
         std::thread::spawn(move || {
-            before();
+            before(&counters);
             let send = |u: Update| {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(r) = RUNNER.with(|r| r.borrow().clone()) {

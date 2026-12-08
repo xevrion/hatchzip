@@ -244,7 +244,7 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
     );
     let read = (|| -> Result<(Solid, Vec<Item>, Profile)> {
         let solid = Solid::new(storage.clone(), from)?;
-        let (items, profile) = super::scan(&solid, from)?;
+        let (items, profile) = super::scan(storage, &solid, from)?;
         Ok((solid, items, profile))
     })();
     // Unsupported is not damage: the archive is valid, this build just does
@@ -624,6 +624,7 @@ impl Walker {
                             CodecKind::Xz => "an xz block of a",
                             CodecKind::Bzip2 => "a bzip2 block of a",
                             CodecKind::Zstd => "a zstd frame of a",
+                            CodecKind::SevenZ => "a 7z block of a",
                         }
                     );
                 }

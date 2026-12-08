@@ -1,10 +1,13 @@
 //! Command line definition. Also the source of the shell completions and the
 //! man page, so the three never disagree.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use hatchzip_core::sha256::Sha256Sum;
 
 pub const EXIT_FAILURE: u8 = 1;
 pub const EXIT_NO_SPACE: u8 = 3;
@@ -68,6 +71,8 @@ Examples:
   hatchzip extract big.zip --verify-first --keep-free 10GB
   hatchzip extract old.zip --skip-damaged
                                        Save what decodes of damaged entries as NAME.damaged
+  hatchzip extract partial.zip --salvage
+                                       Recover the complete entries of a cut-off ZIP
   hatchzip test game.7z                Verify every entry without writing files
   hatchzip restore game.zip            Restore a partially extracted archive
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
@@ -102,14 +107,19 @@ Exit status:
   4    the archive is damaged; no files were removed
   5    the archive is password protected and no correct password was provided
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
-       which are listed and were not extracted whole
+       which are listed and were not extracted whole; with --salvage, entries were lost
+       or the archive ends before its index
   130  paused with Ctrl+C; run the same command to resume
 With several archives, the status is that of the first archive that did not succeed.
 
 Encrypted archives (ZIP with ZipCrypto or AES, 7z with AES): HatchZip prompts for \
-the password, or reads --password or the HATCHZIP_PASSWORD environment variable. The \
-password is verified on one file before the archive is modified. It is never \
-stored, so resuming an interrupted extraction prompts again.";
+the password, or takes it from --password, the HATCHZIP_PASSWORD environment \
+variable, the first line of the file named by --password-file, or the first line of \
+standard input with --password-stdin; only one of these can be given. The password is \
+verified on one file before the archive is modified. With several archives, a password \
+typed at the prompt is tried first on each next encrypted archive, and the prompt comes \
+back only if it does not open one. It is kept in memory only and never stored, so \
+resuming an interrupted extraction prompts again.";
 
 #[derive(Parser)]
 #[command(
@@ -152,6 +162,13 @@ pub enum Command {
             its own folder next to it. One level only: archives inside those are not scanned. \
             A split set counts once, by its first volume, and only names with an archive \
             extension are considered, so a .jar or a .docx is left alone.\n\n\
+            With --sha256, the archive is read once in full before anything is modified, and \
+            the run stops with nothing changed if its SHA-256 differs from the one given, \
+            which usually means a partial or different download. For a single file it is the \
+            file's hash; for a split set it is the hash of all volumes joined in order, as \
+            `cat game.7z.* | sha256sum` gives it. An extraction that is being resumed has \
+            already cut the archive, so its hash can no longer match: the check is skipped \
+            with a note.\n\n\
             With --only, only the entries given, and everything inside the folders among \
             them, are extracted, with paths as list shows them. The archive is kept, as with \
             --keep-archive, which --only implies: the entries left out remain in it. A hard \
@@ -182,7 +199,18 @@ pub enum Command {
             A tar has no checksums to find damage with. A compressed tar, a RAR archive and an \
             encrypted archive refuse it, and it cannot be combined with --replace or \
             --skip-existing. Damage to the archive's index or headers is refused before \
-            anything is extracted, as without it."
+            anything is extracted, as without it.\n\n\
+            With --salvage, a ZIP whose index (central directory) is missing or damaged, such \
+            as a download that stopped early, is read from the front, entry by entry, instead \
+            of being refused. Every entry whose header and data are all there and whose CRC-32 \
+            matches is written; stored and deflated entries are decoded, sizes are taken from \
+            a data descriptor or from where the deflate stream ends when the header has none. \
+            Entries that are cut off, damaged, encrypted or in another method are skipped and \
+            listed, on screen and in hatchzip-damaged-entries.txt in the output folder, and \
+            the run exits with status 6; so does a run on an archive that ends before its \
+            index, since entries stored after the end cannot be named. The archive is only \
+            read, never modified, and nothing in the output folder is replaced. Names that \
+            would leave the output folder are refused as in any extraction."
     )]
     Extract {
         #[command(flatten)]
@@ -194,6 +222,11 @@ pub enum Command {
         /// Verify every entry before modifying the archive
         #[arg(long)]
         verify_first: bool,
+        /// Read the whole archive first and stop, with nothing modified, unless its
+        /// SHA-256 is HEX. For a split set, the hash of all volumes joined in
+        /// order. Skipped when resuming. Takes one archive
+        #[arg(long, value_name = "HEX")]
+        sha256: Option<Sha256Sum>,
         #[command(flatten)]
         space: Space,
         /// Skip the confirmation prompt (required outside a terminal, unless
@@ -213,6 +246,14 @@ pub enum Command {
         /// archive like the rest, so no other program can try them again
         #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
         skip_damaged: bool,
+        /// Recover the complete entries of a ZIP whose end is missing or
+        /// whose index is damaged, such as a download that stopped early.
+        /// The archive is only read, as with --keep-archive
+        #[arg(
+            long,
+            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first"]
+        )]
+        salvage: bool,
     },
     /// Show the space plan for an archive without modifying it
     #[command(visible_alias = "c")]
@@ -471,15 +512,30 @@ pub struct Replace {
 #[derive(Args, Clone)]
 pub struct Secret {
     /// Password for an encrypted archive. If omitted, HatchZip prompts for it
-    /// with hidden input, which is preferred: this value is visible to other programs
+    /// with hidden input, which is preferred: this value is visible to other
+    /// programs. The HATCHZIP_PASSWORD environment variable is read when no
+    /// password option is given
     #[arg(
         short,
         long,
-        env = "HATCHZIP_PASSWORD",
-        hide_env_values = true,
-        value_name = "PASSWORD"
+        value_name = "PASSWORD",
+        conflicts_with_all = ["password_file", "password_stdin"]
     )]
     pub password: Option<String>,
+    /// Read the password from the first line of this file. On Linux and
+    /// macOS a file that every user can read is refused (chmod 600 it)
+    #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+    pub password_file: Option<PathBuf>,
+    /// Read the password from the first line of standard input. HatchZip
+    /// then never prompts for one, so a wrong password ends the run with
+    /// status 5; extract needs --yes or --keep-archive
+    #[arg(long)]
+    pub password_stdin: bool,
+    /// A password typed at the prompt that opened an archive, tried first
+    /// on the next encrypted archive of the same command. Shared by every
+    /// clone and held in memory only.
+    #[arg(skip)]
+    pub typed: Rc<RefCell<Option<String>>>,
 }
 
 #[derive(Args)]

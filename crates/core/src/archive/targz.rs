@@ -100,6 +100,9 @@ pub enum CodecKind {
     Xz,
     Bzip2,
     Zstd,
+    /// An LZMA2 block of a 7z archive. Nothing writes it yet.
+    #[serde(rename = "7z")]
+    SevenZ,
 }
 
 impl CodecKind {
@@ -630,6 +633,7 @@ impl Walker {
                             CodecKind::Xz => "an xz block of",
                             CodecKind::Bzip2 => "a bzip2 block of",
                             CodecKind::Zstd => "a zstd frame of",
+                            CodecKind::SevenZ => "a 7z block of",
                         }
                     );
                 }
@@ -698,7 +702,7 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
             .original_len()
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
-    let (items, profile) = super::scan(&solid, from)
+    let (items, profile) = super::scan(storage, &solid, from)
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
@@ -835,6 +839,113 @@ mod hex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gzipped tar of the given files, written by hand so the tests need
+    /// no tar library.
+    fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut tar = Vec::new();
+        for (name, data) in files {
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            header[100..108].copy_from_slice(b"0000644\0");
+            header[108..116].copy_from_slice(b"0000000\0");
+            header[116..124].copy_from_slice(b"0000000\0");
+            header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+            header[136..148].copy_from_slice(b"00000000000\0");
+            header[148..156].copy_from_slice(b"        ");
+            header[156] = b'0';
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+            header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            tar.extend_from_slice(&header);
+            tar.extend_from_slice(data);
+            tar.resize(tar.len().next_multiple_of(512), 0);
+        }
+        tar.extend_from_slice(&[0u8; 1024]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn names(job: &crate::engine::Job) -> Vec<String> {
+        let items = job.units.iter().flat_map(|u| &u.items);
+        items.map(|i| i.path.display().to_string()).collect()
+    }
+
+    /// The window lists an archive, then the run that follows opens it again
+    /// for writing. Handing that open what the first pass measured means the
+    /// compressed stream is decoded once, not twice.
+    #[test]
+    fn a_second_open_reuses_the_first_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.gz");
+        std::fs::write(
+            &path,
+            tar_gz(&[("one.txt", b"first"), ("two.txt", b"second")]),
+        )
+        .unwrap();
+        let reads = Arc::new(crate::archive::storage::Reads::default());
+        reads.remember_scans();
+        let listed = crate::engine::Job::open(&path, false, None, reads.clone()).unwrap();
+        assert!(reads.done.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        drop(listed);
+        let again = crate::engine::Job::open(&path, true, None, reads.clone()).unwrap();
+        assert_eq!(
+            reads.done.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "the stream was decoded again"
+        );
+        assert_eq!(names(&again), ["one.txt", "two.txt"]);
+    }
+
+    /// A caller that did not ask to keep the pass (the command line) does
+    /// not hold a second copy of the entry list.
+    #[test]
+    fn a_pass_is_not_kept_unless_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.gz");
+        std::fs::write(&path, tar_gz(&[("one.txt", b"first")])).unwrap();
+        let reads = Arc::new(crate::archive::storage::Reads::default());
+        drop(crate::engine::Job::open(&path, false, None, reads.clone()).unwrap());
+        assert!(reads.scanned().is_none());
+        drop(crate::engine::Job::open(&path, true, None, reads.clone()).unwrap());
+        assert!(reads.done.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    }
+
+    /// A file that changed after it was listed is read again: the old
+    /// listing says nothing about it.
+    #[test]
+    fn a_changed_archive_is_scanned_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.gz");
+        std::fs::write(&path, tar_gz(&[("one.txt", b"first")])).unwrap();
+        let reads = Arc::new(crate::archive::storage::Reads::default());
+        reads.remember_scans();
+        drop(crate::engine::Job::open(&path, false, None, reads.clone()).unwrap());
+
+        // Same size and inode, only the modification time moved.
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+        let job = crate::engine::Job::open(&path, true, None, reads.clone()).unwrap();
+        assert!(reads.done.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        assert_eq!(names(&job), ["one.txt"]);
+        drop(job);
+
+        // Another archive under the same name lists as itself.
+        let other = dir.path().join("b.tar.gz");
+        std::fs::write(
+            &other,
+            tar_gz(&[("x.txt", b"1"), ("y.txt", b"2"), ("z.txt", b"3")]),
+        )
+        .unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let job = crate::engine::Job::open(&path, true, None, reads.clone()).unwrap();
+        assert_eq!(names(&job), ["x.txt", "y.txt", "z.txt"]);
+    }
 
     /// A window string that cuts a multi-byte character in half is refused
     /// with an error. Slicing by byte index panicked, and a journal is

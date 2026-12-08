@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anstream::{eprintln, print, println};
+use anstream::{eprint, eprintln, print, println};
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser};
@@ -27,6 +27,7 @@ use hatchzip_core::human;
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, display_name, locate};
+use hatchzip_core::sha256::Sha256Sum;
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -60,7 +61,10 @@ fn fail(e: &anyhow::Error) -> u8 {
     eprintln!("{ERROR}error:{ERROR:#} {e:#}");
     if e.is::<PasswordNeeded>() || e.is::<WrongPassword>() {
         if !io::stdin().is_terminal() {
-            eprintln!("Pass --password or set HATCHZIP_PASSWORD when not running in a terminal.");
+            eprintln!(
+                "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
+                 when not running in a terminal."
+            );
         }
         EXIT_PASSWORD
     } else if e.is::<Damaged>() {
@@ -70,9 +74,61 @@ fn fail(e: &anyhow::Error) -> u8 {
     }
 }
 
+/// Turns --password-file, --password-stdin or HATCHZIP_PASSWORD into the
+/// password itself, read once for every archive of the command. The
+/// variable is read here rather than by clap, which would count it as
+/// --password and refuse it next to the other two.
+fn resolve(secret: &mut Secret) -> Result<()> {
+    if secret.password.is_some() {
+        return Ok(());
+    }
+    if let Some(file) = &secret.password_file {
+        secret.password = Some(session::password_from_file(file)?);
+    } else if secret.password_stdin {
+        let mut line = String::new();
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("cannot read the password from standard input")?;
+        let password = line.trim_end_matches('\n').trim_end_matches('\r');
+        if password.is_empty() {
+            bail!("--password-stdin found no password on standard input");
+        }
+        secret.password = Some(password.to_string());
+    } else if let Some(v) = std::env::var_os("HATCHZIP_PASSWORD").filter(|v| !v.is_empty()) {
+        let Some(v) = v.to_str() else {
+            bail!("HATCHZIP_PASSWORD is not valid UTF-8");
+        };
+        secret.password = Some(v.to_string());
+    }
+    Ok(())
+}
+
+/// Whether a password can be asked for: on a terminal, never after
+/// --password-stdin. Debug builds let the tests answer on standard input.
+fn can_prompt(secret: &Secret) -> bool {
+    !secret.password_stdin && (io::stdin().is_terminal() || answer_anyway())
+}
+
+fn answer_anyway() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ASK_ANYWAY").is_some()
+}
+
+fn prompt_password() -> Option<String> {
+    if answer_anyway() && !io::stdin().is_terminal() {
+        eprint!("Password: ");
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line).ok()?;
+        let line = line.trim_end_matches(['\r', '\n']);
+        return (!line.is_empty()).then(|| line.to_string());
+    }
+    rpassword::prompt_password("Password: ").ok()
+}
+
 /// Opens the archive, asking for a password when it is encrypted and none
-/// was given, and again (up to three times) when one was wrong. Nothing is
-/// touched until the password is proven.
+/// was given, and again (up to three times) when one was wrong. A password
+/// typed for an earlier archive of the same command is tried first, without
+/// asking. Nothing is touched until the password is proven.
 fn open(
     archive: &Path,
     output: Option<PathBuf>,
@@ -84,6 +140,10 @@ fn open(
     let reads = Arc::new(Reads::default());
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
+    let mut earlier = secret.typed.borrow().clone();
+    let mut trying_earlier = false;
+    let mut asked = false;
+    let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
     let output = output.map_or(session::Output::Default, session::Output::Named);
     let opened = session::open_encrypted_noting(
@@ -92,21 +152,31 @@ fn open(
         output,
         only,
         writable,
-        secret.password,
+        secret.password.clone(),
         &reads,
         |wrong| {
             // The bar would draw over the prompt.
             if let Some(r) = reading.take() {
                 r.finish();
             }
-            if wrong {
+            if trying_earlier {
+                trying_earlier = false;
+                eprintln!("The password typed for an earlier archive does not open this one.");
+            } else if wrong {
                 eprintln!("{ERROR}Incorrect password.{ERROR:#}");
             }
+            if let Some(p) = earlier.take() {
+                trying_earlier = true;
+                asked = true;
+                return Some(p);
+            }
             tries += 1;
-            if tries > 3 || !io::stdin().is_terminal() {
+            if tries > 3 || !can_prompt {
                 return None;
             }
-            rpassword::prompt_password("Password: ").ok()
+            let typed = prompt_password();
+            asked |= typed.is_some();
+            typed
         },
         |file, size| {
             // Small files decode in a moment; say nothing then.
@@ -123,7 +193,12 @@ fn open(
     if let Some(r) = reading {
         r.finish();
     }
-    let (state, _) = opened?;
+    let (state, used) = opened?;
+    // Only a password that came from the prompt is carried to the next
+    // archive; one given on the command line is given to each already.
+    if asked && used.is_some() {
+        *secret.typed.borrow_mut() = used;
+    }
     Ok((state, paths))
 }
 
@@ -187,19 +262,35 @@ impl Reading {
     }
 }
 
-fn run(command: Command) -> Result<u8> {
+fn run(mut command: Command) -> Result<u8> {
+    match &mut command {
+        Command::Extract { target, .. } | Command::Check { target, .. } => {
+            resolve(&mut target.secret)?
+        }
+        Command::List { secret, .. } | Command::Test { secret, .. } => resolve(secret)?,
+        _ => {}
+    }
     match command {
         Command::Extract {
             target,
             keep,
             replace,
             verify_first,
+            sha256,
             space,
             yes,
             nested,
             only,
             skip_damaged,
+            salvage,
         } => {
+            if salvage {
+                let archives = distinct(&target.archives)?;
+                let out = target.output.as_deref();
+                return Ok(each(&archives, true, |a| {
+                    salvage_zip(a, out, space.keep_free)
+                }));
+            }
             let opts = Options {
                 // The entries left out stay in the archive, so it is kept.
                 keep: keep.keep_archive || !only.is_empty(),
@@ -208,6 +299,7 @@ fn run(command: Command) -> Result<u8> {
                 replace: replace.replace,
                 skip_existing: replace.skip_existing,
                 verify_first,
+                sha256,
                 keep_free: space.keep_free,
                 yes,
                 several: false,
@@ -1073,6 +1165,27 @@ fn check_sfv(storage: &Storage) -> Result<Option<PathBuf>> {
     result
 }
 
+/// Reads the whole archive, with the same bar as the `.sfv` check.
+fn check_sha256(storage: &Storage, expected: &Sha256Sum) -> Result<()> {
+    let reads = storage.reads();
+    reads.reset();
+    let reading = Reading::show(&reads);
+    let result = session::check_sha256(storage, expected, &|| STOP.load(Ordering::Relaxed));
+    reading.finish();
+    result
+}
+
+/// A resumed extraction has cut the archive already, so no hash of the
+/// original can match it any more.
+fn skip_sha256_note(opts: &Options) {
+    if opts.sha256.is_some() {
+        say!(
+            "Skipping --sha256: this extraction was started already, so the archive is no longer \
+             as it was."
+        );
+    }
+}
+
 /// `old-site` packs into `old-site.zip`, next to it.
 fn default_pack_output(folder: &Path) -> PathBuf {
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
@@ -1637,6 +1750,40 @@ fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
     Ok(0)
 }
 
+/// `extract --salvage`: the complete entries of a ZIP without a sound
+/// index. Status 6 when anything was lost or may be.
+fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<u8> {
+    let done = hatchzip_core::salvage::salvage_zip(archive, output, keep_free)?;
+    say!(
+        "{GOOD}Salvaged {} ({}) and {} into {}.{GOOD:#}",
+        count(done.files, "file", "files"),
+        human(done.bytes),
+        count(done.folders, "folder", "folders"),
+        done.output.display()
+    );
+    if !done.lost.is_empty() {
+        eprintln!(
+            "{ERROR}{} could not be salvaged:{ERROR:#}",
+            entries(done.lost.len())
+        );
+        for l in &done.lost {
+            eprintln!("  {}", l.line());
+        }
+    }
+    if !done.index_reached {
+        eprintln!(
+            "The archive ends at byte {} without its index (central directory), so entries \
+             stored after that point are not in the file.",
+            done.archive_len
+        );
+    }
+    if let Some(list) = &done.list {
+        eprintln!("This list is also in {}.", list.display());
+    }
+    say!("The archive was not modified.");
+    Ok(if done.complete() { 0 } else { EXIT_SKIPPED })
+}
+
 /// One line for each damaged entry: what was saved of it and where, and why
 /// no more. Always printed, `--quiet` or not: it is what did not come out.
 fn list_damaged(damaged: &[DamagedEntry]) {
@@ -1709,6 +1856,8 @@ struct Options {
     replace: bool,
     skip_existing: bool,
     verify_first: bool,
+    /// The SHA-256 the archive has to have before anything is modified.
+    sha256: Option<Sha256Sum>,
     keep_free: u64,
     yes: bool,
     /// Several archives: the summary says how to continue, not each one.
@@ -1724,6 +1873,9 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     opts.several = archives.len() > 1;
     if opts.several && opts.only.is_some() {
         bail!("--only selects entries of one archive; give a single archive with it");
+    }
+    if opts.several && opts.sha256.is_some() {
+        bail!("--sha256 is the hash of one archive; give a single archive with it");
     }
     // A mistyped name is cheap to catch before the first archive is
     // removed, rather than halfway through.
@@ -1847,6 +1999,8 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             // person could look at beforehand. One found inside stops at
             // damage, and can be extracted on its own with the flag.
             nested_opts.skip_damaged = false;
+            // The hash was of the archive given.
+            nested_opts.sha256 = None;
             let mut nested_done = 0;
             for (i, archive) in nested.iter().enumerate() {
                 say!();
@@ -2016,6 +2170,7 @@ fn extract(
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
+            skip_sha256_note(opts);
             let done = engine::finish_orphaned(&mut journal, &paths)?;
             if let Some(warning) = &done.warning {
                 eprintln!("warning: {warning}");
@@ -2044,6 +2199,7 @@ fn extract(
             });
         }
         State::Resume(mut job, mut journal) => {
+            skip_sha256_note(opts);
             let keep = session::keeps_archive(&journal, opts.keep)?;
             if journal.only.is_some() && opts.only.is_none() {
                 say!(
@@ -2113,6 +2269,22 @@ fn extract(
                     "  {DIM}note: {} will be replaced, and deleted when the extraction completes{DIM:#}",
                     existing_files(found.len())
                 );
+            }
+            if let Some(expected) = &opts.sha256 {
+                match check_sha256(&job.storage, expected) {
+                    Ok(()) => say!("{GOOD}SHA-256 matches:{GOOD:#} the archive is {expected}."),
+                    Err(e) => {
+                        eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+                        return Ok(Ended::Stopped {
+                            code: if STOP.load(Ordering::Relaxed) {
+                                EXIT_PAUSED
+                            } else {
+                                EXIT_DAMAGED
+                            },
+                            saved: false,
+                        });
+                    }
+                }
             }
             if opts.verify_first
                 && let Err(e) = verify(&job, opts.skip_damaged)

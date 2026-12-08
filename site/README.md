@@ -12,6 +12,7 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 | `update-verify.py` | Regenerates the release file table in `verify.html` |
 | `space.html`, `zh-space.html`, `space.js`, `space.css` | How much space an archive needs to extract. The only page with a script of its own: `space.js` reads the archive's headers in the browser, and the page's CSP allows that one script and no connections or analytics. On hatchzip.dev (GitHub Pages) that CSP is the meta tag in the HTML; `_headers` repeats it for Cloudflare Pages only |
 | `not-enough-space-to-extract.html`, `winrar-not-enough-space.html`, `7zip-not-enough-space.html` | Guides for people whose extraction ran out of disk space |
+| `android.html` | Status of the Android app: not released, what the first test build will do, and issue #117 to follow. Update it when that changes |
 | `indexnow.py`, `4114b1f4eb288ada55a869db5d3b852f.txt` | Submits the sitemap's URLs to IndexNow; the key file proves the site is ours |
 | `style.css` | All styles, light and dark |
 | `404.html` | Page shown for unknown addresses |

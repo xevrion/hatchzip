@@ -1,0 +1,517 @@
+//! `extract --salvage`: ZIPs cut short or damaged here at chosen offsets,
+//! read entry by entry from the front. Every entry that is all there and
+//! matches its CRC-32 comes out byte for byte, the rest are listed, and the
+//! archive is never changed.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use common::*;
+use tempfile::TempDir;
+use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::{AesMode, CompressionMethod, ZipArchive};
+
+/// The status of a salvage that lost entries or ended before the index.
+const INCOMPLETE: i32 = 6;
+
+/// The list such a run leaves in the output folder.
+const LIST: &str = "hatchzip-damaged-entries.txt";
+
+const STORED: CompressionMethod = CompressionMethod::Stored;
+const DEFLATED: CompressionMethod = CompressionMethod::Deflated;
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace('\\', "/")
+}
+
+fn salvage(archive: &Path, out: &Path) -> Output {
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--salvage"],
+        &[],
+    )
+}
+
+/// A file's length and a hash of its bytes, so a mismatch prints short.
+#[derive(Debug, PartialEq, Eq)]
+struct Digest(usize, u64);
+
+fn digest(bytes: &[u8]) -> Digest {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    Digest(bytes.len(), hash)
+}
+
+/// Every file under `dir`, relative with `/`, and its digest.
+fn files_in(dir: &Path) -> BTreeMap<String, Digest> {
+    fn walk(root: &Path, dir: &Path, all: &mut BTreeMap<String, Digest>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(root, &p, all);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy();
+                all.insert(rel.replace('\\', "/"), digest(&fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut all = BTreeMap::new();
+    if dir.exists() {
+        walk(dir, dir, &mut all);
+    }
+    all
+}
+
+/// One entry to write: name, data, method, and whether it is ZIP64.
+struct Entry {
+    name: &'static str,
+    data: Vec<u8>,
+    method: CompressionMethod,
+    zip64: bool,
+}
+
+fn entry(name: &'static str, data: Vec<u8>, method: CompressionMethod) -> Entry {
+    Entry {
+        name,
+        data,
+        method,
+        zip64: false,
+    }
+}
+
+fn sample() -> Vec<Entry> {
+    vec![
+        entry("a/one.bin", noise(200_000, 1), STORED),
+        entry("a/two.txt", b"two ".repeat(40_000), DEFLATED),
+        entry("dir/", Vec::new(), STORED),
+        entry("three.bin", noise(100_000, 3), DEFLATED),
+        entry("four.txt", b"four".to_vec(), STORED),
+    ]
+}
+
+/// The archive's bytes. `stream` writes it with data descriptors, as a
+/// writer that cannot seek back does.
+fn zip_bytes(entries: &[Entry], stream: bool) -> Vec<u8> {
+    fn add<W: Write + std::io::Seek>(w: &mut ZipWriter<W>, entries: &[Entry]) {
+        for e in entries {
+            let opts = SimpleFileOptions::default()
+                .compression_method(e.method)
+                .large_file(e.zip64);
+            if e.name.ends_with('/') {
+                w.add_directory(e.name, opts).unwrap();
+            } else {
+                w.start_file(e.name, opts).unwrap();
+                w.write_all(&e.data).unwrap();
+            }
+        }
+    }
+    if stream {
+        let mut w = ZipWriter::new_stream(Vec::new());
+        add(&mut w, entries);
+        w.finish().unwrap().into_inner()
+    } else {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        add(&mut w, entries);
+        w.finish().unwrap().into_inner()
+    }
+}
+
+/// Where each entry starts and where the next one does, by name, and where
+/// the central directory starts.
+fn layout(bytes: &[u8]) -> (Vec<(String, u64, u64)>, u64) {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let cd = zip.central_directory_start();
+    let mut starts: Vec<(String, u64)> = (0..zip.len())
+        .map(|i| {
+            let f = zip.by_index_raw(i).unwrap();
+            (f.name().unwrap().to_string(), f.header_start())
+        })
+        .collect();
+    starts.sort_by_key(|s| s.1);
+    let ends: Vec<u64> = starts.iter().skip(1).map(|s| s.1).chain([cd]).collect();
+    let spans = starts
+        .into_iter()
+        .zip(ends)
+        .map(|((n, s), e)| (n, s, e))
+        .collect();
+    (spans, cd)
+}
+
+fn data_start(bytes: &[u8], name: &str) -> u64 {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    zip.by_name(name).unwrap().data_start().unwrap()
+}
+
+fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Salvages `bytes` and checks what every salvage must: the archive is
+/// byte for byte as it was, nothing half-written is left, and the status
+/// and the list agree with what was lost.
+fn run(tmp: &Path, name: &str, bytes: &[u8]) -> (Output, PathBuf) {
+    let archive = write(tmp, name, bytes);
+    let out = tmp.join(format!("{name}-out"));
+    let o = salvage(&archive, &out);
+    assert_eq!(fs::read(&archive).unwrap(), bytes, "the archive changed");
+    let left = files_in(&out);
+    assert!(
+        left.keys().all(|k| !k.ends_with(".hatchzip-part")),
+        "{:?}",
+        left.keys()
+    );
+    match o.status.code() {
+        Some(0) => assert!(!out.join(LIST).exists(), "{}", text(&o)),
+        Some(INCOMPLETE) => assert!(out.join(LIST).exists(), "{}", text(&o)),
+        _ => panic!("salvage failed\n{}", text(&o)),
+    }
+    assert!(
+        text(&o).contains("The archive was not modified."),
+        "{}",
+        text(&o)
+    );
+    (o, out)
+}
+
+/// The files of `entries` whose names are in `names`.
+fn expected(entries: &[Entry], names: &[&str]) -> BTreeMap<String, Digest> {
+    entries
+        .iter()
+        .filter(|e| !e.name.ends_with('/') && names.contains(&e.name))
+        .map(|e| (e.name.to_string(), digest(&e.data)))
+        .collect()
+}
+
+fn without_list(mut files: BTreeMap<String, Digest>) -> BTreeMap<String, Digest> {
+    files.remove(LIST);
+    files
+}
+
+#[test]
+fn a_cut_archive_gives_every_entry_before_the_cut() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (spans, cd) = layout(&full);
+    let span = |n: &str| spans.iter().find(|s| s.0 == n).unwrap().clone();
+    let len = full.len() as u64;
+    let cuts = [
+        ("inside a header", span("a/one.bin").1 + 10),
+        ("inside stored data", span("a/one.bin").1 + 1_000),
+        ("inside deflated data", span("three.bin").1 + 500),
+        ("at the end of an entry", span("three.bin").2),
+        ("right after the last entry", cd),
+        ("inside the central directory", cd + 30),
+        ("inside the end record", len - 5),
+        ("nowhere", len),
+    ];
+    for (i, (what, cut)) in cuts.into_iter().enumerate() {
+        let bytes = &full[..cut as usize];
+        let (o, out) = run(tmp.path(), &format!("cut{i}.zip"), bytes);
+        let whole: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.2 <= cut)
+            .map(|s| s.0.as_str())
+            .collect();
+        assert_eq!(
+            without_list(files_in(&out)),
+            expected(&entries, &whole),
+            "{what}\n{}",
+            text(&o)
+        );
+        if whole.contains(&"dir/") {
+            assert!(out.join("dir").is_dir(), "{what}");
+        }
+        let crossing = spans.iter().find(|s| s.1 < cut && cut < s.2);
+        if let Some((_, start, _)) = crossing {
+            let list = fs::read_to_string(out.join(LIST)).unwrap();
+            assert!(
+                list.contains(&format!("(at byte {start})")),
+                "{what}: {list}"
+            );
+            assert!(
+                list.contains("the archive ends inside it"),
+                "{what}: {list}"
+            );
+        }
+        let index_there = cut >= cd + 4;
+        assert_eq!(
+            o.status.code(),
+            Some(if index_there { 0 } else { INCOMPLETE }),
+            "{what}\n{}",
+            text(&o)
+        );
+        if !index_there {
+            assert!(
+                text(&o).contains("without its index"),
+                "{what}\n{}",
+                text(&o)
+            );
+        }
+    }
+}
+
+/// A stored entry whose data holds a data descriptor's signature, which
+/// salvage must not take for the end of the entry.
+fn with_false_signature() -> Vec<u8> {
+    let mut data = noise(50_000, 7);
+    data[20_000..20_016].copy_from_slice(b"PK\x07\x08\0\0\0\0\x20\x4e\0\0\x20\x4e\0\0");
+    data
+}
+
+#[test]
+fn data_descriptors_are_found_and_checked() {
+    let tmp = TempDir::new().unwrap();
+    let mut entries = vec![
+        entry("stored.bin", with_false_signature(), STORED),
+        entry("deflated.txt", b"descriptor ".repeat(20_000), DEFLATED),
+        entry("noise.bin", noise(80_000, 9), DEFLATED),
+        entry("empty.txt", Vec::new(), STORED),
+        entry("last.txt", b"last".to_vec(), STORED),
+    ];
+    entries.push(Entry {
+        zip64: true,
+        ..entry("wide.bin", noise(30_000, 11), STORED)
+    });
+    entries.push(Entry {
+        zip64: true,
+        ..entry("wide.txt", b"wide ".repeat(10_000), DEFLATED)
+    });
+    let full = zip_bytes(&entries, true);
+    let (spans, cd) = layout(&full);
+    // Every local header says its sizes come after the data, so this tests
+    // what it claims to.
+    for (name, start, _) in &spans {
+        let flags = u16::from_le_bytes([full[*start as usize + 6], full[*start as usize + 7]]);
+        assert_ne!(flags & 8, 0, "{name} has no data descriptor");
+        let at = *start as usize;
+        let le = |o: usize| usize::from(u16::from_le_bytes([full[at + o], full[at + o + 1]]));
+        let mut extra = &full[at + 30 + le(26)..at + 30 + le(26) + le(28)];
+        let mut zip64 = false;
+        while extra.len() >= 4 {
+            zip64 |= extra[..2] == [1, 0];
+            extra = &extra[4 + usize::from(u16::from_le_bytes([extra[2], extra[3]]))..];
+        }
+        assert_eq!(zip64, name.starts_with("wide"), "{name}");
+    }
+    let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+
+    let (o, out) = run(tmp.path(), "streamed.zip", &full[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &names),
+        "{}",
+        text(&o)
+    );
+
+    let (o, out) = run(tmp.path(), "whole.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(files_in(&out), expected(&entries, &names));
+
+    // Cut inside each entry's data and inside its descriptor.
+    for (i, (name, start, end)) in spans.iter().enumerate() {
+        for cut in [data_start(&full, name) + 3, end - 2] {
+            if cut <= *start || cut >= *end {
+                continue;
+            }
+            let (o, out) = run(
+                tmp.path(),
+                &format!("s{i}-{cut}.zip"),
+                &full[..cut as usize],
+            );
+            let before: Vec<&str> = spans[..i].iter().map(|s| s.0.as_str()).collect();
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert_eq!(
+                without_list(files_in(&out)),
+                expected(&entries, &before),
+                "cut at {cut} in {name}\n{}",
+                text(&o)
+            );
+            let list = fs::read_to_string(out.join(LIST)).unwrap();
+            assert!(list.contains(name.as_str()), "{list}");
+        }
+    }
+}
+
+/// Flips one byte of `name`'s data.
+fn damage_data(bytes: &mut [u8], name: &str) {
+    let at = data_start(bytes, name) as usize + 100;
+    bytes[at] ^= 0x55;
+}
+
+#[test]
+fn a_damaged_entry_in_the_middle_does_not_stop_the_ones_after_it() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+    let others =
+        |lost: &str| -> Vec<&str> { names.iter().copied().filter(|n| *n != lost).collect() };
+    for stream in [false, true] {
+        let full = zip_bytes(&entries, stream);
+        let (spans, cd) = layout(&full);
+        for lost in ["a/one.bin", "three.bin"] {
+            let mut bytes = full.clone();
+            damage_data(&mut bytes, lost);
+            // Without the index, too, so nothing can come from it.
+            for len in [bytes.len(), cd as usize] {
+                let name = format!("damaged-{stream}-{}-{len}.zip", lost.replace('/', "_"));
+                let (o, out) = run(tmp.path(), &name, &bytes[..len]);
+                assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+                assert_eq!(
+                    without_list(files_in(&out)),
+                    expected(&entries, &others(lost)),
+                    "{name}\n{}",
+                    text(&o)
+                );
+                let list = fs::read_to_string(out.join(LIST)).unwrap();
+                assert!(list.contains(lost), "{list}");
+            }
+        }
+
+        // A header whose signature is gone: the entry has no name to list,
+        // its bytes are, and the scan finds the next header.
+        let mut bytes = full.clone();
+        let two = spans.iter().find(|s| s.0 == "a/two.txt").unwrap().1 as usize;
+        bytes[two..two + 2].copy_from_slice(b"XX");
+        let (o, out) = run(tmp.path(), &format!("header-{stream}.zip"), &bytes);
+        assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+        assert_eq!(
+            without_list(files_in(&out)),
+            expected(&entries, &others("a/two.txt")),
+            "{}",
+            text(&o)
+        );
+        assert!(text(&o).contains("(damaged bytes)"), "{}", text(&o));
+    }
+}
+
+#[test]
+fn names_outside_the_output_folder_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    let entries = vec![
+        entry("../evil.txt", b"evil".to_vec(), STORED),
+        entry("ok/../../evil2.txt", b"evil".to_vec(), DEFLATED),
+        entry("/rooted.txt", b"rooted".to_vec(), STORED),
+        entry("fine.txt", b"fine".to_vec(), STORED),
+    ];
+    let full = zip_bytes(&entries, false);
+    let (_, cd) = layout(&full);
+    let (o, out) = run(tmp.path(), "names.zip", &full[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    let mut want = expected(&entries, &["fine.txt"]);
+    // A leading slash is dropped, as every extraction does.
+    want.insert("rooted.txt".into(), digest(b"rooted"));
+    assert_eq!(without_list(files_in(&out)), want);
+    assert!(!tmp.path().join("evil.txt").exists());
+    assert!(!tmp.path().join("evil2.txt").exists());
+    let list = fs::read_to_string(out.join(LIST)).unwrap();
+    for name in ["../evil.txt", "ok/../../evil2.txt"] {
+        assert!(list.contains(&format!("{name} (at byte")), "{list}");
+    }
+    assert!(list.contains("outside the output folder"), "{list}");
+}
+
+#[test]
+fn encrypted_entries_are_skipped_and_the_rest_salvaged() {
+    let tmp = TempDir::new().unwrap();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let plain = SimpleFileOptions::default().compression_method(DEFLATED);
+    w.start_file("before.txt", plain).unwrap();
+    w.write_all(b"before").unwrap();
+    w.start_file(
+        "secret.txt",
+        plain.with_aes_encryption(AesMode::Aes256, "pw"),
+    )
+    .unwrap();
+    w.write_all(&b"secret ".repeat(1000)).unwrap();
+    w.start_file("after.txt", plain).unwrap();
+    w.write_all(b"after").unwrap();
+    let full = w.finish().unwrap().into_inner();
+    let (_, cd) = layout(&full);
+    let (o, out) = run(tmp.path(), "aes.zip", &full[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    let got = without_list(files_in(&out));
+    assert_eq!(got.keys().collect::<Vec<_>>(), ["after.txt", "before.txt"]);
+    assert!(text(&o).contains("secret.txt (at byte"), "{}", text(&o));
+    assert!(text(&o).contains("encrypted"), "{}", text(&o));
+}
+
+#[test]
+fn nothing_in_the_output_folder_is_replaced() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let out = tmp.path().join("full.zip-out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("four.txt"), b"mine").unwrap();
+    let (o, out) = run(tmp.path(), "full.zip", &full);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(fs::read(out.join("four.txt")).unwrap(), b"mine");
+    assert_eq!(
+        fs::read(out.join("three.bin")).unwrap(),
+        entries[3].data,
+        "{}",
+        text(&o)
+    );
+    assert!(text(&o).contains("four.txt (at byte"), "{}", text(&o));
+}
+
+#[test]
+fn what_is_not_a_zip_is_refused_before_anything_is_written() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(tmp.path(), "noise.zip", &noise(10_000, 5));
+    let out = tmp.path().join("out");
+    let o = salvage(&archive, &out);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("holds no ZIP entry"), "{}", text(&o));
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_cut_zip_without_salvage_says_salvage_may_help() {
+    let tmp = TempDir::new().unwrap();
+    let full = zip_bytes(&sample(), false);
+    let archive = write(tmp.path(), "cut.zip", &full[..full.len() / 2]);
+    let (a, o) = (archive.to_str().unwrap(), tmp.path().join("out"));
+    let o = hatchzip(
+        &["extract", a, "-o", o.to_str().unwrap(), "--keep-archive"],
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(text(&o).contains("--salvage"), "{}", text(&o));
+    assert_eq!(fs::read(&archive).unwrap(), &full[..full.len() / 2]);
+}
+
+#[test]
+fn salvage_takes_no_flag_that_would_change_or_select_entries() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(tmp.path(), "a.zip", &zip_bytes(&sample(), false));
+    let a = archive.to_str().unwrap();
+    for other in [
+        &["--only", "four.txt"][..],
+        &["--skip-damaged"],
+        &["--replace"],
+        &["--skip-existing"],
+        &["--verify-first"],
+        &["--nested"],
+    ] {
+        let mut args = vec!["extract", a, "--salvage"];
+        args.extend(other);
+        let o = hatchzip(&args, &[]);
+        assert_eq!(o.status.code(), Some(2), "{other:?}\n{}", text(&o));
+    }
+}

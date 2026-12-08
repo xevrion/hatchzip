@@ -299,7 +299,9 @@ HatchZip prints the same space plan, asks for confirmation, then extracts. When 
 | `--skip-existing` | Keep files that already exist in the output folder instead of the archive's copies. |
 | `--keep-free <size>` | Free space HatchZip never uses, such as `500MB` or `10GB`. Default `2GB`, so the disk never fills to zero. |
 | `--verify-first` | Read the whole archive and check every file's checksum before deleting anything. Takes extra time, recommended for downloads you can't easily get again. |
+| `--sha256 <hex>` | Read the whole archive first and stop, with nothing modified, unless its SHA-256 is `<hex>`, as a download page lists it. For a split set it is the hash of all volumes joined in order (what `cat game.7z.* \| sha256sum` prints). Skipped, with a note, when an extraction is being resumed, since the archive has been cut by then. Takes a single archive. |
 | `--skip-damaged` | Go past damaged entries instead of stopping: what decodes of each is saved as `NAME.damaged`, and its data is then removed from the archive like the rest. Never applied unasked. See [Damaged entries](#damaged-entries). |
+| `--salvage` | Recover the complete entries of a ZIP whose end is missing or whose index is damaged, such as a download that stopped early. The archive is only read. See [Salvage a cut-off ZIP](#salvage-a-cut-off-zip). |
 | `-y, --yes` | Skip the confirmation prompt. Required when not run from a terminal, unless `--keep-archive` is given. |
 | `--nested` | After extracting, also extract the archives among the files it wrote, one level deep. See [Archives inside an archive](#archives-inside-an-archive). |
 | `-q, --quiet` | Print only errors and prompts. |
@@ -355,6 +357,29 @@ What it covers:
 
 A ZIP entry in another method (bzip2, zstd, LZMA and so on) and a 7z block in Zstandard, Brotli or LZ4 are never taken for damaged, and stop the run as before: those decoders can refuse valid data, which reads the same. Neither is a decoder that ran out of memory, or a read the system failed. Nor is a decoder failure in the read that would hand out the last bytes of an entry, or one after the last entry of a 7z block is out, such as in the end marker of its stream: the LZMA2 decoder reports a damaged end of its data in place of bytes it already decoded, so the entry may be whole, and 7-Zip then writes it whole. The run stops there as without the flag, with nothing removed. Damage to the archive's index or headers is refused before anything is extracted, with or without the flag, and a volume that goes missing during a run stops it as a failed read. With `--verify-first`, the damage is listed before the confirmation and before anything is removed. An archive that holds an entry named `hatchzip-damaged-entries.txt`, or an entry named like another one plus `.damaged`, refuses the flag. The desktop app has no setting for it, and does not continue an extraction that was run with it: such an extraction is completed from the command line.
 
+### Salvage a cut-off ZIP
+
+A ZIP keeps its index, the central directory, at the very end. When a download stops early, that index is the part that is missing, and archivers refuse the whole file ("unexpected end of archive"), though most of its entries are there. HatchZip refuses it too, and says that `--salvage` may help:
+
+```sh
+hatchzip extract partial.zip --salvage
+```
+
+With `--salvage`, the archive is read from the front, one local header after another, the way it was written. An entry is written out only when its header, its name and all of its data are in the file and its CRC-32 matches. Stored and deflated entries are decoded. When the header has no sizes, because the writer put them in a data descriptor after the data, the end of a deflated entry is where its stream ends and the descriptor there must match; for a stored entry, it is the first descriptor whose CRC-32 and sizes match the bytes before it. ZIP64 sizes are read from the header's ZIP64 field. A damaged entry in the middle does not stop the scan: the next header is where the entry's sizes say, or, when the sizes are unknown, the next one found by its signature.
+
+```
+Salvaged 2 files (300.0 KB) and 1 folder into partial.
+1 entry could not be salvaged:
+  d/b.txt (at byte 300242): the archive ends inside it
+The archive ends at byte 301000 without its index (central directory), so entries stored after that point are not in the file.
+This list is also in partial/hatchzip-damaged-entries.txt.
+The archive was not modified.
+```
+
+What is skipped is listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder: entries the file ends inside, entries whose data does not decode or fails its CRC-32, encrypted entries, entries in another method (bzip2, zstd, LZMA and so on), and stretches of bytes that are not an entry header. Nothing of a skipped entry is written, not even under another name. The run exits with status 6 when anything was skipped, and also when the file ends before the index, since entries stored after that point are gone without a name to list. It exits with 0 only when every entry was written and the scan reached the index.
+
+The archive is opened for reading only and never changed, so `--salvage` always keeps it, and it cannot be combined with `--only`, `--replace`, `--skip-existing`, `--skip-damaged`, `--verify-first` or `--nested`. Each file is written under its name plus `.hatchzip-part`, flushed, and only then renamed to its own name, and nothing in the output folder is ever replaced: an entry whose path is taken is listed as skipped. Names are checked as in any extraction: a name that would leave the output folder (`../`), one this system cannot create, and a path through a link are refused and listed. Files get their modification time, but not the permissions and link types that only the missing index records, so a symbolic link comes out as a small file holding its target. Before each file, the free space must exceed `--keep-free` plus the file's size when the header gives it. Salvage reads one file: a split set's parts are not joined.
+
 ### Extract some entries
 
 ```sh
@@ -389,6 +414,21 @@ hatchzip extract a.zip b.7z c.tar.gz
 ```
 
 The archives are extracted one after another, each into its own folder, or all into the folder given with `-o`. The space for each one is checked just before it starts, so the space one archive frees is available to the next. The first archive that does not complete stops the run, and HatchZip lists which archives were extracted, which one stopped and whether its progress is saved, and which were not started; the exit status is that archive's. `check`, `test` and `list` also take several archives, go through all of them, and exit with the status of the first one that did not succeed. Naming every volume of a split archive, as a shell pattern like `game.7z.*` does, counts as that archive once.
+
+### Passwords
+
+For an encrypted archive, HatchZip asks for the password with hidden input and proves it on one file before anything is deleted. With several archives, a password typed at the prompt is tried first on each next encrypted archive, so archives that share a password are asked for once; the prompt comes back only for an archive it does not open. That password is kept in memory for the one command and never written anywhere, so a resumed run asks again.
+
+Without a terminal, the password comes from one of these, and only one can be given:
+
+```sh
+hatchzip extract a.zip b.7z --password-file ~/.config/backup-pass   # first line of a file
+printf '%s\n' "$PASS" | hatchzip extract a.zip --password-stdin --yes # first line of standard input
+HATCHZIP_PASSWORD="$PASS" hatchzip extract a.zip --yes               # environment variable
+hatchzip extract a.zip --password 'secret'                          # visible to other programs
+```
+
+Each is used for every archive of the command, and the line ending of the first line is dropped. On Linux and macOS, `--password-file` refuses a file that every user of the computer can read; `chmod 600` it. With `--password-stdin` HatchZip never prompts, so a wrong password ends the run with status 5, and extraction needs `--yes` or `--keep-archive`, since standard input can no longer confirm it. `--password-file` and `--password-stdin` take precedence over `HATCHZIP_PASSWORD`.
 
 ### Archives inside an archive
 
@@ -637,7 +677,7 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | 3 | Not enough free space. Nothing was changed, except by `pack --remove-sources` when the disk fills during the run: the batches before that are packed and their files removed from the folder. That progress is saved, and the same command goes on once space is free. |
 | 4 | The archive is damaged. Nothing was deleted. |
 | 5 | The archive is password protected and no correct password was given. |
-| 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. |
+| 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. With `--salvage`: entries were skipped, listed the same way, or the archive ends before its index. |
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
 
 With several archives, the status is that of the first archive that did not succeed.
@@ -667,6 +707,7 @@ HatchZip destroys the archive as it extracts, so it is built around never losing
 - **A file is written, flushed to the physical disk and renamed into place before the part of the archive holding it is cut off.** A crash at any point leaves either the file or its bytes in the archive, never neither.
 - **A file is read back before its bytes are cut.** After the flush, each file is opened again by its path and compared with what was written. A file that antivirus software blocked or quarantined, that another program removed or changed, or that does not read back as written stops the run before anything more is cut, and the message says what the archive still holds. For a file extracted whole that is all of it, and running the same command again extracts it again. A large file that frees its archive bytes while it is written keeps only what was written since its last resume point in the archive, so the file on disk has to be in place for the next run to go on. If antivirus software took or blocked a file and you trust the archive, allow the file or exclude the output folder in your antivirus software, then run the same command again. If you do not, `hatchzip restore` makes what is left a normal archive again, unless a large file was partly extracted, which has to be finished. This catches a file removed or changed before its bytes are cut, not one removed afterwards.
 - **Damage stops the run where it is.** Every file's CRC-32 is checked as it is extracted. A damaged file is not written, and it stays in the archive along with everything before it. Going past it takes `--skip-damaged`, which is never applied unasked, and even then a damaged file is never written under its own name (see [Damaged entries](#damaged-entries)).
+- **A SHA-256 you give is checked first.** With `--sha256 <hex>`, the archive is read once in full, with a progress bar, and the run stops with nothing modified if the hash differs, which usually means a partial or different download.
 - **An `.sfv` file is checked first.** When one named after the archive is next to it, as split downloads often have, every volume is checked against it before anything changes. A damaged or missing volume stops the extraction with nothing modified.
 - **Hostile archives are refused before anything is deleted:** paths that escape the output folder, entries that overlap each other, entries that appear twice, names that differ only in case on a destination not known to keep them apart, and links where other entries need a folder. Setuid and setgid bits are never restored, and symlinks are created only after every regular file is written, so nothing can be written through one. Progress files found next to an archive are checked the same way: they may only name that archive's own volumes and links inside the output folder.
 - **A hard-linked archive is left alone.** Shrinking a file shrinks it under every name it has, so an archive or volume with another hard link is refused in place before anything changes. `--keep-archive` still extracts it.
@@ -701,7 +742,7 @@ gh attestation verify HatchZip-x64-setup.exe --repo xevrion/hatchzip
 | `.tar.xz` | Supported when the xz stream holds more than one block, which is xz's multithreaded default and what `xz -T4 -6 --block-size=8MiB` writes. Each block is decoded on its own and its CRC-32 or CRC-64 checked; an LZMA2 dictionary is not carried between blocks, so a point needs no window. A one-block archive (`xz -T1`) is refused in place, since nothing can be freed while it decodes, and extracts with `--keep-archive`. Refused before anything is touched: SHA-256 or unknown checks, unknown filters, concatenated xz streams, and dictionaries over 1 GiB. A stream with no checks (`--check=none`) is refused in place, since damage inside it could not be caught before the bytes are freed, and extracts with `--keep-archive`. | 256 MiB of output |
 | `.tar.zst`, `.tzst` | Supported when the zstd stream holds more than one frame, as `pzstd` and concatenated files write. Each frame is independent and decoded on its own, with its XXH64 checksum verified before the frame behind it is freed, so a point needs no window. Skippable frames are skipped, including the one `pzstd` writes before every frame and the seekable format's table. The `zstd` CLI writes one frame even with `-T0`, so most `.tar.zst` files are refused in place and extract with `--keep-archive`. Refused before anything is touched: frames that name a dictionary, and windows over 1 GiB (`--long=31`). A stream whose frames carry no checksum is refused in place, since damage inside it could not be caught before the bytes are freed, and extracts with `--keep-archive`. On FAT32 and exFAT it needs room for the archive and every file at once. | 256 MiB of output |
 | Split archives (`.001`, `.002`, ...) of ZIP or 7z, as 7-Zip makes them | Supported | One file or block; each volume is deleted once emptied |
-| Password-protected ZIP (ZipCrypto and AES) and 7z (AES, including encrypted file lists) | Supported. HatchZip asks for the password, or takes `--password` or `HATCHZIP_PASSWORD`, and proves it on one file before anything is deleted. It is never saved, so a resumed run asks again. | Same as unencrypted |
+| Password-protected ZIP (ZipCrypto and AES) and 7z (AES, including encrypted file lists) | Supported. HatchZip asks for the password, once for several archives that share it, or takes `--password`, `--password-file`, `--password-stdin` or `HATCHZIP_PASSWORD` (see [Passwords](#passwords)), and proves it on one file before anything is deleted. It is never saved, so a resumed run asks again. | Same as unencrypted |
 | One huge solid 7z block | Works, but needs free space for the whole block, as the table above shows. Freeing space inside a block is the same planned technique. | |
 | RAR, RAR 5 and RAR 4, single files and volume sets (`.part1.rar`, `.part2.rar`, ... or `.rar`, `.r00`, ...) | Supported in the release builds, decoded by UnRAR (see [License](#license)); builds without the `rar` feature, such as `cargo install hatchzip`, refuse RAR before anything is touched. Password-protected files work as for ZIP: a RAR 5 password is proven by its check value, a RAR 4 one by decoding the smallest encrypted file, which for a large file can take a while. Archives with encrypted file names ("Encrypt file names", `rar -hp`) need the password even to be listed, and are freed file by file like any other. A large stored file is freed while it is written, as in tar. The desktop app can locate missing volumes in other folders or on other drives. It can keep the volumes or extract in place when the archive and filesystems support it. Refused before anything is touched: links, dictionaries over 4 GB, a volume that cannot be found, or a stray volume after the last. `restore` works, except for archives with encrypted file names, since it takes no password; such an extraction can only be completed. Tested with archives made by RAR 6.24 (RAR 5 and RAR 4) and archives written by the test suite; sets made by WinRAR 7.23 were tested on Windows when RAR support was first written. | One file; a volume once every file that reaches into it is out |
 | Solid RAR | Extracted only while the archive is kept (`--keep-archive`): a solid archive decodes front to back in one pass and UnRAR can't save its state, so it can't be freed as it goes or resumed mid-way. In place, it is refused before anything is touched. | |

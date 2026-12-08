@@ -5,8 +5,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -42,6 +42,10 @@ pub struct Storage {
     sfv_checked: AtomicBool,
     selected_rar: bool,
     rar_bindings: Option<Vec<VolumeBinding>>,
+    /// The file as it was when this opened it, for an archive of one file.
+    /// A scan made from it can be reused only by an open that finds the
+    /// file exactly so.
+    identity: Option<platform::Identity>,
 }
 
 /// How much of the archive its readers have read. Opening a compressed tar
@@ -59,9 +63,40 @@ pub struct Reads {
     /// reading past where it was cut. While a unit is decoded none are
     /// expected, so a run that sees one takes no decoding failure for damage.
     pub gaps: AtomicU64,
+    /// What the last whole pass over a compressed tar measured. A front end
+    /// that lists an archive and extracts it later hands this to the open
+    /// that follows, which then does not decode the stream again.
+    scanned: Mutex<Option<Arc<super::Scanned>>>,
+    /// Whether a whole pass is kept in `scanned`. Off unless a front end
+    /// that opens the same archive twice asks, since keeping it holds the
+    /// entry list a second time.
+    remember: AtomicBool,
 }
 
 impl Reads {
+    /// Makes the whole passes over a compressed tar that use these reads
+    /// available to a later open (see [`Self::scanned`]).
+    pub fn remember_scans(&self) {
+        self.remember.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn remembers(&self) -> bool {
+        self.remember.load(Ordering::Relaxed)
+    }
+
+    pub fn scanned(&self) -> Option<Arc<super::Scanned>> {
+        self.scanned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replaces what a later open may reuse; `None` forgets it. It is only
+    /// used if the archive is then found unchanged (see [`super::Scanned`]).
+    pub fn keep_scan(&self, scan: Option<Arc<super::Scanned>>) {
+        *self.scanned.lock().unwrap_or_else(|e| e.into_inner()) = scan;
+    }
+
     pub fn reset(&self) {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
@@ -322,6 +357,11 @@ impl Storage {
         } else {
             File::open(path).with_context(|| format!("opening {}", path.display()))?
         };
+        let identity = if parts.len() == 1 {
+            platform::file_identity(&first).ok()
+        } else {
+            None
+        };
         Ok(Self {
             parts: parts.into(),
             first,
@@ -330,7 +370,13 @@ impl Storage {
             sfv_checked: AtomicBool::new(false),
             selected_rar: false,
             rar_bindings: None,
+            identity,
         })
+    }
+
+    /// The file's identity from when it was opened, if it is one file.
+    pub(super) fn identity(&self) -> Option<platform::Identity> {
+        self.identity
     }
 
     /// Whether this storage has already been verified against an .sfv file.

@@ -943,6 +943,7 @@ mod tests {
     use lzma_rust2::Lzma2Reader;
     use tempfile::TempDir;
 
+    use super::super::sevenz_walk;
     use super::*;
 
     /// Every byte of an entry is handed on before a checksum that does not
@@ -1197,6 +1198,112 @@ mod tests {
             );
             // Finding them read the archive and wrote nothing.
             assert!(fs::read(dir.path().join("a.7z")).unwrap() == bytes);
+        }
+    }
+
+    /// Refuses every read before `floor`, as an archive whose front is
+    /// already freed would.
+    struct Floor<R> {
+        inner: R,
+        floor: u64,
+    }
+
+    impl<R: Read + Seek> Read for Floor<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.inner.stream_position()? < self.floor {
+                return Err(io::Error::other("a read before the restart point"));
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    impl<R: Seek> Seek for Floor<R> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    /// Everything a walk hands out, in order, and the resume points it
+    /// passes.
+    fn walked(
+        w: &mut sevenz_walk::Walker<impl Read + Seek>,
+    ) -> (Vec<u8>, Vec<crate::journal::Resume>) {
+        use super::super::targz::Event;
+        let (mut bytes, mut points) = (Vec::new(), Vec::new());
+        loop {
+            match w.next(70_000).unwrap() {
+                Event::Data(d) => bytes.extend(d),
+                Event::Entry {
+                    link: Some(target), ..
+                } => bytes.extend(target),
+                Event::Point => points.push(w.point().unwrap()),
+                Event::End => return (bytes, points),
+                Event::Entry { .. } | Event::FileEnd => {}
+            }
+        }
+    }
+
+    /// The walker's output is the block decoder's, from the start and from
+    /// every restart point, and a point's reader is never asked for what
+    /// lies before it.
+    #[test]
+    fn the_walker_matches_the_block_decoder_from_every_restart_point() {
+        for name in ["resets", "dense", "one-piece", "solid-lzma2"] {
+            let bytes = fixture(name);
+            let (_dir, _storage, opened) = opened(bytes);
+            let unit = opened.units.iter().find(|u| u.key == 0).unwrap();
+            let mut whole = Whole(Vec::new());
+            let mut worker = opened.format.worker(1).unwrap();
+            worker.extract(unit, &mut whole).unwrap();
+            let whole = whole.0;
+
+            let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+            let s = lzma2_stream(&archive, 0).unwrap();
+            let dict = lzma2::dict_size(archive.blocks[0].coders[0].properties()[0]).unwrap();
+            let budget = &mut lzma2::Budget::default();
+            let map = lzma2::map(
+                &mut io::Cursor::new(bytes),
+                s.start,
+                s.len,
+                s.output,
+                budget,
+            )
+            .unwrap();
+            let first = archive.stream_map.block_first_file_index[0];
+            let block = || sevenz_walk::Block {
+                start: s.start,
+                len: s.len,
+                output: s.output,
+                dict,
+                points: map.points.clone(),
+                files: unit
+                    .items
+                    .iter()
+                    .zip(&archive.files[first..])
+                    .map(|(item, f)| sevenz_walk::File {
+                        item: item.clone(),
+                        crc: f.has_crc.then_some(f.crc as u32),
+                    })
+                    .collect(),
+            };
+
+            let mut w = sevenz_walk::Walker::new(io::Cursor::new(bytes), block(), None).unwrap();
+            let (all, points) = walked(&mut w);
+            assert!(all == whole, "{name}: from the start");
+            assert_eq!(points.len(), map.points.len(), "{name}");
+            for (point, at) in points.iter().zip(&map.points) {
+                assert_eq!(point.bit, (s.start + at.packed) * 8, "{name}");
+                let tar_pos = point.stream.as_ref().unwrap().tar_pos;
+                assert_eq!(tar_pos, at.output, "{name}");
+
+                let reader = Floor {
+                    inner: io::Cursor::new(bytes),
+                    floor: point.bit / 8,
+                };
+                let mut w = sevenz_walk::Walker::new(reader, block(), Some(point)).unwrap();
+                let (rest, _) = walked(&mut w);
+                assert!(rest == whole[tar_pos as usize..], "{name}: at {tar_pos}");
+            }
         }
     }
 
