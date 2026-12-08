@@ -15,7 +15,7 @@ pub(crate) use super::unix::file_link_count;
 pub use super::unix::open_exclusive;
 
 pub use super::unix::{
-    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
+    LINKS_COME_BACK, SYMLINKS, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
     create_symlink_new, device, file_identity, flush_open, flush_renamed, foreign_owner, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
     name_problem, names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow,

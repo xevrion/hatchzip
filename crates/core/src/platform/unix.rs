@@ -320,11 +320,35 @@ pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
 /// already rules out, up to 255 bytes. A file is first written under its
 /// name plus `.hatchzip-part`, so that has to fit too.
 pub fn name_problem(name: &str) -> Option<&'static str> {
+    if super::android_rules_forced() {
+        return android_name_problem(name);
+    }
     if name.len() > 255 - ".hatchzip-part".len() {
         return Some("the name is longer than this file system allows");
     }
     None
 }
+
+/// The Unix rule plus what Android's shared storage refuses on top: the
+/// characters `: ? * " | \` fail with `EPERM`, and a name ending in a dot is
+/// created and then can be neither listed nor deleted. Trailing spaces, `<`
+/// and `>` are not probed on a device yet, so they pass.
+pub fn android_name_problem(name: &str) -> Option<&'static str> {
+    if name.len() > 255 - ".hatchzip-part".len() {
+        return Some("the name is longer than this file system allows");
+    }
+    if name.contains([':', '?', '*', '"', '|', '\\']) {
+        return Some("Android's shared storage does not allow : ? * \" | or \\ in a name");
+    }
+    if name.ends_with('.') {
+        return Some("Android's shared storage cannot hold a name that ends in a dot");
+    }
+    None
+}
+
+/// Whether a symbolic link can be made where the output goes. Shared storage
+/// on Android cannot hold one.
+pub const SYMLINKS: bool = true;
 
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
 /// counts: bytes on Unix.
@@ -548,6 +572,19 @@ pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_refuses_what_its_storage_cannot_create() {
+        for name in ["a:b", "a?", "*", "say \"hi\"", "a|b", "a\\b", "dots."] {
+            assert!(android_name_problem(name).is_some(), "{name} accepted");
+        }
+        for name in ["a.txt", ".hidden", "a b", "a<b>", "caf\u{e9}"] {
+            assert!(android_name_problem(name).is_none(), "{name} refused");
+        }
+        assert!(android_name_problem(&"a".repeat(300)).is_some());
+        // Only the length rule applies unless Android's are asked for.
+        assert!(name_problem("a:b").is_none() || super::super::android_rules_forced());
+    }
 
     /// Neither helper reaches a file through a link, and creating never
     /// replaces what is already there.

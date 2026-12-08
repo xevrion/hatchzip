@@ -52,6 +52,13 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
 )))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
+/// Whether a debug build was told to apply Android's name and symbolic link
+/// rules on this system, so that the tests reach them on a host that has
+/// neither limit. Release builds ignore it.
+pub(crate) fn android_rules_forced() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ANDROID_RULES").is_some()
+}
+
 /// What tells whether a file is still the one that was read: its size, its
 /// modification and change times, and which file on which volume it is.
 /// Pack compares it before it removes anything.

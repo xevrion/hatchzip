@@ -510,6 +510,20 @@ pub(crate) fn check_units(
         .into());
     }
 
+    // Links are made last, once the archive is gone, so a system that can't
+    // make one has to say so now.
+    let links = units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::Symlink)
+        .count();
+    if links > 0 && (!platform::SYMLINKS || platform::android_rules_forced()) {
+        bail!(
+            "Android's shared storage cannot hold symbolic links; this archive has {links}. \
+             The archive was not modified"
+        );
+    }
+
     let mut seen = HashSet::new();
     for item in units.iter().flat_map(|u| &u.items) {
         for part in item.path.iter() {
