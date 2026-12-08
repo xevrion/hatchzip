@@ -261,6 +261,22 @@ hatchzip completions powershell >> $PROFILE
 hatchzip man > ~/.local/share/man/man1/hatchzip.1    # then: man hatchzip
 ```
 
+## Android
+
+There is no official HatchZip app for Android yet. Work on one is in progress and has no release date: [hatchzip.dev/android.html](https://hatchzip.dev/android.html) has the status, and progress is posted in [#117](https://github.com/xevrion/hatchzip/issues/117).
+
+### Community ports
+
+Other people have built Android apps on HatchZip or on its idea:
+
+- [KaiHatch](https://github.com/biplov13b/KaiHatch) by [biplov13b](https://github.com/biplov13b)
+- [CronosZip](https://github.com/jacojayy/cronoszip) by [jacojayy](https://github.com/jacojayy)
+- [HatchDroid](https://github.com/rsshir60/hatchdroid) by [rsshir60](https://github.com/rsshir60)
+- [Hatch](https://github.com/Xnick417x/hatchzip-android) by [Xnick417x](https://github.com/Xnick417x)
+- [HatchZip-Android-fan-project](https://github.com/gamingwithrevals-arch/HatchZip-Android-fan-project) by [gamingwithrevals-arch](https://github.com/gamingwithrevals-arch)
+
+These ports are unofficial. This project has not reviewed or tested them, so questions and bug reports about a port belong in its own repository.
+
 ## Usage
 
 ### See whether it fits
