@@ -2244,9 +2244,12 @@ mod tests {
             b.extend_from_slice(end);
             b
         };
+        let mut broken = empty_end_record(0);
+        broken[12..16].copy_from_slice(&64u32.to_le_bytes());
         for bad in [
             with(&empty_end_record(cut)),
             with(&empty_end_record(0)),
+            with_comment(stored_zip(4096), &broken),
             empty64(&bytes),
         ] {
             let why = in_place_refusal(&bad).expect("in place should be refused");
@@ -2279,5 +2282,13 @@ mod tests {
             in_place_refusal(&with_comment(stored_zip(4096), &broken)),
             None
         );
+    }
+
+    #[test]
+    fn zip64_end_in_ignores_overflowing_size() {
+        let mut t = vec![0u8; 60];
+        t[0..4].copy_from_slice(&ZIP64_EOCD.to_le_bytes());
+        t[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(zip64_end_in(&t, 60), None);
     }
 }
