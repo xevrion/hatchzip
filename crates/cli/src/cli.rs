@@ -69,6 +69,8 @@ Examples:
   hatchzip extract big.zip --verify-first --keep-free 10GB
   hatchzip extract old.zip --skip-damaged
                                        Save what decodes of damaged entries as NAME.damaged
+  hatchzip extract partial.zip --salvage
+                                       Recover the complete entries of a cut-off ZIP
   hatchzip test game.7z                Verify every entry without writing files
   hatchzip restore game.zip            Restore a partially extracted archive
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
@@ -103,7 +105,8 @@ Exit status:
   4    the archive is damaged; no files were removed
   5    the archive is password protected and no correct password was provided
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
-       which are listed and were not extracted whole
+       which are listed and were not extracted whole; with --salvage, entries were lost
+       or the archive ends before its index
   130  paused with Ctrl+C; run the same command to resume
 With several archives, the status is that of the first archive that did not succeed.
 
@@ -190,7 +193,18 @@ pub enum Command {
             A tar has no checksums to find damage with. A compressed tar, a RAR archive and an \
             encrypted archive refuse it, and it cannot be combined with --replace or \
             --skip-existing. Damage to the archive's index or headers is refused before \
-            anything is extracted, as without it."
+            anything is extracted, as without it.\n\n\
+            With --salvage, a ZIP whose index (central directory) is missing or damaged, such \
+            as a download that stopped early, is read from the front, entry by entry, instead \
+            of being refused. Every entry whose header and data are all there and whose CRC-32 \
+            matches is written; stored and deflated entries are decoded, sizes are taken from \
+            a data descriptor or from where the deflate stream ends when the header has none. \
+            Entries that are cut off, damaged, encrypted or in another method are skipped and \
+            listed, on screen and in hatchzip-damaged-entries.txt in the output folder, and \
+            the run exits with status 6; so does a run on an archive that ends before its \
+            index, since entries stored after the end cannot be named. The archive is only \
+            read, never modified, and nothing in the output folder is replaced. Names that \
+            would leave the output folder are refused as in any extraction."
     )]
     Extract {
         #[command(flatten)]
@@ -226,6 +240,14 @@ pub enum Command {
         /// archive like the rest, so no other program can try them again
         #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
         skip_damaged: bool,
+        /// Recover the complete entries of a ZIP whose end is missing or
+        /// whose index is damaged, such as a download that stopped early.
+        /// The archive is only read, as with --keep-archive
+        #[arg(
+            long,
+            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first"]
+        )]
+        salvage: bool,
     },
     /// Show the space plan for an archive without modifying it
     #[command(visible_alias = "c")]

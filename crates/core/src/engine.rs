@@ -1823,7 +1823,13 @@ fn write_damaged_list(journal: &Journal, out: &Path) -> Result<Option<PathBuf>> 
     if journal.damaged.is_empty() {
         return Ok(None);
     }
-    let text = damaged_list(journal);
+    leave_list(&damaged_list(journal), out).map(Some)
+}
+
+/// Leaves `text` in `out` as [`DAMAGED_LIST`], or under the next free name
+/// with a number; see [`write_damaged_list`]. Salvage leaves its list of
+/// lost entries the same way.
+pub(crate) fn leave_list(text: &str, out: &Path) -> Result<PathBuf> {
     let (stem, ext) = DAMAGED_LIST
         .rsplit_once('.')
         .unwrap_or((DAMAGED_LIST, "txt"));
@@ -1837,13 +1843,13 @@ fn write_damaged_list(journal: &Journal, out: &Path) -> Result<Option<PathBuf>> 
                 file.write_all(text.as_bytes())
                     .and_then(|()| file.sync_all())
                     .with_context(|| format!("writing {}", path.display()))?;
-                return Ok(Some(path));
+                return Ok(path);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let ours = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
                     && fs::read(&path).is_ok_and(|there| there == text.as_bytes());
                 if ours {
-                    return Ok(Some(path));
+                    return Ok(path);
                 }
             }
             Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),

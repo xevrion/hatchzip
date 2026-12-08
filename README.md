@@ -301,6 +301,7 @@ HatchZip prints the same space plan, asks for confirmation, then extracts. When 
 | `--verify-first` | Read the whole archive and check every file's checksum before deleting anything. Takes extra time, recommended for downloads you can't easily get again. |
 | `--sha256 <hex>` | Read the whole archive first and stop, with nothing modified, unless its SHA-256 is `<hex>`, as a download page lists it. For a split set it is the hash of all volumes joined in order (what `cat game.7z.* \| sha256sum` prints). Skipped, with a note, when an extraction is being resumed, since the archive has been cut by then. Takes a single archive. |
 | `--skip-damaged` | Go past damaged entries instead of stopping: what decodes of each is saved as `NAME.damaged`, and its data is then removed from the archive like the rest. Never applied unasked. See [Damaged entries](#damaged-entries). |
+| `--salvage` | Recover the complete entries of a ZIP whose end is missing or whose index is damaged, such as a download that stopped early. The archive is only read. See [Salvage a cut-off ZIP](#salvage-a-cut-off-zip). |
 | `-y, --yes` | Skip the confirmation prompt. Required when not run from a terminal, unless `--keep-archive` is given. |
 | `--nested` | After extracting, also extract the archives among the files it wrote, one level deep. See [Archives inside an archive](#archives-inside-an-archive). |
 | `-q, --quiet` | Print only errors and prompts. |
@@ -355,6 +356,29 @@ What it covers:
 | Together with `--replace` or `--skip-existing` | Refused: the flags cannot be combined |
 
 A ZIP entry in another method (bzip2, zstd, LZMA and so on) and a 7z block in Zstandard, Brotli or LZ4 are never taken for damaged, and stop the run as before: those decoders can refuse valid data, which reads the same. Neither is a decoder that ran out of memory, or a read the system failed. Nor is a decoder failure in the read that would hand out the last bytes of an entry, or one after the last entry of a 7z block is out, such as in the end marker of its stream: the LZMA2 decoder reports a damaged end of its data in place of bytes it already decoded, so the entry may be whole, and 7-Zip then writes it whole. The run stops there as without the flag, with nothing removed. Damage to the archive's index or headers is refused before anything is extracted, with or without the flag, and a volume that goes missing during a run stops it as a failed read. With `--verify-first`, the damage is listed before the confirmation and before anything is removed. An archive that holds an entry named `hatchzip-damaged-entries.txt`, or an entry named like another one plus `.damaged`, refuses the flag. The desktop app has no setting for it, and does not continue an extraction that was run with it: such an extraction is completed from the command line.
+
+### Salvage a cut-off ZIP
+
+A ZIP keeps its index, the central directory, at the very end. When a download stops early, that index is the part that is missing, and archivers refuse the whole file ("unexpected end of archive"), though most of its entries are there. HatchZip refuses it too, and says that `--salvage` may help:
+
+```sh
+hatchzip extract partial.zip --salvage
+```
+
+With `--salvage`, the archive is read from the front, one local header after another, the way it was written. An entry is written out only when its header, its name and all of its data are in the file and its CRC-32 matches. Stored and deflated entries are decoded. When the header has no sizes, because the writer put them in a data descriptor after the data, the end of a deflated entry is where its stream ends and the descriptor there must match; for a stored entry, it is the first descriptor whose CRC-32 and sizes match the bytes before it. ZIP64 sizes are read from the header's ZIP64 field. A damaged entry in the middle does not stop the scan: the next header is where the entry's sizes say, or, when the sizes are unknown, the next one found by its signature.
+
+```
+Salvaged 2 files (300.0 KB) and 1 folder into partial.
+1 entry could not be salvaged:
+  d/b.txt (at byte 300242): the archive ends inside it
+The archive ends at byte 301000 without its index (central directory), so entries stored after that point are not in the file.
+This list is also in partial/hatchzip-damaged-entries.txt.
+The archive was not modified.
+```
+
+What is skipped is listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder: entries the file ends inside, entries whose data does not decode or fails its CRC-32, encrypted entries, entries in another method (bzip2, zstd, LZMA and so on), and stretches of bytes that are not an entry header. Nothing of a skipped entry is written, not even under another name. The run exits with status 6 when anything was skipped, and also when the file ends before the index, since entries stored after that point are gone without a name to list. It exits with 0 only when every entry was written and the scan reached the index.
+
+The archive is opened for reading only and never changed, so `--salvage` always keeps it, and it cannot be combined with `--only`, `--replace`, `--skip-existing`, `--skip-damaged`, `--verify-first` or `--nested`. Each file is written under its name plus `.hatchzip-part`, flushed, and only then renamed to its own name, and nothing in the output folder is ever replaced: an entry whose path is taken is listed as skipped. Names are checked as in any extraction: a name that would leave the output folder (`../`), one this system cannot create, and a path through a link are refused and listed. Files get their modification time, but not the permissions and link types that only the missing index records, so a symbolic link comes out as a small file holding its target. Before each file, the free space must exceed `--keep-free` plus the file's size when the header gives it. Salvage reads one file: a split set's parts are not joined.
 
 ### Extract some entries
 
@@ -638,7 +662,7 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | 3 | Not enough free space. Nothing was changed, except by `pack --remove-sources` when the disk fills during the run: the batches before that are packed and their files removed from the folder. That progress is saved, and the same command goes on once space is free. |
 | 4 | The archive is damaged. Nothing was deleted. |
 | 5 | The archive is password protected and no correct password was given. |
-| 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. |
+| 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. With `--salvage`: entries were skipped, listed the same way, or the archive ends before its index. |
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
 
 With several archives, the status is that of the first archive that did not succeed.

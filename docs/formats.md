@@ -49,13 +49,37 @@ What `--skip-damaged` does for each format ([How it works](how-it-works.md#damag
 | Any archive with encrypted entries | Refused | A wrong password fails an entry's checksum exactly as damage does. ZIP proves the password on one entry and 7z on one block, so another entry under another password would be taken for damaged |
 | Any archive, while existing files are replaced (`--replace`, `--skip-existing`) | Refused: the flags cannot be combined, and an extraction that already replaces files does not take it | A replaced file is deleted when the run completes, and a damaged entry would leave nothing whole in its place |
 
-Out of scope for every format, and refused as without the flag: damage to the index (a ZIP central directory, a 7z header), to a ZIP local header, to a tar or RAR header, and a missing volume of a split set. A fresh archive with any of these is refused when it is opened, before anything is touched, so other programs can still try it. A volume that goes missing while a run is under way, and a read the system fails, stop the run as a failed read, with nothing taken for damaged.
+Out of scope for every format, and refused as without the flag: damage to the index (a ZIP central directory, a 7z header), to a ZIP local header, to a tar or RAR header, and a missing volume of a split set. A fresh archive with any of these is refused when it is opened, before anything is touched, so other programs can still try it. A ZIP whose index is missing or damaged can be read without it with `--salvage` (see [Salvage](#salvage)). A volume that goes missing while a run is under way, and a read the system fails, stop the run as a failed read, with nothing taken for damaged.
 
 Only what a decoder reports for data it cannot decode counts as damage. A decoder that could not get memory does not: LZMA and LZMA2 grow their dictionary while decoding and say so as an error of its own, and the bzip2 decoder answers a failed allocation as if its input had ended, so a bzip2 block that ends early is not taken for damaged.
 
 An entry is given up on only after its unit failed twice at the same entry, in the same way, at the same byte. The second decoding reads the archive through the operating system as the one before did, so it shows that the failure repeats. It does not show where the wrong bytes come from: a misread that the system's cache holds, or a drive that returns the same wrong bytes every time, fails twice the same way.
 
 The 7z rows were checked against 7-Zip 26.05 on archives it wrote (`crates/core/src/archive/fixtures/7z/solid-lzma2.7z` and `solid-copy.7z`, damaged at the offsets their README lists): for a file failing its CRC-32 in the middle of an LZMA2 block, in the middle of a stored block and in the last file of one, `7zz x` and HatchZip both give every other file whole and that file with its one wrong byte. For a block whose decoder fails in the fourth file of six, both give the three files before it whole and nothing of the two after it; of the fourth, 14,000 bytes long, `7zz x` writes the 7,768 bytes before the damage and HatchZip saves 7,168. For a decoder failure in the last file, 8,000 bytes long, `7zz x` writes 4,056 bytes and HatchZip saves 3,072.
+
+## Salvage
+
+`extract --salvage` (`crates/core/src/salvage.rs`) reads a ZIP without its central directory, for a file cut short (a partial download) or with a damaged index. It never truncates or writes the archive: it opens it read only, so it always keeps it, and is not an in-place extraction.
+
+The scan starts at the first local header (offset 0, or the first plausible one behind a self-extractor's program or a split marker) and follows the headers in file order until it meets a central directory or end record, or the file ends.
+
+| Entry | What salvage does |
+|---|---|
+| Stored or deflated, sizes in the local header | Decoded within those sizes, CRC-32 and both sizes checked. A deflate stream that ends before its compressed size is damage |
+| Sizes in a data descriptor (flag bit 3) | Deflate: decoded to the end of its stream, then the descriptor there (with or without its signature, 32-bit or ZIP64 sizes) must hold the same CRC-32 and sizes. Stored: the end is the first descriptor signature whose CRC-32 and sizes match the bytes before it; when only the sizes of one match, the entry is damaged and the scan goes on after it |
+| ZIP64 local header | Sizes from the ZIP64 extra field, uncompressed first |
+| Encrypted (ZipCrypto or AES) | Skipped and listed; no password is asked |
+| Another method (bzip2, zstd, LZMA, Deflate64, PPMd and so on) | Skipped and listed; the scan goes on after its compressed size, or by signature when the size is unknown |
+| A name outside the output folder, one the system cannot create, a path through a link, or a path already taken | Skipped and listed; nothing in the output folder is replaced |
+| Damaged data | Listed. The next header is after the entry's known end, or found by searching for the next plausible local header signature (a known method, a version up to 6.3, a name) |
+| Bytes that are not a header | Listed as damaged bytes, up to the next plausible header |
+| The file ends inside an entry | Listed, and the scan ends |
+
+Names are decoded as UTF-8 when flag bit 11 says so, from Info-ZIP's Unicode path field when its CRC-32 matches the stored name, and as code page 437 otherwise. The modification time comes from the extended timestamp field, or the DOS time read in the local zone. Permissions and symbolic links are recorded only in the central directory, so files come out with default permissions and a link as a file holding its target.
+
+A searched-for header can be a false one inside an entry's data. It is checked like any other, so it is listed as damaged or cut and never written unless its data and CRC-32 check out. Salvage reads the one file it is given; it does not join `.zip.001` sets or native split parts.
+
+`crates/cli/tests/salvage.rs` cuts archives inside a header, inside stored and deflated data, at an entry's end, right after the last entry, inside the central directory and inside the end record; cuts streamed archives (every entry with a data descriptor, a stored entry whose data holds a false descriptor signature, ZIP64 entries) inside each entry's data and descriptor; damages one entry's data, and one header's signature, in the middle with and without the index; and checks names with `../`, an AES entry, an output file that is already there, and that the archive's bytes are unchanged after every run.
 
 ## 7z solid blocks
 

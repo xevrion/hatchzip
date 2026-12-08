@@ -46,7 +46,23 @@ where
         make(),
     ) {
         Ok(zip) => Ok(zip),
-        Err(_) => ZipArchive::new(make()).context("this is not a ZIP archive HatchZip can read"),
+        Err(_) => ZipArchive::new(make()).with_context(|| {
+            // An archive that starts with an entry but has no index HatchZip
+            // can read is most often a download that stopped early.
+            let mut sig = [0; 4];
+            let mut r = make();
+            let entry_first = r.seek(SeekFrom::Start(0)).is_ok()
+                && r.read_exact(&mut sig).is_ok()
+                && sig == *b"PK\x03\x04";
+            match entry_first {
+                true => {
+                    "this ZIP archive has no index HatchZip can read: it may be cut short, \
+                         like a download that stopped early. `hatchzip extract --salvage` \
+                         recovers the entries that are complete without modifying it"
+                }
+                false => "this is not a ZIP archive HatchZip can read",
+            }
+        }),
     }
 }
 
