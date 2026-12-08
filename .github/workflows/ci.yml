@@ -162,13 +162,64 @@ jobs:
           arguments: ${{ matrix.arguments }}
           command-arguments: --hide-inclusion-graph
 
+  # The core for the three Android ABIs an app ships, linted only: nothing
+  # runs on Android yet. Without RAR, since UnRAR opens archives by name and
+  # an app gets the archive as a descriptor. zstd's C source needs the NDK's
+  # compiler. The runner has several NDKs and its ANDROID_NDK_HOME is not the
+  # newest, so the newest is taken and must be r28 or later.
+  android:
+    name: clippy (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            compiler: aarch64-linux-android
+          - target: armv7-linux-androideabi
+            compiler: armv7a-linux-androideabi
+          - target: x86_64-linux-android
+            compiler: x86_64-linux-android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      # The compiler for Android 11 (API 30), the oldest the app supports.
+      - name: NDK compiler
+        env:
+          TARGET: ${{ matrix.target }}
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          ndk=${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}
+          version=$(sed -n 's/^Pkg.Revision *= *//p' "$ndk/source.properties")
+          echo "NDK $version at $ndk"
+          [ "${version%%.*}" -ge 28 ] || { echo "NDK r28 or later is needed" >&2; exit 1; }
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cc="$bin/${COMPILER}30-clang"
+          [ -x "$cc" ] || { echo "No NDK compiler at $cc" >&2; exit 1; }
+          var=$(echo "$TARGET" | tr - _)
+          echo "CC_$var=$cc" >> "$GITHUB_ENV"
+          echo "AR_$var=$bin/llvm-ar" >> "$GITHUB_ENV"
+      - run: rustup target add "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+      - run: cargo clippy -p hatchzip-core --all-targets --locked --target "$TARGET" -- -D warnings
+        env:
+          TARGET: ${{ matrix.target }}
+
   # The one check branch protection requires, so adding or renaming a job
   # above never means editing the protection rules. This passes when
   # everything that ran passed, and treats skipped as fine.
   result:
     name: ci result
     if: always()
-    needs: [changes, check, test, deny]
+    needs: [changes, check, test, deny, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

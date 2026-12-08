@@ -1,5 +1,7 @@
 //! Everything that differs between operating systems. Each file provides the
 //! same items; nothing outside this module may use `cfg(target_os)`.
+//! Android, whose kernel is Linux, takes `linux.rs` and replaces the items
+//! that differ in `android.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,10 +13,15 @@ mod unix;
 #[cfg(all(test, unix))]
 pub use unix::link_folder;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::*;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -37,7 +44,12 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
 /// What tells whether a file is still the one that was read: its size, its
@@ -97,6 +109,8 @@ impl Lost {
 
 /// An absolute environment variable as a path. Relative values are ignored,
 /// so a crafted variable cannot send profile state into the archive's folder.
+/// Android's state folder comes from the app, never from the environment.
+#[cfg(not(target_os = "android"))]
 pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {
     std::env::var_os(name)
         .map(std::path::PathBuf::from)

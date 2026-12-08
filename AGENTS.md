@@ -19,7 +19,7 @@ HatchZip extracts archives in place: it extracts an archive's units (ZIP entries
 
 ## Operating systems
 
-- Everything that differs between systems lives in `crates/core/src/platform/`, one file per system (`linux.rs`, `macos.rs`, `windows.rs`, shared Unix code in `unix.rs`) providing the same items.
+- Everything that differs between systems lives in `crates/core/src/platform/`, one file per system (`linux.rs`, `macos.rs`, `windows.rs`, shared Unix code in `unix.rs`) providing the same items. `android.rs` takes `linux.rs` and replaces the items Android does differently.
 - No `cfg(target_os)`, `cfg(windows)` or `cfg!(windows)` outside that module. `cfg(debug_assertions)` for test knobs is fine.
 - CI runs the tests on Linux, macOS and Windows, since nobody develops on the latter two.
 
