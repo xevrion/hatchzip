@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 #[cfg(feature = "rar")]
 use std::sync::OnceLock;
 
@@ -127,7 +127,7 @@ impl VolumeBinding {
 /// A kept volume never shrinks, so both ends remain available. Small
 /// volumes are hashed in full and large ones require only bounded reads.
 #[cfg(feature = "rar")]
-pub(crate) fn kept_sample(mut file: &File, len: u64) -> io::Result<[u8; 32]> {
+pub(crate) fn kept_sample(file: &File, len: u64) -> io::Result<[u8; 32]> {
     if file.metadata()?.len() != len {
         return Err(io::Error::other("the original RAR volume length changed"));
     }
@@ -137,8 +137,7 @@ pub(crate) fn kept_sample(mut file: &File, len: u64) -> io::Result<[u8; 32]> {
     read_into(file, &mut bytes)?;
     let mut digest = Sha256::new();
     digest.update(&bytes);
-    file.seek(SeekFrom::Start(len - suffix as u64))?;
-    file.read_exact(&mut bytes[..suffix])?;
+    platform::read_exact_at(file, &mut bytes[..suffix], len - suffix as u64)?;
     digest.update(&bytes[..suffix]);
     Ok(digest.finalize().into())
 }
@@ -150,15 +149,16 @@ fn check_link_count(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn read_into(mut file: &File, bytes: &mut [u8]) -> io::Result<()> {
-    file.seek(SeekFrom::Start(0))?;
-    file.read_exact(bytes)
+/// Positional, because the first volume's handle is shared with the
+/// archive's readers.
+fn read_into(file: &File, bytes: &mut [u8]) -> io::Result<()> {
+    platform::read_exact_at(file, bytes, 0)
 }
 
 #[cfg(all(test, feature = "rar"))]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
 
     #[test]
     fn checks_only_the_recorded_bytes_that_survived_a_cut() {

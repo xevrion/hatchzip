@@ -724,7 +724,7 @@ pub fn rebuild_index(
     })
 }
 
-fn sniff(storage: &Storage) -> Result<&'static str> {
+fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     // Named `.z01` and opened with its `.zip`: the first segment of a native
     // split ZIP. Its index is in the last segment, in a form only `zip`'s
     // split reader takes.
