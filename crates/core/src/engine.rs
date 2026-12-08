@@ -3237,14 +3237,18 @@ impl Run<'_> {
                 None => {
                     let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
                     if avail < 2 * BUF_SIZE as u64 {
-                        bail!(
-                            "not enough disk space to continue: the compressed data of this entry has \
-                             no resume point in the last {}, so its archive space cannot be \
-                             released yet. {} more is required (the remainder of this file). \
-                             Progress is saved; free up space and resume the extraction.",
-                            human(since_point),
-                            human(item.size - written),
-                        );
+                        return Err(NoRoom {
+                            message: format!(
+                                "not enough disk space to continue: the compressed data of this entry has \
+                                 no resume point in the last {}, so its archive space cannot be \
+                                 released yet. {} more is required (the remainder of this file). \
+                                 Progress is saved; free up space and resume the extraction.",
+                                human(since_point),
+                                human(item.size - written),
+                            ),
+                            more: Some(item.size - written),
+                        }
+                        .into());
                     }
                 }
             }
@@ -3471,14 +3475,18 @@ impl Run<'_> {
                         checked = since_point;
                         let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
                         if avail < 2 * BUF_SIZE as u64 {
-                            bail!(
-                                "not enough disk space to continue: the compressed data has no \
-                                 resume point in the last {}, so its space cannot be released \
-                                 yet. {} more is required (the remainder of the archive). \
-                                 Progress is saved; free up space and resume the extraction.",
-                                human(since_point),
-                                human(left),
-                            );
+                            return Err(NoRoom {
+                                message: format!(
+                                    "not enough disk space to continue: the compressed data has no \
+                                     resume point in the last {}, so its space cannot be released \
+                                     yet. {} more is required (the remainder of the archive). \
+                                     Progress is saved; free up space and resume the extraction.",
+                                    human(since_point),
+                                    human(left),
+                                ),
+                                more: Some(left),
+                            }
+                            .into());
                         }
                     }
                 }
@@ -3648,16 +3656,20 @@ impl Run<'_> {
             None => left,
         };
         if need > avail {
-            bail!(
-                "not enough disk space to continue: the next part of {} requires {} and {} is \
-                 available ({} reserved).\n{} more is required. Progress is saved; free up space \
-                 and resume the extraction.",
-                what,
-                human(need),
-                human(avail),
-                human(self.keep_free),
-                human(need - avail),
-            );
+            return Err(NoRoom {
+                message: format!(
+                    "not enough disk space to continue: the next part of {} requires {} and {} \
+                     is available ({} reserved).\n{} more is required. Progress is saved; free \
+                     up space and resume the extraction.",
+                    what,
+                    human(need),
+                    human(avail),
+                    human(self.keep_free),
+                    human(need - avail),
+                ),
+                more: Some(need - avail),
+            }
+            .into());
         }
         Ok(())
     }
@@ -3673,15 +3685,19 @@ impl Run<'_> {
             // The upfront check makes this rare: it takes something else on
             // the machine filling the disk while we run.
             let what = describe(std::slice::from_ref(&units[start]));
-            bail!(
-                "not enough disk space to continue: {what} requires {} and {} is available \
-                 ({} reserved).\n{} more is required. Progress is saved; free up space and \
-                 resume the extraction.",
-                human(first),
-                human(avail),
-                human(self.keep_free),
-                human(first - avail),
-            );
+            return Err(NoRoom {
+                message: format!(
+                    "not enough disk space to continue: {what} requires {} and {} is available \
+                     ({} reserved).\n{} more is required. Progress is saved; free up space and \
+                     resume the extraction.",
+                    human(first),
+                    human(avail),
+                    human(self.keep_free),
+                    human(first - avail),
+                ),
+                more: Some(first - avail),
+            }
+            .into());
         }
         let budget = avail.min(BATCH_MAX_BYTES.max(first));
         let max_units = test_knob("HATCHZIP_BATCH_ENTRIES").map_or(BATCH_MAX_UNITS, |n| n as usize);
@@ -5358,10 +5374,36 @@ fn out_of_space(e: anyhow::Error, what: &str) -> anyhow::Error {
     if !is_disk_full(&e) {
         return e;
     }
-    e.context(format!(
-        "not enough disk space to continue: {what} could not be written because the disk filled \
-         up.\nProgress is saved; free up space and resume the extraction"
-    ))
+    e.context(NoRoom {
+        message: format!(
+            "not enough disk space to continue: {what} could not be written because the disk \
+             filled up.\nProgress is saved; free up space and resume the extraction"
+        ),
+        more: None,
+    })
+}
+
+/// The run stopped at a resume point because the disk is too full to go on.
+/// Front ends look for it to offer waiting for space. `more` is how much
+/// is missing, when the stop knows.
+#[derive(Debug)]
+pub struct NoRoom {
+    message: String,
+    pub more: Option<u64>,
+}
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NoRoom {}
+
+/// How much more space the stop `e` needs, if it is a stop for want of
+/// space (`Some(None)` when the amount is not known).
+pub fn no_room(e: &anyhow::Error) -> Option<Option<u64>> {
+    e.downcast_ref::<NoRoom>().map(|n| n.more)
 }
 
 fn describe(units: &[Unit]) -> String {
@@ -6709,9 +6751,18 @@ mod tests {
 
 #[cfg(test)]
 mod space_errors {
-    use super::{is_disk_full, out_of_space};
+    use super::{is_disk_full, no_room, out_of_space};
     use anyhow::Context;
     use std::io;
+
+    #[test]
+    fn a_full_disk_is_found_as_a_stop_for_space() {
+        let e: anyhow::Error = Err::<(), _>(io::Error::from(io::ErrorKind::StorageFull))
+            .context("extracting 'a'")
+            .unwrap_err();
+        assert_eq!(no_room(&out_of_space(e, "'a'")), Some(None));
+        assert_eq!(no_room(&anyhow::anyhow!("something else")), None);
+    }
 
     #[test]
     fn disk_full_errors_become_the_resume_stop() {

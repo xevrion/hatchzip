@@ -283,6 +283,7 @@ fn run(mut command: Command) -> Result<u8> {
             only,
             skip_damaged,
             salvage,
+            wait_for_space,
         } => {
             if salvage {
                 let archives = distinct(&target.archives)?;
@@ -305,6 +306,7 @@ fn run(mut command: Command) -> Result<u8> {
                 several: false,
                 nested,
                 skip_damaged,
+                wait_for_space,
             };
             extract_all(target, opts)
         }
@@ -478,8 +480,23 @@ fn report(
     keep_free: u64,
     keep: bool,
 ) -> Result<bool> {
+    report_short(job, out, journal, keep_free, keep).map(|(fits, _)| fits)
+}
+
+/// [`report`], also giving how many bytes more the plan needs (0 if it fits).
+fn report_short(
+    job: &Job,
+    out: &Path,
+    journal: Option<&Journal>,
+    keep_free: u64,
+    keep: bool,
+) -> Result<(bool, u64)> {
     let plan = session::plan(job, out, journal.is_some(), keep_free, keep)?;
     let left = job.remaining_size();
+    let more = plan
+        .needed
+        .saturating_add(plan.keep_free)
+        .saturating_sub(plan.free);
 
     say!(
         "{BOLD}{}{BOLD:#}  {} {}, {} uncompressed in {}",
@@ -535,11 +552,7 @@ fn report(
             );
         }
     } else {
-        let short = human(
-            plan.needed
-                .saturating_add(plan.keep_free)
-                .saturating_sub(plan.free),
-        );
+        let short = human(more);
         println!(
             "{ERROR}Insufficient disk space:{ERROR:#} {short} more is required. Free up space or lower --keep-free."
         );
@@ -557,7 +570,7 @@ fn report(
             );
         }
     }
-    Ok(plan.fits)
+    Ok((plan.fits, more))
 }
 
 fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {
@@ -1844,6 +1857,107 @@ enum Ended {
     },
     /// Stopped with the given status; `saved` if a journal holds progress.
     Stopped { code: u8, saved: bool },
+    /// Stopped for want of disk space, with progress saved, and `--wait-for-space`
+    /// may wait for it. `more` is how much is missing, if known. Only
+    /// [`extract_waiting`] sees this: it turns it into `Stopped` when it
+    /// does not wait.
+    Full {
+        code: u8,
+        more: Option<u64>,
+        output: PathBuf,
+    },
+}
+
+/// How often free space is looked at while waiting for it.
+const WAIT_POLL: Duration = Duration::from_secs(5);
+
+/// How much more than at the stop to wait for when it did not say how much
+/// it was short.
+const WAIT_UNKNOWN: u64 = 64 << 20;
+
+/// [`extract`], and with `--wait-for-space` a loop around it: when it stops
+/// for want of space, wait until that much is free (Ctrl+C or the time limit
+/// end it, with the progress saved, as if the option was not given) and run
+/// it again, which resumes from the journal as running the command would.
+fn extract_waiting(
+    archive: &Path,
+    output: Option<PathBuf>,
+    secret: Secret,
+    opts: &Options,
+) -> Result<Ended> {
+    let started = Instant::now();
+    // Debug builds let a test poll fast.
+    let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(WAIT_POLL, Duration::from_millis);
+    loop {
+        let (code, more, out) = match extract(archive, output.clone(), secret.clone(), opts)? {
+            Ended::Full { code, more, output } => (code, more, output),
+            ended => return Ok(ended),
+        };
+        let stopped = Ended::Stopped { code, saved: true };
+        let Some(limit) = opts.wait_for_space else {
+            return Ok(stopped);
+        };
+        let free = session::free_space(&out)?;
+        let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
+        let left = limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            eprintln!(
+                "Gave up waiting for space. Progress is saved. Run the same command to resume."
+            );
+            return Ok(stopped);
+        }
+        match more {
+            Some(more) => eprintln!(
+                "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
+                 can be resumed). Giving up in {}.",
+                human(more),
+                wait_time(left)
+            ),
+            None => eprintln!(
+                "Waiting for more free space on the destination (Ctrl+C to stop; the run can be \
+                 resumed). Giving up in {}.",
+                wait_time(left)
+            ),
+        }
+        loop {
+            let slept = Instant::now();
+            while slept.elapsed() < poll {
+                if STOP.load(Ordering::Relaxed) {
+                    if !opts.several {
+                        say!("Extraction paused. Run the same command to resume.");
+                    }
+                    return Ok(Ended::Stopped {
+                        code: EXIT_PAUSED,
+                        saved: true,
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if session::free_space(&out)? >= want {
+                break;
+            }
+            if started.elapsed() >= limit {
+                eprintln!(
+                    "Gave up waiting for space. Progress is saved. Run the same command to resume."
+                );
+                return Ok(stopped);
+            }
+        }
+        say!("Enough space is free again. Resuming.");
+    }
+}
+
+fn wait_time(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=119 => format!("{s} s"),
+        120..=7199 => format!("{} min", s / 60),
+        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
 }
 
 #[derive(Clone)]
@@ -1866,6 +1980,8 @@ struct Options {
     nested: bool,
     /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
     skip_damaged: bool,
+    /// Wait this long for space when the disk fills during a run.
+    wait_for_space: Option<Duration>,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -1924,13 +2040,14 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 archive.display()
             );
         }
-        let ended = match extract(archive, target.output.clone(), target.secret.clone(), &opts) {
-            Ok(e) => e,
-            Err(e) => Ended::Stopped {
-                code: fail(&e),
-                saved: locate(archive).is_ok_and(|(_, p)| p.exists()),
-            },
-        };
+        let ended =
+            match extract_waiting(archive, target.output.clone(), target.secret.clone(), &opts) {
+                Ok(e) => e,
+                Err(e) => Ended::Stopped {
+                    code: fail(&e),
+                    saved: locate(archive).is_ok_and(|(_, p)| p.exists()),
+                },
+            };
         match ended {
             Ended::Extracted {
                 output,
@@ -1950,6 +2067,7 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 }
                 return Ok(code);
             }
+            Ended::Full { .. } => unreachable!("extract_waiting turns a full stop into Stopped"),
         }
     }
     if opts.nested {
@@ -2014,18 +2132,22 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                         archive.display()
                     );
                 }
-                let ended = match extract(archive, None, target.secret.clone(), &nested_opts) {
-                    Ok(e) => e,
-                    Err(e) => Ended::Stopped {
-                        code: fail(&e),
-                        saved: locate(archive).is_ok_and(|(_, p)| p.exists()),
-                    },
-                };
+                let ended =
+                    match extract_waiting(archive, None, target.secret.clone(), &nested_opts) {
+                        Ok(e) => e,
+                        Err(e) => Ended::Stopped {
+                            code: fail(&e),
+                            saved: locate(archive).is_ok_and(|(_, p)| p.exists()),
+                        },
+                    };
                 match ended {
                     Ended::Extracted { .. } => nested_done += 1,
                     Ended::Stopped { code, saved } => {
                         nested_summary(&nested, nested_done, code, saved);
                         return Ok(code);
+                    }
+                    Ended::Full { .. } => {
+                        unreachable!("extract_waiting turns a full stop into Stopped")
                     }
                 }
             }
@@ -2209,10 +2331,13 @@ fn extract(
             } else if keep && !opts.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
-            if !report(&job, &journal.output, Some(&journal), keep_free, keep)? {
-                return Ok(Ended::Stopped {
+            let (fits, short) =
+                report_short(&job, &journal.output, Some(&journal), keep_free, keep)?;
+            if !fits {
+                return Ok(Ended::Full {
                     code: EXIT_NO_SPACE,
-                    saved: true,
+                    more: Some(short),
+                    output: journal.output,
                 });
             }
             if opts.skip_damaged {
@@ -2441,6 +2566,13 @@ fn extract(
             // A file whose password differs from the one proven at the
             // start, possible in RAR 4, is still a password problem.
             let wrong = e.chain().any(|c| c.is::<WrongPassword>());
+            if let Some(more) = engine::no_room(&e) {
+                return Ok(Ended::Full {
+                    code: EXIT_FAILURE,
+                    more,
+                    output,
+                });
+            }
             Ok(Ended::Stopped {
                 code: if wrong { EXIT_PASSWORD } else { EXIT_FAILURE },
                 saved: true,

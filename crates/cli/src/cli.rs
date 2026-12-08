@@ -154,6 +154,13 @@ pub enum Command {
             anything is extracted, and deleted when the extraction completes. restore moves \
             them back, except where a file extracted in place, and no longer in the archive, \
             took their path. A folder is never replaced.\n\n\
+            With --wait-for-space, an extraction that has started and then runs out of space \
+            (or is resumed with too little) prints how much more is needed and waits, \
+            checking the free space every few seconds, and resumes when it is there, exactly \
+            as running the same command again would. It gives up after the time given, \
+            1 hour by default, and exits as it would without the option. Ctrl+C stops \
+            waiting; the progress stays saved. A fresh extraction whose plan does not fit \
+            still exits with status 3 at once.\n\n\
             Several archives are extracted one after another. The space for each one is \
             checked just before it starts, and the first one that does not complete stops \
             the run.\n\n\
@@ -251,9 +258,21 @@ pub enum Command {
         /// The archive is only read, as with --keep-archive
         #[arg(
             long,
-            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first"]
+            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first", "wait_for_space"]
         )]
         salvage: bool,
+        /// When the disk fills during a run, wait for free space and resume
+        /// instead of exiting. Give a time limit as `=30m`, `=2h` or seconds
+        /// [default: 1h]. Ctrl+C stops waiting; the run stays resumable
+        #[arg(
+            long,
+            value_name = "DURATION",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "1h",
+            value_parser = parse_duration
+        )]
+        wait_for_space: Option<std::time::Duration>,
     },
     /// Show the space plan for an archive without modifying it
     #[command(visible_alias = "c")]
@@ -573,11 +592,43 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     Ok(bytes as u64)
 }
 
+/// Time limits like `30m`, `2h`, `1d` or `90s`; a bare number is seconds.
+pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
+    let s = s.trim();
+    let bad = || format!("'{s}' is not a valid time, such as 30m, 2h or 90 (seconds)");
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let num: u64 = num.parse().map_err(|_| bad())?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return Err(bad()),
+    };
+    match num.checked_mul(mult) {
+        Some(secs) if secs > 0 && secs <= 365 * 86400 => Ok(std::time::Duration::from_secs(secs)),
+        _ => Err(format!("'{s}' must be between 1 second and 365 days")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[test]
+    fn times_parse() {
+        let secs = |s| parse_duration(s).map(|d| d.as_secs());
+        assert_eq!(secs("90"), Ok(90));
+        assert_eq!(secs("30m"), Ok(1800));
+        assert_eq!(secs("2H"), Ok(7200));
+        assert_eq!(secs("1d"), Ok(86400));
+        for bad in ["", "0", "m", "1.5h", "5w", "-3", "99999999999999999999d"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn command_line_is_well_formed() {

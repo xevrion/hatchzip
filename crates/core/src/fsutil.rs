@@ -17,6 +17,15 @@ pub fn available_space(path: &Path) -> Result<u64> {
     {
         return Ok(free);
     }
+    // The same, read from a file each time, so a test can free space while
+    // a run waits for it.
+    if cfg!(debug_assertions)
+        && let Some(free) = std::env::var_os("HATCHZIP_FREE_FILE")
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|v| v.trim().parse().ok())
+    {
+        return Ok(free);
+    }
     let probe = existing_ancestor(path);
     platform::available_space(&probe)
         .with_context(|| format!("reading free space of {}", probe.display()))
