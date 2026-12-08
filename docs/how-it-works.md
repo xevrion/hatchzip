@@ -251,7 +251,7 @@ Each step can be interrupted. The order above makes every interruption recoverab
 
 The rule behind the table: **the journal never claims a file before it is durable, and the archive is never truncated past a unit before the journal claims it.**
 
-On Windows, extraction and restore flush the output names of the links they make before clearing the journal. A journal on another volume cannot order those names. If a flush fails, the journal stays so the same command can be run again.
+Extraction and restore flush the output names of the links they make before clearing the journal: each name on Windows, the folders that hold them on macOS, and one `syncfs` on Linux. A journal on another volume cannot order those names. If a flush fails, the journal stays so the same command can be run again.
 
 The test suites kill the process after steps 3 and 5 at many positions for every format, including split archives with volume boundaries inside entries, and check that the resumed run produces identical output (`crates/cli/tests/extract.rs`, `crates/cli/tests/formats.rs`). [`scripts/pull-the-plug`](../scripts/pull-the-plug/README.md) runs the same kind of test on a real machine with a release build: it kills an extraction at random moments, or waits for a power cut or a pulled USB cable, resumes it, and checks every file against a SHA-256 manifest made before the archive was packed.
 
