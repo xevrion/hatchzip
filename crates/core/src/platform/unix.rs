@@ -125,6 +125,12 @@ pub fn foreign_owner(meta: &fs::Metadata) -> bool {
     meta.uid() != unsafe { libc::geteuid() }
 }
 
+/// Whether every user of the computer may read the file, which a password
+/// file must not allow.
+pub fn others_can_read(meta: &fs::Metadata) -> bool {
+    meta.mode() & 0o004 != 0
+}
+
 /// Extraction makes symbolic links again here, so a link packed and removed
 /// comes back as a link.
 pub const LINKS_COME_BACK: bool = true;

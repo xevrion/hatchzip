@@ -1,7 +1,9 @@
 //! Command line definition. Also the source of the shell completions and the
 //! man page, so the three never disagree.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
@@ -107,9 +109,13 @@ Exit status:
 With several archives, the status is that of the first archive that did not succeed.
 
 Encrypted archives (ZIP with ZipCrypto or AES, 7z with AES): HatchZip prompts for \
-the password, or reads --password or the HATCHZIP_PASSWORD environment variable. The \
-password is verified on one file before the archive is modified. It is never \
-stored, so resuming an interrupted extraction prompts again.";
+the password, or takes it from --password, the HATCHZIP_PASSWORD environment \
+variable, the first line of the file named by --password-file, or the first line of \
+standard input with --password-stdin; only one of these can be given. The password is \
+verified on one file before the archive is modified. With several archives, a password \
+typed at the prompt is tried first on each next encrypted archive, and the prompt comes \
+back only if it does not open one. It is kept in memory only and never stored, so \
+resuming an interrupted extraction prompts again.";
 
 #[derive(Parser)]
 #[command(
@@ -471,15 +477,30 @@ pub struct Replace {
 #[derive(Args, Clone)]
 pub struct Secret {
     /// Password for an encrypted archive. If omitted, HatchZip prompts for it
-    /// with hidden input, which is preferred: this value is visible to other programs
+    /// with hidden input, which is preferred: this value is visible to other
+    /// programs. The HATCHZIP_PASSWORD environment variable is read when no
+    /// password option is given
     #[arg(
         short,
         long,
-        env = "HATCHZIP_PASSWORD",
-        hide_env_values = true,
-        value_name = "PASSWORD"
+        value_name = "PASSWORD",
+        conflicts_with_all = ["password_file", "password_stdin"]
     )]
     pub password: Option<String>,
+    /// Read the password from the first line of this file. On Linux and
+    /// macOS a file that every user can read is refused (chmod 600 it)
+    #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+    pub password_file: Option<PathBuf>,
+    /// Read the password from the first line of standard input. HatchZip
+    /// then never prompts for one, so a wrong password ends the run with
+    /// status 5; extract needs --yes or --keep-archive
+    #[arg(long)]
+    pub password_stdin: bool,
+    /// A password typed at the prompt that opened an archive, tried first
+    /// on the next encrypted archive of the same command. Shared by every
+    /// clone and held in memory only.
+    #[arg(skip)]
+    pub typed: Rc<RefCell<Option<String>>>,
 }
 
 #[derive(Args)]
