@@ -133,7 +133,11 @@ The scanner sorts each version by its VirusTotal detections
 
 Until the Windows builds are signed (see "Windows: signing" in
 `packaging/README.md`), the setup and the programs it installs are
-unsigned. If the scan flags a version:
+unsigned. Moderators ask for the package description to say why the scanner
+flags it, so "Antivirus warnings" in the nuspec's `<description>` does. It
+names no version and no detection count, so it stays true from one release
+to the next; take it out when the builds are signed. If the scan flags a
+version:
 
 1. Read the VirusTotal report: which engines flagged which file, and under
    what name. Treat it as a real finding until the file is shown to be the
@@ -148,7 +152,32 @@ unsigned. If the scan flags a version:
    done.
 
 Once the release workflow signs the Windows builds, this package needs no
-change for it beyond the new checksum of the signed setup.
+change for it beyond the new checksum of the signed setup and the
+description above.
+
+### Pushing an earlier version again
+
+The nuspec here is at the newest release. A fix a moderator asks for on an
+earlier version goes into the nuspec on `main` first, then that version is
+packed from a throwaway worktree, so the earlier version number and checksum
+never reach `main`:
+
+```sh
+git worktree add ../hatchzip-repack origin/main
+(
+  cd ../hatchzip-repack
+  python3 packaging/update-manifests.py v0.1.13
+  cd packaging/chocolatey
+  choco pack                 # or, without Windows: python3 pack.py
+  choco push hatchzip.0.1.13.nupkg --source https://push.chocolatey.org/
+)
+git worktree remove --force ../hatchzip-repack
+```
+
+`update-manifests.py` works towards an earlier release as well as a later
+one. Check before pushing that `checksum64` in
+`tools/chocolateyinstall.ps1` is the value in that release's
+`HatchZip-x64-setup.exe.sha256`.
 
 ## New version
 
