@@ -382,6 +382,14 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// The stream `unit` is, if it is one: a unit of its own that decodes
+    /// only from its front, whose bytes the engine frees while it is
+    /// extracted, starting at the unit's start. For a compressed tar the
+    /// one unit is the whole archive, which is what the default says.
+    fn solid_unit(&self, _unit: &Unit) -> Option<&dyn SolidStream> {
+        self.solid()
+    }
+
     /// The decoder finds a unit only by reading everything before it, and
     /// one handle can't be shared between threads. A batch is then decoded
     /// on one thread by one worker, lowest unit first, so the worker can
