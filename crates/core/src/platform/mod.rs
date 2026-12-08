@@ -109,6 +109,8 @@ impl Lost {
 
 /// An absolute environment variable as a path. Relative values are ignored,
 /// so a crafted variable cannot send profile state into the archive's folder.
+/// Android's state folder comes from the app, never from the environment.
+#[cfg(not(target_os = "android"))]
 pub fn absolute_env(name: &str) -> Option<std::path::PathBuf> {
     std::env::var_os(name)
         .map(std::path::PathBuf::from)
