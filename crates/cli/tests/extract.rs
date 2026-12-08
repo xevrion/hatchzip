@@ -71,6 +71,38 @@ fn extracts_zip64_archives_and_resumes_them() {
     assert_consumed(&archive);
 }
 
+/// The folders made for the output are flushed in the folders above them
+/// before anything is cut: a failed flush stops the run with the archive
+/// whole. Only folders the run makes are flushed.
+#[test]
+fn new_output_folders_are_flushed_before_the_archive_is_cut() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = build_zip(tmp.path(), &files);
+    let before = snapshot(&archive);
+    let out = tmp.path().join("new/deeper/out");
+    let fail = [("HATCHZIP_FAIL_OUTPUT_FOLDER_FLUSH", "1")];
+
+    let failed = extract(&archive, &out, &fail);
+    assert!(!failed.status.success(), "a failed flush must stop the run");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains("simulated output folder flush failure"),
+        "{stderr}"
+    );
+    assert_unchanged(&before);
+
+    let existing = tmp.path().join("existing");
+    fs::create_dir(&existing).unwrap();
+    let other = build_zip(&existing, &files);
+    assert_ok(&extract(&other, &existing, &fail));
+    assert_consumed(&other);
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
 #[test]
 fn many_small_batches_give_the_same_result() {
     let tmp = TempDir::new().unwrap();

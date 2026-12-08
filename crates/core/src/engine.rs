@@ -2637,8 +2637,14 @@ impl Run<'_> {
             bail!("The selected RAR set does not match this extraction. Nothing was modified");
         }
         let out = self.journal.output.clone();
+        let created: Vec<PathBuf> = out
+            .ancestors()
+            .take_while(|dir| !dir.as_os_str().is_empty() && fs::symlink_metadata(dir).is_err())
+            .map(Path::to_path_buf)
+            .collect();
         fs::create_dir_all(&out)
             .with_context(|| format!("creating output folder {}", out.display()))?;
+        flush_created_folders(&created)?;
         // On one NTFS or ReFS volume the journal save that follows each
         // rename flushes the same log; anywhere else each rename is flushed.
         let flush_names = names_need_flush(&self.job, &out);
@@ -5327,6 +5333,28 @@ fn describe(units: &[Unit]) -> String {
         [one] if one.items.len() == 1 => format!("'{}'", one.items[0].path.display()),
         _ => format!("the next block of {items} files"),
     }
+}
+
+/// Flushes the entry of each folder made for the output in the folder above
+/// it, from the topmost down. A batch flushes its folders up to the output
+/// folder only, so without this a power cut could lose the output folder,
+/// and every file in it, after the archive is cut. On Linux the batch's
+/// `syncfs` covers these entries too; on Windows a folder cannot be
+/// flushed (see `platform::sync_dir`).
+fn flush_created_folders(created: &[PathBuf]) -> Result<()> {
+    if created.is_empty() {
+        return Ok(());
+    }
+    if test_knob("HATCHZIP_FAIL_OUTPUT_FOLDER_FLUSH").is_some() {
+        bail!("simulated output folder flush failure");
+    }
+    if !platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    for dir in created.iter().rev() {
+        fsutil::sync_dir(dir.parent().unwrap_or(Path::new(".")))?;
+    }
+    Ok(())
 }
 
 /// Settings only the test suite uses. Release builds ignore them.
