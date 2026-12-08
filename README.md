@@ -172,6 +172,25 @@ Homebrew, Scoop and Chocolatey are live. winget is in review, and the AUR packag
 | macOS and Linux (Homebrew) | `brew install xevrion/tap/hatchzip` | CLI |
 | macOS (Homebrew) | `brew install --cask xevrion/tap/hatchzip` | App and CLI |
 
+### Updating
+
+**Help > Check for updates** opens the download for the install the app is running: the setup, the MSI or the portable zip on Windows, the dmg for the Mac's architecture, and the AppImage when the app was started from one. Anywhere else it opens the [latest release](https://github.com/xevrion/hatchzip/releases/latest) so you can pick the file. The app itself makes no network connections; the browser it opens does the download.
+
+The setup, the MSI, the portable zip, the deb and the rpm update by downloading the new file and installing or unpacking it over the old one. Replace the old AppImage with the new one, and run the install script again to update a command line installed that way.
+
+Package manager installs update through the manager:
+
+```sh
+winget upgrade Xevrion.HatchZip          # once winget accepts the package
+choco upgrade hatchzip
+scoop update hatchzip
+pipx upgrade hatchzip
+brew upgrade xevrion/tap/hatchzip        # command line
+brew upgrade --cask xevrion/tap/hatchzip # app
+```
+
+winget and Chocolatey install the same setup as a manual install, so the app cannot tell them apart and opens the setup too.
+
 ### With Cargo
 
 ```sh

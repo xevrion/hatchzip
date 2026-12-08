@@ -31,7 +31,6 @@ use crate::{
 };
 
 const REPO: &str = "https://github.com/xevrion/hatchzip";
-const RELEASES: &str = "https://github.com/xevrion/hatchzip/releases/latest";
 /// What the Open dialog offers. `.r00` is the second volume of an old-style
 /// RAR set and `.z01` the first part of a split ZIP; any volume opens the
 /// whole set.
@@ -560,10 +559,10 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_back(move || a.back());
     let a = app.clone();
     ui.on_about(move || a.show_about());
-    // The releases page says whether a newer version exists; the app itself
-    // never connects to the network.
+    // The latest release carries the newer build; the app itself never
+    // connects to the network.
     ui.on_check_for_updates(|| {
-        let _ = open::that_detached(RELEASES);
+        let _ = open::that_detached(platform::update_url());
     });
     let a = app.clone();
     ui.on_verify_first_toggled(move || {
