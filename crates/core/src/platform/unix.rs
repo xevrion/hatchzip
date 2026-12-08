@@ -319,6 +319,7 @@ pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
 /// Unix filesystems take any name without `/` or NUL, which path parsing
 /// already rules out, up to 255 bytes. A file is first written under its
 /// name plus `.hatchzip-part`, so that has to fit too.
+#[cfg(not(target_os = "android"))]
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if super::android_rules_forced() {
         return android_name_problem(name);
@@ -348,6 +349,7 @@ pub fn android_name_problem(name: &str) -> Option<&'static str> {
 
 /// Whether a symbolic link can be made where the output goes. Shared storage
 /// on Android cannot hold one.
+#[cfg(not(target_os = "android"))]
 pub const SYMLINKS: bool = true;
 
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
@@ -583,6 +585,7 @@ mod tests {
         }
         assert!(android_name_problem(&"a".repeat(300)).is_some());
         // Only the length rule applies unless Android's are asked for.
+        #[cfg(not(target_os = "android"))]
         assert!(name_problem("a:b").is_none() || super::super::android_rules_forced());
     }
 
