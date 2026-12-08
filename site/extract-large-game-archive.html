@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Extract a 100 GB game archive on a nearly full disk</title>
+<meta name="description" content="How to extract a 100 GB game ZIP, RAR or 7z when the drive has room for the game but not for the game and the archive: why WinRAR and 7-Zip run out of space, and how HatchZip frees the archive as it goes, step by step on Windows.">
+<link rel="canonical" href="https://hatchzip.dev/extract-large-game-archive.html">
+<meta property="og:url" content="https://hatchzip.dev/extract-large-game-archive.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Extract a 100 GB game archive on a nearly full disk">
+<meta property="og:description" content="Why WinRAR and 7-Zip need room for the archive and the game at once, and how to extract with room for the game only, step by step on Windows.">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
+<meta property="article:published_time" content="2026-12-08">
+<meta property="article:modified_time" content="2026-12-08">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"Extract a 100 GB game archive on a nearly full disk","description":"Why WinRAR and 7-Zip need room for the archive and the game at once, and how to extract with room for the game only, step by step on Windows.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-08","dateModified":"2026-12-08","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/extract-large-game-archive.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Extract a large game archive","item":"https://hatchzip.dev/extract-large-game-archive.html"}]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How much free space do I need to extract a 100 GB game archive?","acceptedAnswer":{"@type":"Answer","text":"With WinRAR or 7-Zip, room for the extracted game on top of the archive, since the archive stays until they finish. Extracting in place with HatchZip needs room for the extracted files plus about the largest single piece it frees at once: one file for ZIP, one solid block for 7z, one file for RAR. HatchZip also keeps 2 GB free by default. It shows the exact figure before it changes anything."}},{"@type":"Question","name":"Can HatchZip free space while extracting a 7z made with 7-Zip's default settings?","acceptedAnswer":{"@type":"Answer","text":"Only between solid blocks. A solid block is freed once all of it is extracted, and 7-Zip's default settings can put a whole archive in one block. Then HatchZip needs about as much space as a normal extraction, and it says so before it changes anything."}},{"@type":"Question","name":"Does HatchZip work with multi-part RAR files?","acceptedAnswer":{"@type":"Answer","text":"Yes, for RAR 4 and RAR 5 volume sets named .part1.rar, .part2.rar or .rar, .r00. Each volume is deleted once every file that reaches into it is out. A solid RAR is the exception: it is extracted only while the archive is kept, which needs the full space."}},{"@type":"Question","name":"What happens if the PC crashes or loses power during extraction?","acceptedAnswer":{"@type":"Answer","text":"Each file is written, flushed to the disk and read back before the part of the archive holding it is cut off, so a crash leaves either the file or its bytes in the archive. Open the archive in HatchZip again and choose Resume extraction. Do not delete the .hatchzip files next to the archive while the extraction is unfinished."}}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=7">
+</head>
+<body>
+<div class="page">
+<aside class="side">
+<a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="Site">
+<ul>
+<li><a href="./">Home</a></li>
+<li><a href="./#download">Download</a></li>
+</ul>
+<p class="label">Guides</p>
+<ul>
+<li><a href="space.html">How much space do I need?</a></li>
+<li><a href="not-enough-space-to-extract.html">Not enough space to extract</a></li>
+<li><a href="winrar-not-enough-space.html">WinRAR space errors</a></li>
+<li><a href="7zip-not-enough-space.html">7-Zip space errors</a></li>
+<li><a href="extract-large-game-archive.html" aria-current="page">Extract a large game archive</a></li>
+<li><a href="steam-deck.html">HatchZip on Steam Deck</a></li>
+</ul>
+<p class="label">Project</p>
+<ul>
+<li><a href="verify.html">Verify a download</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">Source code</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="Breadcrumb">
+<ol>
+<li><a href="./">HatchZip</a></li>
+<li aria-current="page">Extract a large game archive</li>
+</ol>
+</nav>
+<h1>Extract a 100 GB game archive on a nearly full disk</h1>
+</header>
+<main>
+<p class="answer">WinRAR and 7-Zip keep the archive until they finish, so a 100 GB game archive that unpacks to 110 GB needs 210 GB on the drive. HatchZip extracts the archive from its end and cuts each extracted part off the archive file, so the drive needs room for the game plus a margin, and when it finishes, only the game is left.</p>
+<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-08">2026-12-08</time>.</p>
+
+<section aria-labelledby="who">
+<h2 id="who">Who this is for</h2>
+<p>You downloaded a large game, or a backup of one, as a ZIP, RAR or 7z, often 50 to 180 GB. The drive has room for the extracted game, but not for the game and the archive together, and there is no second drive to extract to. This guide is for that case, mostly on Windows.</p>
+<p>If you have a second drive with room for the game, extracting to it with any tool is simpler, and the archive is kept. If the drive cannot hold the extracted game on its own, no extractor helps: you need more space.</p>
+</section>
+
+<section aria-labelledby="why">
+<h2 id="why">Why WinRAR and 7-Zip say there is not enough space</h2>
+<p>A normal extraction only copies data out of the archive. Nothing is deleted while it runs, so the drive has to hold the archive and every extracted file at the same moment. Game data is mostly textures, audio and video that barely compress, so the extracted game is often close to the archive's size, or larger, and the total is about twice the archive.</p>
+<p>WinRAR reports "Not enough disk space for" a file, or "Write error in the file"; 7-Zip passes on Windows' "There is not enough space on the disk". The other causes of those messages, such as a temporary folder on a full drive or a FAT32 drive refusing a file of 4 GiB or more, are in the <a href="winrar-not-enough-space.html">WinRAR</a> and <a href="7zip-not-enough-space.html">7-Zip</a> guides.</p>
+</section>
+
+<section aria-labelledby="how">
+<h2 id="how">How HatchZip frees the archive as it goes</h2>
+<p>HatchZip saves the archive's index to a small file next to it, then extracts the archive's pieces starting from the last one. After each batch of files is written, flushed to the disk and read back, it shortens the archive file to where that batch began. The space it gives back holds the next batch.</p>
+<p>So the extra space it needs beyond the game is about the largest single piece it can free at once: one file for a ZIP or a RAR, one solid block for a 7z. On NTFS a large file that is stored or deflated in a ZIP frees its archive bytes every 256 MiB while it is extracted, so even one huge file does not need its full size twice.</p>
+<p>The archive is used up. If you want to keep it, a normal extraction is the right tool, and it needs the full space.</p>
+</section>
+
+<section aria-labelledby="windows">
+<h2 id="windows">Step by step on Windows</h2>
+<ol>
+<li>Download <a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe"><code>HatchZip-x64-setup.exe</code></a> from the <a href="https://github.com/xevrion/hatchzip/releases/latest">latest release on GitHub</a>. It installs for your user only, needs no administrator rights, and adds the right-click menu. It runs on Windows 10 and 11. The Windows downloads are not code-signed yet, so Windows may show "Windows protected your PC": choose <strong>More info</strong>, then <strong>Run anyway</strong>. <a href="verify.html">Verify your download</a> explains how to check the file first.</li>
+<li>Put the archive on the drive the game should end up on. Removing the archive only frees space on its own drive; when the destination is another drive, HatchZip says that removing the archive does not free space there.</li>
+<li>Right-click the archive, choose <strong>HatchZip</strong>, then <strong>Extract here</strong>. On Windows 11 the menu is under <strong>Show more options</strong>. To pick the destination folder first, choose <strong>Extract files…</strong> instead. Or open HatchZip from the Start menu, open the archive, and choose <strong>Extract</strong>.</li>
+<li>Read the space plan before you start. HatchZip shows whether the files will fit and how much space the extraction needs at its busiest moment, before it changes anything. When it does not fit, it says so and touches nothing.</li>
+<li>Leave the reserve alone unless you need it. By default HatchZip keeps 2 GB free on the drive so it never fills to zero, which Windows and the game launcher need. It is the <strong>Reserved space</strong> setting, in GB, under <strong>File &gt; Settings…</strong>. Lowering it can make a tight extraction fit.</li>
+</ol>
+<p>The command line does the same: <code>hatchzip check game.zip</code> prints the plan and changes nothing, and <code>hatchzip extract game.zip</code> extracts. <code>--keep-free 500MB</code> sets the reserve for one run.</p>
+<p>For a download you cannot fetch again, turn on <strong>Verify archive before extracting</strong> in the settings, or use <code>--verify-first</code>. It reads the whole archive and checks every file's checksum before anything is deleted, which takes extra time. Without it, damage found halfway stops the run with the files after the damage already out and the archive partly gone.</p>
+</section>
+
+<section aria-labelledby="formats">
+<h2 id="formats">Which archives are freed in place, and which are not</h2>
+<table class="stack">
+<thead>
+<tr><th scope="col">Archive</th><th scope="col">Freed in place?</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">ZIP, ZIP64, split ZIP (<code>.zip.001</code> or <code>.z01</code>, <code>.zip</code>)</th><td data-label="Freed in place?">Yes, one file at a time. Each part of a split set is deleted once nothing in it is still needed.</td></tr>
+<tr><th scope="row">7z with several solid blocks, or not solid</th><td data-label="Freed in place?">Yes, one solid block at a time. Split <code>.7z.001</code> volumes are deleted one at a time.</td></tr>
+<tr><th scope="row">7z made with 7-Zip's default settings</th><td data-label="Freed in place?">Not inside a block yet. A solid block is freed only once all of it is extracted, and the defaults can put the whole archive in one block. It then needs about as much space as a normal extraction, and HatchZip says so before it starts.</td></tr>
+<tr><th scope="row">RAR 4 and RAR 5, not solid, single files and volume sets</th><td data-label="Freed in place?">Yes, one file at a time. A volume is deleted once every file that reaches into it is out.</td></tr>
+<tr><th scope="row">Solid RAR</th><td data-label="Freed in place?">No. It is extracted only while the archive is kept, which needs the full space. In place, it is refused before anything is touched.</td></tr>
+<tr><th scope="row">tar, <code>.tar.gz</code>, <code>.tar.bz2</code></th><td data-label="Freed in place?">Yes. Compressed tar is freed with hole punching, which NTFS supports.</td></tr>
+</tbody>
+</table>
+<p>You do not have to know which kind you have. The space plan accounts for it: for a 7z where one block is most of the archive, it says that most of the required space is one solid block, which can only be released after it is fully extracted. The full list is in the <a href="https://github.com/xevrion/hatchzip#supported-formats">supported formats table</a>.</p>
+</section>
+
+<section aria-labelledby="multipart">
+<h2 id="multipart">Multi-part RAR archives</h2>
+<p>Keep all the parts in one folder and open the first one, <code>game.part1.rar</code> (or <code>game.rar</code> for the <code>.r00</code>, <code>.r01</code> naming). In the app, a volume that is not next to the first one can be picked from another folder or drive. A missing volume, or a stray volume after the last, is refused before anything is touched.</p>
+<p>When the parts come with an <code>.sfv</code> file named after the archive, every volume is checked against it first, and a damaged or missing volume stops the extraction with nothing changed. Password-protected RAR files work too; the app asks for the password.</p>
+<p>Split 7z and ZIP sets (<code>game.7z.001</code>, <code>game.zip.001</code>, <code>game.z01</code>) work the same way: open any part.</p>
+</section>
+
+<section aria-labelledby="resume">
+<h2 id="resume">If the PC crashes or the power goes out</h2>
+<p>Each file is written, flushed to the physical disk and read back before the part of the archive holding it is cut off, so a crash at any point leaves either the file or its bytes in the archive, never neither. The crash tests kill the process at every step where it writes a file, saves its progress or cuts the archive, then resume and compare every extracted file byte for byte.</p>
+<p>To continue, open the archive in HatchZip again and choose <strong>Resume extraction</strong>. For a RAR set, reopen the first volume. On the command line, run the same command again. Progress lives in small files next to the archive, such as <code>game.zip.hatchzip</code> and <code>game.zip.hatchzip-tail</code>. <strong>Do not delete them while the extraction is unfinished</strong>: they hold the archive's index, which is no longer inside the archive.</p>
+<p>To give up instead, choose <strong>Restore archive</strong>, or run <code>hatchzip restore game.zip</code>. What is left becomes a normal archive again, holding the files not yet extracted, which WinRAR and 7-Zip open as usual.</p>
+<p>If antivirus software quarantines an extracted file, the read-back catches it and the run stops before anything more is cut. If you trust the archive, allow the file or exclude the output folder, then resume.</p>
+</section>
+
+<section aria-labelledby="faq">
+<h2 id="faq">Questions</h2>
+<h3>How much free space do I need for a 100 GB archive?</h3>
+<p>With WinRAR or 7-Zip, room for the extracted game on top of the archive. With HatchZip, room for the extracted files, plus about the largest single piece it frees at once, plus the 2 GB reserve. The space plan shows the exact figure; the <a href="space.html">space calculator</a> works it out in the browser from the archive's headers.</p>
+<h3>Can it free space inside a 7z made with 7-Zip's defaults?</h3>
+<p>Not yet. Such an archive can be one solid block, which is freed only once all of it is extracted, so it needs about as much space as a normal extraction. HatchZip says so before it changes anything.</p>
+<h3>Can I extract to a different drive?</h3>
+<p>Yes, but then removing the archive frees nothing on the destination, so the destination needs room for the whole game. If it has that, any extractor works and you can keep the archive.</p>
+<h3>Is the archive gone afterwards?</h3>
+<p>Yes. That is how it saves the space. To keep it, clear <strong>Remove the archive during extraction</strong> in the settings, or choose <strong>Extract here (keep archive)</strong>; that needs the full space.</p>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">Related guides</h2>
+<ul>
+<li><a href="not-enough-space-to-extract.html">Not enough disk space to extract a ZIP, RAR or 7z: how to fix it</a></li>
+<li><a href="space.html">How much space do I need to extract an archive?</a></li>
+<li><a href="steam-deck.html">HatchZip on Steam Deck</a></li>
+<li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
+</ul>
+</section>
+</main>
+
+<footer>
+<p>HatchZip is licensed under <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a>. <a href="https://github.com/xevrion/hatchzip">Source on GitHub</a>. <a href="verify.html">Verify your download</a>. <a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a>.</p>
+<p>Made by <a href="https://xevrion.dev">Yash Bavadiya</a> (<a href="https://x.com/xevrion_the1">@xevrion_the1</a>).</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>
