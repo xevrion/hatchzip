@@ -89,7 +89,7 @@ impl RarSelection {
             .to_string_lossy()
             .into_owned();
         if paths.exists() {
-            if let Some(state) = session::preview_relocated_rar(
+            if let Some(state) = session::preview_relocated_volumes(
                 &paths,
                 &self.selected,
                 &mut self.password,
@@ -100,12 +100,12 @@ impl RarSelection {
             }
             return load(&self.archive, &mut self.password, reads);
         }
-        let state = session::open_selected_rar_encrypted(
+        let state = session::open_selected_volumes_encrypted(
             &paths,
             &self.selected,
             Output::Default,
             None,
-            session::RarOpenMode::Preview,
+            session::VolumeOpenMode::Preview,
             &mut self.password,
             reads,
             |wrong| crate::password::ask(&name, wrong),
@@ -712,14 +712,14 @@ impl App {
         }
         match result {
             Err(error) => {
-                use hatchzip_core::archive::{MissingRarVolume, MovedRarVolume};
+                use hatchzip_core::archive::{MissingVolume, MovedVolume};
 
                 let expected = error
-                    .downcast_ref::<MissingRarVolume>()
+                    .downcast_ref::<MissingVolume>()
                     .map(|missing| &missing.expected)
                     .or_else(|| {
                         error
-                            .downcast_ref::<MovedRarVolume>()
+                            .downcast_ref::<MovedVolume>()
                             .map(|moved| &moved.expected)
                     });
                 if let Some(expected) = expected {
@@ -850,7 +850,7 @@ impl App {
                 && loaded
                     .job
                     .as_ref()
-                    .is_some_and(Job::selected_rar_requires_keep),
+                    .is_some_and(Job::selected_volumes_require_keep),
         );
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);

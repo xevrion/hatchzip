@@ -1463,7 +1463,7 @@ fn rar4_solid_check_json_reports_in_place_refusal() {
 }
 #[test]
 fn a_missing_volume_is_refused_untouched() {
-    use hatchzip_core::{archive::MissingRarVolume, engine::Job};
+    use hatchzip_core::{archive::MissingVolume, engine::Job};
 
     for (set, name) in [
         ("rar4", "set.r00"),
@@ -1479,7 +1479,7 @@ fn a_missing_volume_is_refused_untouched() {
         let Err(error) = Job::open(&archive, false, None, Default::default()) else {
             panic!("opened {set} without {name}");
         };
-        let volume = error.downcast_ref::<MissingRarVolume>().unwrap();
+        let volume = error.downcast_ref::<MissingVolume>().unwrap();
         assert_eq!(volume.expected, missing);
 
         let out = extract(&archive, &tmp.path().join("out"), &[]);
@@ -1494,7 +1494,7 @@ fn a_missing_volume_is_refused_untouched() {
 fn selected_rar_volumes_can_be_listed_and_verified() {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use hatchzip_core::{archive::MissingRarVolume, session};
+    use hatchzip_core::{archive::MissingVolume, session};
 
     for (set, second, third) in [
         ("rar4", "set.r00", "set.r01"),
@@ -1505,8 +1505,8 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let other = TempDir::new().unwrap();
         let primary = copy_set(set, source.path());
         let reads = Default::default();
-        let normal = session::inspect_rar(&primary, &[], None, &reads).unwrap();
-        let inventory = |report: &session::RarInspection| {
+        let normal = session::inspect_volumes(&primary, &[], None, &reads).unwrap();
+        let inventory = |report: &session::VolumeInspection| {
             report
                 .entries()
                 .map(|item| (item.path.clone(), item.size))
@@ -1521,11 +1521,11 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let selected_after = other_folder.join(third);
         fs::rename(source.path().join(second), &selected).unwrap();
         fs::rename(source.path().join(third), &selected_after).unwrap();
-        let Err(error) = session::inspect_rar(&primary, &[], None, &reads) else {
+        let Err(error) = session::inspect_volumes(&primary, &[], None, &reads) else {
             panic!("opened {set} without {second}");
         };
         assert_eq!(
-            error.downcast_ref::<MissingRarVolume>().unwrap().expected,
+            error.downcast_ref::<MissingVolume>().unwrap().expected,
             source.path().join(second)
         );
 
@@ -1533,7 +1533,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let before_alternate = snapshot_dir(alternate.path());
         let before_other = snapshot_dir(&other_folder);
         let choices = [selected, selected_after];
-        let opened = session::inspect_rar(&primary, &choices, None, &reads).unwrap();
+        let opened = session::inspect_volumes(&primary, &choices, None, &reads).unwrap();
         assert_eq!(inventory(&opened), expected);
         let verified = AtomicU64::new(0);
         opened
@@ -1552,10 +1552,10 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         // After switching directories UnRAR may try a sibling there first.
         // Even an identical copy must not replace the path the parser used.
         fs::copy(&choices[1], alternate.path().join(third)).unwrap();
-        let grouped = session::inspect_rar(&primary, &choices[..1], None, &reads).unwrap();
+        let grouped = session::inspect_volumes(&primary, &choices[..1], None, &reads).unwrap();
         assert_eq!(inventory(&grouped), expected);
         grouped.verify(&|_| {}).unwrap();
-        assert!(session::inspect_rar(&primary, &choices, None, &reads).is_err());
+        assert!(session::inspect_volumes(&primary, &choices, None, &reads).is_err());
     }
 }
 
@@ -1573,7 +1573,7 @@ fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
     fs::copy(&primary, &selected).unwrap();
     let before = snapshot_dir(alternate.path());
 
-    let Err(error) = session::inspect_rar(
+    let Err(error) = session::inspect_volumes(
         &primary,
         std::slice::from_ref(&selected),
         None,
@@ -1585,7 +1585,7 @@ fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
     assert_unchanged(&before);
 
     fs::write(&selected, genuine).unwrap();
-    session::inspect_rar(&primary, &[selected], None, &Default::default())
+    session::inspect_volumes(&primary, &[selected], None, &Default::default())
         .unwrap()
         .verify(&|_| {})
         .unwrap();

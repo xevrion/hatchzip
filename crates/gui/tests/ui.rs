@@ -2138,7 +2138,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let resume_output = source.path().join("resume");
     let destination = Output::Named(resume_output.clone());
     let state = if encrypted {
-        session::open_kept_rar(
+        session::open_kept_volumes(
             &paths,
             &selected,
             destination,
@@ -2147,7 +2147,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             &Default::default(),
         )
     } else {
-        session::open_in_place_rar(
+        session::open_in_place_volumes(
             &paths,
             &selected,
             destination,
