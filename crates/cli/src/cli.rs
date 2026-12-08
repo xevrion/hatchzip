@@ -157,7 +157,7 @@ pub enum Command {
             With --wait-for-space, an extraction that has started and then runs out of space \
             (or is resumed with too little) prints how much more is needed and waits, \
             checking the free space every few seconds, and resumes when it is there, exactly \
-            as running the same command again would. It gives up after the time given, \
+            as running the same command again would. It gives up when one wait has lasted the time given, \
             1 hour by default, and exits as it would without the option. Ctrl+C stops \
             waiting; the progress stays saved. A fresh extraction whose plan does not fit \
             still exits with status 3 at once.\n\n\

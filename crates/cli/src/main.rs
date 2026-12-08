@@ -1885,7 +1885,6 @@ fn extract_waiting(
     secret: Secret,
     opts: &Options,
 ) -> Result<Ended> {
-    let started = Instant::now();
     // Debug builds let a test poll fast.
     let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
         .ok()
@@ -1903,24 +1902,20 @@ fn extract_waiting(
         };
         let free = session::free_space(&out)?;
         let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
-        let left = limit.saturating_sub(started.elapsed());
-        if left.is_zero() {
-            eprintln!(
-                "Gave up waiting for space. Progress is saved. Run the same command to resume."
-            );
-            return Ok(stopped);
-        }
+        // The limit is for this wait, not for the run: a long extraction
+        // before the disk filled must not use it up.
+        let started = Instant::now();
         match more {
             Some(more) => eprintln!(
                 "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
                  can be resumed). Giving up in {}.",
                 human(more),
-                wait_time(left)
+                wait_time(limit)
             ),
             None => eprintln!(
                 "Waiting for more free space on the destination (Ctrl+C to stop; the run can be \
                  resumed). Giving up in {}.",
-                wait_time(left)
+                wait_time(limit)
             ),
         }
         loop {
