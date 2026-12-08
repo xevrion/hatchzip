@@ -306,6 +306,7 @@ impl Solid {
                             CodecKind::Bzip2 => "a bzip2 block of a",
                             CodecKind::Xz => "an xz block of a",
                             CodecKind::Zstd => "a zstd frame of a",
+                            CodecKind::SevenZ => "a 7z block of a",
                         }
                     );
                 }
@@ -697,6 +698,7 @@ impl Walker {
                             CodecKind::Bzip2 => "a bzip2 block of a",
                             CodecKind::Xz => "an xz block of a",
                             CodecKind::Zstd => "a zstd frame of a",
+                            CodecKind::SevenZ => "a 7z block of a",
                         }
                     );
                 }

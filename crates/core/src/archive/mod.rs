@@ -8,6 +8,9 @@ pub mod lzma2;
 mod rar;
 pub mod resumable;
 mod sevenz;
+// The engine starts walking blocks with it in a later change.
+#[allow(dead_code)]
+mod sevenz_walk;
 pub mod storage;
 mod tar;
 mod tarbz2;
