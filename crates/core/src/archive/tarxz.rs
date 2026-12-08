@@ -624,6 +624,7 @@ impl Walker {
                             CodecKind::Xz => "an xz block of a",
                             CodecKind::Bzip2 => "a bzip2 block of a",
                             CodecKind::Zstd => "a zstd frame of a",
+                            CodecKind::SevenZ => "a 7z block of a",
                         }
                     );
                 }

@@ -100,6 +100,9 @@ pub enum CodecKind {
     Xz,
     Bzip2,
     Zstd,
+    /// An LZMA2 block of a 7z archive. Nothing writes it yet.
+    #[serde(rename = "7z")]
+    SevenZ,
 }
 
 impl CodecKind {
@@ -630,6 +633,7 @@ impl Walker {
                             CodecKind::Xz => "an xz block of",
                             CodecKind::Bzip2 => "a bzip2 block of",
                             CodecKind::Zstd => "a zstd frame of",
+                            CodecKind::SevenZ => "a 7z block of",
                         }
                     );
                 }

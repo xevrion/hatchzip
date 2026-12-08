@@ -1,0 +1,507 @@
+//! Our own decode of a 7z block that is LZMA2 and nothing else, as a
+//! [`SolidWalker`]: from the block's start or from a chunk that resets the
+//! dictionary, the block's output split into its files by the header's
+//! sizes, each file's CRC-32 checked as it ends.
+//!
+//! sevenz-rust2's `BlockDecoder` can only begin at the start of a block, so
+//! a block that restarts in the middle needs a chain of our own. This one
+//! is small because only lzma-rust2's `Lzma2Reader::new` is used, which is
+//! all a fresh decoder needs at a reset chunk: nothing from before it.
+
+use std::io::{self, Read, Seek, SeekFrom};
+
+use anyhow::{Context, Result, anyhow, bail};
+use lzma_rust2::Lzma2Reader;
+
+use super::lzma2;
+use super::targz::{BUF, CodecKind, Event, StreamPoint, TarAt};
+use super::{Item, Kind, SolidWalker, WrongChecksum};
+use crate::fsutil;
+use crate::journal::Resume;
+
+/// The longest link target read. Paths do not run past this on any system
+/// that has them, and the size comes from an archive nobody vouches for.
+const LINK_MAX: u64 = 64 * 1024;
+
+/// A file of the block, in the order its data comes.
+pub(super) struct File {
+    pub item: Item,
+    /// The CRC-32 the header records, if it records one.
+    pub crc: Option<u32>,
+}
+
+/// What the walk needs to know about a block.
+pub(super) struct Block {
+    /// Where the LZMA2 stream begins in the archive, and its length.
+    pub start: u64,
+    pub len: u64,
+    /// What the stream decodes to: the files' sizes added up.
+    pub output: u64,
+    /// The dictionary size the coder's property byte names.
+    pub dict: u32,
+    /// The stream's restart points, from [`lzma2::map`].
+    pub points: Vec<lzma2::Point>,
+    pub files: Vec<File>,
+}
+
+/// The file being handed out.
+struct Open {
+    index: usize,
+    left: u64,
+    crc: crc32fast::Hasher,
+}
+
+pub(super) struct Walker<R: Read> {
+    decoder: Lzma2Reader<io::Take<R>>,
+    block: Block,
+    /// Offset in the block's output where each file begins.
+    starts: Vec<u64>,
+    buf: Vec<u8>,
+    /// Offset in the block's output of the next byte.
+    out: u64,
+    next_file: usize,
+    /// A file a resumed run continues: how much of it is written and the
+    /// CRC-32 of that, used when the file is started.
+    resumed: Option<(u64, u32)>,
+    open: Option<Open>,
+    next_point: usize,
+    /// The point the last `Point` event stood for.
+    at: Option<lzma2::Point>,
+    ended: bool,
+}
+
+impl<R: Read + Seek> Walker<R> {
+    /// Decodes `block` from its start, or from the point `from` names. A
+    /// resume point that does not match the block is refused before
+    /// anything is read.
+    pub(super) fn new(mut reader: R, block: Block, from: Option<&Resume>) -> Result<Self> {
+        let mut starts = Vec::with_capacity(block.files.len());
+        let mut total = 0u64;
+        for f in &block.files {
+            starts.push(total);
+            total = total
+                .checked_add(f.item.size)
+                .ok_or_else(|| anyhow!("this 7z archive's header is inconsistent"))?;
+        }
+        if total != block.output {
+            bail!("this 7z archive's header is inconsistent");
+        }
+
+        let (mut packed, mut out, mut next_file) = (0, 0, 0);
+        let mut resumed = None;
+        if let Some(r) = from {
+            let s = r
+                .stream
+                .as_ref()
+                .filter(|s| s.kind == CodecKind::SevenZ)
+                .ok_or_else(|| {
+                    anyhow!("the journal's resume point does not belong to a 7z block")
+                })?;
+            let invalid = || anyhow!("the journal's resume point does not match the 7z block");
+            packed = (r.bit / 8).checked_sub(block.start).ok_or_else(invalid)?;
+            if r.bit % 8 != 0
+                || !block
+                    .points
+                    .iter()
+                    .any(|p| p.packed == packed && p.output == s.tar_pos)
+            {
+                return Err(invalid());
+            }
+            out = s.tar_pos;
+            match &s.at {
+                TarAt::Boundary if r.written == 0 => {
+                    next_file = starts
+                        .iter()
+                        .position(|&st| st == out)
+                        .ok_or_else(invalid)?;
+                }
+                TarAt::File {
+                    path,
+                    size,
+                    data_start,
+                    ..
+                } => {
+                    next_file = block
+                        .files
+                        .iter()
+                        .zip(&starts)
+                        .position(|(f, st)| {
+                            st == data_start
+                                && f.item.path == *path
+                                && f.item.size == *size
+                                && f.item.kind == Kind::File
+                        })
+                        .ok_or_else(invalid)?;
+                    if out - data_start != r.written || r.written >= *size {
+                        return Err(invalid());
+                    }
+                    resumed = Some((r.written, r.crc));
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        let next_point = block.points.partition_point(|p| p.output <= out);
+
+        reader
+            .seek(SeekFrom::Start(
+                block
+                    .start
+                    .checked_add(packed)
+                    .ok_or_else(|| anyhow!("this 7z archive's header is inconsistent"))?,
+            ))
+            .context("reading the 7z block")?;
+        let decoder = Lzma2Reader::new(reader.take(block.len - packed), block.dict, None);
+        Ok(Self {
+            decoder,
+            block,
+            starts,
+            buf: vec![0; BUF],
+            out,
+            next_file,
+            resumed,
+            open: None,
+            next_point,
+            at: None,
+            ended: false,
+        })
+    }
+
+    /// Whether a restart point lies exactly here, and if so, takes it.
+    fn point_here(&mut self) -> bool {
+        while self
+            .block
+            .points
+            .get(self.next_point)
+            .is_some_and(|p| p.output < self.out)
+        {
+            self.next_point += 1;
+        }
+        match self.block.points.get(self.next_point) {
+            Some(p) if p.output == self.out => {
+                self.at = Some(*p);
+                self.next_point += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn next(&mut self, max: usize) -> Result<Event<'_>> {
+        if let Some(open) = &self.open {
+            if open.left == 0 {
+                let open = self.open.take().expect("checked above");
+                let file = &self.block.files[open.index];
+                if file.crc.is_some_and(|crc| crc != open.crc.finalize()) {
+                    return Err(anyhow::Error::new(WrongChecksum))
+                        .with_context(|| format!("checking '{}'", file.item.path.display()));
+                }
+                return Ok(Event::FileEnd);
+            }
+            if self.point_here() {
+                return Ok(Event::Point);
+            }
+            let open = self.open.as_mut().expect("checked above");
+            let mut n = max.min(self.buf.len()).min(clamp(open.left));
+            if let Some(p) = self.block.points.get(self.next_point) {
+                n = n.min(clamp(p.output - self.out));
+            }
+            let n = self
+                .decoder
+                .read(&mut self.buf[..n.max(1)])
+                .context("decoding a 7z block")?;
+            if n == 0 {
+                bail!("the 7z block ends before its files do");
+            }
+            open.crc.update(&self.buf[..n]);
+            open.left -= n as u64;
+            self.out += n as u64;
+            return Ok(Event::Data(&self.buf[..n]));
+        }
+
+        if self.next_file == self.block.files.len() {
+            if !self.ended {
+                let mut more = [0u8; 1];
+                if self
+                    .decoder
+                    .read(&mut more)
+                    .context("decoding a 7z block")?
+                    != 0
+                {
+                    bail!("the 7z block holds more than its files");
+                }
+                self.ended = true;
+            }
+            return Ok(Event::End);
+        }
+        if self.point_here() {
+            return Ok(Event::Point);
+        }
+        let index = self.next_file;
+        self.next_file += 1;
+        let item = self.block.files[index].item.clone();
+        match item.kind {
+            Kind::File => {
+                let (done, crc) = self.resumed.take().unwrap_or((0, 0));
+                self.open = Some(Open {
+                    index,
+                    left: item.size - done,
+                    crc: crc32fast::Hasher::new_with_initial(crc),
+                });
+                Ok(Event::Entry {
+                    item,
+                    link: None,
+                    done,
+                })
+            }
+            Kind::Symlink => {
+                if item.size > LINK_MAX {
+                    bail!(
+                        "the link '{}' has a target of {} bytes, which is too long",
+                        item.path.display(),
+                        item.size
+                    );
+                }
+                let mut target = vec![0; item.size as usize];
+                self.decoder
+                    .read_exact(&mut target)
+                    .context("decoding a 7z block")?;
+                self.out += item.size;
+                let crc = self.block.files[index].crc;
+                if crc.is_some_and(|crc| crc != crc32fast::hash(&target)) {
+                    return Err(anyhow::Error::new(WrongChecksum))
+                        .with_context(|| format!("checking '{}'", item.path.display()));
+                }
+                Ok(Event::Entry {
+                    item,
+                    link: Some(target),
+                    done: 0,
+                })
+            }
+            Kind::Dir | Kind::HardLink(_) => {
+                if item.size != 0 {
+                    bail!("this 7z archive's header is inconsistent");
+                }
+                Ok(Event::Entry {
+                    item,
+                    link: None,
+                    done: 0,
+                })
+            }
+        }
+    }
+
+    /// The resume point at the `Point` event just returned. Its `unit` is
+    /// left for the engine to fill in.
+    pub(super) fn point(&self) -> Result<Resume> {
+        let p = self
+            .at
+            .ok_or_else(|| anyhow!("the 7z block cannot be resumed here"))?;
+        let (written, crc, at) = match &self.open {
+            Some(open) => {
+                let item = &self.block.files[open.index].item;
+                let data_start = self.starts[open.index];
+                (
+                    self.out - data_start,
+                    open.crc.clone().finalize(),
+                    TarAt::File {
+                        path: item.path.clone(),
+                        size: item.size,
+                        mode: item.mode,
+                        mtime: item.mtime.and_then(fsutil::epoch_secs),
+                        data_start,
+                    },
+                )
+            }
+            None => (0, 0, TarAt::Boundary),
+        };
+        let bit = self
+            .block
+            .start
+            .checked_add(p.packed)
+            .and_then(|byte| byte.checked_mul(8))
+            .ok_or_else(|| anyhow!("the 7z block lies past the end of any file"))?;
+        Ok(Resume {
+            unit: 0,
+            written,
+            bit,
+            crc,
+            stream: Some(Box::new(StreamPoint {
+                kind: CodecKind::SevenZ,
+                member_start: false,
+                member_crc: 0,
+                member_len: 0,
+                window: Vec::new(),
+                block: 0,
+                level: None,
+                combined_crc: None,
+                tar_pos: p.output,
+                at,
+            })),
+        })
+    }
+
+    pub(super) fn point_byte(&self) -> Option<u64> {
+        self.at.map(|p| self.block.start + p.packed)
+    }
+}
+
+fn clamp(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+impl<R: Read + Seek> SolidWalker for Walker<R> {
+    fn next(&mut self, max: usize) -> Result<Event<'_>> {
+        self.next(max)
+    }
+
+    fn point(&self) -> Result<Resume> {
+        self.point()
+    }
+
+    fn point_byte(&self) -> Option<u64> {
+        self.point_byte()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// An uncompressed chunk; `reset` makes it a restart point.
+    fn stored(reset: bool, data: &[u8]) -> Vec<u8> {
+        let mut chunk = vec![if reset { 0x01 } else { 0x02 }];
+        chunk.extend(((data.len() - 1) as u16).to_be_bytes());
+        chunk.extend(data);
+        chunk
+    }
+
+    fn item(name: &str, size: usize, kind: Kind) -> File {
+        File {
+            item: Item {
+                path: PathBuf::from(name),
+                size: size as u64,
+                kind,
+                mode: None,
+                mtime: None,
+            },
+            crc: None,
+        }
+    }
+
+    /// A block of stored chunks cut at `cuts`, each a dictionary reset, that
+    /// holds a file, a link and a file.
+    fn sample() -> (Vec<u8>, Vec<u8>, Block) {
+        let data: Vec<u8> = (0..3000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+        let cuts = [0, 400, 1005, 1100, 1900, 3000];
+        let mut stream = Vec::new();
+        let mut points = Vec::new();
+        for w in cuts.windows(2) {
+            if w[0] > 0 {
+                points.push(lzma2::Point {
+                    packed: stream.len() as u64,
+                    output: w[0] as u64,
+                });
+            }
+            stream.extend(stored(true, &data[w[0]..w[1]]));
+        }
+        stream.push(0x00);
+        let mut files = vec![
+            item("a", 1000, Kind::File),
+            item("link", 10, Kind::Symlink),
+            item("b", 1990, Kind::File),
+        ];
+        files[0].crc = Some(crc32fast::hash(&data[..1000]));
+        files[1].crc = Some(crc32fast::hash(&data[1000..1010]));
+        files[2].crc = Some(crc32fast::hash(&data[1010..]));
+        let mut padded = vec![0xAA; 7];
+        padded.extend(&stream);
+        let block = Block {
+            start: 7,
+            len: stream.len() as u64,
+            output: 3000,
+            dict: 4096,
+            points,
+            files,
+        };
+        (padded, data, block)
+    }
+
+    /// Everything the walk says: file bytes, links and the resume points.
+    fn run<R: Read + Seek>(walker: &mut Walker<R>) -> Result<(Vec<u8>, Vec<Resume>)> {
+        let (mut bytes, mut points) = (Vec::new(), Vec::new());
+        loop {
+            match walker.next(333)? {
+                Event::Data(d) => bytes.extend(d),
+                Event::Entry {
+                    link: Some(target), ..
+                } => bytes.extend(target),
+                Event::Point => points.push(walker.point()?),
+                Event::End => return Ok((bytes, points)),
+                Event::Entry { .. } | Event::FileEnd => {}
+            }
+        }
+    }
+
+    #[test]
+    fn splits_files_and_links_and_resumes_at_each_point() {
+        let (file, data, block) = sample();
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let (bytes, points) = run(&mut walker).unwrap();
+        assert_eq!(bytes, data);
+        // The cut at 1005 lies inside the link's target and is passed over.
+        assert_eq!(points.len(), 3);
+        let at: Vec<u64> = points.iter().map(|p| p.written).collect();
+        assert_eq!(at, [400, 90, 890]);
+        assert_eq!(points[0].crc, crc32fast::hash(&data[..400]));
+
+        for p in &points {
+            let from = p.stream.as_ref().unwrap().tar_pos as usize;
+            let (_, _, block) = sample();
+            let mut walker = Walker::new(Cursor::new(&file), block, Some(p)).unwrap();
+            let (rest, _) = run(&mut walker).unwrap();
+            assert_eq!(rest, data[from..]);
+        }
+    }
+
+    #[test]
+    fn a_wrong_checksum_and_a_wrong_point_are_refused() {
+        let (mut file, _, mut block) = sample();
+        block.files[2].crc = Some(1);
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let err = run(&mut walker).unwrap_err();
+        assert!(err.downcast_ref::<WrongChecksum>().is_some(), "{err:#}");
+
+        let (_, _, block) = sample();
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let (_, points) = run(&mut walker).unwrap();
+        let again = |r: &Resume| {
+            let (_, _, block) = sample();
+            Walker::new(Cursor::new(&file[..]), block, Some(r)).map(|_| ())
+        };
+        let mut bad = points[0].clone();
+        bad.bit += 8;
+        assert!(again(&bad).is_err());
+        let mut bad = points[0].clone();
+        bad.written += 1;
+        assert!(again(&bad).is_err());
+        let mut bad = points[0].clone();
+        bad.stream.as_mut().unwrap().kind = CodecKind::Xz;
+        assert!(again(&bad).is_err());
+        assert!(again(&points[2]).is_ok());
+
+        // A stream that holds more or less than the files say.
+        let (_, _, mut block) = sample();
+        block.files[2].item.size -= 1;
+        block.output -= 1;
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        assert!(run(&mut walker).is_err());
+        let cut = file.len() - 10;
+        file.truncate(cut);
+        let (_, _, block) = sample();
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        assert!(run(&mut walker).is_err());
+    }
+}
