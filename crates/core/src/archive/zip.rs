@@ -546,14 +546,16 @@ fn index_doubt<R: Read + Seek>(
     }
     let all = read_at(&mut r, from, (len - from) as usize)?;
     // Each record that holds together, as the bytes it spans: from its
-    // central directory to the end of its comment.
-    let mut holding: Vec<(Option<u64>, u64)> = candidates
+    // central directory, through the record itself, to the end of its
+    // comment.
+    let mut holding: Vec<(Option<u64>, u64, u64)> = candidates
         .iter()
         .zip(claimed)
         .filter(|&(&at, _)| rebuild_from(&all, from, (base - from) as usize + at, len).is_ok())
         .map(|(&at, start)| {
             let comment = u64::from(u16_at(&t, at + 20).unwrap_or(0));
-            (start, base + at as u64 + 22 + comment)
+            let record = base + at as u64;
+            (start, record, record + 22 + comment)
         })
         .collect();
     if holding.len() < 2 {
@@ -566,9 +568,19 @@ fn index_doubt<R: Read + Seek>(
     // directory, so such a record lies before that directory and cannot be
     // in its comment. Only counted when the crate's record is one of those
     // that hold, so the entries it read are measured against a record this
-    // check accepts.
+    // check accepts, and when that record is not itself in the comment of
+    // another, whose entries would then be the ones that matter.
     let own = zip.central_directory_start();
-    if holding.iter().any(|&(start, _)| start == Some(own)) {
+    let own_record = holding
+        .iter()
+        .find(|&&(start, _, _)| start == Some(own))
+        .map(|&(_, record, _)| record);
+    let in_a_comment = |at: u64| {
+        holding
+            .iter()
+            .any(|&(_, record, end)| record + 22 <= at && at < end)
+    };
+    if let Some(own_record) = own_record.filter(|&at| !in_a_comment(at)) {
         let mut data = Vec::with_capacity(zip.len());
         for i in 0..zip.len() {
             let f = zip.by_index_raw(i)?;
@@ -577,8 +589,8 @@ fn index_doubt<R: Read + Seek>(
                 data.push(start..end);
             }
         }
-        holding.retain(|&(start, end)| {
-            start == Some(own)
+        holding.retain(|&(start, record, end)| {
+            record == own_record
                 || !start.is_some_and(|start| {
                     data.iter()
                         .any(|d| d.start <= start && end <= d.end && d.end <= own)
@@ -2308,6 +2320,46 @@ mod tests {
     fn a_zip_in_the_comment_refuses_with_a_stored_zip_entry_too() {
         let bytes = stored_entries(&[("big.bin", &[0x5A; 4096]), ("lib.jar", &stored_zip(100))]);
         let bytes = with_comment(bytes, &stored_zip(100));
+        let why = in_place_refusal(&bytes).expect("in place should be refused");
+        assert!(why.contains("more than one readable index"), "{why}");
+    }
+
+    /// A second index in the comment whose one stored entry spans the real
+    /// central directory and end record, CRC included, is the record the
+    /// crate reads. The real index lies inside that entry's data, yet it is
+    /// still counted, so the archive is refused in place.
+    #[test]
+    fn an_index_in_the_comment_whose_entry_covers_the_real_one_refuses() {
+        let mut bytes = stored_entries(&[("big.bin", &[0x5A; 4096])]);
+        let real = bytes.len() - 22;
+        let cd_at = u32_at(&bytes, real + 16).unwrap() as usize;
+        let local = 30 + 7 + u16_at(&bytes, 28).unwrap() as usize;
+        let mut record = bytes[cd_at..real].to_vec();
+        assert_eq!(u32_at(&record, 0), Some(CDFH));
+        let second_cd = bytes.len();
+        let comment_len = record.len() + 22;
+        bytes[real + 20..real + 22].copy_from_slice(&(comment_len as u16).to_le_bytes());
+        let size = (second_cd - local) as u32;
+        let crc = crc32fast::hash(&bytes[local..second_cd]);
+        record[16..20].copy_from_slice(&crc.to_le_bytes());
+        record[20..24].copy_from_slice(&size.to_le_bytes());
+        record[24..28].copy_from_slice(&size.to_le_bytes());
+        let mut end = EOCD.to_le_bytes().to_vec();
+        end.extend_from_slice(&[0; 4]);
+        end.extend_from_slice(&1u16.to_le_bytes());
+        end.extend_from_slice(&1u16.to_le_bytes());
+        end.extend_from_slice(&(record.len() as u32).to_le_bytes());
+        end.extend_from_slice(&(second_cd as u32).to_le_bytes());
+        end.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&record);
+        bytes.extend_from_slice(&end);
+
+        let mut z = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        assert_eq!(z.central_directory_start(), second_cd as u64);
+        let mut read = Vec::new();
+        z.by_index(0).unwrap().read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes[local..second_cd]);
+
         let why = in_place_refusal(&bytes).expect("in place should be refused");
         assert!(why.contains("more than one readable index"), "{why}");
     }
