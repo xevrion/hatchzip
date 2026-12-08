@@ -341,6 +341,12 @@ pub fn foreign_owner(_meta: &fs::Metadata) -> bool {
     false
 }
 
+/// Access here is decided by access control lists, which a file in a
+/// user's own folders already limits to that user, so nothing is refused.
+pub fn others_can_read(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 /// Extraction writes a link back as a small text file here (see
 /// [`create_symlink`]), so a link packed and removed would not come back.
 pub const LINKS_COME_BACK: bool = false;

@@ -831,6 +831,47 @@ pub fn open_encrypted(
     )
 }
 
+/// The password in the first line of the file at `path`, without its line
+/// ending. A file every user of the computer may read is refused on Linux
+/// and macOS, as is an empty first line.
+pub fn password_from_file(path: &Path) -> Result<String> {
+    use std::io::{BufRead, BufReader, Read};
+    // Longer than any password, and keeps a wrong path to a huge file
+    // from being read whole.
+    const MAX: u64 = 64 << 10;
+    let file = fs::File::open(path).with_context(|| format!("cannot open '{}'", path.display()))?;
+    // The open file's own metadata, so the file checked is the one read.
+    let meta = file
+        .metadata()
+        .with_context(|| format!("cannot read '{}'", path.display()))?;
+    if !meta.is_file() {
+        bail!("'{}' is not a file", path.display());
+    }
+    if crate::platform::others_can_read(&meta) {
+        bail!(
+            "'{}' can be read by every user of this computer, so it does not keep a password \
+             secret. Run `chmod 600 '{}'` and try again",
+            path.display(),
+            path.display()
+        );
+    }
+    let mut line = String::new();
+    BufReader::new(file.take(MAX))
+        .read_line(&mut line)
+        .with_context(|| format!("cannot read '{}' as text", path.display()))?;
+    if !line.ends_with('\n') && line.len() as u64 >= MAX {
+        bail!(
+            "the first line of '{}' is too long to be a password",
+            path.display()
+        );
+    }
+    let password = line.trim_end_matches('\n').trim_end_matches('\r');
+    if password.is_empty() {
+        bail!("the first line of '{}' is empty", path.display());
+    }
+    Ok(password.to_string())
+}
+
 /// [`open_encrypted`], calling `slow` with a file and its size before a
 /// password check that decodes all of it (see [`Job::slow_password_check`]),
 /// so a front end can say it may take a while.

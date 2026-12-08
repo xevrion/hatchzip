@@ -86,7 +86,7 @@ Do not use it inside a folder a cloud service syncs (Dropbox, Google Drive, OneD
 | 2 | Bad command line | Fix the arguments |
 | 3 | Not enough free space. Nothing was changed, with one exception: `pack --remove-sources` whose disk filled during the run has already packed its earlier batches and removed their files from the folder. Its progress is saved | Tell the user how much more is needed. For such a pack, say that part of the folder is already in the unfinished archive, do not delete anything, and run the same command again once space is free |
 | 4 | The archive is damaged; nothing was deleted | Tell the user; suggest downloading it again |
-| 5 | Password protected and no correct password | Ask the user for it; pass it through the `HATCHZIP_PASSWORD` environment variable |
+| 5 | Password protected and no correct password | Ask the user for it; pass it through the `HATCHZIP_PASSWORD` environment variable or `--password-stdin` |
 | 6 | Completed with `--skip-damaged`, but some entries were damaged and not extracted whole | Show the user the list HatchZip printed, which is also in `hatchzip-damaged-entries.txt` in the output folder: each damaged entry, how many bytes were saved, and its `NAME.damaged` file. Entries listed with nothing saved are gone. Never report this run as a full success |
 | 130 | Paused with Ctrl+C | Run the same command again to continue |
 

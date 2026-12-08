@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anstream::{eprintln, print, println};
+use anstream::{eprint, eprintln, print, println};
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser};
@@ -61,7 +61,10 @@ fn fail(e: &anyhow::Error) -> u8 {
     eprintln!("{ERROR}error:{ERROR:#} {e:#}");
     if e.is::<PasswordNeeded>() || e.is::<WrongPassword>() {
         if !io::stdin().is_terminal() {
-            eprintln!("Pass --password or set HATCHZIP_PASSWORD when not running in a terminal.");
+            eprintln!(
+                "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
+                 when not running in a terminal."
+            );
         }
         EXIT_PASSWORD
     } else if e.is::<Damaged>() {
@@ -71,9 +74,61 @@ fn fail(e: &anyhow::Error) -> u8 {
     }
 }
 
+/// Turns --password-file, --password-stdin or HATCHZIP_PASSWORD into the
+/// password itself, read once for every archive of the command. The
+/// variable is read here rather than by clap, which would count it as
+/// --password and refuse it next to the other two.
+fn resolve(secret: &mut Secret) -> Result<()> {
+    if secret.password.is_some() {
+        return Ok(());
+    }
+    if let Some(file) = &secret.password_file {
+        secret.password = Some(session::password_from_file(file)?);
+    } else if secret.password_stdin {
+        let mut line = String::new();
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("cannot read the password from standard input")?;
+        let password = line.trim_end_matches('\n').trim_end_matches('\r');
+        if password.is_empty() {
+            bail!("--password-stdin found no password on standard input");
+        }
+        secret.password = Some(password.to_string());
+    } else if let Some(v) = std::env::var_os("HATCHZIP_PASSWORD").filter(|v| !v.is_empty()) {
+        let Some(v) = v.to_str() else {
+            bail!("HATCHZIP_PASSWORD is not valid UTF-8");
+        };
+        secret.password = Some(v.to_string());
+    }
+    Ok(())
+}
+
+/// Whether a password can be asked for: on a terminal, never after
+/// --password-stdin. Debug builds let the tests answer on standard input.
+fn can_prompt(secret: &Secret) -> bool {
+    !secret.password_stdin && (io::stdin().is_terminal() || answer_anyway())
+}
+
+fn answer_anyway() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ASK_ANYWAY").is_some()
+}
+
+fn prompt_password() -> Option<String> {
+    if answer_anyway() && !io::stdin().is_terminal() {
+        eprint!("Password: ");
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line).ok()?;
+        let line = line.trim_end_matches(['\r', '\n']);
+        return (!line.is_empty()).then(|| line.to_string());
+    }
+    rpassword::prompt_password("Password: ").ok()
+}
+
 /// Opens the archive, asking for a password when it is encrypted and none
-/// was given, and again (up to three times) when one was wrong. Nothing is
-/// touched until the password is proven.
+/// was given, and again (up to three times) when one was wrong. A password
+/// typed for an earlier archive of the same command is tried first, without
+/// asking. Nothing is touched until the password is proven.
 fn open(
     archive: &Path,
     output: Option<PathBuf>,
@@ -85,6 +140,10 @@ fn open(
     let reads = Arc::new(Reads::default());
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
+    let mut earlier = secret.typed.borrow().clone();
+    let mut trying_earlier = false;
+    let mut asked = false;
+    let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
     let output = output.map_or(session::Output::Default, session::Output::Named);
     let opened = session::open_encrypted_noting(
@@ -93,21 +152,31 @@ fn open(
         output,
         only,
         writable,
-        secret.password,
+        secret.password.clone(),
         &reads,
         |wrong| {
             // The bar would draw over the prompt.
             if let Some(r) = reading.take() {
                 r.finish();
             }
-            if wrong {
+            if trying_earlier {
+                trying_earlier = false;
+                eprintln!("The password typed for an earlier archive does not open this one.");
+            } else if wrong {
                 eprintln!("{ERROR}Incorrect password.{ERROR:#}");
             }
+            if let Some(p) = earlier.take() {
+                trying_earlier = true;
+                asked = true;
+                return Some(p);
+            }
             tries += 1;
-            if tries > 3 || !io::stdin().is_terminal() {
+            if tries > 3 || !can_prompt {
                 return None;
             }
-            rpassword::prompt_password("Password: ").ok()
+            let typed = prompt_password();
+            asked |= typed.is_some();
+            typed
         },
         |file, size| {
             // Small files decode in a moment; say nothing then.
@@ -124,7 +193,12 @@ fn open(
     if let Some(r) = reading {
         r.finish();
     }
-    let (state, _) = opened?;
+    let (state, used) = opened?;
+    // Only a password that came from the prompt is carried to the next
+    // archive; one given on the command line is given to each already.
+    if asked && used.is_some() {
+        *secret.typed.borrow_mut() = used;
+    }
     Ok((state, paths))
 }
 
@@ -188,7 +262,14 @@ impl Reading {
     }
 }
 
-fn run(command: Command) -> Result<u8> {
+fn run(mut command: Command) -> Result<u8> {
+    match &mut command {
+        Command::Extract { target, .. } | Command::Check { target, .. } => {
+            resolve(&mut target.secret)?
+        }
+        Command::List { secret, .. } | Command::Test { secret, .. } => resolve(secret)?,
+        _ => {}
+    }
     match command {
         Command::Extract {
             target,

@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use common::*;
 use sevenz_rust2::encoder_options::AesEncoderOptions;
@@ -26,15 +27,19 @@ enum Crypto {
 }
 
 fn build_zip(dir: &Path, files: &Files, crypto: Crypto) -> PathBuf {
+    build_zip_with(dir, files, crypto, PW)
+}
+
+fn build_zip_with(dir: &Path, files: &Files, crypto: Crypto, pw: &str) -> PathBuf {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.add_directory(format!("{EMPTY_DIR}/"), SimpleFileOptions::default())
         .unwrap();
     for (i, (name, data)) in files.iter().enumerate() {
         let base = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let opts = match crypto {
-            Crypto::Aes => base.with_aes_encryption(AesMode::Aes256, PW),
-            Crypto::Legacy => base.with_deprecated_encryption(PW.as_bytes()).unwrap(),
-            Crypto::Mixed if i % 2 == 0 => base.with_aes_encryption(AesMode::Aes256, PW),
+            Crypto::Aes => base.with_aes_encryption(AesMode::Aes256, pw),
+            Crypto::Legacy => base.with_deprecated_encryption(pw.as_bytes()).unwrap(),
+            Crypto::Mixed if i % 2 == 0 => base.with_aes_encryption(AesMode::Aes256, pw),
             Crypto::Mixed => base,
         };
         zip.start_file(name, opts).unwrap();
@@ -267,6 +272,230 @@ fn a_resumed_encrypted_run_needs_the_password_again() {
     assert_ok(&extract_with(&archive, &out, Some(PW), &[]));
     assert_tree(&out, &files);
     assert_consumed(&archive);
+}
+
+/// Debug builds read the answers to password prompts from standard input
+/// when this is set, which is how these tests type them.
+const ASK: (&str, &str) = ("HATCHZIP_ASK_ANYWAY", "1");
+
+/// A folder of its own for each archive, since the builders name them all
+/// `locked`; each is extracted next to itself into `locked`.
+fn folder(tmp: &Path, name: &str) -> PathBuf {
+    let dir = tmp.join(name);
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
+fn extract_several(archives: &[&Path], more: &[&str], env: &[(&str, &str)], input: &str) -> Output {
+    let mut args = vec!["extract", "--keep-free", "0", "--yes"];
+    args.extend(archives.iter().map(|a| a.to_str().unwrap()));
+    args.extend(more);
+    hatchzip_input(&args, env, input)
+}
+
+fn prompts(run: &Output) -> usize {
+    String::from_utf8_lossy(&run.stderr)
+        .matches("Password: ")
+        .count()
+}
+
+/// Every file under `dir` that holds `needle`.
+fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return found;
+    };
+    for e in entries {
+        let p = e.unwrap().path();
+        let m = fs::symlink_metadata(&p).unwrap();
+        if m.is_dir() {
+            found.extend(files_holding(&p, needle));
+        } else if m.is_file() {
+            let data = fs::read(&p).unwrap();
+            if data.windows(needle.len()).any(|w| w == needle) {
+                found.push(p);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+fn only_mine(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn only_mine(_path: &Path) {}
+
+#[test]
+fn one_typed_password_opens_every_archive_that_shares_it() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let a = build_zip(&folder(tmp.path(), "a"), &files, Crypto::Aes);
+    let b = build_zip(&folder(tmp.path(), "b"), &files, Crypto::Legacy);
+    let c = build_7z(&folder(tmp.path(), "c"), &files);
+
+    let run = extract_several(&[&a, &b, &c], &[], &[ASK], &format!("{PW}\n"));
+    assert_ok(&run);
+    assert_eq!(prompts(&run), 1, "{}", String::from_utf8_lossy(&run.stderr));
+    for archive in [&a, &b, &c] {
+        assert_tree(&archive.with_file_name("locked"), &files);
+        assert_consumed(archive);
+    }
+}
+
+#[test]
+fn a_reused_password_that_does_not_open_the_next_archive_falls_back_to_the_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let a = build_zip(&folder(tmp.path(), "a"), &files, Crypto::Aes);
+    let b = build_zip_with(&folder(tmp.path(), "b"), &files, Crypto::Aes, "another one");
+
+    let run = extract_several(&[&a, &b], &[], &[ASK], &format!("{PW}\nanother one\n"));
+    assert_ok(&run);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(prompts(&run), 2, "{stderr}");
+    assert!(stderr.contains("does not open this one"), "{stderr}");
+    assert!(!stderr.contains("Incorrect password"), "{stderr}");
+    for archive in [&a, &b] {
+        assert_tree(&archive.with_file_name("locked"), &files);
+        assert_consumed(archive);
+    }
+}
+
+#[test]
+fn password_file_opens_every_archive() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let a = build_zip(&folder(tmp.path(), "a"), &files, Crypto::Aes);
+    let b = build_7z(&folder(tmp.path(), "b"), &files);
+    let file = tmp.path().join("pw.txt");
+    // Only the first line counts, without its Windows line ending.
+    fs::write(&file, format!("{PW}\r\nnot this line\n")).unwrap();
+    only_mine(&file);
+
+    // The option wins over the environment variable.
+    let run = extract_several(
+        &[&a, &b],
+        &["--password-file", file.to_str().unwrap()],
+        &[ASK, ("HATCHZIP_PASSWORD", "not it")],
+        "",
+    );
+    assert_ok(&run);
+    assert_eq!(prompts(&run), 0);
+    for archive in [&a, &b] {
+        assert_tree(&archive.with_file_name("locked"), &files);
+        assert_consumed(archive);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_password_file_everyone_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &sample_files(), Crypto::Aes);
+    let before = fs::read(&archive).unwrap();
+    let file = tmp.path().join("pw.txt");
+    fs::write(&file, format!("{PW}\n")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let run = extract_several(
+        &[&archive],
+        &["--password-file", file.to_str().unwrap()],
+        &[],
+        "",
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("chmod 600"));
+    assert_untouched(&archive, &before);
+}
+
+#[test]
+fn password_stdin_opens_every_archive_and_never_prompts() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let a = build_zip(&folder(tmp.path(), "a"), &files, Crypto::Legacy);
+    let b = build_7z(&folder(tmp.path(), "b"), &files);
+
+    let run = extract_several(&[&a, &b], &["--password-stdin"], &[ASK], &format!("{PW}\n"));
+    assert_ok(&run);
+    assert_eq!(prompts(&run), 0);
+    for archive in [&a, &b] {
+        assert_tree(&archive.with_file_name("locked"), &files);
+        assert_consumed(archive);
+    }
+
+    // A wrong one ends the run: the prompt is not offered even when it
+    // could be answered.
+    let c = build_zip(&folder(tmp.path(), "c"), &files, Crypto::Aes);
+    let before = fs::read(&c).unwrap();
+    let run = extract_several(
+        &[&c],
+        &["--password-stdin"],
+        &[ASK],
+        &format!("nope\n{PW}\n"),
+    );
+    assert_eq!(run.status.code(), Some(5));
+    assert_eq!(prompts(&run), 0);
+    assert_untouched(&c, &before);
+}
+
+#[test]
+fn password_options_exclude_each_other() {
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &sample_files(), Crypto::Aes);
+    let before = fs::read(&archive).unwrap();
+    let file = tmp.path().join("pw.txt");
+    fs::write(&file, format!("{PW}\n")).unwrap();
+    only_mine(&file);
+    let f = file.to_str().unwrap();
+
+    for more in [
+        &["--password", PW, "--password-file", f][..],
+        &["--password", PW, "--password-stdin"],
+        &["--password-file", f, "--password-stdin"],
+    ] {
+        let run = extract_several(&[&archive], more, &[], &format!("{PW}\n"));
+        assert_eq!(run.status.code(), Some(2), "{more:?}");
+    }
+    assert_untouched(&archive, &before);
+}
+
+#[test]
+fn a_typed_password_is_never_written_down() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let a = build_zip(&folder(tmp.path(), "a"), &files, Crypto::Aes);
+    let b = build_zip(&folder(tmp.path(), "b"), &files, Crypto::Aes);
+    let crash = [
+        ASK,
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "after-journal"),
+        ("HATCHZIP_CRASH_AFTER", "7"),
+    ];
+
+    // The typed password opens the first archive, which crashes part way
+    // with its journal written.
+    let crashed = extract_several(&[&a, &b], &[], &crash, &format!("{PW}\n"));
+    assert!(!crashed.status.success(), "should have crashed");
+    assert!(side_files(&a)[0].exists(), "no journal was left");
+
+    let needle = PW.as_bytes();
+    assert_eq!(files_holding(tmp.path(), needle), Vec::<PathBuf>::new());
+    assert_eq!(files_holding(&state_dir(), needle), Vec::<PathBuf>::new());
+
+    // The resumed run asks again, once for both.
+    let resumed = extract_several(&[&a, &b], &[], &[ASK], &format!("{PW}\n"));
+    assert_ok(&resumed);
+    assert_eq!(prompts(&resumed), 1);
+    for archive in [&a, &b] {
+        assert_tree(&archive.with_file_name("locked"), &files);
+        assert_consumed(archive);
+    }
+    assert_eq!(files_holding(tmp.path(), needle), Vec::<PathBuf>::new());
 }
 
 #[test]
