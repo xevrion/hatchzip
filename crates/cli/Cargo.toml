@@ -85,7 +85,9 @@ lzma-rust2 = { version = "0.26.0", default-features = false, features = [
     "encoder",
     "xz",
 ] }
-sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }
+# `zstd` is for the Zstandard blocks the codec tests write; core already
+# builds the decoder.
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress", "zstd"] }
 # Checks pack's round trip file by file; already in the tree through zip.
 sha2 = "0.11.1"
 tar.workspace = true

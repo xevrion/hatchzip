@@ -21,7 +21,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::*;
 use tempfile::TempDir;
@@ -126,4 +126,130 @@ fn sevenz_lz4() {
 #[test]
 fn sevenz_brotli() {
     extract_fixture("7z-brotli.7z");
+}
+
+// The fixtures above hold three small files, which fit one batch and, in
+// the 7z, one block. The archives below are written here instead, with
+// enough entries and blocks for the run to cut the archive several times
+// while it decodes these two methods.
+
+/// A ZIP of `files` with every entry in XZ.
+fn zip_xz_of(dir: &Path, files: &Files) -> PathBuf {
+    use std::io::Write;
+    use zip::CompressionMethod;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.add_directory(format!("{EMPTY_DIR}/"), SimpleFileOptions::default())
+        .unwrap();
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Xz);
+    for (n, data) in files {
+        w.start_file(n, opts).unwrap();
+        w.write_all(data).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+
+    // A writer that fell back to another method would leave these tests
+    // passing without decoding any XZ.
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).unwrap();
+        assert!(
+            entry.is_dir() || entry.compression() == CompressionMethod::Xz,
+            "entry {i} is {:?}",
+            entry.compression()
+        );
+    }
+
+    let path = dir.join("game.zip");
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// A 7z of `files` in three solid blocks, each one Zstandard.
+fn sevenz_zstd_of(dir: &Path, files: &Files) -> PathBuf {
+    use sevenz_rust2::encoder_options::ZstandardOptions;
+    use sevenz_rust2::{Archive, ArchiveEntry, ArchiveWriter, EncoderMethod, SourceReader};
+
+    let path = dir.join("game.7z");
+    let mut w = ArchiveWriter::create(&path).unwrap();
+    w.set_content_methods(vec![ZstandardOptions::default().into()]);
+    w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(EMPTY_DIR), None)
+        .unwrap();
+    let all: Vec<_> = files.iter().collect();
+    for chunk in all.chunks(all.len().div_ceil(3)) {
+        let entries = chunk
+            .iter()
+            .map(|(n, _)| ArchiveEntry::new_file(n))
+            .collect();
+        let readers = chunk
+            .iter()
+            .map(|(_, d)| SourceReader::new(std::io::Cursor::new(d.to_vec())))
+            .collect();
+        w.push_archive_entries(entries, readers).unwrap();
+    }
+    w.finish().unwrap();
+
+    let blocks = Archive::open(&path).unwrap().blocks;
+    assert!(blocks.len() >= 3, "{} blocks", blocks.len());
+    for block in &blocks {
+        let ids: Vec<_> = block.coders.iter().map(|c| c.encoder_method_id()).collect();
+        assert_eq!(ids, [EncoderMethod::ID_ZSTD]);
+    }
+    path
+}
+
+fn extracts_in_place_and_kept(build: impl Fn(&Path) -> PathBuf) {
+    let files = sample_files();
+
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let before = snapshot(&archive);
+    let (a, out) = (archive.to_str().unwrap(), tmp.path().join("kept"));
+    let kept = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--keep-archive",
+        ],
+        &[("HATCHZIP_BATCH_ENTRIES", "1")],
+    );
+    assert_ok(&kept);
+    assert_tree(&out, &files);
+    assert_unchanged(&before);
+    assert_no_side_files(&archive);
+
+    // One unit per batch, so the archive is cut after each of them.
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[("HATCHZIP_BATCH_ENTRIES", "1")]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+#[test]
+fn zip_xz_written_here_extracts_in_place_and_kept() {
+    let files = sample_files();
+    extracts_in_place_and_kept(|d| zip_xz_of(d, &files));
+}
+
+#[test]
+fn zip_xz_resumes_after_a_crash() {
+    let files = sample_files();
+    crash_and_resume(|d| zip_xz_of(d, &files), &files, &[0, 3, 20]);
+}
+
+#[test]
+fn sevenz_zstd_written_here_extracts_in_place_and_kept() {
+    let files = sample_files();
+    extracts_in_place_and_kept(|d| sevenz_zstd_of(d, &files));
+}
+
+#[test]
+fn sevenz_zstd_resumes_after_a_crash() {
+    let files = sample_files();
+    crash_and_resume(|d| sevenz_zstd_of(d, &files), &files, &[0, 1, 2]);
 }
