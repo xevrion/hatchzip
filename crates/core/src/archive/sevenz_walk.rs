@@ -132,7 +132,7 @@ impl<R: Read + Seek> Walker<R> {
                                 && f.item.kind == Kind::File
                         })
                         .ok_or_else(invalid)?;
-                    if out - data_start != r.written || r.written >= *size {
+                    if out.checked_sub(*data_start) != Some(r.written) || r.written >= *size {
                         return Err(invalid());
                     }
                     resumed = Some((r.written, r.crc));
@@ -491,6 +491,10 @@ mod tests {
         bad.stream.as_mut().unwrap().kind = CodecKind::Xz;
         assert!(again(&bad).is_err());
         assert!(again(&points[2]).is_ok());
+        // A file that starts after the point is refused, not an overflow.
+        let mut bad = points[0].clone();
+        bad.stream.as_mut().unwrap().at = points[2].stream.as_ref().unwrap().at.clone();
+        assert!(again(&bad).is_err());
 
         // A stream that holds more or less than the files say.
         let (_, _, mut block) = sample();
