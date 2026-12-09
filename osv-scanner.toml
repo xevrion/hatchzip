@@ -26,3 +26,13 @@ reason = "zbus_names: same path as zvariant"
 id = "RUSTSEC-2026-0372"
 ignoreUntil = 2027-04-30
 reason = "zvariant_derive: same path as zvariant"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+ignoreUntil = 2027-04-30
+reason = "pin-utils: used by spin_on inside slint-macros, a proc macro that runs at compile time and never sees archive data"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-04-30
+reason = "chrono: pulled in by i-slint-core for date and time widgets the GUI never uses; the engine and the CLI do not depend on it"
