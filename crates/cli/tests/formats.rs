@@ -416,6 +416,48 @@ fn a_regular_tar_entry_whose_name_ends_in_a_slash_is_a_folder() {
     }
 }
 
+/// GNU tar's `--listed-incremental` stores each folder as a dumpdir entry
+/// (type `D`) whose data lists what the folder held, for a later restore to
+/// compare. GNU tar and bsdtar extract it as a folder and skip that list.
+#[test]
+fn a_gnu_dumpdir_entry_is_a_folder() {
+    let tmp = TempDir::new().unwrap();
+    let entries: [(&str, &[u8], u8); 4] = [
+        ("game/", b"Dsaves\0Yreadme.txt\0\0", b'D'),
+        ("game/saves/", b"Yslot1.sav\0\0", b'D'),
+        ("game/readme.txt", b"hello\n", b'0'),
+        ("game/saves/slot1.sav", b"level 3\n", b'0'),
+    ];
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, data, kind) in entries {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::new(kind));
+        h.set_size(data.len() as u64);
+        h.set_mode(0o755);
+        b.append_data(&mut h, name, data).unwrap();
+    }
+    let tar_bytes = b.into_inner().unwrap();
+
+    let tar_path = tmp.path().join("incremental.tar");
+    fs::write(&tar_path, &tar_bytes).unwrap();
+    let tgz_path = tmp.path().join("incremental.tar.gz");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar_bytes).unwrap();
+    fs::write(&tgz_path, gz.finish().unwrap()).unwrap();
+
+    for (path, out) in [(&tar_path, "out-tar"), (&tgz_path, "out-tgz")] {
+        let out = tmp.path().join(out);
+        assert_ok(&extract(path, &out, &[]));
+        assert!(out.join("game/saves").is_dir());
+        assert_eq!(fs::read(out.join("game/readme.txt")).unwrap(), b"hello\n");
+        assert_eq!(
+            fs::read(out.join("game/saves/slot1.sav")).unwrap(),
+            b"level 3\n"
+        );
+        assert_consumed(path);
+    }
+}
+
 #[test]
 fn list_json_handles_pax_timestamps_outside_rfc3339_range() {
     let tmp = TempDir::new().unwrap();

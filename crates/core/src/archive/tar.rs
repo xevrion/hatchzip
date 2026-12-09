@@ -95,6 +95,10 @@ pub(super) fn describe<R: Read>(
         EntryType::Regular | EntryType::Continuous if name.ends_with('/') => Kind::Dir,
         EntryType::Regular | EntryType::Continuous => Kind::File,
         EntryType::Directory => Kind::Dir,
+        // GNU tar's `--listed-incremental` writes a folder as a dumpdir,
+        // whose data lists the folder's contents for a later restore to
+        // compare. GNU tar and bsdtar extract it as a folder and skip that.
+        t if t.as_byte() == b'D' => Kind::Dir,
         EntryType::Symlink => Kind::Symlink,
         EntryType::Link => {
             let target = e
