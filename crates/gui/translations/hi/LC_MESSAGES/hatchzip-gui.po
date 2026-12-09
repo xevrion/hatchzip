@@ -58,11 +58,11 @@ msgstr "MIT या Apache-2.0 लाइसेंस के तहत उपल�
 msgid "Drop the archive to open it"
 msgstr "आर्काइव खोलने के लिए यहाँ छोड़ें"
 
-msgid "No archive open"
-msgstr "कोई आर्काइव खुला नहीं है"
+msgid "Drop an archive here"
+msgstr "आर्काइव यहाँ छोड़ें"
 
-msgid "The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "एक्सट्रैक्शन के दौरान आर्काइव धीरे-धीरे हटता है, इसलिए केवल एक्सट्रैक्ट की गई फ़ाइलों के लिए जगह चाहिए।"
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "HatchZip एक्सट्रैक्ट करते समय आर्काइव हटाता जाता है, इसलिए केवल फ़ाइलों के लिए जगह चाहिए।"
 
 msgid "Open archive…"
 msgstr "आर्काइव खोलें…"
@@ -88,8 +88,8 @@ msgstr "आरक्षित जगह"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. कोई संख्या दर्ज करें, जैसे 2 या 0.5।"
 
-msgid "The archive is removed progressively during extraction. An interrupted extraction can be resumed."
-msgstr "एक्सट्रैक्शन के दौरान आर्काइव धीरे-धीरे हटता है। रुका हुआ एक्सट्रैक्शन फिर से शुरू किया जा सकता है।"
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "फ़ाइलें एक्सट्रैक्ट होने के साथ आर्काइव हटता जाता है। रुका हुआ एक्सट्रैक्शन फिर से शुरू किया जा सकता है, और अक्सर आर्काइव को पुनर्स्थापित भी किया जा सकता है।"
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "आर्काइव अपरिवर्तित रखा जाता है, इसलिए सभी एक्सट्रैक्ट की गई फ़ाइलों के लिए जगह चाहिए। रुका हुआ एक्सट्रैक्शन फिर से शुरू किया जा सकता है।"

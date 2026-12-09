@@ -58,11 +58,11 @@ msgstr "Лицензия MIT или Apache-2.0"
 msgid "Drop the archive to open it"
 msgstr "Отпустите архив, чтобы открыть его"
 
-msgid "No archive open"
-msgstr "Архив не открыт"
+msgid "Drop an archive here"
+msgstr "Перетащите архив сюда"
 
-msgid "The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Архив постепенно удаляется в процессе извлечения, поэтому требуется место только для извлечённых файлов."
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "HatchZip удаляет архив по мере извлечения, поэтому место требуется только для файлов."
 
 msgid "Open archive…"
 msgstr "Открыть архив…"
@@ -88,8 +88,8 @@ msgstr "Резерв места"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. Введите число, например 2 или 0.5."
 
-msgid "The archive is removed progressively during extraction. An interrupted extraction can be resumed."
-msgstr "Архив постепенно удаляется в процессе извлечения. Прерванное извлечение можно продолжить."
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "Архив удаляется по мере извлечения файлов. Прерванное извлечение можно продолжить, а архив часто можно восстановить."
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "Архив остаётся без изменений, поэтому требуется место для всех извлечённых файлов. Прерванное извлечение можно продолжить."

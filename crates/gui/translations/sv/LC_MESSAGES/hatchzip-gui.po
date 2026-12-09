@@ -58,11 +58,11 @@ msgstr "Licensierat under MIT eller Apache-2.0"
 msgid "Drop the archive to open it"
 msgstr "Släpp arkivet här för att öppna det"
 
-msgid "No archive open"
-msgstr "Inget arkiv är öppet"
+msgid "Drop an archive here"
+msgstr "Släpp ett arkiv här"
 
-msgid "The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Arkivet tas bort stegvis under uppackningen, så det behövs bara ledigt utrymme för de uppackade filerna."
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "HatchZip tar bort arkivet medan det packas upp, så det behövs bara ledigt utrymme för filerna."
 
 msgid "Open archive…"
 msgstr "Öppna arkiv…"
@@ -88,8 +88,8 @@ msgstr "Utrymme i reserv"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. Ange ett tal, till exempel 2 eller 0,5."
 
-msgid "The archive is removed progressively during extraction. An interrupted extraction can be resumed."
-msgstr "Arkivet tas bort stegvis under uppackningen. Du kan återuppta uppackningen om den avbryts."
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "Arkivet tas bort medan filerna packas upp. Du kan återuppta uppackningen om den avbryts, och ofta kan arkivet återställas."
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "Arkivet behålls oförändrat, så det behövs ledigt utrymme för alla uppackade filer. Du kan återuppta uppackningen om den avbryts."

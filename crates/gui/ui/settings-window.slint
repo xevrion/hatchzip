@@ -448,7 +448,7 @@ export component SettingsWindow inherits Window {
                     if root.section == 1: VerticalLayout {
                         spacing: 20px;
                         Field {
-                            note: root.remove-archive ? @tr("The archive is removed progressively during extraction. An interrupted extraction can be resumed.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
+                            note: root.remove-archive ? @tr("The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
                             SwitchRow {
                                 text: @tr("Remove the archive during extraction");
                                 checked <=> root.remove-archive;

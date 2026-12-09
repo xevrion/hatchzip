@@ -117,7 +117,12 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     assert_eq!(ui.get_screen(), Screen::Empty);
     assert_eq!(ui.get_keep_free(), "2");
+    inside_window(&ui, "Drop an archive here");
     shot(ui.window(), &format!("{tag}-1-empty"));
+    ui.set_drop_hover(true);
+    inside_window(&ui, "Drop the archive to open it");
+    shot(ui.window(), &format!("{tag}-1-drop-hover"));
+    ui.set_drop_hover(false);
 
     // A file dropped on the window opens it.
     (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
@@ -784,11 +789,27 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
         assert_eq!(chosen(path), Some(true), "{path} is chosen");
     }
     assert_eq!(chosen("Northwind/bin"), Some(false));
-    // Extract still removes the archive, and the footer still says so.
-    let removed = "The archive is removed progressively during extraction. An interrupted \
-                   extraction can be resumed. 2 items selected. Extracting the selection keeps \
-                   the archive unchanged.";
-    inside_window(&ui, removed);
+    // Extract still removes the archive, and the Remove box still says so,
+    // while the footer says what the selection does.
+    inside_window(
+        &ui,
+        "The archive is deleted as files are extracted. An interrupted extraction can be \
+         resumed, and the archive can often be restored.",
+    );
+    inside_window(
+        &ui,
+        "2 items selected. Extracting the selection keeps the archive unchanged.",
+    );
+    // The switch that deletes the archive comes first, above Verify.
+    assert!(
+        inside_window(&ui, "Remove the archive during extraction")
+            .absolute_position()
+            .y
+            < inside_window(&ui, "Verify archive before extracting")
+                .absolute_position()
+                .y,
+        "Remove sits above Verify"
+    );
     key(Key::Escape);
     assert_eq!(ui.get_selection_count(), 0, "Escape empties the selection");
     assert_eq!(chosen("Northwind/README.txt"), Some(false));
