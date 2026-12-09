@@ -360,6 +360,10 @@ pub fn others_can_read(_meta: &fs::Metadata) -> bool {
 /// [`create_symlink`]), so a link packed and removed would not come back.
 pub const LINKS_COME_BACK: bool = false;
 
+/// A link is written as a small text file here, so an archive with links
+/// extracts.
+pub const SYMLINKS: bool = true;
+
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;

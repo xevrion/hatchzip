@@ -1348,3 +1348,71 @@ fn a_same_bytes_file_at_a_pending_hard_link_path_is_left_in_place() {
     );
     assert_consumed(&archive);
 }
+
+/// What Android's shared storage refuses, forced on so that a host without
+/// those limits reaches the refusals. Each must stop the run before the
+/// archive is touched, since the names and links only fail once it is gone.
+#[cfg(unix)]
+fn assert_refused_as_on_android(archive: &Path, why: &str) {
+    let before = snapshot(archive);
+    let out = archive.with_file_name("out");
+    let a = archive.to_str().unwrap();
+    let android = [("HATCHZIP_ANDROID_RULES", "1")];
+    let check = hatchzip(&["check", a], &android);
+    let run = extract(archive, &out, &android);
+    for (what, o) in [("check", &check), ("extract", &run)] {
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success(), "{what} should refuse");
+        assert!(stderr.contains(why), "{what}: {stderr}");
+    }
+    assert_unchanged(&before);
+    assert!(!out.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn android_refuses_an_archive_with_a_symbolic_link() {
+    let tmp = TempDir::new().unwrap();
+    let bytes = tar_bytes(&[
+        Tar::File("a.txt", b"a\n"),
+        Tar::Symlink("one", "a.txt"),
+        Tar::Symlink("two", "a.txt"),
+    ]);
+    let archive = write(tmp.path(), "links.tar", bytes);
+    assert_refused_as_on_android(
+        &archive,
+        "Android's shared storage cannot hold symbolic links; this archive has 2",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn android_refuses_names_its_storage_cannot_create() {
+    for name in [
+        "a:b.txt",
+        "what?.txt",
+        "star*.txt",
+        "q\"q.txt",
+        "p|q.txt",
+        "dir./x.txt",
+        "end.",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let bytes = tar_bytes(&[Tar::File(name, b"x\n")]);
+        let archive = write(tmp.path(), "names.tar", bytes);
+        assert_refused_as_on_android(&archive, "cannot be created at this location");
+    }
+}
+
+/// The same archives extract where nothing is forced.
+#[cfg(unix)]
+#[test]
+fn the_android_rules_apply_only_when_forced() {
+    let tmp = TempDir::new().unwrap();
+    let bytes = tar_bytes(&[Tar::File("a:b.txt", b"a\n"), Tar::Symlink("one", "a:b.txt")]);
+    let archive = write(tmp.path(), "plain.tar", bytes);
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(fs::read(out.join("a:b.txt")).unwrap(), b"a\n");
+}
