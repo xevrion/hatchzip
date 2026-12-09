@@ -25,6 +25,7 @@ Findings from automated scanners are accepted only when they have been confirmed
 - It makes no network connections. It has no networking code and no networking library; CI runs `cargo deny` against a ban list of HTTP, TLS and socket crates ([deny.toml](deny.toml)), so one entering the dependency tree fails the build. The desktop app's two links, to the GitHub repository in the About window and to the latest release page under Help, Check for updates, are handed to your web browser when you click them.
 - It has no telemetry and no accounts, and it never checks for updates itself. It collects nothing and sends nothing.
 - It never saves archive passwords.
+- It decrypts and never encrypts: `pack` writes no encrypted archives, and HatchZip generates no keys or nonces. An encrypted archive uses the cipher its creator chose. ZIP's legacy ZipCrypto is broken: with about 12 known bytes of one file, tools such as bkcrack recover the contents without the password. HatchZip opens ZipCrypto archives so that old archives stay usable; do not count on one to keep data private, and use ZIP AES-256 or 7z AES-256 instead. RAR 4 derives its key with SHA-1 and ZIP AES with PBKDF2-HMAC-SHA1, as those formats specify. An `.sfv` check uses CRC32 and detects damage, not tampering; use `--sha256` for that.
 - The Windows setup installs per user, without administrator rights, and its changes (program files, right-click menu, "Open with" entries, `PATH`) are removed by the uninstaller.
 
 ## Verifying a download

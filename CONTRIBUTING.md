@@ -167,6 +167,7 @@ When you change the app's text, mark it with `@tr()` and update every catalog in
 
 - Commit messages and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org): `fix(journal): ...`, `feat: ...`, `docs: ...`. Pull requests are squash merged, so the title becomes the commit on `main`.
 - One logical change per pull request.
+- New functionality comes with tests of it in the automated suite that `cargo test` runs: end to end tests in `crates/cli/tests/`, or unit tests next to the code.
 - Fill in the pull request template, including how the change was verified.
 
 ## Reporting bugs
