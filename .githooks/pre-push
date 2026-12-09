@@ -1,11 +1,13 @@
 #!/bin/sh
-# The checks from CI, run before the push leaves your machine. Push is rare
-# enough to afford the wait, and a failure here is far cheaper than a red
-# build on main.
+# Quick checks before the push leaves your machine: formatting, and clippy on
+# the crates the push changes. The test suite runs in CI on Linux, macOS and
+# Windows; run the tests for what you changed yourself before pushing (see
+# "Test budget" in .claude/skills/verify/SKILL.md). Several pushes at once each
+# running the whole suite from a fresh target folder can keep a laptop busy
+# for an hour.
 #
-# This mirrors the `check` and `test` jobs in .github/workflows/ci.yml. If you
-# change one, change the other. The macOS and Windows test runs only happen
-# in CI.
+# The clippy flags match the `check` job in .github/workflows/ci.yml. If you
+# change one, change the other.
 
 echo "Checking formatting..."
 cargo fmt --all --check || {
@@ -14,10 +16,46 @@ cargo fmt --all --check || {
   exit 1
 }
 
-echo "Running clippy..."
-cargo clippy --all-targets --locked -- -D warnings || exit 1
+# What the push changes: against its upstream, or against main for a new
+# branch. If neither is known, everything counts as changed.
+base=$(git merge-base HEAD '@{u}' 2>/dev/null) ||
+  base=$(git merge-base HEAD origin/main 2>/dev/null) ||
+  base=""
+if [ -n "$base" ]; then
+  changed=$(git diff --name-only "$base" HEAD)
+else
+  changed="Cargo.toml"
+fi
 
-echo "Running tests..."
-cargo test --locked || exit 1
+# Every other crate builds on the core, and the workspace files change them
+# all, so either means the whole workspace. Otherwise only the crates the
+# push touches.
+packages=""
+whole=""
+for path in $changed; do
+  case "$path" in
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | crates/core/*) whole=1 ;;
+    crates/cli/*) packages="$packages hatchzip" ;;
+    crates/gui/*) packages="$packages hatchzip-gui" ;;
+    crates/shell/*) packages="$packages hatchzip-shell" ;;
+  esac
+done
+
+if [ -n "$whole" ]; then
+  echo "Running clippy on the workspace..."
+  cargo clippy --workspace --all-targets --locked -- -D warnings || exit 1
+elif [ -n "$packages" ]; then
+  # Each crate once.
+  packages=$(printf '%s\n' $packages | sort -u | tr '\n' ' ')
+  echo "Running clippy on: $packages"
+  args=""
+  for p in $packages; do
+    args="$args -p $p"
+  done
+  # shellcheck disable=SC2086
+  cargo clippy $args --all-targets --locked -- -D warnings || exit 1
+else
+  echo "No Rust crate changed; skipping clippy."
+fi
 
 echo "All checks passed."
