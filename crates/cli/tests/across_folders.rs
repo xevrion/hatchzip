@@ -281,6 +281,35 @@ fn a_list_that_stops_short_names_the_next_part() {
     assert!(!out.exists());
 }
 
+/// With `--parts` the folder of every part given is searched, so a leftover
+/// `.005` in one of them, past where the set ends, would be found too. It is
+/// refused and left alone, like every part of the set.
+#[test]
+fn a_stray_file_past_the_end_in_a_folder_searched_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let (first, parts) = sevenz_across(tmp.path());
+    let stray = tmp.path().join("b/game.7z.005");
+    fs::write(&stray, b"stale-data").unwrap();
+    let mut all = parts.clone();
+    all.push(stray.clone());
+    let before = snapshot_of(&all);
+    let out = tmp.path().join("out");
+    for args in [vec!["extract", "--yes"], vec!["check"]] {
+        let mut argv = args;
+        argv.extend(["--parts", "-o", out.to_str().unwrap()]);
+        argv.extend([first.to_str().unwrap(), parts[2].to_str().unwrap()]);
+        assert_refused(&hatchzip(&argv, &[]), "the archive ends before it");
+    }
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+    assert!(!out.exists());
+
+    fs::remove_file(&stray).unwrap();
+    assert_ok(&run(&[&first, &parts[2]], &out, &[]));
+    assert_tree(&out, &files());
+    assert_all_gone(&first, &parts);
+}
+
 #[test]
 fn a_split_zip_without_its_last_segment_is_refused() {
     let tmp = TempDir::new().unwrap();

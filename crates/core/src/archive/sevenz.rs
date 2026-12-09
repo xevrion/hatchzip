@@ -88,6 +88,7 @@ pub fn open(
     let (starts, data_end) = block_starts(&archive)?;
     if resuming.is_none() {
         check_layout(&archive, &mut reader, data_end)?;
+        storage.refuse_parts_past(archive_end(&mut reader)?)?;
     }
     let tail_start = resuming.unwrap_or(data_end);
 
@@ -603,6 +604,21 @@ fn header_starts(reader: &mut Reader) -> Result<Vec<u64>> {
         );
     }
     Ok(found)
+}
+
+/// Where the archive ends by its start header: its header is last, and the
+/// start header says where that header is and how long. Anything after it
+/// is not the archive's.
+fn archive_end(reader: &mut Reader) -> Result<u64> {
+    let mut start = [0u8; SIGNATURE_HEADER_SIZE as usize];
+    reader.seek(SeekFrom::Start(0))?;
+    reader.read_exact(&mut start)?;
+    let offset = u64::from_le_bytes(start[12..20].try_into().expect("8 bytes"));
+    let size = u64::from_le_bytes(start[20..28].try_into().expect("8 bytes"));
+    SIGNATURE_HEADER_SIZE
+        .checked_add(offset)
+        .and_then(|at| at.checked_add(size))
+        .ok_or_else(inconsistent)
 }
 
 /// A 7z variable-length number: the leading one bits of the first byte say

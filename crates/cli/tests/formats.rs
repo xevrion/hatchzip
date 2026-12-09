@@ -507,6 +507,48 @@ fn split_into(dir: &Path, archive: PathBuf, parts: usize) -> PathBuf {
     split(&bytes, &dir.join(archive.file_name().unwrap()), parts).remove(0)
 }
 
+/// A file named like the next part of a `.7z.001` or `.zip.001` set that
+/// starts past where the archive's own data ends, such as a part left from
+/// another download, is not taken into the set: `check` and `extract` stop
+/// with every part, that file included, as it was.
+#[test]
+fn a_stray_file_past_the_end_of_a_split_set_is_refused() {
+    let files = sample_files();
+    let builds: [fn(&Path, &Files) -> PathBuf; 2] = [
+        |d, f| sevenz_of(d, "game.7z", f, true),
+        |d, f| zip_of(d, "game.zip", f),
+    ];
+    for build in builds {
+        let tmp = TempDir::new().unwrap();
+        let first = split_into(tmp.path(), build(tmp.path(), &files), 4);
+        let base = first.to_str().unwrap().strip_suffix(".001").unwrap();
+        let stray = PathBuf::from(format!("{base}.005"));
+        fs::write(&stray, b"stale-data").unwrap();
+        let before = snapshot(&first);
+        assert_eq!(before.len(), 5);
+        let out = tmp.path().join("out");
+        let (a, o) = (first.to_str().unwrap(), out.to_str().unwrap());
+        for run in [
+            hatchzip(&["check", a, "-o", o], &[]),
+            extract(&first, &out, &[]),
+        ] {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(!run.status.success(), "should have been refused: {stderr}");
+            assert!(stderr.contains("the archive ends before it"), "{stderr}");
+            assert!(stderr.contains("Nothing was modified"), "{stderr}");
+        }
+        assert_unchanged(&before);
+        assert_no_side_files(&first);
+        assert!(!out.exists());
+
+        // With the stray file gone, the set is extracted as usual.
+        fs::remove_file(&stray).unwrap();
+        assert_ok(&extract(&first, &out, &[]));
+        assert_tree(&out, &files);
+        assert_consumed(&first);
+    }
+}
+
 #[test]
 fn split_archives_lose_a_volume_at_a_time() {
     let tmp = TempDir::new().unwrap();
