@@ -26,8 +26,8 @@ use crate::task::Task;
 use crate::text::{self, gb_text, parse_gb, plan_view};
 use crate::work::{Request, sentence};
 use crate::{
-    AboutWindow, MainWindow, Messages, Mode, Palette, Phase, PlanView, Screen, SettingsWindow,
-    TaskView, Theme, locale, platform, shell,
+    AboutWindow, MainWindow, Messages, Mode, PackPhase, PackView, Palette, Phase, PlanView, Screen,
+    SettingsWindow, TaskView, Theme, locale, pack, platform, shell,
 };
 
 const REPO: &str = "https://github.com/xevrion/hatchzip";
@@ -251,6 +251,43 @@ struct App {
     /// "After extracting" opened the parent's folder for this run, so a
     /// nested queue finishing inside it doesn't open it a second time.
     folder_opened: Cell<bool>,
+    packing: Packing,
+}
+
+/// A folder on the pack screen, and the run packing it. Apart from the
+/// runner, whose task is an extraction's; only one of the two runs at a
+/// time, since each starts only from a screen the other has left.
+#[derive(Default)]
+struct Packing {
+    folder: RefCell<Option<PathBuf>>,
+    /// Picked with Browse; `None` uses the default name, or the archive an
+    /// interrupted pack was going into.
+    chosen: RefCell<Option<PathBuf>>,
+    planned: RefCell<Option<pack::Planned>>,
+    phase: Cell<PackPhase>,
+    /// The engine's error after a failed run.
+    message: RefCell<String>,
+    /// Files still in the folder after a pack that removed the others, and
+    /// files both in the folder and beside it after putting them back.
+    left: Cell<u64>,
+    both: Cell<u64>,
+    counters: RefCell<Arc<pack::Counters>>,
+    /// The run removes files: chosen with the box, or a resumed pack.
+    removing: Cell<bool>,
+    /// Bumped by every folder opened and every plan asked for, so a slow
+    /// plan never shows over a newer one.
+    generation: Cell<u64>,
+    timer: Timer,
+    quit_when_stopped: Cell<bool>,
+}
+
+impl Packing {
+    fn running(&self) -> bool {
+        matches!(
+            self.phase.get(),
+            PackPhase::Working | PackPhase::Pausing | PackPhase::Restoring
+        )
+    }
 }
 
 /// Answers the folder picker of "Extract selected…" in tests.
@@ -415,6 +452,7 @@ pub fn build(
         picking: Cell::new(false),
         pick_wanted: Cell::new(false),
         folder_opened: Cell::new(false),
+        packing: Packing::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -586,14 +624,36 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_give_back(move || a.give_back());
     let a = app.clone();
+    ui.on_pack_folder(move || a.pick_pack_folder());
+    let a = app.clone();
+    ui.on_pack_change_output(move || a.pick_pack_archive());
+    let a = app.clone();
+    ui.on_pack_remove_toggled(move || a.show_pack());
+    let a = app.clone();
+    ui.on_pack_start(move || a.pack_start());
+    let a = app.clone();
+    ui.on_pack_confirmed(move |typed| a.pack_confirmed(&typed));
+    let a = app.clone();
+    ui.on_pack_confirm_cancel(move || a.ui().set_pack_confirm_shown(false));
+    let a = app.clone();
+    ui.on_pack_pause(move || a.pack_pause());
+    let a = app.clone();
+    ui.on_pack_resume(move || a.pack_launch(true));
+    let a = app.clone();
+    ui.on_pack_put_back(move || a.pack_put_back());
+    let a = app.clone();
+    ui.on_pack_open_folder(move || a.pack_open_folder());
+    let a = app.clone();
+    ui.on_pack_back(move || a.pack_back());
+    let a = app.clone();
     ui.on_quit(move || {
-        if a.runner.may_close() {
+        if a.runner.may_close() && a.pack_may_close() {
             let _ = slint::quit_event_loop();
         }
     });
     let a = app.clone();
     ui.window().on_close_requested(move || {
-        if a.runner.may_close() {
+        if a.runner.may_close() && a.pack_may_close() {
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         } else {
@@ -618,7 +678,12 @@ impl App {
     }
 
     fn open(&self, path: PathBuf) {
-        if self.runner.running() {
+        if self.runner.running() || self.packing.running() {
+            return;
+        }
+        // A folder dropped on the window is one to pack.
+        if path.is_dir() {
+            self.open_pack(path);
             return;
         }
         self.runner.clear_queue();
@@ -932,6 +997,7 @@ impl App {
         // A task's view is worded again from the task as it stands, which a
         // finished one, no longer ticking, needs. The task is not touched.
         self.runner.redraw();
+        self.show_pack();
         if self.runner.task.borrow().is_none() && ui.get_screen() == Screen::Opened {
             // The plan's refusal and hint are worded when it is worked out.
             self.refresh_plan();
@@ -1313,6 +1379,399 @@ impl App {
                 }
             });
         });
+    }
+
+    fn pick_pack_folder(&self) {
+        if self.runner.running() || self.packing.running() {
+            return;
+        }
+        if let Some(answer) = PICKED.with(|p| p.borrow().as_ref().map(|f| f())) {
+            if let Some(folder) = answer {
+                self.open_pack(folder);
+            }
+            return;
+        }
+        let ui = self.ui();
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(ui.global::<Messages>().invoke_pack_folder_title().as_str())
+            .set_parent(&ui.window().window_handle());
+        let _ = slint::spawn_local(async move {
+            if let Some(folder) = dialog.pick_folder().await {
+                with_app(|app| app.open_pack(folder.path().to_path_buf()));
+            }
+        });
+    }
+
+    fn pick_pack_archive(&self) {
+        let Some(planned_at) = self
+            .packing
+            .planned
+            .borrow()
+            .as_ref()
+            .map(|p| p.archive.clone())
+        else {
+            return;
+        };
+        let ui = self.ui();
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(ui.global::<Messages>().invoke_pack_save_title().as_str())
+            .add_filter("ZIP", &["zip"])
+            .set_parent(&ui.window().window_handle());
+        if let Some(name) = planned_at.file_name() {
+            dialog = dialog.set_file_name(name.to_string_lossy());
+        }
+        if let Some(dir) = planned_at.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let _ = slint::spawn_local(async move {
+            if let Some(file) = dialog.save_file().await {
+                with_app(|app| {
+                    if app.packing.phase.get() == PackPhase::Idle {
+                        *app.packing.chosen.borrow_mut() = Some(file.path().to_path_buf());
+                        app.plan_pack();
+                    }
+                });
+            }
+        });
+    }
+
+    /// Shows `folder` on the pack screen and works out its plan. The folder
+    /// is kept unless the person asks otherwise, every time.
+    fn open_pack(&self, folder: PathBuf) {
+        let ui = self.ui();
+        self.runner.clear_queue();
+        self.runner.forget_request();
+        *self.runner.task.borrow_mut() = None;
+        show_task(&ui, TaskView::default());
+        *self.packing.folder.borrow_mut() = Some(folder);
+        *self.packing.chosen.borrow_mut() = None;
+        ui.set_pack_remove(false);
+        ui.set_pack_confirm_shown(false);
+        ui.set_screen(Screen::Pack);
+        self.plan_pack();
+    }
+
+    fn plan_pack(&self) {
+        let Some(folder) = self.packing.folder.borrow().clone() else {
+            return;
+        };
+        let generation = self.packing.generation.get() + 1;
+        self.packing.generation.set(generation);
+        *self.packing.planned.borrow_mut() = None;
+        self.packing.message.borrow_mut().clear();
+        self.packing.phase.set(PackPhase::Planning);
+        self.show_pack();
+        let chosen = self.packing.chosen.borrow().clone();
+        let keep_free = self.keep_free.get();
+        std::thread::spawn(move || {
+            let planned = pack::plan(&folder, chosen.as_deref(), keep_free)
+                .map_err(|e| sentence(&format!("{e:#}")));
+            post(move |app| {
+                if app.packing.generation.get() != generation {
+                    return;
+                }
+                match planned {
+                    Ok(p) => {
+                        *app.packing.planned.borrow_mut() = Some(p);
+                    }
+                    Err(e) => *app.packing.message.borrow_mut() = e,
+                }
+                app.packing.phase.set(PackPhase::Idle);
+                app.show_pack();
+            });
+        });
+    }
+
+    /// Words the pack screen from the state as it stands, again after the
+    /// language changed.
+    fn show_pack(&self) {
+        let ui = self.ui();
+        let p = &self.packing;
+        let Some(folder) = p.folder.borrow().clone() else {
+            return;
+        };
+        let messages = ui.global::<Messages>();
+        let planned = p.planned.borrow();
+        let mut view = PackView {
+            phase: p.phase.get(),
+            folder_name: folder
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref()
+                .into(),
+            ..Default::default()
+        };
+        match planned.as_ref() {
+            None if p.phase.get() == PackPhase::Idle => {
+                view.error = p.message.borrow().as_str().into();
+            }
+            None => {}
+            Some(plan) => {
+                view.archive = plan.archive.display().to_string().into();
+                view.archive_name = plan
+                    .archive
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref()
+                    .into();
+                let files = usize::try_from(plan.files).unwrap_or(usize::MAX);
+                view.files = plural_count(files);
+                view.files_text = messages.invoke_pack_files(
+                    human(plan.bytes).into(),
+                    text::count(files).into(),
+                    plural_count(files),
+                );
+                view.resuming = plan.resuming;
+                view.free = human(plan.free).into();
+                view.reserved = human(plan.keep_free).into();
+                view.keep_need = plan
+                    .keep
+                    .as_ref()
+                    .map(|n| human(*n))
+                    .unwrap_or_else(|_| "-".into())
+                    .into();
+                view.remove_need = plan
+                    .remove
+                    .as_ref()
+                    .map(|n| human(*n))
+                    .unwrap_or_else(|_| "-".into())
+                    .into();
+                view.keep_plan = plan.view(&plan.keep);
+                view.remove_plan = plan.view(&plan.remove);
+                view.resumable = pack::resumable(&plan.archive);
+            }
+        }
+        if p.phase.get() == PackPhase::Failed {
+            view.message = p.message.borrow().as_str().into();
+        }
+        let counters = p.counters.borrow();
+        let done = counters.done.load(std::sync::atomic::Ordering::Relaxed);
+        let total = counters.total.load(std::sync::atomic::Ordering::Relaxed);
+        view.fraction = if total == 0 {
+            0.0
+        } else {
+            (done as f64 / total as f64).min(1.0) as f32
+        };
+        view.amounts =
+            messages.invoke_task_amounts(human(done.min(total)).into(), human(total).into());
+        let left = usize::try_from(p.left.get()).unwrap_or(usize::MAX);
+        view.left = plural_count(left);
+        view.left_text = messages.invoke_pack_left(text::count(left).into(), plural_count(left));
+        let both = usize::try_from(p.both.get()).unwrap_or(usize::MAX);
+        view.both = plural_count(both);
+        view.both_text = messages.invoke_pack_both(text::count(both).into(), plural_count(both));
+        // A run that removes files says so on the screen after it, whatever
+        // the box says now.
+        if !matches!(p.phase.get(), PackPhase::Planning | PackPhase::Idle) {
+            ui.set_pack_remove(p.removing.get());
+        }
+        ui.set_can_open(!p.running());
+        ui.set_pack(view);
+    }
+
+    fn pack_start(&self) {
+        let ui = self.ui();
+        let fits = self.packing.planned.borrow().as_ref().is_some_and(|p| {
+            if ui.get_pack_remove() {
+                p.remove_fits()
+            } else {
+                p.keep_fits()
+            }
+        });
+        if self.packing.phase.get() != PackPhase::Idle || !fits {
+            return;
+        }
+        if ui.get_pack_remove() {
+            // Nothing is removed until the folder's name is typed.
+            ui.set_pack_confirm_shown(true);
+        } else {
+            self.pack_launch(false);
+        }
+    }
+
+    fn pack_confirmed(&self, typed: &str) {
+        let ui = self.ui();
+        let name = self
+            .packing
+            .folder
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()));
+        // The button is only enabled on a match; checked again here, since
+        // this is the one answer that lets files be removed.
+        if name.as_deref() != Some(typed) || !ui.get_pack_confirm_shown() {
+            return;
+        }
+        ui.set_pack_confirm_shown(false);
+        self.pack_launch(true);
+    }
+
+    /// Starts packing, or goes on with an interrupted pack that removes
+    /// files, which the engine resumes from its journal.
+    fn pack_launch(&self, removing: bool) {
+        if self.packing.running() || self.runner.running() {
+            return;
+        }
+        let (Some(folder), Some(archive)) = (
+            self.packing.folder.borrow().clone(),
+            self.packing
+                .planned
+                .borrow()
+                .as_ref()
+                .map(|p| p.archive.clone()),
+        ) else {
+            return;
+        };
+        let counters = Arc::new(pack::Counters::default());
+        *self.packing.counters.borrow_mut() = counters.clone();
+        self.packing.removing.set(removing);
+        self.packing.phase.set(PackPhase::Working);
+        self.show_pack();
+        self.packing
+            .timer
+            .start(TimerMode::Repeated, Duration::from_millis(100), || {
+                with_app(|app| app.show_pack());
+            });
+        let keep_free = self.keep_free.get();
+        std::thread::spawn(move || {
+            let ran = pack::run(&folder, &archive, removing, keep_free, &counters);
+            post(move |app| app.pack_ended(ran));
+        });
+    }
+
+    fn pack_ended(&self, ran: anyhow::Result<pack::Ran>) {
+        let p = &self.packing;
+        p.timer.stop();
+        match ran {
+            Ok(pack::Ran::Kept) | Ok(pack::Ran::Removed { left: 0 }) => {
+                p.left.set(0);
+                p.phase.set(PackPhase::Done);
+            }
+            Ok(pack::Ran::Removed { left }) => {
+                p.left.set(left);
+                p.phase.set(PackPhase::Done);
+            }
+            Ok(pack::Ran::Paused) => p.phase.set(PackPhase::Paused),
+            Ok(pack::Ran::Stopped) => p.phase.set(PackPhase::Stopped),
+            Ok(pack::Ran::Restored { both }) => {
+                p.both.set(both);
+                p.phase.set(PackPhase::Restored);
+            }
+            Ok(pack::Ran::NoSpace(planned)) => {
+                // The panel shows by how much; the run never started.
+                *p.planned.borrow_mut() = Some(*planned);
+                p.message.borrow_mut().clear();
+                p.phase.set(PackPhase::Failed);
+            }
+            Err(e) => {
+                *p.message.borrow_mut() = sentence(&format!("{e:#}"));
+                p.phase.set(PackPhase::Failed);
+            }
+        }
+        self.show_pack();
+        if p.quit_when_stopped.get() {
+            let _ = slint::quit_event_loop();
+        }
+    }
+
+    fn pack_pause(&self) {
+        let p = &self.packing;
+        if p.phase.get() != PackPhase::Working {
+            return;
+        }
+        p.counters
+            .borrow()
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if p.removing.get() {
+            p.phase.set(PackPhase::Pausing);
+            self.show_pack();
+        }
+    }
+
+    fn pack_put_back(&self) {
+        if self.packing.running() || self.runner.running() {
+            return;
+        }
+        let Some(archive) = self
+            .packing
+            .planned
+            .borrow()
+            .as_ref()
+            .map(|p| p.archive.clone())
+        else {
+            return;
+        };
+        let counters = Arc::new(pack::Counters::default());
+        *self.packing.counters.borrow_mut() = counters.clone();
+        self.packing.removing.set(true);
+        self.packing.phase.set(PackPhase::Restoring);
+        self.show_pack();
+        let keep_free = self.keep_free.get();
+        std::thread::spawn(move || {
+            let ran = pack::put_back(&archive, keep_free, &counters);
+            post(move |app| app.pack_ended(ran));
+        });
+    }
+
+    fn pack_open_folder(&self) {
+        let folder = match self.packing.phase.get() {
+            PackPhase::Restored => self.packing.folder.borrow().clone(),
+            _ => self
+                .packing
+                .planned
+                .borrow()
+                .as_ref()
+                .and_then(|p| p.archive.parent().map(Path::to_path_buf)),
+        };
+        if let Some(folder) = folder {
+            let _ = open::that_detached(folder);
+        }
+    }
+
+    fn pack_back(&self) {
+        if self.packing.running() {
+            return;
+        }
+        // Whatever ran, the folder may have changed: look again.
+        let back_to_plan = matches!(
+            self.packing.phase.get(),
+            PackPhase::Paused | PackPhase::Failed | PackPhase::Stopped
+        ) && self
+            .packing
+            .folder
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.is_dir());
+        if back_to_plan {
+            self.plan_pack();
+            return;
+        }
+        self.packing
+            .generation
+            .set(self.packing.generation.get() + 1);
+        *self.packing.folder.borrow_mut() = None;
+        *self.packing.planned.borrow_mut() = None;
+        let ui = self.ui();
+        ui.set_pack(PackView::default());
+        ui.set_screen(Screen::Empty);
+    }
+
+    /// Like the runner's: a pack that is writing stops first, and the app
+    /// quits once it has.
+    fn pack_may_close(&self) -> bool {
+        if !self.packing.running() {
+            return true;
+        }
+        self.packing.quit_when_stopped.set(true);
+        self.packing
+            .counters
+            .borrow()
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        false
     }
 
     /// A short message at the bottom of the window that goes away by itself.

@@ -2138,6 +2138,17 @@ fn finish_as_it_is(
     Ok(run.journal)
 }
 
+/// The archive an interrupted pack of `source` was going into, as this
+/// computer recorded starting it, while its journal is still there. A front
+/// end that lets the person name the archive finds it here when they come
+/// back to the folder, instead of planning a second pack beside it.
+pub fn interrupted(source: &Path) -> Option<PathBuf> {
+    let source = fs::canonicalize(source).ok()?;
+    chosen::packing_into(&source)
+        .into_iter()
+        .find(|a| present(&suffixed(a, JOURNAL_SUFFIX)).unwrap_or(false))
+}
+
 /// What [`finish`] did.
 pub struct Finished {
     pub archive: PathBuf,

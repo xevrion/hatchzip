@@ -659,3 +659,111 @@ msgstr "移除其数据并继续"
 
 msgid "Continue past damaged entries"
 msgstr "跳过损坏的条目并继续"
+
+msgid "Pack a folder…"
+msgstr "打包文件夹…"
+
+msgid "Required, files kept"
+msgstr "所需（保留文件时）"
+
+msgid "Required, files removed"
+msgstr "所需（删除文件时）"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "打包时逐步删除文件仅需 {}。"
+
+msgid "Save as"
+msgstr "另存为"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "打包时逐步从文件夹中删除文件"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "每个文件只有在写入压缩包、刷新到磁盘并与原文件比对之后才会被删除。文件不会移到废纸篓：ZIP 将成为唯一的副本。"
+
+msgid "The folder is left exactly as it is."
+msgstr "文件夹保持原样。"
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "将此文件夹打包到 {} 的过程被中断。已打包的文件在压缩包中，不再在文件夹中。"
+
+msgid "Packing complete"
+msgstr "打包完成"
+
+msgid "Packing paused"
+msgstr "打包已暂停"
+
+msgid "Packing failed"
+msgstr "打包失败"
+
+msgid "Packing stopped"
+msgstr "打包已停止"
+
+msgid "Putting the files back"
+msgstr "正在放回文件"
+
+msgid "Packing {}"
+msgstr "正在打包 {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "进度已保存：目前已打包的文件都在压缩包中。可以立即或稍后继续打包。"
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "没有保留任何内容，文件夹未被更改。"
+
+msgid "{} was created. The folder was not changed."
+msgstr "已创建 {}。文件夹未被更改。"
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "已创建 {}。文件已从文件夹中删除。"
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "文件已放回 {}。压缩包已删除。"
+
+msgid "Pack and remove files…"
+msgstr "打包并删除文件…"
+
+msgid "Pack"
+msgstr "打包"
+
+msgid "Put the files back"
+msgstr "放回文件"
+
+msgid "Continue packing"
+msgstr "继续打包"
+
+msgid "This is not a backup"
+msgstr "这不是备份"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "每个文件在打包后会从 {} 中永久删除，不会移到废纸篓。{} 将成为唯一的副本。"
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "打包可以暂停并稍后继续，文件也可以从压缩包中放回。"
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "要继续，请输入文件夹的名称：{}"
+
+msgid "Folder name"
+msgstr "文件夹名称"
+
+msgid "Remove and pack"
+msgstr "删除并打包"
+
+msgid "Select a folder to pack"
+msgstr "选择要打包的文件夹"
+
+msgid "Save the archive as"
+msgstr "将压缩包另存为"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{1} 个文件，共 {0}"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "仍有 {} 个文件在文件夹中。"
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "有 {} 个文件在打包后发生了变化，因此压缩包中的副本以带编号的名称放在其旁边。"

@@ -45,7 +45,8 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Pack and remove sources](./pack-remove-sources.md) covers `pack --remove-sources`, which destroys a folder instead of an archive.
 - [Split archive across drives](./split-across-dirs.md) covers `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive, a crash and resume, and a missing part that leaves everything untouched.
 - [Extract a tar from standard input](./tar-stdin.md) covers `extract -` for every tar format, a run killed mid-file and its rerun, and a ZIP refused.
+- [Pack a folder from the app, interrupted and continued](./gui-pack-resume.md) covers the desktop app's Pack screen removing files, killed mid-run and continued. Built with `launch --gui`.
 
 ## Not mapped yet
 
-In-place extraction of `.tar.gz` and the other compressed tars (`tar-stdin` reads them from a pipe, a different path), RAR (needs `--features rar`), split archives in one folder, `--only`, `--skip-damaged`, `--salvage`, `restore`, `pack --restore` and `--finish`, passwords, and the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.
+In-place extraction of `.tar.gz` and the other compressed tars (`tar-stdin` reads them from a pipe, a different path), RAR (needs `--features rar`), split archives in one folder, `--only`, `--skip-damaged`, `--salvage`, `restore`, `pack --restore` and `--finish`, passwords, and the rest of the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.

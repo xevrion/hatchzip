@@ -37,7 +37,10 @@ FEATURES = [
     "pack-remove-sources",
     "split-across-dirs",
     "tar-stdin",
+    "gui-pack-resume",
 ]
+# Driven through the desktop app's own window, headless, not the CLI.
+GUI_FEATURES = {"gui-pack-resume"}
 
 
 def scratch_root() -> Path:
@@ -54,6 +57,12 @@ def target_dir() -> Path:
 
 def binary() -> Path:
     return target_dir() / "debug" / "hatchzip"
+
+
+def gui_driver() -> Path:
+    """crates/gui/examples/pack_drive.rs: the main window on Slint's testing backend."""
+    name = "pack_drive.exe" if os.name == "nt" else "pack_drive"
+    return target_dir() / "debug" / "examples" / name
 
 
 def emit(obj: dict, code: int = 0) -> None:
@@ -124,9 +133,14 @@ def tool_version(argv: list) -> str | None:
 
 
 def cmd_launch(args) -> None:
-    cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
+    if args.gui:
+        cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", f"-j{args.jobs}"]
+        built = gui_driver()
+    else:
+        cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
+        built = binary()
     env = dict(pinned_env(), CARGO_TARGET_DIR=str(target_dir()))
-    plan = {"cmd": cmd, "cwd": str(REPO), "CARGO_TARGET_DIR": str(target_dir()), "binary": str(binary())}
+    plan = {"cmd": cmd, "cwd": str(REPO), "CARGO_TARGET_DIR": str(target_dir()), "binary": str(built)}
     if args.dry_run:
         emit({"ok": True, "dry_run": True, "would_run": plan})
     if shutil.which("cargo", path=env["PATH"]) is None:
@@ -135,7 +149,7 @@ def cmd_launch(args) -> None:
     log(f"building: {' '.join(cmd)} (target {target_dir()})")
     proc = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
     tail = (proc.stderr or "").strip().splitlines()[-15:]
-    if proc.returncode != 0 or not binary().exists():
+    if proc.returncode != 0 or not built.exists():
         fail(
             "build failed",
             "fix the compile error shown in build_tail, then run launch again",
@@ -145,8 +159,8 @@ def cmd_launch(args) -> None:
     emit(
         {
             "ok": True,
-            "binary": str(binary()),
-            "version": tool_version([str(binary()), "--version"]),
+            "binary": str(built),
+            "version": None if args.gui else tool_version([str(binary()), "--version"]),
             "rustc": tool_version(["rustc", "--version"]),
             "profile": "debug (crash and batch knobs only exist in debug builds)",
             "build_seconds": round(time.time() - started, 1),
@@ -399,6 +413,14 @@ def require_binary() -> None:
         fail(f"no binary at {b}", "run: hatchzip-ctl launch")
     if b.stat().st_mtime < newest_source_mtime():
         fail(f"{b} is older than the sources", "run: hatchzip-ctl launch (or doctor to see why)")
+
+
+def require_gui_driver() -> None:
+    d = gui_driver()
+    if not d.exists():
+        fail(f"no GUI driver at {d}", "run: hatchzip-ctl launch --gui")
+    if d.stat().st_mtime < newest_source_mtime():
+        fail(f"{d} is older than the sources", "run: hatchzip-ctl launch --gui")
 
 
 def extract_flow(r: Run, kind: str, writer) -> dict:
@@ -836,8 +858,57 @@ def drive_tar_stdin(r: Run) -> dict:
     return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}}
 
 
+def drive_gui_pack(r: Run) -> dict:
+    """The app's Pack screen: remove sources, crash mid-run, continue, read back."""
+    drv = str(gui_driver())
+    folder = r.work / "tofu"
+    folder.mkdir()
+    make_tree(folder)
+    shutil.copytree(folder, r.src, dirs_exist_ok=True)  # pristine copy to compare against
+    r.save("source-manifest.txt", manifest(r.src))
+    archive = r.work / "tofu.zip"
+    total = sum(1 for p in folder.rglob("*") if p.is_file())
+    # Debug-build knobs: two files a batch, abort right after the 3rd batch is
+    # journaled and before its files are removed: the riskiest point.
+    crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "pack-after-journal", "HATCHZIP_CRASH_AFTER": "2"}
+    first = r.run("app: tick remove, type the name, pack; killed after the 3rd journal write", [drv, folder, "remove"], env_extra=crash, expect="nonzero")
+    r.check("the app was killed, not finished", first.returncode != 0, first.returncode)
+    left = sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()) if folder.exists() else []
+    r.check("some files were removed and some are still in the folder", 0 < len(left) < total, {"left": len(left), "total": total})
+    side = sorted(p.name for p in r.work.iterdir() if p.name.startswith("tofu.zip."))
+    r.check("the journal and the archive being written survive the crash", "tofu.zip.hatchzip-pack" in side and "tofu.zip.hatchzip-packing" in side, side)
+    journal = r.work / "tofu.zip.hatchzip-pack"
+    if journal.exists():
+        r.save("journal-after-crash.json", journal.read_text())
+    r.save("folder-after-crash.txt", "\n".join(left) + "\n")
+    second = r.run("app: open the folder again, Continue packing", [drv, folder, "continue"], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+    try:
+        screen = json.loads(second.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    r.check("the app showed the interrupted pack and finished it", screen.get("resuming") is True and screen.get("phase") == "Done", screen)
+    remaining = [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()] if folder.exists() else []
+    r.check("every source file was removed from the folder", remaining == [], remaining)
+    side = sorted(p.name for p in r.work.iterdir() if p.name.startswith("tofu.zip."))
+    r.check("no progress files left", side == [], side)
+    r.check("archive exists", archive.exists() and archive.stat().st_size > 0)
+    if shutil.which("unzip"):
+        r.run("unzip -t (independent reader)", ["unzip", "-t", archive])
+    else:
+        r.notes.append("unzip not installed: only Python's zipfile read the archive")
+    with zipfile.ZipFile(archive) as z:  # independent reader, not HatchZip
+        bad = z.testzip()
+        r.check("python zipfile reads every entry and CRC", bad is None, bad)
+        z.extractall(r.out)
+    cmp = compare_trees(r.src, r.out)
+    r.check("archive content equals the removed files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
+
+
 DRIVERS = {
     "split-across-dirs": drive_split_across_dirs,
+    "gui-pack-resume": drive_gui_pack,
     "zip-extract": drive_zip,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,
@@ -862,7 +933,10 @@ def cmd_drive(args) -> None:
                 ],
             }
         )
-    require_binary()
+    if args.feature in GUI_FEATURES:
+        require_gui_driver()
+    else:
+        require_binary()
     log(f"driving {args.feature}")
     r = Run(args.feature)
     try:
@@ -957,6 +1031,7 @@ def main() -> None:
 
     s = sub.add_parser("launch", help="build the CLI once into a scratch target dir (cargo build -p hatchzip -j2)")
     s.add_argument("--jobs", type=int, default=2, help="cargo -j value (default 2; the machine is shared)")
+    s.add_argument("--gui", action="store_true", help="build the desktop app's headless pack driver instead (for gui-* features)")
     s.add_argument("--dry-run", action="store_true", help="print the build command and paths, build nothing")
     s.set_defaults(fn=cmd_launch)
 

@@ -1,0 +1,296 @@
+//! Packing a folder into a ZIP, as the main window does it: the plan both
+//! ways, the run and putting the files back. Everything here runs on a
+//! worker thread and returns plain values; the window words them.
+//!
+//! Removing files is the engine's job alone (`pack::remove::run`), under its
+//! rule that no file goes before its bytes are in the archive, flushed,
+//! compared with the file and journaled. Nothing here removes anything.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use anyhow::{Result, bail};
+use hatchzip_core::human;
+use hatchzip_core::pack::{self, Method, Stopped, remove};
+
+use crate::PlanView;
+
+/// The command line's default, `pack` without `--store` or `--level`.
+const METHOD: Method = Method::Deflate(6);
+
+/// What a folder needs, both ways, worked out before anything is written.
+pub struct Planned {
+    pub archive: PathBuf,
+    pub files: u64,
+    pub bytes: u64,
+    pub free: u64,
+    pub keep_free: u64,
+    /// The most an archive of the whole folder takes, or why the folder
+    /// can't be packed and kept.
+    pub keep: Result<u64, String>,
+    /// What a pack that removes the files needs free, or why it is refused.
+    pub remove: Result<u64, String>,
+    /// An interrupted pack of this folder that removes its files: only
+    /// going on with it, or putting the files back, is offered.
+    pub resuming: bool,
+}
+
+impl Planned {
+    pub fn keep_fits(&self) -> bool {
+        self.keep
+            .as_ref()
+            .is_ok_and(|n| n.saturating_add(self.keep_free) <= self.free)
+    }
+
+    pub fn remove_fits(&self) -> bool {
+        self.remove
+            .as_ref()
+            .is_ok_and(|n| n.saturating_add(self.keep_free) <= self.free)
+    }
+
+    /// The verdict the space panel shows for one way.
+    pub fn view(&self, way: &Result<u64, String>) -> PlanView {
+        let mut view = PlanView {
+            ready: true,
+            free: human(self.free).into(),
+            keep: human(self.keep_free).into(),
+            ..Default::default()
+        };
+        match way {
+            Ok(needed) => {
+                let used = needed.saturating_add(self.keep_free);
+                view.needed = human(*needed).into();
+                view.fits = used <= self.free;
+                if !view.fits {
+                    view.short = human(used - self.free).into();
+                }
+                view.meter = if self.free == 0 {
+                    1.0
+                } else {
+                    (used as f64 / self.free as f64).min(1.0) as f32
+                };
+            }
+            Err(why) => {
+                view.refusal = why.as_str().into();
+                view.meter = 1.0;
+            }
+        }
+        view
+    }
+}
+
+/// `Photos` packs into `Photos.zip` next to it, as on the command line.
+pub fn default_archive(folder: &Path) -> PathBuf {
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push(".zip");
+    folder.with_file_name(name)
+}
+
+fn options(keep_free: u64) -> remove::Options {
+    remove::Options {
+        method: METHOD,
+        keep_free,
+        keep_hard_links: false,
+        drop_metadata: false,
+        allow_sparse: false,
+    }
+}
+
+fn why(e: anyhow::Error) -> String {
+    crate::work::sentence(&format!("{e:#}"))
+}
+
+/// Plans `folder` both ways into `chosen`, or into the archive an
+/// interrupted pack of it was going into, or into the default name.
+pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Planned> {
+    let archive = match chosen {
+        Some(a) => a.to_path_buf(),
+        None => remove::interrupted(folder).unwrap_or_else(|| default_archive(folder)),
+    };
+    let removing = remove::plan(folder, &archive, &options(keep_free));
+    if let Ok(p) = &removing
+        && p.resuming()
+    {
+        return Ok(Planned {
+            archive: p.archive.clone(),
+            files: p.files,
+            bytes: p.bytes,
+            free: p.available,
+            keep_free,
+            keep: Err(String::new()),
+            remove: Ok(p.needed),
+            resuming: true,
+        });
+    }
+    let keeping = pack::plan(folder, &archive, METHOD);
+    let (files, bytes, free, archive) = match (&keeping, &removing) {
+        (Ok(p), _) => (p.files, p.bytes, p.available, p.archive.clone()),
+        (Err(_), Ok(p)) => (p.files, p.bytes, p.available, p.archive.clone()),
+        // Refused both ways: the folder itself is the problem, and the plain
+        // pack says why most simply.
+        (Err(_), Err(_)) => return keeping.map(|_| unreachable!()),
+    };
+    Ok(Planned {
+        archive,
+        files,
+        bytes,
+        free,
+        keep_free,
+        keep: keeping.map(|p| p.needed).map_err(why),
+        remove: removing.map(|p| p.needed).map_err(why),
+        resuming: false,
+    })
+}
+
+/// How a run ended, short of an error.
+pub enum Ran {
+    /// The archive is complete and the folder was not changed.
+    Kept,
+    /// Every file that could go is in the archive and out of the folder;
+    /// these many are still in the folder.
+    Removed { left: u64 },
+    /// A pack that removes files stopped between batches.
+    Paused,
+    /// A pack that keeps the folder was stopped and left nothing.
+    Stopped,
+    /// The plan made at the start no longer fits.
+    NoSpace(Box<Planned>),
+    /// The files are back in the folder; these many twice.
+    Restored { both: u64 },
+}
+
+/// Counters the window reads while a run goes.
+#[derive(Default)]
+pub struct Counters {
+    pub stop: AtomicBool,
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+}
+
+/// Packs `folder` into `archive`, removing each file once the engine says
+/// it is safe when `removing`. Planned again first: the folder may have
+/// changed since the person looked.
+pub fn run(
+    folder: &Path,
+    archive: &Path,
+    removing: bool,
+    keep_free: u64,
+    counters: &Counters,
+) -> Result<Ran> {
+    let read = |n: u64| {
+        counters.done.fetch_add(n, Ordering::Relaxed);
+    };
+    if removing {
+        let plan = remove::plan(folder, archive, &options(keep_free))?;
+        if !plan.fits() {
+            return Ok(Ran::NoSpace(Box::new(self::plan(
+                folder,
+                Some(archive),
+                keep_free,
+            )?)));
+        }
+        counters.total.store(plan.bytes, Ordering::Relaxed);
+        let mut read = read;
+        let outcome = remove::run(
+            plan,
+            &counters.stop,
+            &mut remove::Progress {
+                read: &mut read,
+                committed: &mut |_| {},
+            },
+        );
+        return match outcome {
+            Ok(remove::Outcome::Finished(report)) => Ok(Ran::Removed {
+                left: (report.kept.len() + report.left.len()) as u64,
+            }),
+            Ok(remove::Outcome::Paused) => Ok(Ran::Paused),
+            Err(e) => Err(e),
+        };
+    }
+    let plan = pack::plan(folder, archive, METHOD)?;
+    if plan.needed.saturating_add(keep_free) > plan.available {
+        return Ok(Ran::NoSpace(Box::new(self::plan(
+            folder,
+            Some(archive),
+            keep_free,
+        )?)));
+    }
+    counters.total.store(plan.bytes, Ordering::Relaxed);
+    let mut read = read;
+    match pack::pack(&plan, METHOD, &counters.stop, &mut read) {
+        Ok(_) => Ok(Ran::Kept),
+        Err(e) if e.is::<Stopped>() => Ok(Ran::Stopped),
+        Err(e) => Err(e),
+    }
+}
+
+/// Puts back every file an interrupted pack into `archive` took out of its
+/// folder, and removes the archive.
+pub fn put_back(archive: &Path, keep_free: u64, counters: &Counters) -> Result<Ran> {
+    match remove::restore(archive, None, keep_free, &counters.stop, &mut || {
+        hatchzip_core::engine::Progress {
+            on_bytes: Box::new(|_| {}),
+            on_commit: Box::new(|_| {}),
+        }
+    })? {
+        remove::RestoreOutcome::Finished(r) => Ok(Ran::Restored { both: r.both }),
+        remove::RestoreOutcome::Paused => bail!("putting the files back was stopped"),
+    }
+}
+
+/// A failed run left its journal, so continuing or putting the files back
+/// is still offered.
+pub fn resumable(archive: &Path) -> bool {
+    let mut journal = archive.as_os_str().to_owned();
+    journal.push(remove::JOURNAL_SUFFIX);
+    Path::new(&journal).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn planned(free: u64, keep: Result<u64, String>, remove: Result<u64, String>) -> Planned {
+        Planned {
+            archive: "/p/Photos.zip".into(),
+            files: 3,
+            bytes: 30,
+            free,
+            keep_free: 10,
+            keep,
+            remove,
+            resuming: false,
+        }
+    }
+
+    #[test]
+    fn the_reserve_counts_both_ways() {
+        let p = planned(100, Ok(90), Ok(20));
+        assert!(p.keep_fits(), "90 needed and 10 reserved is exactly 100");
+        let p = planned(99, Ok(90), Ok(20));
+        assert!(!p.keep_fits());
+        assert!(p.remove_fits());
+        let v = p.view(&p.keep);
+        assert!(!v.fits);
+        assert_eq!(v.short, "1 B");
+    }
+
+    #[test]
+    fn a_refused_way_never_fits() {
+        let p = planned(1000, Ok(10), Err("hard links".into()));
+        assert!(!p.remove_fits());
+        let v = p.view(&p.remove);
+        assert!(!v.fits);
+        assert_eq!(v.refusal, "hard links");
+    }
+
+    #[test]
+    fn the_archive_goes_next_to_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Photos");
+        std::fs::create_dir(&folder).unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(default_archive(&folder), real.join("Photos.zip"));
+    }
+}
