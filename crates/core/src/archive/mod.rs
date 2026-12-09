@@ -4,6 +4,7 @@
 
 pub(crate) mod bound_volume;
 pub mod lzma2;
+pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
 pub mod resumable;
@@ -410,6 +411,12 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// What names the archive does not mark as UTF-8 were read as, if it
+    /// has any. Only a ZIP can say nothing of its names' encoding.
+    fn name_encoding(&self) -> Option<names::NameEncoding> {
+        None
+    }
+
     /// For a unit that is a solid block: whether its compressed data has
     /// places decoding could restart at, for `check` to report. Read only,
     /// and nothing the extraction depends on: a block is still freed only
@@ -550,11 +557,13 @@ pub struct Opened {
 /// run, the tail it saved and its resume point, which a compressed tar is
 /// read from; a fresh run sniffs the format instead. The password is only
 /// needed for encrypted archives; whether it is right is found out when a
-/// unit is decoded (see `Job::check_password`).
+/// unit is decoded (see `Job::check_password`). `names` is how a ZIP's names
+/// that are not UTF-8 are read, detected when `None`.
 pub fn open(
     storage: &Arc<Storage>,
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
     password: Option<&str>,
+    names: Option<names::NameEncoding>,
 ) -> Result<Opened> {
     let (name, tail, point) = match resume {
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
@@ -565,8 +574,8 @@ pub fn open(
         bail!("{} is not a RAR archive", storage.primary().display());
     }
     match name.as_str() {
-        "zip" => zip::open(storage, tail, password),
-        zip::SPLIT => zip::open_split(storage, tail, password),
+        "zip" => zip::open(storage, tail, password, names),
+        zip::SPLIT => zip::open_split(storage, tail, password, names),
         "7z" => sevenz::open(storage, tail, password),
         "tar" => tar::open(storage, tail),
         #[cfg(feature = "rar")]

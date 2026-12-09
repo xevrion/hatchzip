@@ -1,0 +1,490 @@
+//! ZIP entry names that are not marked as UTF-8, as Windows Explorer, WinRAR
+//! and older tools write them on Japanese, Chinese, Korean and Russian
+//! systems: read in the encoding they were written in, not as CP437.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use encoding_rs::Encoding;
+use tempfile::TempDir;
+
+/// One entry of a ZIP written byte by byte, so the name goes in exactly as
+/// given: raw bytes, the UTF-8 flag or not, and any extra field.
+struct Entry {
+    name: Vec<u8>,
+    utf8: bool,
+    extra: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl Entry {
+    /// A stored file whose name is `name` in `encoding`, without the flag.
+    fn legacy(encoding: &'static Encoding, name: &str, data: &[u8]) -> Self {
+        let (bytes, _, unmappable) = encoding.encode(name);
+        assert!(!unmappable, "{name} in {}", encoding.name());
+        Self {
+            name: bytes.into_owned(),
+            utf8: false,
+            extra: Vec::new(),
+            data: data.to_vec(),
+        }
+    }
+}
+
+fn zip_bytes(entries: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for e in entries {
+        let offset = out.len() as u32;
+        let crc = crc32fast::hash(&e.data);
+        let flags: u16 = if e.utf8 { 1 << 11 } else { 0 };
+        let dir = e.name.ends_with(b"/");
+        let mut fixed = Vec::new();
+        fixed.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        fixed.extend_from_slice(&flags.to_le_bytes());
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // stored
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // time
+        fixed.extend_from_slice(&0x21u16.to_le_bytes()); // 1980-01-01
+        fixed.extend_from_slice(&crc.to_le_bytes());
+        fixed.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+        fixed.extend_from_slice(&(e.extra.len() as u16).to_le_bytes());
+
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&fixed);
+        out.extend_from_slice(&e.name);
+        out.extend_from_slice(&e.extra);
+        out.extend_from_slice(&e.data);
+
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&20u16.to_le_bytes()); // made by DOS
+        central.extend_from_slice(&fixed);
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal
+        central.extend_from_slice(&(if dir { 0x10u32 } else { 0x20 }).to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(&e.name);
+        central.extend_from_slice(&e.extra);
+    }
+    let cd_start = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn write_zip(dir: &Path, name: &str, entries: &[Entry]) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, zip_bytes(entries)).unwrap();
+    path
+}
+
+/// An Info-ZIP Unicode Path extra field naming `name`, for an entry whose
+/// raw name has CRC-32 `crc`.
+fn unicode_path(crc: u32, name: &str) -> Vec<u8> {
+    let mut field = Vec::new();
+    field.extend_from_slice(&0x7075u16.to_le_bytes());
+    field.extend_from_slice(&((5 + name.len()) as u16).to_le_bytes());
+    field.push(1);
+    field.extend_from_slice(&crc.to_le_bytes());
+    field.extend_from_slice(name.as_bytes());
+    field
+}
+
+/// Every file under `root`, relative and with `/`.
+fn names_under(root: &Path) -> BTreeSet<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy();
+                out.insert(rel.replace('\\', "/"));
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn stdout(run: &std::process::Output) -> String {
+    String::from_utf8_lossy(&run.stdout).into_owned()
+}
+
+/// Archives as Japanese, Chinese, Korean and Russian Windows write them.
+fn languages() -> Vec<(&'static Encoding, &'static str, Vec<&'static str>)> {
+    vec![
+        (
+            encoding_rs::SHIFT_JIS,
+            "CP932 (Shift-JIS)",
+            vec!["日本語ファイル.txt", "資料/説明書.txt", "表示.txt"],
+        ),
+        (
+            encoding_rs::GBK,
+            "GBK",
+            vec!["中文文件.txt", "文档/说明.txt"],
+        ),
+        (
+            encoding_rs::BIG5,
+            "Big5",
+            vec!["中文檔案.txt", "資料夾/說明.txt"],
+        ),
+        (
+            encoding_rs::EUC_KR,
+            "EUC-KR",
+            vec!["한국어 문서.txt", "보고서/결과.txt"],
+        ),
+        (
+            encoding_rs::IBM866,
+            "CP866",
+            vec!["Русский.txt", "Документы/отчёт.txt"],
+        ),
+    ]
+}
+
+#[test]
+fn names_in_the_system_code_page_are_detected() {
+    for (encoding, label, names) in languages() {
+        let tmp = TempDir::new().unwrap();
+        let entries: Vec<Entry> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Entry::legacy(encoding, n, &noise(3000, i as u64)))
+            .collect();
+        let archive = write_zip(tmp.path(), "a.zip", &entries);
+
+        let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+        assert_ok(&check);
+        assert!(
+            stdout(&check).contains(&format!("names                        {label}")),
+            "{label}: {}",
+            stdout(&check)
+        );
+
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        let want: BTreeSet<String> = names.iter().map(|n| n.to_string()).collect();
+        assert_eq!(names_under(&out), want, "{label}");
+        for (i, n) in names.iter().enumerate() {
+            assert_eq!(fs::read(out.join(n)).unwrap(), noise(3000, i as u64), "{n}");
+        }
+        assert_consumed(&archive);
+    }
+}
+
+/// One short name says too little: it stays CP437, as before, and nothing
+/// about the encoding is printed. `--name-encoding` reads it as asked.
+#[test]
+fn an_ambiguous_name_stays_cp437_unless_told() {
+    let tmp = TempDir::new().unwrap();
+    // `あ` in CP932, which is `éá` in CP437 and `Ва` in CP866.
+    let entry = || Entry {
+        name: b"\x82\xa0.txt".to_vec(),
+        utf8: false,
+        extra: Vec::new(),
+        data: b"short".to_vec(),
+    };
+
+    let archive = write_zip(tmp.path(), "a.zip", &[entry()]);
+    let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+    assert_ok(&check);
+    assert!(!stdout(&check).contains("names "), "{}", stdout(&check));
+    let out = tmp.path().join("default");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(names_under(&out), BTreeSet::from(["éá.txt".to_string()]));
+
+    for (given, want) in [
+        ("cp932", "あ.txt"),
+        ("Shift_JIS", "あ.txt"),
+        ("cp866", "Ва.txt"),
+    ] {
+        let archive = write_zip(tmp.path(), "a.zip", &[entry()]);
+        let out = tmp.path().join(given);
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let run = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--name-encoding",
+                given,
+            ],
+            &[],
+        );
+        assert_ok(&run);
+        assert_eq!(
+            names_under(&out),
+            BTreeSet::from([want.to_string()]),
+            "{given}"
+        );
+    }
+
+    let run = hatchzip(
+        &[
+            "list",
+            archive.to_str().unwrap(),
+            "--name-encoding",
+            "latin1",
+        ],
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("cp932"));
+
+    // --salvage reads names on its own, without the option, so the two are
+    // refused together rather than the option being ignored.
+    let archive = write_zip(tmp.path(), "a.zip", &[entry()]);
+    let run = hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "--salvage",
+            "--name-encoding",
+            "cp932",
+        ],
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(2));
+    assert!(archive.exists());
+}
+
+/// The override beats detection, whatever detection would say.
+#[test]
+fn the_option_overrides_detection() {
+    let tmp = TempDir::new().unwrap();
+    let names = ["中文文件.txt", "文档/说明.txt"];
+    let entries: Vec<Entry> = names
+        .iter()
+        .map(|n| Entry::legacy(encoding_rs::GBK, n, b"x"))
+        .collect();
+    let archive = write_zip(tmp.path(), "a.zip", &entries);
+    let a = archive.to_str().unwrap();
+    let run = hatchzip(&["list", a, "--name-encoding", "cp437"], &[]);
+    assert_ok(&run);
+    assert!(!stdout(&run).contains("中文文件"), "{}", stdout(&run));
+    assert!(!stdout(&run).contains("names read as"), "{}", stdout(&run));
+    let run = hatchzip(&["list", a], &[]);
+    assert_ok(&run);
+    assert!(stdout(&run).contains("中文文件.txt"), "{}", stdout(&run));
+    assert!(
+        stdout(&run).contains("names read as GBK"),
+        "{}",
+        stdout(&run)
+    );
+}
+
+/// A Unicode Path field whose checksum matches the raw name is the name,
+/// and the raw name plays no part in detection. One whose checksum does
+/// not match is ignored.
+#[test]
+fn a_matching_unicode_path_field_wins() {
+    let tmp = TempDir::new().unwrap();
+    let raw = encoding_rs::GBK.encode("中文.txt").0.into_owned();
+    let crc = crc32fast::hash(&raw);
+    let entry = |crc| Entry {
+        name: raw.clone(),
+        utf8: false,
+        extra: unicode_path(crc, "日本語.txt"),
+        data: b"field".to_vec(),
+    };
+
+    let archive = write_zip(tmp.path(), "a.zip", &[entry(crc)]);
+    let out = tmp.path().join("matching");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["日本語.txt".to_string()])
+    );
+
+    let archive = write_zip(tmp.path(), "a.zip", &[entry(crc ^ 1)]);
+    let out = tmp.path().join("stale");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(names_under(&out), BTreeSet::from(["中文.txt".to_string()]));
+}
+
+/// Names flagged as UTF-8 are UTF-8 whatever the others are, and do not
+/// sway detection.
+#[test]
+fn flagged_names_stay_utf8_beside_legacy_ones() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        Entry {
+            name: "Ünïcode.txt".as_bytes().to_vec(),
+            utf8: true,
+            extra: Vec::new(),
+            data: b"u".to_vec(),
+        },
+        Entry::legacy(encoding_rs::SHIFT_JIS, "日本語ファイル.txt", b"j"),
+    ];
+    let archive = write_zip(tmp.path(), "a.zip", &entries);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["Ünïcode.txt".to_string(), "日本語ファイル.txt".to_string()])
+    );
+}
+
+fn japanese(dir: &Path) -> PathBuf {
+    let entries: Vec<Entry> = [
+        "日本語ファイル.txt",
+        "資料/説明書.txt",
+        "表示.txt",
+        "写真.txt",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, n)| Entry::legacy(encoding_rs::SHIFT_JIS, n, &noise(20_000, i as u64)))
+    .collect();
+    write_zip(dir, "game.zip", &entries)
+}
+
+fn journal_of(archive: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
+}
+
+fn crash(point: &'static str) -> [(&'static str, &'static str); 3] {
+    [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", point),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ]
+}
+
+/// A run records the encoding it detected, in a journal older builds
+/// refuse, and its resume goes on with it even when asked for another.
+#[test]
+fn a_resume_reads_names_as_the_run_began() {
+    let tmp = TempDir::new().unwrap();
+    let archive = japanese(tmp.path());
+    let out = tmp.path().join("out");
+    assert!(
+        !extract(&archive, &out, &crash("after-journal"))
+            .status
+            .success()
+    );
+    let journal = journal_of(&archive);
+    assert_eq!(journal["names"], "cp932");
+    assert_eq!(journal["version"], 14);
+
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let other = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "gbk",
+        ],
+        &[],
+    );
+    assert!(!other.status.success());
+    assert!(
+        String::from_utf8_lossy(&other.stderr).contains("--name-encoding cp932"),
+        "{}",
+        String::from_utf8_lossy(&other.stderr)
+    );
+
+    let check = hatchzip(&["check", a, "-o", o], &[]);
+    assert!(
+        stdout(&check).contains("CP932 (Shift-JIS)"),
+        "{}",
+        stdout(&check)
+    );
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(
+            [
+                "日本語ファイル.txt",
+                "資料/説明書.txt",
+                "表示.txt",
+                "写真.txt"
+            ]
+            .map(String::from)
+        )
+    );
+    assert_consumed(&archive);
+}
+
+/// A run that began reading names as CP437, as every build before
+/// detection did, writes the same journal they wrote: version 3 and no
+/// record of names. Its resume keeps CP437, though detection would now
+/// choose CP932, so the entries left come out beside the ones already
+/// extracted, under the same kind of name.
+#[test]
+fn a_resume_of_a_cp437_run_keeps_cp437() {
+    let tmp = TempDir::new().unwrap();
+
+    // What a whole extraction as CP437 makes of it.
+    let dir = tmp.path().join("whole");
+    fs::create_dir(&dir).unwrap();
+    let whole = japanese(&dir);
+    let whole_out = tmp.path().join("whole-out");
+    let (a, o) = (whole.to_str().unwrap(), whole_out.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp437",
+        ],
+        &[],
+    ));
+    let cp437 = names_under(&whole_out);
+    assert!(!cp437.contains("表示.txt"));
+
+    let archive = japanese(tmp.path());
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    // Files of the batch that never committed are on disk under their
+    // CP437 names, for the resume to find and delete.
+    let crashed = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp437",
+        ],
+        &crash("after-extract"),
+    );
+    assert!(!crashed.status.success());
+    let journal = journal_of(&archive);
+    assert!(journal.get("names").is_none(), "{journal}");
+    assert_eq!(journal["version"], 3);
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(names_under(&out), cp437);
+    assert_consumed(&archive);
+}

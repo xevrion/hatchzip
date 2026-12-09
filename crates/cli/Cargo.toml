@@ -76,6 +76,8 @@ winresource = { version = "0.1.34", default-features = false }
 [dev-dependencies]
 # Writes the .tar.gz test archives and the RAR 4 volumes; already in the tree.
 crc32fast = "1.5.3"
+# Writes ZIP entry names in the code pages core reads them in.
+encoding_rs = "0.8.42"
 flate2 = "1.1.10"
 # Writes the .tar.xz test archives, same crate the format decodes with.
 # The tests need the encoder and the xz container half; core does not.

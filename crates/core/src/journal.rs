@@ -14,6 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::archive::bound_volume::VolumeBinding;
+use crate::archive::names::NameEncoding;
 use crate::archive::storage::{self, Storage, Tail};
 pub use crate::archive::targz::{StreamPoint, TarAt};
 use crate::fsutil;
@@ -69,7 +70,13 @@ const RAR_VOLUMES_VERSION: u32 = 12;
 /// An in-place extraction with selected RAR volumes records which files
 /// it may shorten or remove when it resumes.
 const RAR_IN_PLACE_VERSION: u32 = 13;
-const READABLE: [u32; 12] = [
+/// One that reads a ZIP's names that are not UTF-8 as something other than
+/// CP437 writes version 14, whatever else it does. A build before that
+/// would read them as CP437: it would extract the entries left under other
+/// names, go on writing a half-extracted file at a path where none was
+/// begun, and leave the files of an uncommitted batch behind.
+const NAMES_VERSION: u32 = 14;
+const READABLE: [u32; 13] = [
     2,
     3,
     4,
@@ -82,6 +89,7 @@ const READABLE: [u32; 12] = [
     SHARED_VERSION,
     RAR_VOLUMES_VERSION,
     RAR_IN_PLACE_VERSION,
+    NAMES_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -286,6 +294,11 @@ pub struct Journal {
     /// the end, so the run that completes the extraction reports them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub damaged: Vec<DamagedEntry>,
+    /// What a ZIP's names that are not UTF-8 are read as, when that is not
+    /// CP437. Every run of the extraction reads them so; see
+    /// [`NAMES_VERSION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<NameEncoding>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -498,6 +511,16 @@ pub struct Plan {
     pub only: Option<Vec<PathBuf>>,
     /// See [`Journal::shared`].
     pub shared: bool,
+    /// What the archive's names that are not UTF-8 were read as, if it
+    /// has any.
+    pub names: Option<NameEncoding>,
+}
+
+/// Whether reading names as `names` needs [`NAMES_VERSION`]: CP437 is
+/// what builds before it read them as, and nothing is what they read for
+/// an archive whose names are all UTF-8.
+fn names_to_record(names: Option<NameEncoding>) -> Option<NameEncoding> {
+    names.filter(|&n| n != NameEncoding::Cp437)
 }
 
 fn version_for(
@@ -611,6 +634,7 @@ impl Journal {
 
     pub fn create(paths: &Paths, storage: &Storage, plan: Plan) -> Result<Self> {
         let parts = storage.record();
+        let names = names_to_record(plan.names);
         let version = if storage.selected_rar() {
             let chosen = if plan.keep {
                 crate::chosen::chose_rar_parts(&paths.archive, &plan.output, &parts)
@@ -636,6 +660,8 @@ impl Journal {
             } else {
                 RAR_IN_PLACE_VERSION
             }
+        } else if names.is_some() {
+            NAMES_VERSION
         } else {
             version_for(
                 plan.keep,
@@ -682,6 +708,7 @@ impl Journal {
             shared: plan.shared,
             skip_damaged: false,
             damaged: Vec::new(),
+            names,
         };
         journal.save(paths)?;
         Ok(journal)
@@ -747,23 +774,34 @@ impl Journal {
         // pack's restore writes it.
         let shares = version == SHARED_VERSION;
         let selected_rar = journal.selected_rar();
-        let later = folders || selects || skips || shares || selected_rar;
+        // Written whatever else the run does, like the shared version, so
+        // the version says nothing about the rest; the fields do.
+        let names = version == NAMES_VERSION;
+        let later = folders || selects || skips || shares || selected_rar || names;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
         let inside = |p: &PathBuf| {
             p.components().next().is_some()
                 && p.components().all(|c| matches!(c, Component::Normal(_)))
         };
-        if (!selects && !skips && !shares && !selected_rar && journal.folders.is_some() != folders)
-            || journal.shared != shares
-            || (shares && journal.keep)
+        if (!selects
+            && !skips
+            && !shares
+            && !selected_rar
+            && !names
+            && journal.folders.is_some() != folders)
+            || (!names && journal.shared != shares)
+            || (journal.shared && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
-            || (!skips && !selected_rar && journal.only.is_some() != selects)
+            || (!skips && !selected_rar && !names && journal.only.is_some() != selects)
             || ((journal.only.is_some() || selects || version == RAR_VOLUMES_VERSION) && !journal.keep)
             || (version == RAR_IN_PLACE_VERSION && journal.keep)
-            || journal.skip_damaged != skips
-            || (skips && journal.replace.is_some())
-            || (skips && journal.format == crate::archive::RAR)
-            || (!skips && !journal.damaged.is_empty())
+            || (!names && journal.skip_damaged != skips)
+            || (journal.skip_damaged && journal.replace.is_some())
+            || (journal.skip_damaged && journal.format == crate::archive::RAR)
+            || (!journal.skip_damaged && !journal.damaged.is_empty())
+            || journal.names.is_some() != names
+            || journal.names == Some(NameEncoding::Cp437)
+            || (names && !matches!(journal.format.as_str(), "zip" | crate::archive::SPLIT_ZIP))
             || !journal
                 .damaged
                 .iter()
@@ -800,15 +838,7 @@ impl Journal {
             bail!("{} is damaged", paths.journal.display());
         }
         if !selected_rar {
-            journal.version = version_for(
-                journal.keep,
-                journal.replace.as_ref(),
-                &journal.case_folders,
-                journal.folders.is_some(),
-                journal.only.is_some(),
-                journal.skip_damaged,
-                journal.shared,
-            );
+            journal.version = journal.version_now();
         }
         journal.check_bound(paths)?;
         journal.read_rar_locations(&paths.archive)?;
@@ -867,8 +897,25 @@ impl Journal {
             bail!("damaged entries cannot be saved in a pack's restore. Nothing was modified");
         }
         self.skip_damaged = true;
-        self.version = DAMAGED_VERSION;
+        self.version = self.version_now();
         self.save(paths)
+    }
+
+    /// The version a journal with these fields is written as, for any but
+    /// selected RAR volumes.
+    fn version_now(&self) -> u32 {
+        if self.names.is_some() {
+            return NAMES_VERSION;
+        }
+        version_for(
+            self.keep,
+            self.replace.as_ref(),
+            &self.case_folders,
+            self.folders.is_some(),
+            self.only.is_some(),
+            self.skip_damaged,
+            self.shared,
+        )
     }
 
     /// The progress files this journal has next to the archive, for a
@@ -1176,6 +1223,51 @@ mod tests {
             keep: Vec::new(),
             both: Vec::new(),
         }
+    }
+
+    /// Names read as anything but CP437 are version 14, whatever else the
+    /// run does, so older builds refuse it; no other version records them,
+    /// and CP437, which needs no record, is never one.
+    #[test]
+    fn names_read_otherwise_are_version_14_and_only_that_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        for extra in [
+            r#","names":"cp932""#,
+            r#","names":"gbk","keep":true"#,
+            r#","names":"euc-kr","keep":true,"only":["a"]"#,
+            r#","names":"cp866","skip_damaged":true"#,
+            r#","names":"big5","replace":{"moved":false}"#,
+        ] {
+            let paths = write_with(dir, NAMES_VERSION, extra);
+            let (mut journal, _) = Journal::load(&paths).unwrap_or_else(|e| panic!("{extra}: {e}"));
+            assert_eq!(journal.version, NAMES_VERSION, "{extra}");
+            assert!(journal.names.is_some());
+            if !journal.skip_damaged && journal.replace.is_none() {
+                // Saving damaged entries keeps the version that records names.
+                journal.allow_damaged(&paths).unwrap();
+                assert_eq!(Journal::load(&paths).unwrap().0.version, NAMES_VERSION);
+            }
+        }
+        assert!(Journal::load(&write(dir, NAMES_VERSION)).is_err());
+        assert!(Journal::load(&write_with(dir, NAMES_VERSION, r#","names":"cp437""#)).is_err());
+        assert!(Journal::load(&write_with(dir, VERSION, r#","names":"cp932""#)).is_err());
+        assert!(
+            Journal::load(&write_with(
+                dir,
+                KEEP_VERSION,
+                r#","names":"cp932","keep":true"#
+            ))
+            .is_err()
+        );
+        let tar = write_with(dir, NAMES_VERSION, r#","names":"cp932""#);
+        let json = fs::read_to_string(&tar.journal).unwrap();
+        fs::write(
+            &tar.journal,
+            json.replace(r#""format":"zip""#, r#""format":"tar""#),
+        )
+        .unwrap();
+        assert!(Journal::load(&tar).is_err());
     }
 
     /// An extraction into a folder that is in use is version 11, which an
@@ -1513,7 +1605,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, RAR_IN_PLACE_VERSION + 1))
+        let err = Journal::load(&write(&dir, NAMES_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
