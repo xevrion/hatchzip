@@ -1771,12 +1771,18 @@ fn remove_folders(source: &Path, folders: &[Folder]) -> bool {
             crash_point("pack-after-rmdir");
         }
     }
-    let gone =
-        fs::symlink_metadata(source).is_ok_and(|m| m.is_dir()) && fs::remove_dir(source).is_ok();
-    if gone {
-        crash_point("pack-after-rmdir");
+    match fs::symlink_metadata(source) {
+        Ok(m) => {
+            let gone = m.is_dir() && fs::remove_dir(source).is_ok();
+            if gone {
+                crash_point("pack-after-rmdir");
+            }
+            gone
+        }
+        // A run killed after it removed the folder leaves the resume
+        // nothing to remove, and the folder is just as gone.
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
     }
-    gone
 }
 
 /// Every file and link still in the folder, by its path there.
