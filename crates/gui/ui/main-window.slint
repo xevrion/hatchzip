@@ -751,7 +751,7 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         padding-left: root.kept-only ? 0 : 28px;
                         Text {
-                            text: root.remove-archive && !root.kept-only ? @tr("The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
+                            text: root.remove-archive && !root.kept-only ? @tr("The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
                             color: Theme.muted;
                             font-size: Theme.small-size;
                             wrap: word-wrap;

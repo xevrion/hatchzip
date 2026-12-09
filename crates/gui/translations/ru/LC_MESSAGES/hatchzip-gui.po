@@ -88,8 +88,8 @@ msgstr "Резерв места"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. Введите число, например 2 или 0.5."
 
-msgid "The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored."
-msgstr "Архив удаляется по мере извлечения файлов. Пока извлечение не завершено, его можно приостановить, а архив восстановить."
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "Архив удаляется по мере извлечения файлов. Прерванное извлечение можно продолжить, а архив часто можно восстановить."
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "Архив остаётся без изменений, поэтому требуется место для всех извлечённых файлов. Прерванное извлечение можно продолжить."

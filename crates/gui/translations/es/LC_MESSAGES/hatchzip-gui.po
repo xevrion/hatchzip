@@ -88,8 +88,8 @@ msgstr "Espacio reservado"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. Introduce un número, como 2 o 0.5."
 
-msgid "The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored."
-msgstr "El archivo se elimina a medida que se extraen los ficheros. Hasta que termine la extracción, se puede pausar y restaurar el archivo."
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "El archivo se elimina a medida que se extraen los ficheros. Una extracción interrumpida se puede reanudar y, a menudo, el archivo se puede restaurar."
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "El archivo se conserva sin cambios, así que se necesita espacio para todos los ficheros extraídos. Una extracción interrumpida se puede reanudar."

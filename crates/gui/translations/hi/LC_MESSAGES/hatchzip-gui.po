@@ -88,8 +88,8 @@ msgstr "आरक्षित जगह"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. कोई संख्या दर्ज करें, जैसे 2 या 0.5।"
 
-msgid "The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored."
-msgstr "फ़ाइलें एक्सट्रैक्ट होने के साथ आर्काइव हटता जाता है। एक्सट्रैक्शन पूरा होने तक इसे रोका और आर्काइव को पुनर्स्थापित किया जा सकता है।"
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "फ़ाइलें एक्सट्रैक्ट होने के साथ आर्काइव हटता जाता है। रुका हुआ एक्सट्रैक्शन फिर से शुरू किया जा सकता है, और अक्सर आर्काइव को पुनर्स्थापित भी किया जा सकता है।"
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "आर्काइव अपरिवर्तित रखा जाता है, इसलिए सभी एक्सट्रैक्ट की गई फ़ाइलों के लिए जगह चाहिए। रुका हुआ एक्सट्रैक्शन फिर से शुरू किया जा सकता है।"

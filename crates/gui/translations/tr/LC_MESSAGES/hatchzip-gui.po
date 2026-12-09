@@ -88,8 +88,8 @@ msgstr "Ayrılmış alan"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB. Bir numara girin, mesela 2 veya 0.5."
 
-msgid "The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored."
-msgstr "Arşiv, dosyalar çıkarıldıkça silinir. İşlem bitene kadar çıkarma duraklatılabilir ve arşiv restore edilebilir."
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "Arşiv, dosyalar çıkarıldıkça silinir. Durdurulan bir çıkarma işlemi devam ettirilebilir ve arşiv çoğu zaman restore edilebilir."
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "Arşiv dokunulmaz, çıkaracak kadar boş alan gereklidir. Durdurulan bir çıkarma işlemi devam ettirilebilir"
