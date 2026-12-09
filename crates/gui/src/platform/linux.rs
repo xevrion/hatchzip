@@ -19,18 +19,22 @@ pub const DEFAULT_RENDERER: Option<&str> = None;
 /// those open the release page. The app itself never connects to the
 /// network.
 pub fn update_url() -> String {
+    update_url_for(appimage().is_some(), cfg!(target_arch = "x86_64"))
+}
+
+/// The AppImage file this app runs from, if it runs from one. Inside an
+/// AppImage the executable sits in a mount that disappears when the app
+/// exits, so the right-click menu entries run this file instead.
+pub fn appimage() -> Option<PathBuf> {
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
             .and_then(|v| std::fs::canonicalize(v).ok())
     };
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok();
-    let appimage = runs_from_appimage(
-        var("APPIMAGE").as_deref(),
-        var("APPDIR").as_deref(),
-        exe.as_deref(),
-    );
-    update_url_for(appimage, cfg!(target_arch = "x86_64"))
+    let appimage = var("APPIMAGE")?;
+    runs_from_appimage(Some(&appimage), var("APPDIR").as_deref(), exe.as_deref())
+        .then_some(appimage)
 }
 
 /// A deb or rpm install started from a launcher that is itself an AppImage

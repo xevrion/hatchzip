@@ -5,12 +5,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-/// What the menu entries should run. Inside an AppImage the executable sits
-/// in a mount that disappears when the app exits; the AppImage runtime puts
-/// the real file's path in `$APPIMAGE`.
+/// What the menu entries should run.
 fn launcher() -> Result<PathBuf> {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(appimage));
+    if let Some(appimage) = crate::platform::appimage() {
+        return Ok(appimage);
     }
     std::env::current_exe().context("finding hatchzip-gui itself")
 }
