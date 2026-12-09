@@ -36,6 +36,7 @@ FEATURES = [
     "resume-after-crash",
     "pack-remove-sources",
     "split-across-dirs",
+    "tar-stdin",
 ]
 
 
@@ -367,6 +368,8 @@ class Run:
         for c in self.commands:
             envs = " ".join(f"{k}={v}" for k, v in c["env"].items())
             transcript.append(f"$ {envs + ' ' if envs else ''}{' '.join(c['argv'])}")
+            if c.get("stdin"):
+                transcript.append(f"(stdin: {c['stdin']})")
             transcript.append(f"(exit {c['exit']}, {c['seconds']}s)")
             if c["stdout"].strip():
                 transcript.append(c["stdout"].rstrip())
@@ -707,6 +710,132 @@ def drive_split_across_dirs(r: Run) -> dict:
     return extra
 
 
+PIPE_PART = ".hatchzip-pipe"
+
+
+def pipe_parts(out: Path) -> list:
+    return sorted(str(p.relative_to(out)) for p in out.rglob(f"*{PIPE_PART}")) if out.exists() else []
+
+
+def file_states(out: Path) -> dict:
+    """Identity and content of every whole file: a file left alone keeps all four."""
+    states = {}
+    for p in sorted(out.rglob("*")):
+        if p.is_file() and not p.name.endswith(PIPE_PART):
+            st = p.stat()
+            states[str(p.relative_to(out))] = {"inode": st.st_ino, "mtime_ns": st.st_mtime_ns, "size": st.st_size, "sha256": sha256_file(p)}
+    return states
+
+
+def make_tar_packed(src: Path, archive: Path, mode: str) -> str:
+    with tarfile.open(archive, mode, format=tarfile.PAX_FORMAT) as t:
+        for p in sorted(src.rglob("*")):
+            if p.is_file():
+                t.add(p, arcname=str(p.relative_to(src)), recursive=False)
+    return f"python tarfile {mode}"
+
+
+def drive_tar_stdin(r: Run) -> dict:
+    hz = str(binary())
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    pipeline = 'cat "$1" | "$2" extract - -o "$3" --keep-free 1MB'
+
+    # 1. Every format through `cat FILE | hatchzip extract -`, byte for byte.
+    formats = [("tar.gz", "w:gz"), ("tar", "w"), ("tar.bz2", "w:bz2"), ("tar.xz", "w:xz"), ("tar.zst", "w:zst")]
+    compared = {}
+    for ext, mode in formats:
+        archive = r.work / f"sample.{ext}"
+        try:
+            how = make_tar_packed(r.src, archive, mode)
+        except (tarfile.CompressionError, ValueError) as e:
+            r.notes.append(f"{ext} skipped: this Python cannot write it ({e})")
+            continue
+        sha = sha256_file(archive)
+        r.notes.append(f"{ext} written by {how}: {archive.stat().st_size} bytes, sha256 {sha}")
+        out = r.dir / f"out-{ext}"
+        r.run(f"cat sample.{ext} | hatchzip extract -", ["sh", "-c", pipeline, "sh", archive, hz, out])
+        r.check(f"{ext}: the archive file was only read (sha256 unchanged)", sha256_file(archive) == sha)
+        cmp = compare_trees(r.src, out)
+        r.check(f"{ext}: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+        r.check(f"{ext}: no {PIPE_PART} files left", pipe_parts(out) == [], pipe_parts(out))
+        compared[ext] = cmp["bytes_compared"]
+        if ext == "tar.gz":
+            r.save("output-manifest.txt", manifest(out))
+
+    # 2. Killed mid-stream, then the same command again.
+    archive = r.work / "sample.tar.gz"
+    out = r.out
+    mine = out / "src" / "main.rs"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"my own main.rs, not the archive's\n")
+    before_any = file_states(out)
+    data = archive.read_bytes()
+    argv = [hz, "extract", "-", "-o", str(out), "--keep-free", "1MB"]
+    env = dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))
+    started = time.time()
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=r.work)
+    fed, caught = 0, None
+    chunk = 16 * 1024
+    try:
+        while fed < len(data):
+            proc.stdin.write(data[fed : fed + chunk])
+            proc.stdin.flush()
+            fed += chunk
+            time.sleep(0.03)
+            parts = pipe_parts(out)
+            if parts and (out / "data" / "random1.bin").exists():
+                caught = parts
+                break
+    except BrokenPipeError:
+        pass
+    proc.kill()
+    stdout, stderr = proc.communicate()
+    part_sizes = {p: (out / p).stat().st_size for p in pipe_parts(out)}
+    r.commands.append(
+        {
+            "step": "hatchzip extract - fed slowly, SIGKILLed while a part file exists",
+            "argv": argv,
+            "env": {},
+            "stdin": f"first {min(fed, len(data))} of {len(data)} bytes of sample.tar.gz, 16 KiB every 30 ms",
+            "exit": proc.returncode,
+            "expected_exit": "killed",
+            "seconds": round(time.time() - started, 2),
+            "stdout": stdout.decode(errors="replace"),
+            "stderr": stderr.decode(errors="replace"),
+        }
+    )
+    r.check("the run was killed mid-file (a part file existed, one file was whole)", caught is not None and proc.returncode == -9, {"exit": proc.returncode, "parts": caught, "part_sizes": part_sizes, "fed": fed})
+    after_kill = file_states(out)
+    r.save("partial-output-manifest.txt", json.dumps({"part_files": part_sizes, "whole_files": after_kill}, indent=2))
+    whole = [f for f in after_kill if f != "src/main.rs"]
+    r.check("whole files after the kill equal their sources", whole and all(filecmp.cmp(r.src / f, out / f, shallow=False) for f in whole), whole)
+    r.check("the planted file survived the killed run", after_kill.get("src/main.rs") == before_any.get("src/main.rs"))
+
+    rerun = r.run("rerun: cat sample.tar.gz | hatchzip extract - (same command)", ["sh", "-c", pipeline, "sh", archive, hz, out])
+    after_rerun = file_states(out)
+    untouched = {f: after_rerun.get(f) == s for f, s in after_kill.items()}
+    r.check("every file there before the rerun is untouched (inode, mtime_ns, size, sha256)", all(untouched.values()), [f for f, ok in untouched.items() if not ok])
+    r.check("the rerun lists the files it kept", "were kept as they were" in rerun.stdout and "src/main.rs" in rerun.stdout, rerun.stdout)
+    r.check(f"no {PIPE_PART} files left after the rerun", pipe_parts(out) == [], pipe_parts(out))
+    cmp = compare_trees(r.src, out)
+    r.check(
+        "after the rerun every file equals its source, except the planted one, which is the person's",
+        cmp["missing"] == [] and cmp["extra"] == [] and cmp["differ"] == ["src/main.rs"],
+        {k: cmp[k] for k in ("missing", "extra", "differ")},
+    )
+    r.save("rerun-output-manifest.txt", manifest(out))
+
+    # 3. A ZIP piped in is refused with nothing written.
+    zarchive = r.work / "sample.zip"
+    make_zip(r.src, zarchive)
+    zout = r.dir / "out-zip"
+    refused = r.run("cat sample.zip | hatchzip extract - (refused)", ["sh", "-c", pipeline, "sh", zarchive, hz, zout], expect=(1,))
+    r.check("the refusal says why and what to do", "ZIP archive" in refused.stderr and "Save it to a file first" in refused.stderr, refused.stderr.strip())
+    r.check("nothing was written for the ZIP", not zout.exists())
+    return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}}
+
+
 DRIVERS = {
     "split-across-dirs": drive_split_across_dirs,
     "zip-extract": drive_zip,
@@ -714,6 +843,7 @@ DRIVERS = {
     "tar-extract": drive_tar,
     "resume-after-crash": drive_resume,
     "pack-remove-sources": drive_pack,
+    "tar-stdin": drive_tar_stdin,
 }
 
 

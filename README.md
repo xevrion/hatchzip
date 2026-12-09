@@ -461,6 +461,20 @@ With `--nested`, once the archives given are extracted, HatchZip looks among the
 
 HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app does not have this option.
 
+### From a pipe
+
+A tar, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst` can be extracted from standard input as it downloads, so the archive is never stored on disk and only the extracted files need space:
+
+```sh
+curl -L https://example.com/src.tar.gz | hatchzip extract - -o src
+```
+
+HatchZip does not open the URL: the pipe brings the bytes. The format is told from the first bytes, and without `-o` the files go into the current folder. A ZIP or 7z keeps its index at its end, which a pipe delivers last, so it is refused with nothing written; save it to a file and extract that.
+
+A pipe cannot be resumed. Each file is written under its name plus `.hatchzip-pipe`, flushed, and only then renamed, so a file under its own name is always whole. Anything already at an entry's path is kept as it is and listed at the end. If a run stops (`Ctrl+C`, a dropped connection, a full disk), the same command downloads the stream again and adds only what is missing, without touching the files already there.
+
+The size of a stream is not known before it ends, so there is no space plan. Before each file, its size from the tar header plus `--keep-free` is checked against the free space. The run stops with status 3 at the first file that does not fit, or when the disk fills while a file is being written, and keeps the files before it. A stream that ends before the tar's end marker, or whose compression does not decode to its end, exits with status 4.
+
 ### From a URL
 
 HatchZip itself never touches the network. To extract an archive straight from a URL, [HatchZip Link](https://github.com/xevrion/hatchzip-link) is a separate tool built on the same engine: it checks whether the archive fits before downloading it, resumes an interrupted download, verifies it, then extracts it in place.

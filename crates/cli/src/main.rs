@@ -299,6 +299,13 @@ impl Reading {
 }
 
 fn run(mut command: Command) -> Result<u8> {
+    // Before any password is read: --password-stdin would take the
+    // archive's first line.
+    if let Command::Extract { target, .. } = &command
+        && target.archives.iter().any(|a| a.as_os_str() == "-")
+    {
+        return extract_stdin(command);
+    }
     match &mut command {
         Command::Extract { target, .. } | Command::Check { target, .. } => {
             resolve(&mut target.secret)?
@@ -1883,6 +1890,103 @@ fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
         list_damaged(&r.damaged);
         if let Some(list) = &r.damaged_list {
             eprintln!("This list is saved in {}.", list.display());
+        }
+    }
+    Ok(0)
+}
+
+/// `extract -`: a tar, compressed or not, read from standard input and
+/// written as it arrives. Nothing is stored, journaled or resumed; a rerun
+/// reads the stream again and keeps every file already there.
+fn extract_stdin(command: Command) -> Result<u8> {
+    let Command::Extract {
+        target,
+        keep,
+        replace,
+        verify_first,
+        sha256,
+        no_checksum_file: _,
+        space,
+        yes: _,
+        nested,
+        only,
+        skip_damaged,
+        salvage,
+        wait_for_space,
+    } = command
+    else {
+        unreachable!("only extract reads an archive from standard input");
+    };
+    let secret = &target.secret;
+    let refused = [
+        (target.archives.len() > 1, "other archives"),
+        (keep.keep_archive, "--keep-archive"),
+        (replace.replace, "--replace"),
+        (verify_first, "--verify-first"),
+        (sha256.is_some(), "--sha256"),
+        (nested, "--nested"),
+        (!only.is_empty(), "--only"),
+        (skip_damaged, "--skip-damaged"),
+        (salvage, "--salvage"),
+        (wait_for_space.is_some(), "--wait-for-space"),
+        (
+            secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin,
+            "a password",
+        ),
+        (secret.name_encoding.is_some(), "--name-encoding"),
+    ];
+    if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!(
+                    "`extract -` reads one tar from standard input and cannot be combined with \
+                     {what}. Save the archive to a file to use it"
+                ),
+            )
+            .exit();
+    }
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        bail!(
+            "standard input is a terminal. Pipe an archive in, as in `curl -L URL | hatchzip \
+             extract -`"
+        );
+    }
+    let out = target.output.unwrap_or_else(|| PathBuf::from("."));
+    let done = match hatchzip_core::stream::extract(stdin.lock(), &out, space.keep_free) {
+        Ok(done) => done,
+        Err(e) if e.is::<hatchzip_core::stream::NoSpace>() => {
+            eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+            return Ok(EXIT_NO_SPACE);
+        }
+        Err(e) => return Err(e),
+    };
+    say!(
+        "{GOOD}Extracted {} ({}), {} and {} from a {} on standard input into {}.{GOOD:#}",
+        count(done.files, "file", "files"),
+        human(done.bytes),
+        count(done.folders, "folder", "folders"),
+        count(done.links, "link", "links"),
+        done.packing.map_or("tar", |p| p.name()),
+        done.output.display()
+    );
+    if !done.kept.is_empty() {
+        say!(
+            "{} already in the folder {} kept as {} and not extracted:",
+            entries(done.kept.len()),
+            if done.kept.len() == 1 { "was" } else { "were" },
+            if done.kept.len() == 1 {
+                "it was"
+            } else {
+                "they were"
+            },
+        );
+        for p in done.kept.iter().take(10) {
+            say!("  {}", p.display());
+        }
+        if done.kept.len() > 10 {
+            say!("  and {} more", done.kept.len() - 10);
         }
     }
     Ok(0)

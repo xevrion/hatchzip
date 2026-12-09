@@ -29,5 +29,6 @@ pub mod salvage;
 pub mod session;
 mod sfv;
 pub mod sha256;
+pub mod stream;
 
 pub use engine::human;

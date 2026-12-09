@@ -70,6 +70,9 @@ Examples:
   hatchzip extract patch.zip -o Game --replace
                                        Extract over an existing folder, replacing its files
   hatchzip extract a.zip b.7z c.tar.gz Extract several archives, one after another
+  curl -L URL | hatchzip extract - -o src
+                                       Extract a tar or compressed tar from a pipe; the
+                                       archive is never stored on disk
   hatchzip extract game.zip --only docs --only bin/tool.exe
                                        Extract only those entries, keeping game.zip
   hatchzip extract big.zip --verify-first --keep-free 10GB
@@ -240,7 +243,27 @@ pub enum Command {
             the run exits with status 6; so does a run on an archive that ends before its \
             index, since entries stored after the end cannot be named. The archive is only \
             read, never modified, and nothing in the output folder is replaced. Names that \
-            would leave the output folder are refused as in any extraction."
+            would leave the output folder are refused as in any extraction.\n\n\
+            With - as the archive, a tar, .tar.gz, .tar.bz2, .tar.xz or .tar.zst is read from \
+            standard input and each entry is written as it arrives, as in `curl -L URL | \
+            hatchzip extract -`, so the archive is never stored on disk. HatchZip itself does \
+            not use the network. The format is told from the first bytes. Without -o the \
+            files go into the current folder. A ZIP or 7z keeps its index at its end, which \
+            a pipe delivers last, so it is refused with nothing written: save it to a file \
+            and extract that. A pipe cannot be resumed and nothing of it is journaled. Each \
+            file is written under its name plus .hatchzip-pipe, flushed, and only then \
+            renamed, so a file under its own name is always whole. Anything already at an \
+            entry's path is kept as it is and listed at the end. A run that stops leaves the \
+            files it finished, and running the same command again reads the whole stream \
+            again and adds only what is missing. The size of a stream is not known before it \
+            ends, so there is no space plan: before each file, its size from the tar header \
+            plus --keep-free is checked against the free space, and the run stops with \
+            status 3 at the first file that does not fit, or when the disk fills while one is \
+            written, keeping the files before it. A stream that ends before the tar's end \
+            marker, or whose compression does not decode to its end, exits with status 4. It \
+            takes no other archive and none of --keep-archive, --replace, --only, --nested, \
+            --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, a \
+            password or --name-encoding."
     )]
     Extract {
         #[command(flatten)]
@@ -523,7 +546,8 @@ pub enum Command {
 
 #[derive(Args)]
 pub struct Target {
-    /// The archive, or any part of a split archive. Several can be given
+    /// The archive, or any part of a split archive. Several can be given.
+    /// For extract, - reads a tar or compressed tar from standard input
     #[arg(required = true, value_name = "ARCHIVE")]
     pub archives: Vec<PathBuf>,
     /// Destination folder [default: a folder named after the archive, next to it].
