@@ -343,6 +343,8 @@ export component MainWindow inherits Window {
     // changing the right-click menu.
     in property <string> notice;
     in property <bool> notice-bad;
+    // Set by the opened screen; see where the notice is placed.
+    property <length> footer-top;
 
     callback open-archive();
     callback toggle-entry(int, int);
@@ -561,7 +563,7 @@ export component MainWindow inherits Window {
         padding: 40px;
         Text {
             text: @tr("Unable to open {}", root.archive-name);
-            font-size: 16px;
+            font-size: Theme.heading-size;
             font-weight: 600;
             horizontal-alignment: center;
         }
@@ -620,6 +622,15 @@ export component MainWindow inherits Window {
 
         HorizontalLayout {
             vertical-stretch: 1;
+            // Where the footer starts, for the notice. The footer grows and
+            // shrinks with the run, and the screen is out of the notice's
+            // reach behind its `if`.
+            init => {
+                root.footer-top = self.y + self.height;
+            }
+            changed height => {
+                root.footer-top = self.y + self.height;
+            }
             EntryList {
                 horizontal-stretch: 1;
                 entries: root.entries;
@@ -888,15 +899,34 @@ export component MainWindow inherits Window {
     }
 
     if root.notice != "": Rectangle {
+        // Fades in rather than popping up over the window.
+        property <bool> shown;
         x: (parent.width - self.width) / 2;
-        // Above the footer's buttons and the right-click switch.
-        y: 16px;
+        // Near what the notice answers, without covering the archive's name:
+        // just above the footer of an opened archive, otherwise above the
+        // right-click switch at the bottom of the window.
+        y: root.screen == Screen.opened && root.footer-top > 0 ? root.footer-top - self.height - 12px : parent.height - self.height - 56px;
         width: min(notice-text.preferred-width + 32px, parent.width - 32px);
-        height: notice-text.preferred-height + 20px;
+        height: notice-text.preferred-height + 24px;
         background: Palette.alternate-background;
-        border-radius: 6px;
+        border-radius: Theme.card-radius;
         border-width: 1px;
         border-color: Theme.line;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow;
+        opacity: self.shown ? 1 : 0;
+        animate opacity {
+            duration: 150ms;
+            easing: ease-out;
+        }
+        init => {
+            // Read before it changes, or the first value drawn is already
+            // the final one and there is nothing to fade from.
+            if self.opacity == 0 {
+                self.shown = true;
+            }
+        }
         notice-text := Text {
             x: 16px;
             width: parent.width - 32px;

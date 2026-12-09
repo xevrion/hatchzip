@@ -447,8 +447,8 @@ msgstr "高级"
 msgid "Appearance"
 msgstr "外观"
 
-msgid "System follows the light or dark setting of the operating system."
-msgstr "“跟随系统”会使用操作系统的浅色或深色设置。"
+msgid "Follows the light or dark setting of the operating system."
+msgstr "使用操作系统的浅色或深色设置。"
 
 msgid "System"
 msgstr "跟随系统"
@@ -610,10 +610,10 @@ msgstr "一次最多可拖出 {}。更多内容请使用“解压所选项…”
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "从压缩包拖出的条目仍在解压。完成后请重试。"
 
-msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions."
 msgstr "macOS 添加时默认关闭这些操作。请开启一次：在“访达”中右键点按压缩包，选择“快速操作”，然后选择“自定…”，并勾选 HatchZip 的操作。"
 
-msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "要显示它们，请在“访达”中打开“快速操作”里的“自定…”，勾选一次。"
 
 #: ui/messages.slint

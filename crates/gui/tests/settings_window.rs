@@ -127,7 +127,15 @@ fn every_setting_applies_at_once_and_is_saved() {
     assert!(settings.window().is_visible());
     assert_eq!(main_window::settings_window().unwrap().get_section(), 1);
 
-    // General.
+    // General. Only System gets a note under Appearance.
+    let system_note = "Follows the light or dark setting of the operating system.";
+    let shows_system_note = |settings: &SettingsWindow| {
+        ElementHandle::find_by_accessible_label(settings, system_note)
+            .next()
+            .is_some()
+    };
+    settings.set_section(0);
+    assert!(shows_system_note(&settings), "System is explained");
     settings.set_appearance_index(2);
     settings.invoke_choose_appearance(2);
     assert_eq!(
@@ -135,6 +143,7 @@ fn every_setting_applies_at_once_and_is_saved() {
         (ColorScheme::Dark, ColorScheme::Dark)
     );
     saved(&file, "dark", |s| s.appearance == Appearance::Dark);
+    assert!(!shows_system_note(&settings), "not under Dark");
     settings.set_appearance_index(1);
     settings.invoke_choose_appearance(1);
     assert_eq!(
@@ -142,6 +151,7 @@ fn every_setting_applies_at_once_and_is_saved() {
         (ColorScheme::Light, ColorScheme::Light)
     );
     saved(&file, "light", |s| s.appearance == Appearance::Light);
+    assert!(!shows_system_note(&settings), "not under Light");
     // The About window opened now starts in the chosen scheme.
     ui.invoke_about();
     let about = main_window::about_window().unwrap();
@@ -271,7 +281,7 @@ fn every_setting_applies_at_once_and_is_saved() {
     // macOS adds the Quick Actions turned off, so the page says how to turn
     // them on while the switch is on. Only the property is set here, so this
     // machine's Finder menu is left alone.
-    let hint = "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions.";
+    let hint = "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions.";
     let shows_hint = |settings: &SettingsWindow| {
         ElementHandle::find_by_accessible_label(settings, hint)
             .next()
@@ -312,6 +322,8 @@ fn every_setting_applies_at_once_and_is_saved() {
         "Use the system language"
     );
     assert_eq!(settings.get_appearance_index(), 0);
+    settings.set_section(0);
+    assert!(shows_system_note(&settings), "System is explained again");
     assert_eq!(settings.get_after_index(), 0);
     assert!(settings.get_close_when_done());
     assert!(settings.get_remove_archive());
