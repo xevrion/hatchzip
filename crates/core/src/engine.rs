@@ -146,6 +146,19 @@ pub struct Job {
     found: Mutex<Vec<DamagedEntry>>,
     /// Paths of links already recorded in the journal, made only at the end.
     pending_links: Vec<PathBuf>,
+    /// Files finished and named since the last commit or resume point and
+    /// not flushed yet, where [`platform::DEFER_FILE_SYNC`] leaves that to
+    /// [`Job::flush_finished`]. Each run keeps its own: the tests run
+    /// extractions side by side in one process.
+    unflushed: Mutex<Vec<Unflushed>>,
+}
+
+/// A file waiting for [`Job::flush_finished`].
+struct Unflushed {
+    /// The entry, as the archive names it.
+    name: PathBuf,
+    at: PathBuf,
+    len: u64,
 }
 
 /// A file that was not at an entry's path when the run looked is there now,
@@ -906,6 +919,7 @@ impl Job {
             skipped: false,
             found: Mutex::default(),
             pending_links: Vec::new(),
+            unflushed: Mutex::default(),
         })
     }
 
@@ -1011,6 +1025,57 @@ impl Job {
         let mut found = std::mem::take(&mut *self.found.lock().unwrap_or_else(|e| e.into_inner()));
         found.sort_by(|a, b| a.path.cmp(&b.path));
         found
+    }
+
+    /// Notes a file finished at `at` without a flush, for the next commit or
+    /// resume point to flush.
+    fn defer_flush(&self, item: &Item, at: &Path) {
+        self.unflushed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Unflushed {
+                name: item.path.clone(),
+                at: at.to_path_buf(),
+                len: item.size,
+            });
+    }
+
+    /// Flushes every file noted by [`Job::defer_flush`], before anything
+    /// claims them. The archive is about to lose its copy of each, so one
+    /// that is gone or cannot be opened stops the run, as the read back
+    /// would, and the files stay noted. `restorable` says whether the advice
+    /// may offer `hatchzip restore`.
+    fn flush_finished(&self, out: &Path, restorable: bool) -> Result<()> {
+        remove_before_flush(out);
+        crash_point("before-flush");
+        let mut unflushed = self.unflushed.lock().unwrap_or_else(|e| e.into_inner());
+        let paths: Vec<PathBuf> = unflushed.iter().map(|u| u.at.clone()).collect();
+        // The test suite kills a run with half of them flushed.
+        let half = if cfg!(debug_assertions) {
+            paths.len() / 2
+        } else {
+            paths.len()
+        };
+        let flushed = platform::flush_files(&paths[..half]).and_then(|()| {
+            crash_point("mid-flush");
+            platform::flush_files(&paths[half..]).map_err(|(i, e)| (half + i, e))
+        });
+        if let Err((i, e)) = flushed {
+            let u = &unflushed[i];
+            let file = OnDisk {
+                name: &u.name,
+                at: &u.at,
+                from: 0,
+                len: u.len,
+                part: false,
+                restorable,
+            };
+            // A file that is gone or changed says more than the flush did.
+            file.check()?;
+            return Err(file.unflushed(e));
+        }
+        unflushed.clear();
+        Ok(())
     }
 
     /// `reread_from` is where the second decoding of the entry began: see
@@ -2444,8 +2509,9 @@ impl OpenFile {
         })
     }
 
-    /// Gives the finished file its metadata and its real name.
-    fn finish(self, shared: bool, flush: bool) -> Result<()> {
+    /// Gives the finished file its metadata and its real name. `flush` is
+    /// as in [`place`].
+    fn finish(self, job: &Job, flush: bool) -> Result<()> {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
@@ -2453,11 +2519,22 @@ impl OpenFile {
             self.file.set_modified(t)?;
         }
         platform::apply_mode(&self.file, self.item.mode)?;
-        if platform::SYNC_EACH_FILE {
+        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
             self.file.sync_all()?;
         }
         drop(self.file);
-        place(&self.part, &self.dest, shared, flush)
+        // A deferred flush reopens the file by its new name, which flushes
+        // that name as well.
+        place(
+            &self.part,
+            &self.dest,
+            job.shared,
+            flush && !platform::DEFER_FILE_SYNC,
+        )?;
+        if platform::DEFER_FILE_SYNC {
+            job.defer_flush(&self.item, &self.dest);
+        }
+        Ok(())
     }
 }
 
@@ -2876,6 +2953,8 @@ impl Run<'_> {
         let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
         // take back, since its archive bytes are about to be truncated.
+        self.job
+            .flush_finished(out, self.journal.resume.is_none())?;
         platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
             // Links are only recorded here and made at the end, so their
@@ -3497,7 +3576,7 @@ impl Run<'_> {
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);
-                    f.finish(self.job.shared, flush_names)
+                    f.finish(&self.job, flush_names)
                         .with_context(|| format!("extracting '{}'", path.display()))?;
                     written.extend(whole);
                     dirs.extend(parent);
@@ -3576,10 +3655,12 @@ impl Run<'_> {
                 .context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
+        self.job
+            .flush_finished(out, self.journal.resume.is_none())?;
         platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
-            // Files were flushed as they were finished; their names live in
-            // the folders, which may be new themselves.
+            // Files are flushed by now; their names live in the folders,
+            // which may be new themselves.
             let mut done = HashSet::new();
             for d in dirs.drain() {
                 let mut dir = Some(d.as_path());
@@ -4017,6 +4098,37 @@ impl OnDisk<'_> {
                 "'{name}' could not be read back after it was extracted, so nothing more was \
                  cut from the archive. {again}{}",
                 if_it_persists(self.restorable)
+            ),
+        };
+        anyhow::Error::new(e).context(Explained(report))
+    }
+
+    /// The file could not be opened or flushed before its batch was
+    /// claimed. Only a whole file is ever waiting for its flush.
+    fn unflushed(&self, e: io::Error) -> anyhow::Error {
+        self.unflushed_as(platform::unread_cause(&e), e)
+    }
+
+    /// What to say about a flush that failed with `e`, which the system
+    /// gave for `cause`.
+    fn unflushed_as(&self, cause: platform::Unread, e: io::Error) -> anyhow::Error {
+        let name = self.name.display();
+        let again = "Run the same command again to extract it again";
+        let persists = if_it_persists(self.restorable);
+        let report = match cause {
+            platform::Unread::Removed => return self.gone(),
+            platform::Unread::Blocked => {
+                let what = format!("'{name}'");
+                return blocked_if(|_| true, anyhow::Error::new(e), &what, self.restorable);
+            }
+            platform::Unread::Held => format!(
+                "'{name}' could not be flushed to disk after it was extracted, because another \
+                 program has the file open. Nothing more was cut from the archive. \
+                 {again}{persists}"
+            ),
+            platform::Unread::Other => format!(
+                "'{name}' could not be flushed to disk after it was extracted, so nothing more \
+                 was cut from the archive. {again}{persists}"
             ),
         };
         anyhow::Error::new(e).context(Explained(report))
@@ -5045,9 +5157,15 @@ impl DiskSink<'_> {
             }
             return passed;
         }
-        if let Err(e) = place(&part, &dest, self.shared, self.flush_names) {
+        // A deferred flush reopens the file by its new name, which flushes
+        // that name as well.
+        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        if let Err(e) = place(&part, &dest, self.shared, flush) {
             let _ = fs::remove_file(&part);
             return Err(e);
+        }
+        if platform::DEFER_FILE_SYNC {
+            job.defer_flush(item, &dest);
         }
         if let Some(written) = &mut self.written {
             written.push(Written {
@@ -5107,7 +5225,7 @@ impl DiskSink<'_> {
             dst.set_modified(t)?;
         }
         platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE {
+        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
             dst.sync_all()?;
         }
         Ok(())
@@ -5400,6 +5518,18 @@ fn test_knob(name: &str) -> Option<u32> {
         return None;
     }
     std::env::var(name).ok()?.parse().ok()
+}
+
+/// Lets the test suite remove a finished file before its batch or resume
+/// point is flushed, as antivirus software might:
+/// `HATCHZIP_REMOVE_BEFORE_FLUSH=<path>`, relative to the output folder.
+fn remove_before_flush(out: &Path) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(path) = std::env::var_os("HATCHZIP_REMOVE_BEFORE_FLUSH") {
+        let _ = fs::remove_file(out.join(path));
+    }
 }
 
 /// Lets the test suite kill the process at the two moments that matter for
@@ -6501,6 +6631,64 @@ mod tests {
         let gone = on_disk(0, true).report(Unread::Removed, io::Error::other("gone"));
         assert!(gone.to_string().contains("'a' disappeared"), "{gone}");
         assert!(gone.to_string().contains(trust), "{gone}");
+    }
+
+    /// The same for a file that could not be flushed before its batch was
+    /// claimed, which is always a whole file the archive still holds.
+    #[test]
+    fn each_cause_of_an_unflushed_file_has_its_own_report() {
+        use platform::Unread;
+        let at = Path::new("out").join("a");
+        let on_disk = |restorable| OnDisk {
+            name: Path::new("a"),
+            at: &at,
+            from: 0,
+            len: 9,
+            part: false,
+            restorable,
+        };
+        let says = |file: &OnDisk, cause| {
+            let e = file.unflushed_as(cause, io::Error::other("the system's text"));
+            assert!(format!("{e:#}").ends_with(": the system's text"), "{e:#}");
+            assert!(e.downcast_ref::<Explained>().is_some(), "{e:#}");
+            e.to_string()
+        };
+
+        let text = says(&on_disk(true), Unread::Held);
+        assert!(
+            text.contains(
+                "'a' could not be flushed to disk after it was extracted, because another \
+                 program has the file open. Nothing more was cut"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Run the same command again to extract it again"),
+            "{text}"
+        );
+        assert!(text.contains("`hatchzip restore`"), "{text}");
+        assert!(!text.contains("antivirus"), "{text}");
+        let text = says(&on_disk(false), Unread::Held);
+        assert!(!text.contains("restore"), "{text}");
+
+        let text = says(&on_disk(true), Unread::Other);
+        assert!(
+            text.contains(
+                "'a' could not be flushed to disk after it was extracted, so nothing more \
+                 was cut"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("another program"), "{text}");
+
+        let text = says(&on_disk(true), Unread::Blocked);
+        assert!(
+            text.contains("antivirus software stopped 'a' from being extracted"),
+            "{text}"
+        );
+
+        let gone = on_disk(true).unflushed_as(Unread::Removed, io::Error::other("gone"));
+        assert!(gone.to_string().contains("'a' disappeared"), "{gone}");
     }
 
     /// A write that a scanner refused says so and what to do, in front of

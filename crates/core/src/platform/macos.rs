@@ -11,7 +11,7 @@ pub(crate) use super::unix::file_link_count;
 
 pub use super::unix::{
     LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, file_identity, flush_renamed, foreign_owner, is_locked,
+    create_symlink_new, device, file_identity, flush_open, flush_renamed, foreign_owner, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
     name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
     open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_back_open,
@@ -249,6 +249,9 @@ pub const MAX_PATH_LEN: usize = 1023 - ".hatchzip-part".len();
 /// macOS has no `syncfs`. `File::sync_all` issues `F_FULLFSYNC` there, which
 /// is the only call that gets data past the drive's own cache.
 pub const SYNC_EACH_FILE: bool = true;
+
+/// Each file is flushed as it is finished.
+pub const DEFER_FILE_SYNC: bool = false;
 
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())

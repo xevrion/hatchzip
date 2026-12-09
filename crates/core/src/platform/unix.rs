@@ -207,6 +207,12 @@ pub fn read_back_open(path: &Path) -> io::Result<File> {
     open_read_no_follow(path)
 }
 
+/// Opens a finished file by its name to flush it. No other program can
+/// keep it from being opened here.
+pub fn flush_open(path: &Path) -> io::Result<File> {
+    open_existing_no_follow(path)
+}
+
 /// One read of a file opened by [`read_back_open`].
 pub fn read_back_read(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     use std::io::Read;
