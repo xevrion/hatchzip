@@ -606,6 +606,21 @@ fn killed_after_each_folder_is_removed() {
     crash_and_resume("pack-after-rmdir", &[0, 3, all - 1, all]);
 }
 
+/// A resume that finds the folder already removed says it is gone, not
+/// that it was kept.
+#[test]
+fn a_resume_after_the_folder_is_removed_says_it_is_gone() {
+    let t = tree();
+    crashed(&t, "pack-after-rmdir", folders(&t));
+    assert!(!t.src.exists());
+    let out = pack(&t, &[], &[]);
+    assert_ok(&out);
+    let said = text(&out.stdout);
+    assert!(said.contains("was removed"), "{said}");
+    assert!(!said.contains("it was kept"), "{said}");
+    assert_packed(&t, "resumed after the folder was removed");
+}
+
 /// Killed again and again, at the removal of every second file, until a
 /// run gets through.
 #[test]
