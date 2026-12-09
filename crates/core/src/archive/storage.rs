@@ -242,6 +242,22 @@ impl Storage {
         self.selected_volumes
     }
 
+    /// Refuses a split set holding a part that starts at or past `end`,
+    /// where the format's own data says the archive ends. Such a file only
+    /// has the set's name, like a leftover part of another download, and
+    /// extracting would delete it with the rest.
+    pub(crate) fn refuse_parts_past(&self, end: u64) -> Result<()> {
+        if let Some(stray) = self.parts.iter().skip(1).find(|p| p.start >= end) {
+            bail!(
+                "{} is named as a part of {}, but the archive ends before it, so it belongs to \
+                 something else. Move it away and try again. Nothing was modified",
+                stray.path.display(),
+                self.primary().display()
+            );
+        }
+        Ok(())
+    }
+
     /// The name the volume after the last one would have, next to the first
     /// one, for a set whose names say nothing about how many there are. A
     /// split ZIP's names do: it ends with its `.zip`.

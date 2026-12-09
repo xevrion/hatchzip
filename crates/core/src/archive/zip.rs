@@ -83,10 +83,19 @@ pub fn open(
     let mut zip = open_archive(move || storage.reader(tail.clone()))?;
     let (tail_start, refusal) = match resuming {
         Some(t) => (t.start, None),
-        None => (
-            fresh_checks(&mut zip, storage.reader(None))?,
-            index_doubt(storage, &mut zip)?,
-        ),
+        None => {
+            // A `.zip.001` set ends with its end record; a part after it
+            // has the set's name and nothing else of it.
+            if storage.parts().len() > 1
+                && let Some(end) = index_end(storage, &zip)?
+            {
+                storage.refuse_parts_past(end)?;
+            }
+            (
+                fresh_checks(&mut zip, storage.reader(None))?,
+                index_doubt(storage, &mut zip)?,
+            )
+        }
     };
     listing("zip", storage, zip, tail_start, password, refusal, names)
 }
@@ -609,12 +618,7 @@ fn index_doubt<R: Read + Seek>(
     let mut from = base;
     let mut claimed = Vec::with_capacity(candidates.len());
     for &at in &candidates {
-        let start = if at >= 20 && u32_at(&t, at - 20) == Some(ZIP64_LOCATOR) {
-            zip64_end_for_locator(&mut r, &t, base, at - 20)
-                .and_then(|(end, rec)| end.checked_sub(u64_at(&rec, 40)?))
-        } else {
-            u32_at(&t, at + 12).and_then(|s| (base + at as u64).checked_sub(u64::from(s)))
-        };
+        let start = claimed_start(&mut r, &t, base, at);
         if let Some(start) = start.filter(|&start| start >= lowest) {
             from = from.min(start);
         }
@@ -674,6 +678,34 @@ fn index_doubt<R: Read + Seek>(
         });
     }
     Ok((holding.len() > 1).then(|| two.into()))
+}
+
+/// Where the central directory the end record at `at` in `t` (which starts
+/// at `base` in the archive) claims begins, reading the ZIP64 end record
+/// where a locator comes before it.
+fn claimed_start(r: &mut Reader, t: &[u8], base: u64, at: usize) -> Option<u64> {
+    if at >= 20 && u32_at(t, at - 20) == Some(ZIP64_LOCATOR) {
+        zip64_end_for_locator(r, t, base, at - 20)
+            .and_then(|(end, rec)| end.checked_sub(u64_at(&rec, 40)?))
+    } else {
+        u32_at(t, at + 12).and_then(|s| (base + at as u64).checked_sub(u64::from(s)))
+    }
+}
+
+/// Where the index the zip crate read ends: after the comment of the end
+/// record that claims its central directory. `None` if no record near the
+/// end claims it, which [`index_doubt`] and the crate itself deal with.
+fn index_end<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result<Option<u64>> {
+    let len = storage.original_len();
+    let want = len.min(END_SEARCH);
+    let base = len - want;
+    let mut r = storage.reader(None);
+    let t = read_at(&mut r, base, want as usize)?;
+    let own = zip.central_directory_start();
+    Ok(eocd_candidates(&t)
+        .into_iter()
+        .find(|&at| claimed_start(&mut r, &t, base, at) == Some(own))
+        .map(|at| base + at as u64 + 22 + u64::from(u16_at(&t, at + 20).unwrap_or(0))))
 }
 
 const CDFH: u32 = 0x0201_4b50;
