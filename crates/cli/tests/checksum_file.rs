@@ -1,0 +1,311 @@
+//! `extract` with a checksum file next to the archive: `SHA256SUMS`,
+//! `sha256sums.txt` or `<archive>.sha256` is checked like `--sha256`, before
+//! anything is modified.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use common::*;
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+fn files() -> Files {
+    let mut files = Files::new();
+    files.insert("one.txt".into(), noise(20_000, 1));
+    files.insert("sub/two.txt".into(), noise(20_000, 2));
+    files.insert("three.txt".into(), noise(20_000, 3));
+    files
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn run(archive: &Path, out: &Path, more: &[&str], env: &[(&str, &str)]) -> Output {
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+    args.extend(more);
+    hatchzip(&args, env)
+}
+
+fn stdout(run: &Output) -> String {
+    String::from_utf8_lossy(&run.stdout).into_owned()
+}
+
+/// The run stopped on the hash, and left everything as it was.
+fn assert_refused(run: &Output, before: &[(PathBuf, Vec<u8>)], out: &Path, names: &[&str]) {
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("does not match"), "{stderr}");
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+    for name in names {
+        assert!(stderr.contains(name), "{name} is not in: {stderr}");
+    }
+    assert_unchanged(before);
+    assert_no_side_files(&before[0].0);
+    assert!(!out.exists(), "the output folder should not exist");
+}
+
+#[test]
+fn a_matching_sums_file_extracts() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap());
+    // Other downloads are listed in the same file.
+    let sums = format!(
+        "{}  other.iso\n{sha}  game.tar\n{}  game.tar.old\n",
+        hex(b"other"),
+        hex(b"old")
+    );
+    fs::write(tmp.path().join("SHA256SUMS"), sums).unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    let stdout = stdout(&done);
+    assert!(stdout.contains("SHA-256 matches"), "{stdout}");
+    assert!(stdout.to_lowercase().contains("sha256sums"), "{stdout}");
+    assert_tree(&out, &files());
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_different_hash_in_a_sidecar_changes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let before = snapshot(&archive);
+    // The hash alone, as some sites give it.
+    fs::write(
+        tmp.path().join("game.tar.sha256"),
+        format!("{}\n", hex(b"something else")),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let run = run(&archive, &out, &[], &[]);
+    assert_refused(
+        &run,
+        &before,
+        &out,
+        &[
+            "the archive's SHA-256",
+            "game.tar.sha256",
+            "--no-checksum-file",
+        ],
+    );
+}
+
+#[test]
+fn the_name_as_spelled_on_disk_wins_over_another_case() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap());
+    // GAME.tar is another file where names keep case apart.
+    fs::write(
+        tmp.path().join("SHA256SUMS"),
+        format!("{}  GAME.tar\n{sha}  game.tar\n", hex(b"something else")),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(
+        stdout(&done).contains("SHA-256 matches"),
+        "{}",
+        stdout(&done)
+    );
+    assert_tree(&out, &files());
+}
+
+#[test]
+fn binary_mode_lines_are_read() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let before = snapshot(&archive);
+    let sums = tmp.path().join("sha256sums.txt");
+    let out = tmp.path().join("out");
+
+    fs::write(&sums, format!("{} *game.tar\r\n", hex(b"something else"))).unwrap();
+    assert_refused(
+        &run(&archive, &out, &[], &[]),
+        &before,
+        &out,
+        &["sha256sums.txt"],
+    );
+
+    fs::write(&sums, format!("{} *game.tar\r\n", hex(&before[0].1))).unwrap();
+    assert_ok(&run(&archive, &out, &[], &[]));
+    assert_tree(&out, &files());
+}
+
+#[test]
+fn a_file_that_does_not_list_the_archive_is_not_used() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let wrong = hex(b"something else");
+    // Another name, and the same name in another folder.
+    fs::write(
+        tmp.path().join("SHA256SUMS"),
+        format!("{wrong}  other.tar\n{wrong}  elsewhere/game.tar\n"),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(!stdout(&done).contains("SHA-256"), "{}", stdout(&done));
+    assert_tree(&out, &files());
+}
+
+#[test]
+fn a_split_set_is_checked_volume_by_volume() {
+    let tmp = TempDir::new().unwrap();
+    let whole = tar_of(tmp.path(), "game.tar", &files());
+    let first = split_up(&whole, 3);
+    let before = snapshot(&first);
+    assert_eq!(before.len(), 3);
+    let line = |i: usize, bytes: &[u8]| format!("{}  game.tar.00{}\n", hex(bytes), i + 1);
+    let sums = tmp.path().join("SHA256SUMS");
+    let out = tmp.path().join("out");
+
+    // The second volume is not the one that was listed.
+    let listed: String = (0..3)
+        .map(|i| {
+            line(
+                i,
+                if i == 1 {
+                    b"different"
+                } else {
+                    &before[i].1[..]
+                },
+            )
+        })
+        .collect();
+    fs::write(&sums, listed).unwrap();
+    assert_refused(
+        &run(&first, &out, &[], &[]),
+        &before,
+        &out,
+        &["game.tar.002", "SHA256SUMS"],
+    );
+
+    let listed: String = (0..3).map(|i| line(i, &before[i].1)).collect();
+    fs::write(&sums, listed).unwrap();
+    let done = run(&first, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(
+        stdout(&done).contains("3 of 3 volumes"),
+        "{}",
+        stdout(&done)
+    );
+    assert_tree(&out, &files());
+}
+
+#[test]
+fn a_split_set_listed_under_its_joined_name_is_hashed_joined() {
+    let tmp = TempDir::new().unwrap();
+    let whole = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&whole).unwrap());
+    let first = split_up(&whole, 3);
+    let before = snapshot(&first);
+    let sums = tmp.path().join("game.tar.sha256");
+    let out = tmp.path().join("out");
+
+    // The first volume's hash is not the hash of the set.
+    fs::write(&sums, format!("{}  game.tar\n", hex(&before[0].1))).unwrap();
+    assert_refused(
+        &run(&first, &out, &[], &[]),
+        &before,
+        &out,
+        &["all volumes joined"],
+    );
+
+    fs::write(&sums, format!("{sha}  game.tar\n")).unwrap();
+    assert_ok(&run(&first, &out, &[], &[]));
+    assert_tree(&out, &files());
+}
+
+#[test]
+fn no_checksum_file_skips_the_file() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    fs::write(
+        tmp.path().join("SHA256SUMS"),
+        format!("{}  game.tar\n", hex(b"something else")),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &["--no-checksum-file"], &[]);
+    assert_ok(&done);
+    assert!(!stdout(&done).contains("SHA-256"), "{}", stdout(&done));
+    assert_tree(&out, &files());
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_hash_that_was_given_wins_over_the_file() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let before = snapshot(&archive);
+    let sha = hex(&before[0].1);
+    let wrong = hex(b"something else");
+    let sums = tmp.path().join("SHA256SUMS");
+    let out = tmp.path().join("out");
+
+    // A file that matches does not let a wrong --sha256 through.
+    fs::write(&sums, format!("{sha}  game.tar\n")).unwrap();
+    assert_refused(
+        &run(&archive, &out, &["--sha256", &wrong], &[]),
+        &before,
+        &out,
+        &[],
+    );
+
+    fs::write(&sums, format!("{wrong}  game.tar\n")).unwrap();
+    let done = run(&archive, &out, &["--sha256", &sha], &[]);
+    assert_ok(&done);
+    assert!(!stdout(&done).contains("SHA256SUMS"), "{}", stdout(&done));
+    assert_tree(&out, &files());
+}
+
+#[test]
+fn a_resumed_extraction_skips_the_file() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap());
+    fs::write(tmp.path().join("SHA256SUMS"), format!("{sha}  game.tar\n")).unwrap();
+    let out = tmp.path().join("out");
+
+    let crashed = run(
+        &archive,
+        &out,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert!(stdout(&crashed).contains("SHA-256 matches"));
+    assert!(side_files(&archive)[0].exists());
+
+    // The archive is cut now, so the listed hash cannot match, and is not
+    // asked to.
+    let resumed = run(&archive, &out, &[], &[]);
+    assert_ok(&resumed);
+    let stdout = stdout(&resumed);
+    assert!(
+        stdout.contains("Skipping the check against SHA256SUMS"),
+        "{stdout}"
+    );
+    assert_tree(&out, &files());
+    assert_consumed(&archive);
+}

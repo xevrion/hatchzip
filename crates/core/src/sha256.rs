@@ -3,15 +3,16 @@
 //! partial or different one.
 
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-use crate::archive::storage::Storage;
+use crate::archive::storage::{Storage, split_suffix};
 
 /// A SHA-256 digest, written as 64 hex digits in either case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +51,38 @@ pub fn check_sha256(
     expected: &Sha256Sum,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    storage.expect_reads(storage.parts().iter().map(|part| part.len).sum());
+    check(storage, Some(expected), &[], None, cancelled)
+}
+
+/// One pass over the volumes for both kinds of hash: `whole` is of all of
+/// them joined, `volumes[i]` of volume `i` alone. A volume nothing asks
+/// about is not read. `listed_in` names the file the hashes came from, for
+/// the message.
+fn check(
+    storage: &Storage,
+    whole: Option<&Sha256Sum>,
+    volumes: &[Option<Sha256Sum>],
+    listed_in: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let own = |i: usize| volumes.get(i).copied().flatten();
+    let wanted = |i: usize| whole.is_some() || own(i).is_some();
+    let parts = storage.parts();
+    storage.expect_reads(
+        (0..parts.len())
+            .filter(|&i| wanted(i))
+            .map(|i| parts[i].len)
+            .sum(),
+    );
     let reads = storage.reads();
-    let mut hasher = Sha256::new();
+    let source = listed_in.map_or(String::new(), |file| format!(", as {file} lists it"));
+    let mut joined = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
-    for part in storage.parts() {
+    for (i, part) in parts.iter().enumerate() {
+        if !wanted(i) {
+            continue;
+        }
+        let mut alone = Sha256::new();
         let mut file = File::open(&part.path).with_context(|| {
             format!(
                 "opening {} to check its SHA-256. Nothing was modified",
@@ -82,24 +110,211 @@ pub fn check_sha256(
                     part.path.display()
                 );
             }
-            hasher.update(&buf[..n]);
+            if whole.is_some() {
+                joined.update(&buf[..n]);
+            }
+            if own(i).is_some() {
+                alone.update(&buf[..n]);
+            }
             left -= n as u64;
             reads.done.fetch_add(n as u64, Ordering::Relaxed);
         }
+        if let Some(expected) = own(i) {
+            let found = Sha256Sum(alone.finalize().into());
+            if found != expected {
+                bail!(
+                    "the SHA-256 of {} does not match: a partial or different download? \
+                     Expected {expected}{source}, found {found}. Nothing was modified",
+                    file_name(&part.path)
+                );
+            }
+        }
     }
-    let found = Sha256Sum(hasher.finalize().into());
-    if found != *expected {
-        let joined = if storage.parts().len() > 1 {
-            ", taken over all volumes joined in order"
-        } else {
-            ""
-        };
-        bail!(
-            "the archive's SHA-256 does not match: a partial or different download? \
-             Expected {expected}, found {found}{joined}. Nothing was modified"
-        );
+    if let Some(expected) = whole {
+        let found = Sha256Sum(joined.finalize().into());
+        if found != *expected {
+            let joined = if parts.len() > 1 {
+                ", taken over all volumes joined in order"
+            } else {
+                ""
+            };
+            bail!(
+                "the archive's SHA-256 does not match: a partial or different download? \
+                 Expected {expected}{source}, found {found}{joined}. Nothing was modified"
+            );
+        }
     }
     Ok(())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A checksum file found next to the archive that lists it: `SHA256SUMS`,
+/// `sha256sums.txt` or `<archive>.sha256`, as `sha256sum` writes them. It
+/// can only stop a run. Anyone who can change the archive can change the
+/// file next to it, so a match proves nothing more than a whole download.
+#[derive(Debug)]
+pub struct ChecksumFile {
+    path: PathBuf,
+    whole: Option<Sha256Sum>,
+    volumes: Vec<Option<Sha256Sum>>,
+}
+
+/// Larger than any list of hashes for one folder, and small enough to read
+/// whole without thinking about it.
+const LARGEST_CHECKSUM_FILE: u64 = 4 << 20;
+
+impl ChecksumFile {
+    /// The first of the checksum files next to the archive that has a hash
+    /// for it, by file name: for the archive itself, for a split set under
+    /// the name its volumes join to (`game.7z` for `game.7z.001`), or for
+    /// single volumes.
+    pub fn find(storage: &Storage) -> Option<Self> {
+        let primary = storage.primary();
+        let dir = primary.parent().unwrap_or(Path::new(""));
+        let parts: Vec<String> = storage
+            .parts()
+            .iter()
+            .map(|part| file_name(&part.path))
+            .collect();
+        // Only numbered volumes join to a name of their own. Every name of
+        // a RAR set or a split ZIP is one of its volumes.
+        let joined = (parts.len() > 1)
+            .then(|| split_suffix(primary))
+            .flatten()
+            .map(|(base, ..)| file_name(&base));
+
+        // A hash alone on a line names no file, so it is only taken from
+        // the file named after the one it is of.
+        let mut candidates = vec![(format!("{}.sha256", file_name(primary)), parts.first())];
+        if let Some(joined) = &joined {
+            candidates.push((format!("{joined}.sha256"), Some(joined)));
+        }
+        for name in [
+            "SHA256SUMS",
+            "sha256sums.txt",
+            "SHA256SUMS.txt",
+            "sha256sums",
+        ] {
+            candidates.push((name.to_string(), None));
+        }
+
+        for (name, bare) in candidates {
+            let path = dir.join(name);
+            // Not a folder, a pipe that would never end, or something too
+            // large to be a list of hashes.
+            let small_file = fs::metadata(&path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_CHECKSUM_FILE);
+            if !small_file {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let mut whole = None;
+            let mut volumes = vec![None; parts.len()];
+            let sums = parse(&String::from_utf8_lossy(&bytes), bare.map(String::as_str));
+            // Names spelled exactly as on disk first, so a file that lists
+            // both game.zip and GAME.zip gives each its own hash. Ignoring
+            // case only fills what is still missing.
+            for exact in [true, false] {
+                for (listed, sum) in &sums {
+                    let named = |name: &String| {
+                        if exact {
+                            name == listed
+                        } else {
+                            name.eq_ignore_ascii_case(listed)
+                        }
+                    };
+                    // The first hash a name has is the one kept.
+                    let slot = if joined.as_ref().is_some_and(named)
+                        || (parts.len() == 1 && named(&parts[0]))
+                    {
+                        &mut whole
+                    } else if let Some(i) = parts.iter().position(named) {
+                        &mut volumes[i]
+                    } else {
+                        continue;
+                    };
+                    slot.get_or_insert(*sum);
+                }
+            }
+            if whole.is_some() || volumes.iter().any(Option::is_some) {
+                return Some(Self {
+                    path,
+                    whole,
+                    volumes,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The hash the file has for the whole archive, if it has one.
+    pub fn whole(&self) -> Option<&Sha256Sum> {
+        self.whole.as_ref()
+    }
+
+    /// How many of the archive's volumes the file has a hash for.
+    pub fn volumes(&self) -> usize {
+        self.volumes.iter().flatten().count()
+    }
+
+    /// Compares the archive with every hash the file has for it, reading
+    /// each volume once. `storage` is the one the file was found for.
+    pub fn check(&self, storage: &Storage, cancelled: &dyn Fn() -> bool) -> Result<()> {
+        check(
+            storage,
+            self.whole.as_ref(),
+            &self.volumes,
+            Some(&file_name(&self.path)),
+            cancelled,
+        )
+    }
+}
+
+/// The lines `sha256sum` writes: the hash, a space, then a space (text) or a
+/// `*` (binary) and the name. Lines of anything else are passed over, and so
+/// are names in another folder. `bare` is the name a hash alone on its line
+/// is given.
+fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Sha256Sum)> {
+    let mut sums = Vec::new();
+    for line in content.lines() {
+        // Notepad and PowerShell start a file with a byte order mark.
+        let line = line.trim_start_matches('\u{feff}').trim_end();
+        let Some((hex, rest)) = line.split_at_checked(64) else {
+            continue;
+        };
+        let Ok(sum) = hex.parse::<Sha256Sum>() else {
+            continue;
+        };
+        if rest.is_empty() {
+            if let Some(name) = bare {
+                sums.push((name.to_string(), sum));
+            }
+            continue;
+        }
+        let Some(rest) = rest.strip_prefix([' ', '\t']) else {
+            continue;
+        };
+        // Written by hand, the second character is often left out.
+        let name = rest.strip_prefix([' ', '*']).unwrap_or(rest);
+        let name = name.strip_prefix("./").unwrap_or(name);
+        if name.is_empty() || name.contains(['/', '\\']) {
+            continue;
+        }
+        sums.push((name.to_string(), sum));
+    }
+    sums
 }
 
 #[cfg(test)]
@@ -120,5 +335,26 @@ mod tests {
         for bad in ["", "abc", &"g".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
             assert!(bad.parse::<Sha256Sum>().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn reads_the_lines_sha256sum_writes() {
+        let (a, b) = ("a".repeat(64), "B".repeat(64));
+        let content = format!(
+            "\u{feff}{a}  text.zip\r\n{b} *binary.zip\n{a} ./one space.zip\n\
+             # a comment\n{a}  sub/elsewhere.zip\n{a}\nSHA256 (bsd.zip) = {a}\nshort  x.zip\n"
+        );
+        let names = |bare| -> Vec<String> {
+            parse(&content, bare)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(None), ["text.zip", "binary.zip", "one space.zip"]);
+        assert_eq!(
+            names(Some("game.zip")),
+            ["text.zip", "binary.zip", "one space.zip", "game.zip"]
+        );
+        assert_eq!(parse(&content, None)[1].1, b.parse().unwrap());
     }
 }
