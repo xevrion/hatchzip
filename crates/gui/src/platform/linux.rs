@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Files;
@@ -19,8 +19,29 @@ pub const DEFAULT_RENDERER: Option<&str> = None;
 /// those open the release page. The app itself never connects to the
 /// network.
 pub fn update_url() -> String {
-    let appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .and_then(|v| std::fs::canonicalize(v).ok())
+    };
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    let appimage = runs_from_appimage(
+        var("APPIMAGE").as_deref(),
+        var("APPDIR").as_deref(),
+        exe.as_deref(),
+    );
     update_url_for(appimage, cfg!(target_arch = "x86_64"))
+}
+
+/// A deb or rpm install started from a launcher that is itself an AppImage
+/// inherits that launcher's `$APPIMAGE` and `$APPDIR`, so the variables
+/// alone don't say this app is one. It is when the running executable is
+/// the AppImage or sits inside the folder it was mounted or extracted to.
+fn runs_from_appimage(appimage: Option<&Path>, appdir: Option<&Path>, exe: Option<&Path>) -> bool {
+    let (Some(appimage), Some(exe)) = (appimage, exe) else {
+        return false;
+    };
+    exe == appimage || appdir.is_some_and(|dir| exe.starts_with(dir))
 }
 
 fn update_url_for(appimage: bool, x86_64: bool) -> String {
@@ -64,6 +85,39 @@ pub fn drag_out(_window: &slint::Window, _drag: crate::drag::Drag) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_executable_inside_the_appimage_counts() {
+        let appimage = Path::new("/home/sam/Apps/HatchZip-x86_64.AppImage");
+        let mount = Path::new("/tmp/.mount_HatchZabc123");
+        let inside = Path::new("/tmp/.mount_HatchZabc123/usr/bin/hatchzip-gui");
+        assert!(runs_from_appimage(
+            Some(appimage),
+            Some(mount),
+            Some(inside)
+        ));
+        assert!(runs_from_appimage(Some(appimage), None, Some(appimage)));
+
+        // A package install launched from another AppImage's launcher.
+        let launcher = Path::new("/home/sam/Apps/Launcher.AppImage");
+        let launcher_mount = Path::new("/tmp/.mount_Launchxyz");
+        let installed = Path::new("/usr/bin/hatchzip-gui");
+        assert!(!runs_from_appimage(
+            Some(launcher),
+            Some(launcher_mount),
+            Some(installed)
+        ));
+        assert!(!runs_from_appimage(Some(launcher), None, Some(installed)));
+        // A sibling folder that only shares the mount's name as a prefix.
+        assert!(!runs_from_appimage(
+            Some(launcher),
+            Some(launcher_mount),
+            Some(Path::new("/tmp/.mount_Launchxyz2/usr/bin/hatchzip-gui"))
+        ));
+
+        assert!(!runs_from_appimage(None, Some(mount), Some(inside)));
+        assert!(!runs_from_appimage(Some(appimage), Some(mount), None));
+    }
 
     #[test]
     fn an_appimage_downloads_the_new_appimage() {
