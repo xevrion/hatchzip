@@ -89,6 +89,10 @@ pub(super) fn describe<R: Read>(
     let header = e.header();
     let name = String::from_utf8_lossy(&e.path_bytes()).into_owned();
     let kind = match header.entry_type() {
+        // V7 tar has no folder type and ends a folder's name with `/`
+        // instead, as bsdtar still writes it. GNU tar, bsdtar and Python's
+        // tarfile read such an entry as a folder.
+        EntryType::Regular | EntryType::Continuous if name.ends_with('/') => Kind::Dir,
         EntryType::Regular | EntryType::Continuous => Kind::File,
         EntryType::Directory => Kind::Dir,
         EntryType::Symlink => Kind::Symlink,
