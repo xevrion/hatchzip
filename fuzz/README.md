@@ -1,6 +1,6 @@
 # Fuzzing
 
-These targets feed mutated archives to the parsers and decoders in `crates/core` with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer. Each input is written to a file in a temporary folder of its own per process, then taken through the read-only path of `hatchzip test`: `session::open` without write access, the space check's replay of every unit (`Job::space_needed`), the restart point report of `hatchzip check` for blocks of any size (`Job::block_restarts`), then `Job::verify`, which decodes every unit and writes nothing. Nothing is extracted, since extraction deletes its input.
+These targets feed mutated archives to the parsers and decoders in `crates/core` with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer. Each input is written to a file in a temporary folder of its own per process, then taken through the read-only path of `hatchzip test`: `session::open` without write access, the space check's replay of every unit (`Job::space_needed`), the question whether the archive can be extracted in place (`Job::in_place_refusal`), the restart point report of `hatchzip check` for blocks of any size (`Job::block_restarts`), then `Job::verify`, which decodes every unit and writes nothing. Nothing is extracted, since extraction deletes its input.
 
 An error is the expected result for a damaged archive. Only a panic, a crash, a hang or running out of memory is a finding.
 
@@ -39,6 +39,9 @@ Each target writes its input under a fixed name. The format is still recognized 
 | `sevenz` | `a.7z` | The 7z header parser and layout checks (block offsets, empty blocks, headers inside packed data), the LZMA2 chunk header walk behind `check`'s restart point report (`archive/lzma2.rs`), and the sevenz-rust2 decoders: LZMA, LZMA2, BCJ, deflate, bzip2, PPMd and zstd. |
 | `tar` | `a.tar` | The tar reader: GNU long names, pax records and global headers, links, hard links listed before their file, and entries that run past the end of the file. |
 | `targz` | `a.tar.gz` | The gzip header and member reader, the resumable deflate decoder and the tar parser that runs inside it, all of which `targz::open` drives over the whole stream while it opens. |
+| `tarxz` | `a.tar.xz` | The xz container parser (`archive/xz.rs`: stream header and footer, the index, block headers and their filter chains, stream padding and concatenated streams), then the block walk in `archive/tarxz.rs` with its CRC-32 and CRC-64 checks, the lzma-rust2 LZMA2, BCJ and delta decoders and the tar parser. |
+| `tarzst` | `a.tar.zst` | The zstd frame walk in `archive/tarzst.rs` (frame headers, windows, dictionary IDs, block headers, checksum flags and skippable frames), then libzstd decoding one bounded frame at a time into the tar parser. |
+| `tarbz2` | `a.tar.bz2` | The bzip2 block scan in `archive/tarbz2.rs`: block and end signatures at any bit offset, the trial decode that accepts a boundary, block and stream CRCs, concatenated streams, and the tar parser. |
 | `sniff` | `archive` | Format detection from the content alone, then whichever reader it picks. |
 | `rar` | `a.rar` | The RAR 4 and RAR 5 header reader in `archive/rar.rs`, then UnRAR's decoding. Built only with `--features rar`, which compiles UnRAR's C++ source, and not run in CI. |
 
@@ -48,10 +51,12 @@ Every target writes a single volume, so split sets are not covered. Encrypted ar
 
 These keep the fuzzer from reporting a slow or large archive as a finding:
 
-- Inputs over 256 KiB are skipped (`MAX_INPUT` in `src/lib.rs`). A compressed tar is decoded whole while it opens, before any size can be checked, and deflate expands at most about 1032 to 1, so this bounds that pass.
+- Inputs over 256 KiB are skipped (`MAX_INPUT` in `src/lib.rs`). A compressed tar is decoded whole while it opens, before any size can be checked, and deflate expands at most about 1032 to 1, so this bounds that pass. Bzip2, xz and zstd have no such bound. Their compressed tars are also decoded whole while they open, and a bzip2 block of a few hundred bytes can hold tens of megabytes of one repeated byte, so an input made of many such blocks, each passing its CRC, could take longer than the timeout without anything being wrong. A timeout in `tarxz`, `tarzst` or `tarbz2` is read with that in mind: it is a finding only when the time is not explained by the size of what the input decodes to.
 - An archive that declares more than 16 MiB of output is opened and planned but not decoded. Every reader stops at the size its entries declare, so a few bytes that declare gigabytes cost nothing.
 - `-rss_limit_mb=4096` sits just above the largest dictionary a 7z or ZIP archive can declare, which decoders allocate in one piece.
 
 ## Seeds
 
 The seeds in `corpus/` are small archives of 16 KiB at most. The codec samples come from `crates/cli/tests/fixtures/codecs`, and the RAR seeds are single volumes from `crates/cli/tests/fixtures/rar`. The rest were written by Python 3.14's `zipfile`, `tarfile` and `zlib` modules, Info-ZIP 3.0, 7-Zip 25.01 (with uncompressed headers, so mutations reach the header parser rather than an LZMA stream around it), GNU tar 1.35 and pigz 2.8. `sevenz/lzma2-resets.7z` is from 7-Zip 26.05 (`-mhc=off -m0=lzma2:d=64k:c=64k -mmt=4`), which makes its one block restart the dictionary every 64 KiB of output.
+
+The `tarxz`, `tarzst` and `tarbz2` seeds all hold `tar/gnutar.tar`, whole or cut in two at byte 3584, compressed by xz 5.8.4, zstd and pzstd 1.6.0 and bzip2 1.0.8. The xz seeds cover one block (`-T1`), 2 KiB blocks with and without sizes in their headers (`-T2` and `-T1` with `--block-size=2048`), each check type, the x86 BCJ and delta filters, and two streams with and without padding. The zstd seeds cover one frame, two frames, frames without a checksum, frames compressed from a pipe so the header names a window instead of a content size, `pzstd`'s skippable frame and a skippable frame at the end. `tarbz2/streams.tar.bz2` is an empty stream and one stream per half; the two `false-magic` seeds come from `crates/cli/tests/fixtures/tarbz2`. `sniff` has one seed of each under a name without an extension.

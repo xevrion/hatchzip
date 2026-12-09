@@ -93,4 +93,21 @@ export global Messages {
     public function test-cancelled() -> string { return @tr("Test cancelled. The archive was not modified."); }
     public function extraction-cancelled() -> string { return @tr("Extraction cancelled. The archive was not modified."); }
     public function joined(first: string, second: string) -> string { return @tr("{} {}", first, second); }
+
+    public function damaged-done() -> string { return @tr("Extraction complete except for the damaged entries."); }
+    public function damaged-count(n: int, count: string) -> string { return @tr("1 entry is damaged in the archive and was not extracted whole." | "{} entries are damaged in the archive and were not extracted whole." % n, count); }
+    public function damaged-list-saved(path: string) -> string { return @tr("This list is saved in {}.", path); }
+    public function damaged-offer(keeping: bool) -> string {
+        return keeping ? @tr("An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost.") : @tr("An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved.");
+    }
+    // kind: 0 nothing could be decoded, 1 follows a damaged entry in a solid
+    // block, 2 fails its checksum, 3 stopped decoding part of the way, 4 all of
+    // it came out but the decoder did not end cleanly.
+    public function damaged-line(path: string, kind: int, saved: string, size: string, saved-as: string) -> string {
+        if (kind == 0) { return @tr("{}: nothing could be decoded, so nothing was saved.", path); }
+        if (kind == 1) { return @tr("{}: lost with nothing saved, since it follows a damaged entry in the same solid block.", path); }
+        if (kind == 2) { return @tr("{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong.", path, saved, saved-as); }
+        if (kind == 3) { return @tr("{}: {} of {} saved as {}, where its data stopped decoding.", path, saved, size, saved-as); }
+        return @tr("{}: {} saved as {}, but its data did not decode cleanly to the end.", path, saved, saved-as);
+    }
 }

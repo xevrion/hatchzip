@@ -1258,6 +1258,11 @@ pub(crate) fn check_destination(out: &Path, resuming: bool) -> Result<()> {
     }
 }
 
+/// Free space on the disk holding `out`, for a front end that waits for more.
+pub fn free_space(out: &Path) -> Result<u64> {
+    fsutil::available_space(out)
+}
+
 /// The space plan for extracting `job` into `out`, keeping the archive or
 /// not. For a half-extracted archive, `keep_archive` must be what its
 /// journal says; see [`keeps_archive`].

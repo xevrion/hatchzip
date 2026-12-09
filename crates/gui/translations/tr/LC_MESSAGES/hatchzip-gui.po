@@ -634,3 +634,41 @@ msgstr "{} adlı RAR parçasını seçin"
 
 msgid "RAR volume {} is still missing. Reopen the archive to try again."
 msgstr "{} RAR parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "Çıkarma, hasarlı öğeler dışında tamamlandı."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "Arşivde 1 öğe hasarlı ve tamamen çıkarılamadı."
+msgstr[1] "Arşivde {} öğe hasarlı ve tamamen çıkarılamadı."
+
+msgid "This list is saved in {}."
+msgstr "Bu liste {} içine kaydedildi."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "Arşivdeki bir öğe hasarlı: verisi çözülemiyor. HatchZip hasarlı öğeleri atlayıp devam edebilir. Her birinden çözülebilen kısım, adına .damaged eklenerek kaydedilir; diğer öğeler her zamanki gibi çıkarılır. Arşiv korunur, bu yüzden hiçbir şey kaybolmaz."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "Arşivdeki bir öğe hasarlı: verisi çözülemiyor. HatchZip hasarlı öğeleri atlayıp devam edebilir. Her birinden çözülebilen kısım, adına .damaged eklenerek kaydedilir; diğer öğeler her zamanki gibi çıkarılır. Ardından hasarlı öğelerin verisi, geri kalanlarla birlikte arşivden silinir; böylece başka hiçbir program bunları yeniden okumayı deneyemez. Katı blokta, çözülemeyen verinin ardından gelen dosyalar hiçbir şey kaydedilmeden kaybolur."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: hiçbir şey çözülemedi, bu yüzden hiçbir şey kaydedilmedi."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: hiçbir şey kaydedilmeden kayboldu, çünkü aynı katı bloktaki hasarlı bir öğenin ardından geliyor."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: {}, {} olarak kaydedildi; ancak verisi sağlama toplamıyla uyuşmuyor, bu yüzden bir kısmı yanlış."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{0}: {2} içinden {1} kadarı {3} olarak kaydedildi; verisi bu noktadan sonra çözülemiyor."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: {}, {} olarak kaydedildi; ancak verisi sonuna kadar hatasız çözülemedi."
+
+msgid "Remove their data and continue"
+msgstr "Verilerini sil ve devam et"
+
+msgid "Continue past damaged entries"
+msgstr "Hasarlı öğeleri atlayıp devam et"

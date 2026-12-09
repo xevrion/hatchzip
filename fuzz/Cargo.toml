@@ -54,6 +54,27 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tarxz"
+path = "fuzz_targets/tarxz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tarzst"
+path = "fuzz_targets/tarzst.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tarbz2"
+path = "fuzz_targets/tarbz2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sniff"
 path = "fuzz_targets/sniff.rs"
 test = false

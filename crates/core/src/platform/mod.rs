@@ -52,6 +52,13 @@ pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
 )))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
+/// Whether a debug build was told to apply Android's name and symbolic link
+/// rules on this system, so that the tests reach them on a host that has
+/// neither limit. Release builds ignore it.
+pub(crate) fn android_rules_forced() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ANDROID_RULES").is_some()
+}
+
 /// What tells whether a file is still the one that was read: its size, its
 /// modification and change times, and which file on which volume it is.
 /// Pack compares it before it removes anything.
@@ -364,5 +371,48 @@ mod tests {
             assert!(super::case_sensitive(&std::env::temp_dir()));
             assert!(!super::ignores_case(&std::env::temp_dir()));
         }
+    }
+}
+
+/// How many files [`flush_files`] flushes at once. A flush mostly waits for
+/// the drive, and an SSD answers many at a time.
+const FLUSH_THREADS: usize = 32;
+
+/// Flushes every file in `files`, reopened by its path with [`flush_open`],
+/// several at a time. Every file is tried, and only then is the first
+/// failure, in the order of `files`, returned with its index.
+pub fn flush_files(files: &[PathBuf]) -> Result<(), (usize, std::io::Error)> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let next = AtomicUsize::new(0);
+    let failed: Mutex<Option<(usize, std::io::Error)>> = Mutex::new(None);
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(path) = files.get(i) else {
+                return;
+            };
+            if let Err(e) = flush_open(path).and_then(|f| f.sync_all()) {
+                let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+                if failed.as_ref().is_none_or(|(first, _)| i < *first) {
+                    *failed = Some((i, e));
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        // A thread the system will not start leaves its share to the
+        // others, and this one always takes part.
+        for _ in 1..FLUSH_THREADS.min(files.len()) {
+            let _ = std::thread::Builder::new()
+                .name("hatchzip-flush".into())
+                .spawn_scoped(s, work);
+        }
+        work();
+    });
+    match failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        Some(failure) => Err(failure),
+        None => Ok(()),
     }
 }

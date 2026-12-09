@@ -39,6 +39,16 @@ Because the setup installs per user, run Chocolatey from your own account (an el
 
 Open a new terminal after installing for `hatchzip` to be on PATH, or run `refreshenv`.
 
+## Antivirus warnings
+
+The setup is not code-signed yet, and some antivirus engines that score files by machine learning or behaviour flag new, unsigned programs. That is why a few of the engines on VirusTotal report the setup and why Chocolatey's package scanner flags this package. Microsoft Defender reports the setup clean. HatchZip has no networking code and sends nothing. HatchZip has applied to the SignPath Foundation for Windows code signing: [code signing policy](https://hatchzip.dev/code-signing.html).
+
+Chocolatey checks the setup against the SHA-256 in this package before running it. To check the file yourself, compare it with the `.sha256` file published next to it in the GitHub release, or verify its build provenance, which shows that the project's release workflow built it from the tagged source:
+
+    gh attestation verify HatchZip-x64-setup.exe --repo xevrion/hatchzip
+
+[Verify your download](https://hatchzip.dev/verify.html) has the steps, the checksum of every release file and a link to each file's current VirusTotal report.
+
 RAR archives are decoded by UnRAR, under its own license: https://github.com/xevrion/hatchzip/blob/main/LICENSE-UNRAR
 ]]></description>
     <releaseNotes>https://github.com/xevrion/hatchzip/releases/tag/v0.1.14</releaseNotes>

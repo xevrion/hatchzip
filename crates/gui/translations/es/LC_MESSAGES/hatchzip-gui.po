@@ -634,3 +634,41 @@ msgstr "Seleccionar el volumen RAR {}"
 
 msgid "RAR volume {} is still missing. Reopen the archive to try again."
 msgstr "Sigue faltando el volumen RAR {}. Vuelve a abrir el archivo para intentarlo de nuevo."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "Extracción completada, salvo las entradas dañadas."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "1 entrada está dañada en el archivo y no se extrajo completa."
+msgstr[1] "{} entradas están dañadas en el archivo y no se extrajeron completas."
+
+msgid "This list is saved in {}."
+msgstr "Esta lista se guarda en {}."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "Una entrada del archivo está dañada: sus datos no se pueden decodificar. HatchZip puede seguir adelante sin las entradas dañadas. Lo que se decodifica de cada una se guarda con .damaged añadido a su nombre, y las demás entradas se extraen como siempre. El archivo se conserva, así que no se pierde nada."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "Una entrada del archivo está dañada: sus datos no se pueden decodificar. HatchZip puede seguir adelante sin las entradas dañadas. Lo que se decodifica de cada una se guarda con .damaged añadido a su nombre, y las demás entradas se extraen como siempre. Después, los datos de las dañadas se eliminan del archivo junto con los demás, así que ningún otro programa podrá volver a intentar leerlos. En un bloque sólido, lo que sigue a datos que no se pueden decodificar se pierde sin guardar nada."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: no se pudo decodificar nada, así que no se guardó nada."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: perdida sin guardar nada, porque sigue a una entrada dañada del mismo bloque sólido."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: se guardaron {} como {}, pero sus datos no coinciden con la suma de comprobación, así que una parte es incorrecta."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{}: se guardaron {} de {} como {}, hasta donde sus datos dejaron de decodificarse."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: se guardaron {} como {}, pero sus datos no se decodificaron sin errores hasta el final."
+
+msgid "Remove their data and continue"
+msgstr "Eliminar sus datos y continuar"
+
+msgid "Continue past damaged entries"
+msgstr "Continuar sin las entradas dañadas"

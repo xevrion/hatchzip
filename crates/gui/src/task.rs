@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use hatchzip_core::human;
+use hatchzip_core::journal::DamagedEntry;
 
 use crate::text::{Rate, count, plan_view, reading_text};
 use crate::work::{Counters, Update, Written};
@@ -56,6 +57,10 @@ pub struct Task {
     /// The files the run wrote, which each job for `nested` checks its
     /// archive against again.
     pub written: Written,
+    /// The entries a run that went past damage saved as far as they
+    /// decoded, and where the list of them was left.
+    pub damaged: Vec<DamagedEntry>,
+    pub damaged_list: Option<PathBuf>,
     /// The person closed the password or replace prompt, so the run never
     /// started.
     pub cancelled: bool,
@@ -152,6 +157,8 @@ impl Task {
             nested: Vec::new(),
             nested_partial: false,
             written: Written::default(),
+            damaged: Vec::new(),
+            damaged_list: None,
             cancelled: false,
             appeared: false,
             lower_reserve: None,
@@ -243,6 +250,7 @@ impl Task {
         let v = &mut self.view;
         v.message = "".into();
         v.can_retry = false;
+        v.damaged_offer = false;
         v.can_open_folder = false;
         v.lower_reserve = false;
         v.reserve_amount = "".into();
@@ -264,6 +272,8 @@ impl Task {
                 self.nested = Vec::new();
                 self.nested_partial = false;
                 self.written = Written::default();
+                self.damaged = Vec::new();
+                self.damaged_list = None;
                 self.cancelled = false;
                 // A retry starts over: the refusal belongs to the run that
                 // stopped, not to this one or its result.
@@ -329,8 +339,12 @@ impl Task {
                 nested,
                 nested_partial,
                 written,
+                damaged,
+                list,
             } => {
                 self.keep = keep;
+                self.damaged = damaged;
+                self.damaged_list = list;
                 // A right-click resume of a selection learns it only here.
                 self.selected |= selected;
                 self.warning = warning;
@@ -402,6 +416,7 @@ impl Task {
             Update::Failed(f) => {
                 self.cancelled = f.cancelled;
                 self.appeared = f.appeared;
+                v.damaged_offer = f.damaged;
                 self.resumable_failure = f.resumable.then(|| f.message.clone());
                 v.phase = Phase::Failed;
                 v.rate = "".into();
@@ -561,6 +576,8 @@ mod tests {
             nested: Vec::new(),
             nested_partial: false,
             written: Written::default(),
+            damaged: Vec::new(),
+            list: None,
         });
         assert_eq!(t.view.phase, Phase::Done);
         assert_eq!(t.view.heading, "Extraction complete");
@@ -591,6 +608,7 @@ mod tests {
             resumable: true,
             cancelled: false,
             appeared: false,
+            damaged: false,
         }));
         assert!(!t.view.can_give_back);
         assert!(t.view.can_retry);
@@ -602,6 +620,8 @@ mod tests {
             nested: Vec::new(),
             nested_partial: false,
             written: Written::default(),
+            damaged: Vec::new(),
+            list: None,
         });
         assert_eq!(
             t.view.message,
@@ -800,6 +820,7 @@ mod tests {
             resumable: false,
             cancelled: false,
             appeared: true,
+            damaged: false,
         }));
         assert!(t.appeared);
         assert!(t.view.can_retry);
@@ -816,6 +837,8 @@ mod tests {
             nested: Vec::new(),
             nested_partial: false,
             written: Written::default(),
+            damaged: Vec::new(),
+            list: None,
         });
         assert_eq!(t.view.phase, Phase::Done);
         assert_eq!(
@@ -832,6 +855,7 @@ mod tests {
             resumable: true,
             cancelled: false,
             appeared: false,
+            damaged: false,
         }));
         assert_eq!(t.view.phase, Phase::Failed);
         assert_eq!(t.view.heading, "Extraction failed");
@@ -847,6 +871,7 @@ mod tests {
             resumable: false,
             cancelled: false,
             appeared: false,
+            damaged: false,
         }));
         assert!(!t.view.can_retry);
         assert_eq!(t.view.message, "The archive is damaged");
@@ -879,6 +904,8 @@ mod tests {
                 nested: Vec::new(),
                 nested_partial: false,
                 written: Written::default(),
+                damaged: Vec::new(),
+                list: None,
             });
             assert_eq!(task.keeps_archive(), keep);
         }

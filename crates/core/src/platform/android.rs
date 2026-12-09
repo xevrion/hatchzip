@@ -29,6 +29,13 @@ pub fn open_exclusive(path: &Path) -> io::Result<File> {
     }
 }
 
+pub use super::unix::android_name_problem as name_problem;
+
+/// Shared storage is a FUSE file system that refuses symbolic links, and
+/// they are made last, after the archive is gone, so an archive holding one
+/// is refused up front instead.
+pub const SYMLINKS: bool = false;
+
 /// An app has no home folder to keep state in, and nothing should be
 /// written before the app has said where, so there is none yet.
 pub fn state_dir() -> Option<std::path::PathBuf> {

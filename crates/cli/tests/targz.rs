@@ -207,15 +207,20 @@ fn check_crashed(
     }
 }
 
-/// The line the debug engine logs about its scratch-file punch probe. The
+/// The lines the debug engine logs about its scratch-file punch probe and,
+/// on macOS, about each punch the filesystem refused, with the error. The
 /// failing assert alone cannot tell "the filesystem refused to punch" from
-/// "APFS gave the space back late", and this line is what tells them apart.
+/// "APFS gave the space back late", and these lines are what tell them apart.
 fn punch_probe_log(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stderr)
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = stderr
         .lines()
-        .find(|line| line.contains("punch probe"))
-        .unwrap_or("no probe line in the crashed run's stderr")
-        .to_owned()
+        .filter(|line| line.contains("punch probe") || line.contains("F_PUNCHHOLE refused"))
+        .collect();
+    if lines.is_empty() {
+        return "no probe line in the crashed run's stderr".to_owned();
+    }
+    lines.join("; ")
 }
 
 /// Kills a run at each step of a resume point, after `after` earlier

@@ -59,13 +59,17 @@ Debug builds read these environment variables. Release builds ignore them.
 |---|---|
 | `HATCHZIP_BATCH_ENTRIES=<n>` | Cap batches at `n` entries, to exercise many commits on a small archive |
 | `HATCHZIP_CRASH_AT=after-extract` or `after-journal` | Abort the process at that point of a batch |
+| `HATCHZIP_CRASH_AT=before-flush` or `mid-flush` | Abort before the files a batch or a compressed stream finished since the last commit or resume point are flushed, or once half of them are; on Windows those are flushed together there, elsewhere nothing is left to flush |
 | `HATCHZIP_CRASH_AT=restore-appended` or `restore-written` | Abort `restore` after it appended the new index, or after it also rewrote the 7z start header |
 | `HATCHZIP_CRASH_AT=stream-after-sync`, `stream-after-journal` or `stream-after-punch` | Abort at that step of a resume point while a large file is streamed |
 | `HATCHZIP_CRASH_AFTER=<n>` | Let that point pass `n` times before aborting |
 | `HATCHZIP_REMOVE_AFTER_EXTRACT=<path>`, `HATCHZIP_TRUNCATE_AFTER_EXTRACT=<path>` or `HATCHZIP_REPLACE_AFTER_EXTRACT=<path>` | Remove that extracted file, cut its last byte off, or put another file of the same length in its place, after it is flushed and before it is read back. The path is relative to the output folder, as the file is named at that moment: a streamed file is `<name>.hatchzip-part` at a resume point |
+| `HATCHZIP_REMOVE_BEFORE_FLUSH=<path>` | Remove that finished file, relative to the output folder, before its batch or resume point is flushed |
 | `HATCHZIP_CHANGE_AFTER=<n>` | Let that file be read back `n` times before changing it |
 | `HATCHZIP_STREAM_STEP=<bytes>` | Make a resume point every `<bytes>` of output instead of 256 MiB, and stream every file of at least twice that, even when it would fit whole |
 | `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, and as it is every time after |
+| `HATCHZIP_FREE_FILE=<path>` | Read the free space in bytes from that file each time it is asked, so a test can free space while a run waits |
+| `HATCHZIP_WAIT_POLL_MS=<ms>` | Poll free space that often while `--wait-for-space` waits, instead of every 5 seconds |
 | `HATCHZIP_NO_PUNCH=1` | Act as if the filesystem couldn't punch holes, as on FAT32 and exFAT |
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |
 | `HATCHZIP_IGNORE_CASE_AT=<path>` | Act so for that one folder, whatever the ones inside it do |
@@ -118,6 +122,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/cli/tests/streaming.rs`, `crates/cli/tests/targz.rs` | Freeing space inside a large file and inside a `.tar.gz`, killed at every step of a resume point |
 | `crates/cli/tests/cli.rs` | Exit codes, quiet mode, listing, completions and man page |
 | `crates/cli/tests/damaged.rs` | `--skip-damaged`: archives damaged at chosen offsets, with and without the flag, crashed and resumed |
+| `crates/cli/tests/wait_for_space.rs` | `--wait-for-space`: waiting, resuming, giving up and Ctrl+C, with the free space faked by a file |
 | `crates/cli/tests/restore.rs` | `restore` for every format, checked by independent readers and the real `unzip`, `7z` and `tar` |
 | `crates/cli/tests/pack.rs`, `crates/cli/tests/pack_remove.rs` | `pack`: the round trip, and a pack that removes its sources killed at every step, resumed and restored |
 | `docs/` | [How it works](docs/how-it-works.md), [format notes](docs/formats.md) |
@@ -165,6 +170,7 @@ When you change the app's text, mark it with `@tr()` and update every catalog in
 
 - Commit messages and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org): `fix(journal): ...`, `feat: ...`, `docs: ...`. Pull requests are squash merged, so the title becomes the commit on `main`.
 - One logical change per pull request.
+- New functionality comes with tests of it in the automated suite that `cargo test` runs: end to end tests in `crates/cli/tests/`, or unit tests next to the code.
 - Fill in the pull request template, including how the change was verified.
 
 ## Reporting bugs

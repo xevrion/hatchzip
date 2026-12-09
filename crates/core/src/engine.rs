@@ -64,6 +64,12 @@ use crate::{folders, fsutil, platform, replace};
 const BATCH_MAX_UNITS: usize = 512;
 const BATCH_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const BUF_SIZE: usize = 1024 * 1024;
+/// How much of an entry a sink gathers before it writes it. A decoder
+/// returns what one buffer of its input decodes to, and the zip crate hands
+/// it 8 KiB at a time: 250 MiB that deflate could not shrink came out of it
+/// in 32,006 reads, and went to the file in as many writes. Gathered, they
+/// are 970. libarchive hands a ZIP entry's data on 256 KiB at a time.
+const GATHER: usize = 256 * 1024;
 const MAX_SYMLINK: u64 = 64 * 1024;
 
 /// Output written between two resume points of a streamed unit. Each point
@@ -146,6 +152,19 @@ pub struct Job {
     found: Mutex<Vec<DamagedEntry>>,
     /// Paths of links already recorded in the journal, made only at the end.
     pending_links: Vec<PathBuf>,
+    /// Files finished and named since the last commit or resume point and
+    /// not flushed yet, where [`platform::DEFER_FILE_SYNC`] leaves that to
+    /// [`Job::flush_finished`]. Each run keeps its own: the tests run
+    /// extractions side by side in one process.
+    unflushed: Mutex<Vec<Unflushed>>,
+}
+
+/// A file waiting for [`Job::flush_finished`].
+struct Unflushed {
+    /// The entry, as the archive names it.
+    name: PathBuf,
+    at: PathBuf,
+    len: u64,
 }
 
 /// A file that was not at an entry's path when the run looked is there now,
@@ -495,6 +514,20 @@ pub(crate) fn check_units(
              so the archive is damaged. Nothing was modified"
         ))
         .into());
+    }
+
+    // Links are made last, once the archive is gone, so a system that can't
+    // make one has to say so now.
+    let links = units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::Symlink)
+        .count();
+    if links > 0 && (!platform::SYMLINKS || platform::android_rules_forced()) {
+        bail!(
+            "Android's shared storage cannot hold symbolic links; this archive has {links}. \
+             The archive was not modified"
+        );
     }
 
     let mut seen = HashSet::new();
@@ -906,6 +939,7 @@ impl Job {
             skipped: false,
             found: Mutex::default(),
             pending_links: Vec::new(),
+            unflushed: Mutex::default(),
         })
     }
 
@@ -1011,6 +1045,57 @@ impl Job {
         let mut found = std::mem::take(&mut *self.found.lock().unwrap_or_else(|e| e.into_inner()));
         found.sort_by(|a, b| a.path.cmp(&b.path));
         found
+    }
+
+    /// Notes a file finished at `at` without a flush, for the next commit or
+    /// resume point to flush.
+    fn defer_flush(&self, item: &Item, at: &Path) {
+        self.unflushed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Unflushed {
+                name: item.path.clone(),
+                at: at.to_path_buf(),
+                len: item.size,
+            });
+    }
+
+    /// Flushes every file noted by [`Job::defer_flush`], before anything
+    /// claims them. The archive is about to lose its copy of each, so one
+    /// that is gone or cannot be opened stops the run, as the read back
+    /// would, and the files stay noted. `restorable` says whether the advice
+    /// may offer `hatchzip restore`.
+    fn flush_finished(&self, out: &Path, restorable: bool) -> Result<()> {
+        remove_before_flush(out);
+        crash_point("before-flush");
+        let mut unflushed = self.unflushed.lock().unwrap_or_else(|e| e.into_inner());
+        let paths: Vec<PathBuf> = unflushed.iter().map(|u| u.at.clone()).collect();
+        // The test suite kills a run with half of them flushed.
+        let half = if cfg!(debug_assertions) {
+            paths.len() / 2
+        } else {
+            paths.len()
+        };
+        let flushed = platform::flush_files(&paths[..half]).and_then(|()| {
+            crash_point("mid-flush");
+            platform::flush_files(&paths[half..]).map_err(|(i, e)| (half + i, e))
+        });
+        if let Err((i, e)) = flushed {
+            let u = &unflushed[i];
+            let file = OnDisk {
+                name: &u.name,
+                at: &u.at,
+                from: 0,
+                len: u.len,
+                part: false,
+                restorable,
+            };
+            // A file that is gone or changed says more than the flush did.
+            file.check()?;
+            return Err(file.unflushed(e));
+        }
+        unflushed.clear();
+        Ok(())
     }
 
     /// `reread_from` is where the second decoding of the entry began: see
@@ -2012,6 +2097,28 @@ fn fill(data: &mut dyn Read, buf: &mut [u8], piece: usize) -> Filled {
     filled
 }
 
+/// Reads `data` into `buf` until [`GATHER`] bytes are there, the data ends
+/// or a read fails. Every read is offered `room` bytes, whatever is in the
+/// buffer already, so the decoder is asked exactly what it is asked when
+/// each read is written before the next: [`fill`] with one read, again and
+/// again. What the reads before a failed one returned is kept, as there.
+/// `buf` holds `GATHER + room` bytes.
+fn gather(data: &mut dyn Read, buf: &mut [u8], room: usize) -> Filled {
+    let mut filled = Filled {
+        len: 0,
+        ended: false,
+        failed: None,
+    };
+    while filled.len < GATHER && filled.failed.is_none() && !filled.ended {
+        match data.read(&mut buf[filled.len..filled.len + room]) {
+            Ok(0) => filled.ended = true,
+            Ok(n) => filled.len += n,
+            Err(e) => filled.failed = Some(e),
+        }
+    }
+    filled
+}
+
 /// How much a sink has read of an entry, and the CRC-32 of it where that
 /// is needed: for the read back, and for comparing two passes over a unit.
 /// An extraction that does neither sums nothing, as before.
@@ -2444,8 +2551,9 @@ impl OpenFile {
         })
     }
 
-    /// Gives the finished file its metadata and its real name.
-    fn finish(self, shared: bool, flush: bool) -> Result<()> {
+    /// Gives the finished file its metadata and its real name. `flush` is
+    /// as in [`place`].
+    fn finish(self, job: &Job, flush: bool) -> Result<()> {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
@@ -2453,11 +2561,22 @@ impl OpenFile {
             self.file.set_modified(t)?;
         }
         platform::apply_mode(&self.file, self.item.mode)?;
-        if platform::SYNC_EACH_FILE {
+        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
             self.file.sync_all()?;
         }
         drop(self.file);
-        place(&self.part, &self.dest, shared, flush)
+        // A deferred flush reopens the file by its new name, which flushes
+        // that name as well.
+        place(
+            &self.part,
+            &self.dest,
+            job.shared,
+            flush && !platform::DEFER_FILE_SYNC,
+        )?;
+        if platform::DEFER_FILE_SYNC {
+            job.defer_flush(&self.item, &self.dest);
+        }
+        Ok(())
     }
 }
 
@@ -2876,6 +2995,8 @@ impl Run<'_> {
         let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
         // take back, since its archive bytes are about to be truncated.
+        self.job
+            .flush_finished(out, self.journal.resume.is_none())?;
         platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
             // Links are only recorded here and made at the end, so their
@@ -3237,14 +3358,18 @@ impl Run<'_> {
                 None => {
                     let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
                     if avail < 2 * BUF_SIZE as u64 {
-                        bail!(
-                            "not enough disk space to continue: the compressed data of this entry has \
-                             no resume point in the last {}, so its archive space cannot be \
-                             released yet. {} more is required (the remainder of this file). \
-                             Progress is saved; free up space and resume the extraction.",
-                            human(since_point),
-                            human(item.size - written),
-                        );
+                        return Err(NoRoom {
+                            message: format!(
+                                "not enough disk space to continue: the compressed data of this entry has \
+                                 no resume point in the last {}, so its archive space cannot be \
+                                 released yet. {} more is required (the remainder of this file). \
+                                 Progress is saved; free up space and resume the extraction.",
+                                human(since_point),
+                                human(item.size - written),
+                            ),
+                            more: Some(item.size - written),
+                        }
+                        .into());
                     }
                 }
             }
@@ -3471,14 +3596,18 @@ impl Run<'_> {
                         checked = since_point;
                         let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
                         if avail < 2 * BUF_SIZE as u64 {
-                            bail!(
-                                "not enough disk space to continue: the compressed data has no \
-                                 resume point in the last {}, so its space cannot be released \
-                                 yet. {} more is required (the remainder of the archive). \
-                                 Progress is saved; free up space and resume the extraction.",
-                                human(since_point),
-                                human(left),
-                            );
+                            return Err(NoRoom {
+                                message: format!(
+                                    "not enough disk space to continue: the compressed data has no \
+                                     resume point in the last {}, so its space cannot be released \
+                                     yet. {} more is required (the remainder of the archive). \
+                                     Progress is saved; free up space and resume the extraction.",
+                                    human(since_point),
+                                    human(left),
+                                ),
+                                more: Some(left),
+                            }
+                            .into());
                         }
                     }
                 }
@@ -3497,7 +3626,7 @@ impl Run<'_> {
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);
-                    f.finish(self.job.shared, flush_names)
+                    f.finish(&self.job, flush_names)
                         .with_context(|| format!("extracting '{}'", path.display()))?;
                     written.extend(whole);
                     dirs.extend(parent);
@@ -3576,10 +3705,12 @@ impl Run<'_> {
                 .context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
+        self.job
+            .flush_finished(out, self.journal.resume.is_none())?;
         platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
-            // Files were flushed as they were finished; their names live in
-            // the folders, which may be new themselves.
+            // Files are flushed by now; their names live in the folders,
+            // which may be new themselves.
             let mut done = HashSet::new();
             for d in dirs.drain() {
                 let mut dir = Some(d.as_path());
@@ -3648,16 +3779,20 @@ impl Run<'_> {
             None => left,
         };
         if need > avail {
-            bail!(
-                "not enough disk space to continue: the next part of {} requires {} and {} is \
-                 available ({} reserved).\n{} more is required. Progress is saved; free up space \
-                 and resume the extraction.",
-                what,
-                human(need),
-                human(avail),
-                human(self.keep_free),
-                human(need - avail),
-            );
+            return Err(NoRoom {
+                message: format!(
+                    "not enough disk space to continue: the next part of {} requires {} and {} \
+                     is available ({} reserved).\n{} more is required. Progress is saved; free \
+                     up space and resume the extraction.",
+                    what,
+                    human(need),
+                    human(avail),
+                    human(self.keep_free),
+                    human(need - avail),
+                ),
+                more: Some(need - avail),
+            }
+            .into());
         }
         Ok(())
     }
@@ -3673,15 +3808,19 @@ impl Run<'_> {
             // The upfront check makes this rare: it takes something else on
             // the machine filling the disk while we run.
             let what = describe(std::slice::from_ref(&units[start]));
-            bail!(
-                "not enough disk space to continue: {what} requires {} and {} is available \
-                 ({} reserved).\n{} more is required. Progress is saved; free up space and \
-                 resume the extraction.",
-                human(first),
-                human(avail),
-                human(self.keep_free),
-                human(first - avail),
-            );
+            return Err(NoRoom {
+                message: format!(
+                    "not enough disk space to continue: {what} requires {} and {} is available \
+                     ({} reserved).\n{} more is required. Progress is saved; free up space and \
+                     resume the extraction.",
+                    human(first),
+                    human(avail),
+                    human(self.keep_free),
+                    human(first - avail),
+                ),
+                more: Some(first - avail),
+            }
+            .into());
         }
         let budget = avail.min(BATCH_MAX_BYTES.max(first));
         let max_units = test_knob("HATCHZIP_BATCH_ENTRIES").map_or(BATCH_MAX_UNITS, |n| n as usize);
@@ -3712,7 +3851,7 @@ impl Run<'_> {
                 out,
                 stop: self.stop,
                 on_bytes,
-                buf: vec![0; BUF_SIZE],
+                buf: vec![0; GATHER + BUF_SIZE],
                 links: Vec::new(),
                 written: reads_back.then(Vec::new),
                 only: self.job.selection(),
@@ -3747,7 +3886,7 @@ impl Run<'_> {
                         out,
                         stop: self.stop,
                         on_bytes,
-                        buf: vec![0; BUF_SIZE],
+                        buf: vec![0; GATHER + BUF_SIZE],
                         links: Vec::new(),
                         written: reads_back.then(Vec::new),
                         only: self.job.selection(),
@@ -4017,6 +4156,37 @@ impl OnDisk<'_> {
                 "'{name}' could not be read back after it was extracted, so nothing more was \
                  cut from the archive. {again}{}",
                 if_it_persists(self.restorable)
+            ),
+        };
+        anyhow::Error::new(e).context(Explained(report))
+    }
+
+    /// The file could not be opened or flushed before its batch was
+    /// claimed. Only a whole file is ever waiting for its flush.
+    fn unflushed(&self, e: io::Error) -> anyhow::Error {
+        self.unflushed_as(platform::unread_cause(&e), e)
+    }
+
+    /// What to say about a flush that failed with `e`, which the system
+    /// gave for `cause`.
+    fn unflushed_as(&self, cause: platform::Unread, e: io::Error) -> anyhow::Error {
+        let name = self.name.display();
+        let again = "Run the same command again to extract it again";
+        let persists = if_it_persists(self.restorable);
+        let report = match cause {
+            platform::Unread::Removed => return self.gone(),
+            platform::Unread::Blocked => {
+                let what = format!("'{name}'");
+                return blocked_if(|_| true, anyhow::Error::new(e), &what, self.restorable);
+            }
+            platform::Unread::Held => format!(
+                "'{name}' could not be flushed to disk after it was extracted, because another \
+                 program has the file open. Nothing more was cut from the archive. \
+                 {again}{persists}"
+            ),
+            platform::Unread::Other => format!(
+                "'{name}' could not be flushed to disk after it was extracted, so nothing more \
+                 was cut from the archive. {again}{persists}"
             ),
         };
         anyhow::Error::new(e).context(Explained(report))
@@ -4927,7 +5097,7 @@ impl DiskSink<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
-            let read = fill(data, &mut self.buf, piece);
+            let read = fill(data, &mut self.buf[..BUF_SIZE], piece);
             tally.add(&self.buf[..read.len]);
             if let Some(e) = read.failed {
                 let left = item.size.saturating_sub(tally.bytes);
@@ -4943,7 +5113,7 @@ impl DiskSink<'_> {
     fn piece(&self) -> usize {
         match self.watch.job.skip {
             true => PIECE,
-            false => self.buf.len(),
+            false => BUF_SIZE,
         }
     }
 
@@ -5045,9 +5215,15 @@ impl DiskSink<'_> {
             }
             return passed;
         }
-        if let Err(e) = place(&part, &dest, self.shared, self.flush_names) {
+        // A deferred flush reopens the file by its new name, which flushes
+        // that name as well.
+        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        if let Err(e) = place(&part, &dest, self.shared, flush) {
             let _ = fs::remove_file(&part);
             return Err(e);
+        }
+        if platform::DEFER_FILE_SYNC {
+            job.defer_flush(item, &dest);
         }
         if let Some(written) = &mut self.written {
             written.push(Written {
@@ -5077,7 +5253,13 @@ impl DiskSink<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
-            let read = fill(data, &mut self.buf, piece);
+            // Where damage is gone past, the reads have to be the ones the
+            // second pass over the unit makes. Anywhere else small ones
+            // are gathered, so that the file is written in few calls.
+            let read = match piece < BUF_SIZE {
+                true => fill(data, &mut self.buf[..BUF_SIZE], piece),
+                false => gather(data, &mut self.buf, BUF_SIZE),
+            };
             // What fits in the size the archive records is written before a
             // longer entry is refused, and what was read is written before
             // a failed read is reported, so nothing that decoded is left
@@ -5107,7 +5289,7 @@ impl DiskSink<'_> {
             dst.set_modified(t)?;
         }
         platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE {
+        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
             dst.sync_all()?;
         }
         Ok(())
@@ -5358,10 +5540,36 @@ fn out_of_space(e: anyhow::Error, what: &str) -> anyhow::Error {
     if !is_disk_full(&e) {
         return e;
     }
-    e.context(format!(
-        "not enough disk space to continue: {what} could not be written because the disk filled \
-         up.\nProgress is saved; free up space and resume the extraction"
-    ))
+    e.context(NoRoom {
+        message: format!(
+            "not enough disk space to continue: {what} could not be written because the disk \
+             filled up.\nProgress is saved; free up space and resume the extraction"
+        ),
+        more: None,
+    })
+}
+
+/// The run stopped at a resume point because the disk is too full to go on.
+/// Front ends look for it to offer waiting for space. `more` is how much
+/// is missing, when the stop knows.
+#[derive(Debug)]
+pub struct NoRoom {
+    message: String,
+    pub more: Option<u64>,
+}
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NoRoom {}
+
+/// How much more space the stop `e` needs, if it is a stop for want of
+/// space (`Some(None)` when the amount is not known).
+pub fn no_room(e: &anyhow::Error) -> Option<Option<u64>> {
+    e.downcast_ref::<NoRoom>().map(|n| n.more)
 }
 
 fn describe(units: &[Unit]) -> String {
@@ -5400,6 +5608,18 @@ fn test_knob(name: &str) -> Option<u32> {
         return None;
     }
     std::env::var(name).ok()?.parse().ok()
+}
+
+/// Lets the test suite remove a finished file before its batch or resume
+/// point is flushed, as antivirus software might:
+/// `HATCHZIP_REMOVE_BEFORE_FLUSH=<path>`, relative to the output folder.
+fn remove_before_flush(out: &Path) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(path) = std::env::var_os("HATCHZIP_REMOVE_BEFORE_FLUSH") {
+        let _ = fs::remove_file(out.join(path));
+    }
 }
 
 /// Lets the test suite kill the process at the two moments that matter for
@@ -5526,6 +5746,108 @@ mod tests {
         let read = fill(&mut d, &mut buf, 32);
         assert_eq!((read.len, read.ended), (10, false));
         assert_eq!(d.reads, [32]);
+    }
+
+    /// A sink that writes gathers what a decoder returns in small reads, so
+    /// that a file is not written a few kilobytes at a time. The decoder
+    /// cannot tell: it is asked for the same reads in the same order as
+    /// when each one is written before the next, the same bytes come out,
+    /// and what came before a failed read is handed on with the failure.
+    #[test]
+    fn gathered_reads_are_the_reads_of_one_at_a_time() {
+        const ROOM: usize = 1 << 20;
+        /// Hands out up to `step` bytes a read, and fails any read that
+        /// would reach byte `fails_at`, as a decoder does.
+        struct Decoder {
+            at: usize,
+            len: usize,
+            step: usize,
+            fails_at: usize,
+            reads: Vec<usize>,
+        }
+        impl Read for Decoder {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads.push(buf.len());
+                let n = buf.len().min(self.step).min(self.len - self.at);
+                if self.at + n > self.fails_at {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "damaged"));
+                }
+                for (i, b) in buf[..n].iter_mut().enumerate() {
+                    *b = ((self.at + i) % 251) as u8;
+                }
+                self.at += n;
+                Ok(n)
+            }
+        }
+        struct Drained {
+            bytes: Vec<u8>,
+            failed: bool,
+            /// What each read was offered.
+            reads: Vec<usize>,
+            /// How much a sink would have written each time.
+            writes: Vec<usize>,
+        }
+        fn drain(mut d: Decoder, next: fn(&mut dyn Read, &mut [u8]) -> Filled) -> Drained {
+            let mut buf = vec![0; GATHER + ROOM];
+            let (mut bytes, mut writes) = (Vec::new(), Vec::new());
+            loop {
+                let read = next(&mut d, &mut buf);
+                bytes.extend_from_slice(&buf[..read.len]);
+                writes.push(read.len);
+                if read.ended || read.failed.is_some() {
+                    return Drained {
+                        bytes,
+                        failed: read.failed.is_some(),
+                        reads: d.reads,
+                        writes,
+                    };
+                }
+            }
+        }
+        let len = 2 * ROOM + 5000;
+        for (step, fails_at) in [
+            (8192, usize::MAX),
+            (8192, 0),
+            (8192, GATHER + 100),
+            (8192, len - 1),
+            (1000, usize::MAX),
+            (1000, 2 * GATHER),
+            // A decoder that fills what it is offered: one read a write.
+            (ROOM, usize::MAX),
+            (ROOM, ROOM + 1),
+        ] {
+            let decoder = || Decoder {
+                at: 0,
+                len,
+                step,
+                fails_at,
+                reads: Vec::new(),
+            };
+            let one = drain(decoder(), |d, buf| fill(d, &mut buf[..ROOM], ROOM));
+            let many = drain(decoder(), |d, buf| gather(d, buf, ROOM));
+            let case = format!("reads of {step}, failing at {fails_at}");
+            assert_eq!(many.reads, one.reads, "{case}");
+            assert!(many.reads.iter().all(|&offered| offered == ROOM), "{case}");
+            assert!(many.bytes == one.bytes, "{case}");
+            assert_eq!(many.failed, one.failed, "{case}");
+            assert_eq!(many.failed, fails_at < len, "{case}");
+            let before_failure = match fails_at < len {
+                true => fails_at / step * step,
+                false => len,
+            };
+            assert_eq!(many.bytes.len(), before_failure, "{case}");
+            // Every write but the last holds at least GATHER, and less than
+            // one read more.
+            let (_, full) = many.writes.split_last().unwrap();
+            assert!(
+                full.iter().all(|&w| w >= GATHER && w < GATHER + step),
+                "{case}: {:?}",
+                many.writes
+            );
+            if step == ROOM {
+                assert!(full.iter().all(|&w| w == ROOM), "{case}");
+            }
+        }
     }
 
     /// The list of damaged entries is left in the output folder under its
@@ -6503,6 +6825,64 @@ mod tests {
         assert!(gone.to_string().contains(trust), "{gone}");
     }
 
+    /// The same for a file that could not be flushed before its batch was
+    /// claimed, which is always a whole file the archive still holds.
+    #[test]
+    fn each_cause_of_an_unflushed_file_has_its_own_report() {
+        use platform::Unread;
+        let at = Path::new("out").join("a");
+        let on_disk = |restorable| OnDisk {
+            name: Path::new("a"),
+            at: &at,
+            from: 0,
+            len: 9,
+            part: false,
+            restorable,
+        };
+        let says = |file: &OnDisk, cause| {
+            let e = file.unflushed_as(cause, io::Error::other("the system's text"));
+            assert!(format!("{e:#}").ends_with(": the system's text"), "{e:#}");
+            assert!(e.downcast_ref::<Explained>().is_some(), "{e:#}");
+            e.to_string()
+        };
+
+        let text = says(&on_disk(true), Unread::Held);
+        assert!(
+            text.contains(
+                "'a' could not be flushed to disk after it was extracted, because another \
+                 program has the file open. Nothing more was cut"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Run the same command again to extract it again"),
+            "{text}"
+        );
+        assert!(text.contains("`hatchzip restore`"), "{text}");
+        assert!(!text.contains("antivirus"), "{text}");
+        let text = says(&on_disk(false), Unread::Held);
+        assert!(!text.contains("restore"), "{text}");
+
+        let text = says(&on_disk(true), Unread::Other);
+        assert!(
+            text.contains(
+                "'a' could not be flushed to disk after it was extracted, so nothing more \
+                 was cut"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("another program"), "{text}");
+
+        let text = says(&on_disk(true), Unread::Blocked);
+        assert!(
+            text.contains("antivirus software stopped 'a' from being extracted"),
+            "{text}"
+        );
+
+        let gone = on_disk(true).unflushed_as(Unread::Removed, io::Error::other("gone"));
+        assert!(gone.to_string().contains("'a' disappeared"), "{gone}");
+    }
+
     /// A write that a scanner refused says so and what to do, in front of
     /// the error it came with. Any other error, and one that already says
     /// it, passes as it is.
@@ -6709,9 +7089,18 @@ mod tests {
 
 #[cfg(test)]
 mod space_errors {
-    use super::{is_disk_full, out_of_space};
+    use super::{is_disk_full, no_room, out_of_space};
     use anyhow::Context;
     use std::io;
+
+    #[test]
+    fn a_full_disk_is_found_as_a_stop_for_space() {
+        let e: anyhow::Error = Err::<(), _>(io::Error::from(io::ErrorKind::StorageFull))
+            .context("extracting 'a'")
+            .unwrap_err();
+        assert_eq!(no_room(&out_of_space(e, "'a'")), Some(None));
+        assert_eq!(no_room(&anyhow::anyhow!("something else")), None);
+    }
 
     #[test]
     fn disk_full_errors_become_the_resume_stop() {
