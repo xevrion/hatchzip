@@ -449,11 +449,11 @@ fn extract(
             let mut password = secret.password;
             let given = password.clone();
             let mode = if keep_archive {
-                session::RarOpenMode::Keep
+                session::VolumeOpenMode::Keep
             } else {
-                session::RarOpenMode::InPlace
+                session::VolumeOpenMode::InPlace
             };
-            let opened = session::open_selected_rar_encrypted(
+            let opened = session::open_selected_volumes_encrypted(
                 &paths,
                 selected_rar,
                 output,
@@ -736,8 +736,13 @@ fn test_rar(
     send(Update::Checking);
     let (primary, _) = session::locate(archive)?;
     let initial = password.clone();
-    let inspection =
-        session::inspect_rar_encrypted(&primary, selected, &mut password, &counters.reading, ask)?;
+    let inspection = session::inspect_volumes_encrypted(
+        &primary,
+        selected,
+        &mut password,
+        &counters.reading,
+        ask,
+    )?;
     if password != initial
         && let Some(used) = password
     {

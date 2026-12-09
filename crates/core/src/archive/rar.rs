@@ -47,8 +47,8 @@ use unrar_ng_sys as native;
 
 use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
-    Codec, Damaged, Format, Item, Kind, MissingRarVolume, Opened, PasswordCheck, PasswordNeeded,
-    Sink, Stream, Unit, Worker, WrongPassword, is_symlink_mode, safe_path,
+    Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded, Sink,
+    Stream, Unit, Worker, WrongPassword, is_symlink_mode, safe_path,
 };
 use crate::platform;
 
@@ -349,7 +349,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     }
     if parsed.more && !resuming {
         if let Some(expected) = volume_path(storage.primary(), volumes.len()) {
-            return Err(MissingRarVolume { expected }.into());
+            return Err(MissingVolume { expected }.into());
         }
         bail!(
             "{} is not the whole set: the last volume found says more follow. Put every volume \
@@ -363,7 +363,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     let solid = parsed.solid || files.iter().any(|f| f.solid);
 
     let selected = storage
-        .selected_rar()
+        .selected_volumes()
         .then(|| SelectedVolumes::new(storage.parts()))
         .transpose()?
         .map(Arc::new);

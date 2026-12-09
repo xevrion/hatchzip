@@ -123,14 +123,14 @@ impl std::fmt::Display for WrongPassword {
 
 impl std::error::Error for WrongPassword {}
 
-/// A RAR volume is missing from the sequence. Front ends can name the
-/// expected part without parsing the diagnostic.
+/// A volume is missing from the sequence. Front ends can name the expected
+/// part without parsing the diagnostic.
 #[derive(Debug)]
-pub struct MissingRarVolume {
+pub struct MissingVolume {
     pub expected: PathBuf,
 }
 
-impl std::fmt::Display for MissingRarVolume {
+impl std::fmt::Display for MissingVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -140,15 +140,15 @@ impl std::fmt::Display for MissingRarVolume {
     }
 }
 
-impl std::error::Error for MissingRarVolume {}
+impl std::error::Error for MissingVolume {}
 
-/// A paused RAR extraction needs a volume at a new location.
+/// A paused extraction of selected volumes needs a volume at a new location.
 #[derive(Debug)]
-pub struct MovedRarVolume {
+pub struct MovedVolume {
     pub expected: PathBuf,
 }
 
-impl std::fmt::Display for MovedRarVolume {
+impl std::fmt::Display for MovedVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -158,7 +158,7 @@ impl std::fmt::Display for MovedRarVolume {
     }
 }
 
-impl std::error::Error for MovedRarVolume {}
+impl std::error::Error for MovedVolume {}
 
 /// The archive is damaged, found while opening it and before anything was
 /// touched. Front ends look for this error to report damage as such.
@@ -570,8 +570,10 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
+    // Volumes picked from other folders are only extracted from RAR sets so
+    // far, whatever name the set has.
     #[cfg(feature = "rar")]
-    if storage.selected_rar() && name != RAR {
+    if storage.selected_volumes() && name != RAR {
         bail!("{} is not a RAR archive", storage.primary().display());
     }
     match name.as_str() {

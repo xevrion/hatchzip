@@ -129,7 +129,8 @@ fn child_run(root: &Path, relocated: &Path, set: Fixture, action: &str) {
     if action == "relocate" {
         let moved = root.join("repicked").join(set.second);
         let preview =
-            session::preview_relocated_rar(&paths, &[moved], &mut None, &reads, |_| None).unwrap();
+            session::preview_relocated_volumes(&paths, &[moved], &mut None, &reads, |_| None)
+                .unwrap();
         assert!(matches!(preview, Some(State::Resume(..))));
         return;
     }
@@ -141,12 +142,12 @@ fn child_run(root: &Path, relocated: &Path, set: Fixture, action: &str) {
         "output"
     }));
     let state = match action {
-        "start" => session::open_kept_rar(&paths, &selected, destination, None, None, &reads),
-        "control" => session::open_kept_rar(&paths, &[], destination, None, None, &reads),
-        "in-place" => session::open_in_place_rar(&paths, &selected, destination, None, &reads),
+        "start" => session::open_kept_volumes(&paths, &selected, destination, None, None, &reads),
+        "control" => session::open_kept_volumes(&paths, &[], destination, None, None, &reads),
+        "in-place" => session::open_in_place_volumes(&paths, &selected, destination, None, &reads),
         "read-restored" => {
             let surviving: Vec<_> = selected.into_iter().filter(|p| p.exists()).collect();
-            session::open_kept_rar(&paths, &surviving, destination, None, None, &reads)
+            session::open_kept_volumes(&paths, &surviving, destination, None, None, &reads)
         }
         _ => session::open(&primary, &paths, destination, None, true, None, &reads),
     }
@@ -391,7 +392,7 @@ fn partial_batch(
     set: Fixture,
     paths: &hatchzip_core::journal::Paths,
 ) -> usize {
-    let State::Fresh(job, _) = session::open_kept_rar(
+    let State::Fresh(job, _) = session::open_kept_volumes(
         paths,
         &selected(relocated, set),
         Destination::Named(root.join("output")),
