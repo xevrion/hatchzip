@@ -158,6 +158,20 @@ pub enum Ran {
     NoSpace(Box<Planned>),
     /// The files are back in the folder; these many twice.
     Restored { both: u64 },
+    /// Asked to go on with an interrupted pack that is no longer there:
+    /// finished, put back or its journal gone since the screen was drawn.
+    /// Nothing was started.
+    NothingToContinue,
+}
+
+/// What a run was asked to do. Only [`How::Remove`] follows the typed name;
+/// [`How::Continue`] goes on with a pack the person already confirmed, so it
+/// never starts one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum How {
+    Keep,
+    Remove,
+    Continue,
 }
 
 /// Counters the window reads while a run goes.
@@ -169,20 +183,26 @@ pub struct Counters {
 }
 
 /// Packs `folder` into `archive`, removing each file once the engine says
-/// it is safe when `removing`. Planned again first: the folder may have
-/// changed since the person looked.
+/// it is safe unless `how` keeps the folder. Planned again first: the folder
+/// may have changed since the person looked.
 pub fn run(
     folder: &Path,
     archive: &Path,
-    removing: bool,
+    how: How,
     keep_free: u64,
     counters: &Counters,
 ) -> Result<Ran> {
     let read = |n: u64| {
         counters.done.fetch_add(n, Ordering::Relaxed);
     };
-    if removing {
+    if how != How::Keep {
         let plan = remove::plan(folder, archive, &options(keep_free))?;
+        // The plan the run follows is the one checked: a journal that went
+        // since the screen was drawn would otherwise make Continue start a
+        // fresh pack that removes files, with no prompt.
+        if how == How::Continue && !plan.resuming() {
+            return Ok(Ran::NothingToContinue);
+        }
         if !plan.fits() {
             return Ok(Ran::NoSpace(Box::new(self::plan(
                 folder,

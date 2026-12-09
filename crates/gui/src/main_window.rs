@@ -638,7 +638,7 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_pack_pause(move || a.pack_pause());
     let a = app.clone();
-    ui.on_pack_resume(move || a.pack_launch(true));
+    ui.on_pack_resume(move || a.pack_launch(pack::How::Continue));
     let a = app.clone();
     ui.on_pack_put_back(move || a.pack_put_back());
     let a = app.clone();
@@ -1587,7 +1587,7 @@ impl App {
             // Nothing is removed until the folder's name is typed.
             ui.set_pack_confirm_shown(true);
         } else {
-            self.pack_launch(false);
+            self.pack_launch(pack::How::Keep);
         }
     }
 
@@ -1605,12 +1605,13 @@ impl App {
             return;
         }
         ui.set_pack_confirm_shown(false);
-        self.pack_launch(true);
+        self.pack_launch(pack::How::Remove);
     }
 
     /// Starts packing, or goes on with an interrupted pack that removes
     /// files, which the engine resumes from its journal.
-    fn pack_launch(&self, removing: bool) {
+    fn pack_launch(&self, how: pack::How) {
+        let removing = how != pack::How::Keep;
         if self.packing.running() || self.runner.running() {
             return;
         }
@@ -1636,7 +1637,7 @@ impl App {
             });
         let keep_free = self.keep_free.get();
         std::thread::spawn(move || {
-            let ran = pack::run(&folder, &archive, removing, keep_free, &counters);
+            let ran = pack::run(&folder, &archive, how, keep_free, &counters);
             post(move |app| app.pack_ended(ran));
         });
     }
@@ -1652,6 +1653,17 @@ impl App {
             Ok(pack::Ran::Removed { left }) => {
                 p.left.set(left);
                 p.phase.set(PackPhase::Done);
+            }
+            Ok(pack::Ran::NothingToContinue) => {
+                // Back to a fresh plan of the folder as it is now, keeping
+                // it: removing files again means the box and the prompt.
+                if p.quit_when_stopped.get() {
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                self.ui().set_pack_remove(false);
+                self.plan_pack();
+                return;
             }
             Ok(pack::Ran::Paused) => p.phase.set(PackPhase::Paused),
             Ok(pack::Ran::Stopped) => p.phase.set(PackPhase::Stopped),

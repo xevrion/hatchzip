@@ -1942,6 +1942,68 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
     }
     click_control(&ui, "Back");
     assert_eq!(ui.get_screen(), Screen::Empty);
+
+    // Continue packing on a paused screen whose journal went behind its
+    // back, as `hatchzip pack --restore` or `--finish` in a terminal would
+    // leave it: nothing starts, nothing is removed, and the folder is shown
+    // again as a fresh plan that keeps it, with no prompt skipped.
+    let dir = tempfile::tempdir().unwrap();
+    let folder = make_folder(dir.path());
+    let archive = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("Photos.zip");
+    let journal = archive.with_file_name("Photos.zip.hatchzip-pack");
+    let work = archive.with_file_name("Photos.zip.hatchzip-packing");
+    (drops.on_drop.borrow().as_ref().unwrap())(folder.clone());
+    let w = ui.as_weak();
+    wait_until("the second folder's plan", move || {
+        pack_phase(&w.unwrap()) == PackPhase::Idle
+    });
+    ui.set_pack_remove(true);
+    ui.invoke_pack_remove_toggled();
+    click_control(&ui, "Pack and remove files…");
+    ui.invoke_pack_confirmed("Photos".into());
+    ui.invoke_pack_pause();
+    let w = ui.as_weak();
+    wait_until("the second pack to pause", move || {
+        !matches!(
+            pack_phase(&w.unwrap()),
+            PackPhase::Working | PackPhase::Pausing
+        )
+    });
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Paused,
+        "{}",
+        ui.get_pack().message
+    );
+    assert!(
+        ui.get_pack().resumable,
+        "the screen offers Continue packing"
+    );
+    let paused = manifest(&folder);
+    std::fs::remove_file(&journal).unwrap();
+    let _ = std::fs::remove_file(&work);
+    std::fs::write(folder.join("new since.txt"), b"added after the pause\n").unwrap();
+    let now = manifest(&folder);
+    assert!(now.len() == paused.len() + 1);
+    click_control(&ui, "Continue packing");
+    let w = ui.as_weak();
+    wait_until("the stale Continue to be refused", move || {
+        let ui = w.unwrap();
+        ui.get_pack().phase == PackPhase::Idle && !ui.get_pack().resuming
+    });
+    assert!(!ui.get_pack_confirm_shown());
+    assert!(!ui.get_pack_remove(), "back to keeping the folder");
+    assert!(
+        manifest(&folder) == now,
+        "a stale Continue changed the folder"
+    );
+    assert!(
+        !archive.exists() && !journal.exists() && !work.exists(),
+        "a stale Continue wrote a pack"
+    );
+    shot(ui.window(), &format!("{tag}-pack-8-stale-continue"));
     ui.hide().unwrap();
 }
 
