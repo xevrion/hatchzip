@@ -378,6 +378,44 @@ fn refuses_pax_sparse_entries_in_tar_and_targz() {
     }
 }
 
+/// V7 tar has no folder type, so it stores a folder as a regular entry
+/// whose name ends in `/`, as bsdtar still writes it with `--format v7tar`.
+/// GNU tar, bsdtar and Python's tarfile all extract such an entry as a
+/// folder.
+#[test]
+fn a_regular_tar_entry_whose_name_ends_in_a_slash_is_a_folder() {
+    let tmp = TempDir::new().unwrap();
+    let entries: [(&str, &[u8]); 4] = [
+        ("./", b""),
+        ("game/", b""),
+        ("game/saves/", b""),
+        ("game/readme.txt", b"hello\n"),
+    ];
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, data) in entries {
+        let mut h = tar::Header::new_old();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o755);
+        b.append_data(&mut h, name, data).unwrap();
+    }
+    let tar_bytes = b.into_inner().unwrap();
+
+    let tar_path = tmp.path().join("v7.tar");
+    fs::write(&tar_path, &tar_bytes).unwrap();
+    let tgz_path = tmp.path().join("v7.tar.gz");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar_bytes).unwrap();
+    fs::write(&tgz_path, gz.finish().unwrap()).unwrap();
+
+    for (path, out) in [(&tar_path, "out-tar"), (&tgz_path, "out-tgz")] {
+        let out = tmp.path().join(out);
+        assert_ok(&extract(path, &out, &[]));
+        assert!(out.join("game/saves").is_dir());
+        assert_eq!(fs::read(out.join("game/readme.txt")).unwrap(), b"hello\n");
+        assert_consumed(path);
+    }
+}
+
 #[test]
 fn list_json_handles_pax_timestamps_outside_rfc3339_range() {
     let tmp = TempDir::new().unwrap();
