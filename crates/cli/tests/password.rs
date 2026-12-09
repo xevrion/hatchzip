@@ -299,7 +299,9 @@ fn prompts(run: &Output) -> usize {
         .count()
 }
 
-/// Every file under `dir` that holds `needle`.
+/// Every file under `dir` that holds `needle`. The state folder is shared
+/// with tests running at the same time, so a file that goes away while it
+/// is looked at is passed over.
 fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -307,17 +309,29 @@ fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
     };
     for e in entries {
         let p = e.unwrap().path();
-        let m = fs::symlink_metadata(&p).unwrap();
+        let Some(m) = gone_is_none(fs::symlink_metadata(&p)) else {
+            continue;
+        };
         if m.is_dir() {
             found.extend(files_holding(&p, needle));
         } else if m.is_file() {
-            let data = fs::read(&p).unwrap();
+            let Some(data) = gone_is_none(fs::read(&p)) else {
+                continue;
+            };
             if data.windows(needle.len()).any(|w| w == needle) {
                 found.push(p);
             }
         }
     }
     found
+}
+
+/// `None` for a file that no longer exists; any other error panics.
+fn gone_is_none<T>(r: std::io::Result<T>) -> Option<T> {
+    match r {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        r => Some(r.unwrap()),
+    }
 }
 
 #[cfg(unix)]
