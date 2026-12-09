@@ -18,7 +18,9 @@ use hatchzip_core::session::{self, State};
 /// Longer inputs are skipped. Every parser is reached far below this, and a
 /// compressed tar is decoded whole while it opens, before anything can look
 /// at its sizes, so this is what bounds that work: deflate expands at most
-/// about 1032 to 1.
+/// about 1032 to 1. Bzip2, xz and zstd have no such bound: a block of a few
+/// hundred bytes that passes its check can decode to tens of megabytes, so
+/// for them this only bounds how many such blocks fit.
 pub const MAX_INPUT: usize = 256 * 1024;
 
 /// Archives that declare more output than this are opened and planned but
@@ -71,6 +73,9 @@ pub fn check(name: &str, data: &[u8]) {
     if !job.is_stream() {
         let _ = job.space_needed(true, false);
     }
+    // What a front end asks before it extracts in place: the answer comes
+    // from the index, block and frame tables the archive itself declared.
+    let _ = job.in_place_refusal();
     // The LZMA2 chunk headers `check` follows in a large 7z block, here in
     // a block of any size, since no input is large.
     let _ = job.block_restarts(0, &|| false);
