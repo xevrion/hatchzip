@@ -33,33 +33,31 @@ fn solid_7z(dir: &Path, files: &Files) -> PathBuf {
 
 type Build = fn(&Path, &Files) -> PathBuf;
 
+/// Debug knobs a run gets as environment variables.
+type Knobs = &'static [(&'static str, &'static str)];
+
 /// Each format, the commit points one of its runs passes, and the debug
 /// knobs it runs with: ZIP in one-entry batches and in one batch, a
 /// `.tar.gz` with resume points, and a solid 7z, one block per commit.
-fn formats() -> Vec<(
-    &'static str,
-    Build,
-    Vec<(&'static str, &'static str)>,
-    Vec<u32>,
-)> {
+fn formats() -> Vec<(&'static str, Build, Knobs, Vec<u32>)> {
     vec![
         (
             "zip, one entry a batch",
             zip as Build,
-            vec![("HATCHZIP_BATCH_ENTRIES", "1")],
+            &[("HATCHZIP_BATCH_ENTRIES", "1")],
             vec![0, 7, 30],
         ),
-        ("zip, one batch", zip, vec![], vec![0]),
+        ("zip, one batch", zip, &[], vec![0]),
         (
             "tar.gz",
             targz,
-            vec![("HATCHZIP_STREAM_STEP", STEP)],
+            &[("HATCHZIP_STREAM_STEP", STEP)],
             vec![0, 1, 2],
         ),
         (
             "solid 7z",
             solid_7z,
-            vec![("HATCHZIP_BATCH_ENTRIES", "1")],
+            &[("HATCHZIP_BATCH_ENTRIES", "1")],
             vec![0, 1, 2],
         ),
     ]
@@ -68,7 +66,7 @@ fn formats() -> Vec<(
 /// Each format with no cap on its batches, so that before its first flush
 /// nothing of it is claimed: ZIP and a solid 7z in one batch, and a
 /// `.tar.gz` up to its first resume point.
-fn whole() -> [(&'static str, Build, &'static [(&'static str, &'static str)]); 3] {
+fn whole() -> [(&'static str, Build, Knobs); 3] {
     [
         ("zip", zip, &[]),
         ("tar.gz", targz, &[("HATCHZIP_STREAM_STEP", STEP)]),
@@ -137,7 +135,7 @@ fn resumes_after_a_kill_before_or_during_the_flush() {
                     &archive,
                     &out,
                     &with(
-                        &env,
+                        env,
                         &[
                             ("HATCHZIP_CRASH_AT", point),
                             ("HATCHZIP_CRASH_AFTER", &after_s),
@@ -149,7 +147,7 @@ fn resumes_after_a_kill_before_or_during_the_flush() {
                     assert!(p.exists(), "{what}: {} is missing", p.display());
                 }
 
-                assert_ok(&extract(&archive, &out, &env));
+                assert_ok(&extract(&archive, &out, env));
                 assert_tree(&out, &files);
                 assert_consumed(&archive);
             }
