@@ -69,6 +69,12 @@ fn files() -> Files {
 }
 
 fn build(dir: &Path, files: &Files) -> PathBuf {
+    build_blocks(dir, files, &["a/", "game/", "z/"], &[])
+}
+
+/// One solid block per prefix, in this order, with the files `links` names
+/// stored as symlinks whose target is their data.
+fn build_blocks(dir: &Path, files: &Files, blocks: &[&str], links: &[&str]) -> PathBuf {
     let path = dir.join("game.7z");
     let mut w = ArchiveWriter::create(&path).unwrap();
     // Two threads, not one: lzma-rust2 0.26's single-threaded writer given a
@@ -78,14 +84,22 @@ fn build(dir: &Path, files: &Files) -> PathBuf {
     w.set_content_methods(vec![Lzma2Options::from_level_mt(1, 2, CHUNK).into()]);
     w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(EMPTY_DIR), None)
         .unwrap();
-    for prefix in ["a/", "game/", "z/"] {
+    for prefix in blocks {
         let group: Vec<_> = files
             .iter()
             .filter(|(n, _)| n.starts_with(prefix))
             .collect();
         let entries = group
             .iter()
-            .map(|(n, _)| ArchiveEntry::new_file(n))
+            .map(|(n, _)| {
+                let mut e = ArchiveEntry::new_file(n);
+                if links.contains(&n.as_str()) {
+                    // FILE_ATTRIBUTE_UNIX_EXTENSION with a symlink's mode.
+                    e.has_windows_attributes = true;
+                    e.windows_attributes = 0x8000 | (0o120_777 << 16);
+                }
+                e
+            })
             .collect();
         let readers = group
             .iter()
@@ -528,4 +542,361 @@ fn kept_or_without_punching_the_block_is_extracted_whole() {
             assert_eq!(fs::read(&archive).unwrap(), original);
         }
     }
+}
+
+/// An LZMA2 chunk of the stream that begins at `start`: where its control
+/// byte is, the byte, and where its data lies.
+struct Chunk {
+    at: usize,
+    control: u8,
+    data: std::ops::Range<usize>,
+}
+
+/// Follows the chunk headers from `start` to the end marker, decoding nothing.
+fn chunks(bytes: &[u8], start: usize) -> Vec<Chunk> {
+    let (mut pos, mut found) = (start, Vec::new());
+    loop {
+        let control = bytes[pos];
+        if control == 0 {
+            return found;
+        }
+        let be = |at: usize| (usize::from(bytes[at]) << 8) + usize::from(bytes[at + 1]) + 1;
+        let (header, packed) = match control {
+            1 | 2 => (3, be(pos + 1)),
+            0xC0.. => (6, be(pos + 3)),
+            _ => (5, be(pos + 3)),
+        };
+        found.push(Chunk {
+            at: pos,
+            control,
+            data: pos + header..pos + header + packed,
+        });
+        pos += header + packed;
+    }
+}
+
+/// When the first restart point lies less than one punch overlap past the
+/// block's start, the punch after it must still begin at the block's start:
+/// an earlier block, still to be extracted, and the signature header lie
+/// right before it.
+#[test]
+fn a_punch_never_reaches_before_the_block() {
+    let mut files = Files::new();
+    // The block before, more than one overlap (64 KiB on APFS) of packed
+    // bytes, so a punch that strays into it frees whole blocks of it.
+    files.insert("a/before.bin".into(), noise(300_000, 21));
+    // 1 MiB of zeros packs into a few hundred bytes: the first restart
+    // point is that far into the block.
+    files.insert("game/0-zeros.bin".into(), vec![0; 3 * 1024 * 1024]);
+    files.insert("game/1-noise.bin".into(), noise(3 * 1024 * 1024, 22));
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    for after in ["1", "2"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let crash = stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", after),
+        ]);
+        assert!(!extract(&archive, &out, &crash).status.success());
+        let j = journal(&archive);
+        let unit = j["resume"]["unit"].as_u64().unwrap() as usize;
+        assert!(
+            unit > 65_536,
+            "the block before is too small to show it: {unit}"
+        );
+        let first = chunks(&original, unit)
+            .into_iter()
+            .find(|c| c.at > unit && (c.control == 1 || c.control >= 0xE0))
+            .unwrap();
+        assert!(
+            first.at - unit < 65_536,
+            "the first point is {} in",
+            first.at - unit
+        );
+        check_crashed(&archive, &original, true, &format!("after {after}"));
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
+/// A block of one file has its CRC-32 as the block's, not the file's. The
+/// streamed walk checks it all the same: a byte changed in an uncompressed
+/// chunk, which decodes without a fault, stops the run before anything of
+/// the block is freed.
+#[test]
+fn a_one_file_block_is_checked_before_it_is_freed() {
+    let mut files = Files::new();
+    files.insert("big/one.bin".into(), noise(6 * 1024 * 1024, 31));
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    // Undamaged, it is streamed: a run stopped after its first point leaves
+    // a 7z resume point.
+    let tmp = TempDir::new().unwrap();
+    let archive = build_blocks(tmp.path(), &files, &["big/", "z/"], &[]);
+    let crash = stream_env(&[("HATCHZIP_CRASH_AT", "stream-after-journal")]);
+    assert!(
+        !extract(&archive, &tmp.path().join("o"), &crash)
+            .status
+            .success()
+    );
+    assert_eq!(journal(&archive)["resume"]["stream"]["kind"], "7z");
+
+    let tmp = TempDir::new().unwrap();
+    let archive = build_blocks(tmp.path(), &files, &["big/", "z/"], &[]);
+    let mut bytes = fs::read(&archive).unwrap();
+    // The block starts right after the 32-byte signature header.
+    let all = chunks(&bytes, 32);
+    let reset = all
+        .iter()
+        .position(|c| c.at > 32 && (c.control == 1 || c.control >= 0xE0))
+        .unwrap();
+    let stored = all[reset + 1..]
+        .iter()
+        .find(|c| c.control == 2)
+        .expect("noise is stored in uncompressed chunks");
+    bytes[stored.data.start + 10] ^= 0x01;
+    fs::write(&archive, &bytes).unwrap();
+
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success(), "a changed byte was extracted");
+    let j = journal(&archive);
+    assert!(j["resume"].is_null(), "a point in a damaged block: {j}");
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+    assert!(
+        fs::read(&archive).unwrap()[..] == bytes[..len],
+        "the block changed"
+    );
+}
+
+/// `check --json` of the archive at `archive`, the one archive it reports.
+fn check_json(archive: &Path, env: &[(&str, &str)]) -> serde_json::Value {
+    let run = hatchzip(
+        &[
+            "check",
+            archive.to_str().unwrap(),
+            "--json",
+            "--keep-free",
+            "0",
+        ],
+        env,
+    );
+    let all: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    all["archives"][0].clone()
+}
+
+/// Kills a run after a point inside a file, so the file has a part file.
+/// Returns the journal and that part file.
+fn crash_inside_a_file(archive: &Path, out: &Path) -> (serde_json::Value, PathBuf) {
+    let crash = stream_env(&[
+        ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+        ("HATCHZIP_CRASH_AFTER", "2"),
+    ]);
+    assert!(!extract(archive, out, &crash).status.success());
+    let j = journal(archive);
+    assert!(j["resume"]["written"].as_u64().unwrap() > 0, "{j}");
+    let path = j["resume"]["stream"]["at"]["file"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (j, out.join(format!("{path}.hatchzip-part")))
+}
+
+/// The bytes a resumed file already has must be the ones its point's
+/// CRC-32 describes: their archive bytes are freed, so nothing could write
+/// them again. A part file changed since is refused, and nothing more is
+/// freed.
+#[test]
+fn a_part_file_changed_since_its_point_is_refused() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let (_, part) = crash_inside_a_file(&archive, &out);
+    let mut bytes = fs::read(&part).unwrap();
+    bytes[0] ^= 0x01;
+    fs::write(&part, &bytes).unwrap();
+    let journal_before = fs::read(&side_files(&archive)[0]).unwrap();
+    let archive_before = fs::read(&archive).unwrap();
+    let allocated_before = allocated(&archive);
+
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success(), "a changed part file was continued");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("not as this extraction left them"), "{said}");
+    assert_eq!(fs::read(&archive).unwrap(), archive_before);
+    assert_eq!(allocated(&archive), allocated_before, "more was freed");
+    assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), journal_before);
+    assert_eq!(fs::read(&part).unwrap(), bytes, "the part file was cut");
+
+    bytes[0] ^= 0x01;
+    fs::write(&part, &bytes).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A run allowed to go past damage says why it stops at damage in a
+/// streamed block.
+#[test]
+fn skip_damaged_says_it_does_not_go_past_damage_in_a_stream() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let mut bytes = fs::read(&archive).unwrap();
+    let at = bytes.len() / 2;
+    for b in &mut bytes[at..at + 64] {
+        *b ^= 0x5A;
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let run = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--skip-damaged",
+        ],
+        &stream_env(&[]),
+    );
+    assert!(!run.status.success());
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        said.contains(
+            "--skip-damaged does not go past damage inside a block extracted as a stream"
+        ),
+        "{said}"
+    );
+    assert!(journal(&archive)["resume"].is_null());
+}
+
+/// A punch frees nothing within a margin of either end of its range in
+/// each volume, so a block over many volumes needs that much more room.
+#[test]
+fn the_space_check_counts_a_punch_margin_in_every_volume() {
+    let mut files = Files::new();
+    files.insert("a/readme.txt".into(), b"first block\n".to_vec());
+    // Noise packs to about its own size, so the plan's figure for the
+    // block is mostly margins and steps, below its whole output.
+    files.insert("game/noise.bin".into(), noise(10 * 1024 * 1024, 41));
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    let needed = |archive: &Path| {
+        check_json(archive, &stream_env(&[]))["space_plan"]["needed_bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    let tmp = TempDir::new().unwrap();
+    let single = needed(&build(tmp.path(), &files));
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let volumes = (fs::metadata(&archive).unwrap().len() / (1024 * 1024)) as usize;
+    let first = split_up(&archive, volumes);
+    let split = needed(&first);
+    // The block lies in all volumes but perhaps the first and the last,
+    // each with a margin of at least 64 KiB at both ends.
+    let extra = (volumes as u64 - 3) * 2 * 65_536;
+    assert!(
+        split >= single + extra,
+        "{volumes} volumes need {split}, one file {single}: less than {extra} more"
+    );
+}
+
+/// The bytes a crashed run wrote past its point are cut back before the
+/// stream goes on, and the space check counts them as free. So does the
+/// stream's own first check of the room: a disk that holds just what the
+/// plan says is enough.
+#[test]
+fn a_resumed_stream_counts_the_bytes_it_cuts_back_as_free() {
+    let mut files = Files::new();
+    files.insert("a/readme.txt".into(), b"first block\n".to_vec());
+    files.insert(
+        "game/noise.bin".into(),
+        noise(9 * 1024 * 1024 + 512 * 1024, 51),
+    );
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    // A point every 4 MiB of output: the run stops at the second, with 4 MiB
+    // written past the first, which is the one journaled.
+    let step = [("HATCHZIP_STREAM_STEP", "4194304")];
+    let crash = [
+        step[0],
+        ("HATCHZIP_CRASH_AT", "stream-after-sync"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ];
+    assert!(!extract(&archive, &out, &crash).status.success());
+    let big = 1u64 << 40;
+    let big_s = big.to_string();
+    let plan = check_json(&archive, &[step[0], ("HATCHZIP_FREE", &big_s)]);
+    let needed = plan["space_plan"]["needed_bytes"].as_u64().unwrap();
+    let stale = plan["space_plan"]["available_bytes"].as_u64().unwrap() - big;
+    assert!(
+        stale >= 3 * 1024 * 1024,
+        "only {stale} bytes past the point"
+    );
+    // Enough by the plan, and less than the stream needs without the part
+    // file's bytes: a step and a read buffer.
+    let free = (needed.saturating_sub(stale)).max(2 * 1024 * 1024) + 128 * 1024;
+    assert!(free < 5 * 1024 * 1024, "{free} free shows nothing");
+    let free_s = free.to_string();
+    let env = [step[0], ("HATCHZIP_FREE", &free_s)];
+    assert_eq!(
+        check_json(&archive, &env)["space_plan"]["fits_in_place"],
+        true
+    );
+    assert_ok(&extract(&archive, &out, &env));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A link target the extraction would refuse stops the run in the pass
+/// that checks the block, before any of it is freed.
+#[test]
+fn a_bad_link_target_is_found_before_anything_is_freed() {
+    let mut files = Files::new();
+    files.insert("a/readme.txt".into(), b"first block\n".to_vec());
+    files.insert("game/0-text.bin".into(), text(3 * 1024 * 1024, 61));
+    files.insert("game/m-link".into(), b"\xff\xfenot utf-8".to_vec());
+    files.insert("game/z-noise.bin".into(), noise(3 * 1024 * 1024, 62));
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    let tmp = TempDir::new().unwrap();
+    let archive = build_blocks(tmp.path(), &files, &["a/", "game/", "z/"], &["game/m-link"]);
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success());
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("not valid UTF-8"), "{said}");
+    let j = journal(&archive);
+    assert!(j["resume"].is_null(), "a point was taken: {j}");
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+    assert!(
+        fs::read(&archive).unwrap()[..] == before[..len],
+        "the block changed"
+    );
+}
+
+/// `check` on a half extracted archive maps the block from where the run
+/// stopped, since the bytes before it are gone.
+#[test]
+fn check_maps_a_half_extracted_block_from_its_point() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    crash_inside_a_file(&archive, &out);
+    let report = check_json(&archive, &stream_env(&[]));
+    let block = &report["solid_blocks"][0];
+    assert!(block["no_restart_points_reason"].is_null(), "{report}");
+    assert!(block["restart_points"].as_u64().unwrap() >= 1, "{report}");
+    assert_eq!(block["restart_points_complete"], true, "{report}");
 }

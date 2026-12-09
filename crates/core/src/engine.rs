@@ -1538,6 +1538,30 @@ impl Job {
         self.solid_of(i)
     }
 
+    /// How many volumes `units[i]`'s bytes lie in. A punch is made in each
+    /// volume on its own, and each rounds its range inwards, so a stream
+    /// that frees the unit's bytes keeps up to a margin at both ends of
+    /// every one of them.
+    fn volumes_spanned(&self, i: usize) -> u64 {
+        let (start, end) = (self.units[i].start, self.unit_end(i));
+        let parts = self.storage.parts();
+        (parts
+            .iter()
+            .filter(|p| p.start < end && p.start.saturating_add(p.len) > start)
+            .count() as u64)
+            .max(1)
+    }
+
+    /// A stream's punch support with its margin counted once for every
+    /// volume `units[i]` lies in: see [`volumes_spanned`](Self::volumes_spanned).
+    fn spanned(&self, i: usize, punch: Option<Punch>) -> Option<Punch> {
+        let volumes = self.volumes_spanned(i);
+        punch.map(|p| Punch {
+            margin: p.margin.saturating_mul(volumes),
+            ..p
+        })
+    }
+
     /// Where `units[i]`'s bytes end: the top of the archive for the first
     /// unit, otherwise where the unit extracted before it begins.
     fn unit_end(&self, i: usize) -> u64 {
@@ -1708,9 +1732,12 @@ impl Job {
         } else {
             out_left
         };
-        let rise = match self.punch_support() {
+        // A margin at each end of the punched range in every volume the
+        // unit lies in: volumes smaller than a punch unit give nothing back.
+        let rise = match self.spanned(i, self.punch_support()) {
             Some(punch) if reclaims => {
-                let ahead = stream_step() + p.gap + BUF_SIZE as u64 + 2 * punch.margin;
+                let ahead = (stream_step() + p.gap + BUF_SIZE as u64)
+                    .saturating_add(punch.margin.saturating_mul(2));
                 (p.lead.max(0) + ahead as i128).min(p.files as i128)
             }
             // Nothing is freed until the run commits, so every file is on
@@ -2959,13 +2986,15 @@ impl Run<'_> {
                 // with this unit still whole from its point on.
                 if !solid.verified() {
                     let checked = solid.walk(from).and_then(|w| self.verify_stream(w));
-                    if !checked.map_err(|e| self.not_written(e, &what))? {
+                    let checked = checked.map_err(|e| self.not_written(self.unskipped(e), &what));
+                    if !checked? {
                         return Ok(Outcome::Paused);
                     }
                 }
                 let walk = solid.walk(from)?;
                 let extracted = self.stream_solid(next, walk, reclaims, &out);
-                let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
+                let extracted = extracted.map_err(|e| self.not_written(self.unskipped(e), &what));
+                let Some(extracted) = extracted? else {
                     return Ok(Outcome::Paused);
                 };
                 if !self.commit(next, next + 1, extracted, true, &out)? {
@@ -3269,16 +3298,37 @@ impl Run<'_> {
     /// Walks a stream to its end writing nothing, so that every checksum in
     /// it is checked before any of its bytes are freed. Returns `false` if a
     /// stop request interrupted it; nothing was touched then.
+    /// A link target the extraction would refuse is refused here too, so
+    /// it stops the run before anything is freed, not after.
     fn verify_stream(&self, mut walk: Box<dyn SolidWalker>) -> Result<bool> {
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            if let Event::End = walk.next(BUF_SIZE)? {
-                crash_point("stream-verified");
-                return Ok(true);
+            match walk.next(BUF_SIZE)? {
+                Event::End => {
+                    crash_point("stream-verified");
+                    return Ok(true);
+                }
+                Event::Entry { item, link, .. } if item.kind == Kind::Symlink => {
+                    link_target(link)
+                        .with_context(|| format!("extracting '{}'", item.path.display()))?;
+                }
+                _ => {}
             }
         }
+    }
+
+    /// What stops a streamed unit in a run allowed to go past damage says
+    /// that it does not go past it there.
+    fn unskipped(&self, e: anyhow::Error) -> anyhow::Error {
+        if !self.job.skip || no_room(&e).is_some() || is_interrupt(&e) {
+            return e;
+        }
+        e.context(
+            "--skip-damaged does not go past damage inside a block extracted as a stream, \
+             which frees the archive's bytes as it goes",
+        )
     }
 
     /// Whether `units[i]` is extracted by streaming: always if it is half
@@ -3467,7 +3517,7 @@ impl Run<'_> {
                 item.path.display()
             )
         })?;
-        self.ensure_room(out, &what, left, punching)?;
+        self.ensure_room(out, &what, left, punching, 0)?;
 
         let mut buf = vec![0; BUF_SIZE];
         loop {
@@ -3518,7 +3568,7 @@ impl Run<'_> {
                             Err(e) => return Err(e),
                         };
                     since_point = 0;
-                    self.ensure_room(out, &what, item.size - written, punching)?;
+                    self.ensure_room(out, &what, item.size - written, punching, 0)?;
                 }
                 // A deflate block runs as long as its encoder likes; zlib-ng
                 // and zlib-rs write level 1 as a single block. Until it ends
@@ -3677,7 +3727,17 @@ impl Run<'_> {
         let mut open: Option<OpenFile> = None;
         let mut links = Vec::new();
         let mut dirs = HashSet::new();
-        self.ensure_room(out, "the archive", left, punching)?;
+        // The part file of the file a resumed run continues still holds
+        // what the crashed run wrote past the point. It is cut back before
+        // anything is written, and the space check counted it as free.
+        let stale = self.job.past_resume_point(out);
+        self.ensure_room(
+            out,
+            "the archive",
+            left,
+            self.job.spanned(i, punching),
+            stale,
+        )?;
 
         loop {
             if self.stop.load(Ordering::Relaxed) {
@@ -3697,12 +3757,10 @@ impl Run<'_> {
                             dirs.insert(dest);
                         }
                         Kind::Symlink => {
-                            let target = String::from_utf8(link.unwrap_or_default())
-                                .map_err(|_| anyhow!("the link target is not valid UTF-8"))
-                                .with_context(what)?;
+                            let target = link_target(link).with_context(what)?;
                             links.push(Link {
                                 path: item.path.clone(),
-                                target: PathBuf::from(target),
+                                target,
                                 hard: false,
                             });
                         }
@@ -3716,12 +3774,30 @@ impl Run<'_> {
                                 fs::create_dir_all(parent).with_context(what)?;
                             }
                             let part = part_path(&dest);
-                            // A tar's point holds no checksum of the open
-                            // file, so in a shared folder a finished one is
-                            // never taken back.
+                            // A 7z point holds the CRC-32 of what the open
+                            // file has so far, and the part file has to
+                            // match it before anything after it is cut off
+                            // or written: its archive bytes are freed, so
+                            // nothing could write them again. A tar's point
+                            // holds no checksum of the open file, so in a
+                            // shared folder a finished one is never taken
+                            // back. As for a streamed ZIP entry, turning
+                            // read back off turns this off too.
+                            let head = self
+                                .job
+                                .resume
+                                .as_ref()
+                                .filter(|r| {
+                                    done > 0
+                                        && (reads_back || self.job.shared)
+                                        && r.stream.as_ref().is_some_and(|s| {
+                                            s.kind == archive::targz::CodecKind::SevenZ
+                                        })
+                                })
+                                .map(|r| r.crc);
                             let taken = Taken {
                                 written: done,
-                                head: None,
+                                head,
                                 size: item.size,
                                 crc: None,
                                 shared: self.job.shared,
@@ -3840,7 +3916,7 @@ impl Run<'_> {
                     }
                     since_point = 0;
                     checked = 0;
-                    self.ensure_room(out, "the archive", left, punching)?;
+                    self.ensure_room(out, "the archive", left, self.job.spanned(i, punching), 0)?;
                 }
                 Event::End => break,
             }
@@ -3923,8 +3999,9 @@ impl Run<'_> {
             // A filesystem that rounds a punch inwards keeps the block
             // holding `byte` allocated. Starting the next punch one overlap
             // earlier covers it; it still never reaches `byte`, the point a
-            // resume parses.
-            *punched = byte.saturating_sub(punch.overlap);
+            // resume parses. Nor before the unit's start: what lies there is
+            // another unit, still to be extracted, or the archive's headers.
+            *punched = byte.saturating_sub(punch.overlap).max(start);
             // What is left of the archive: the unit's end less what was
             // freed inside it, which is `top - byte` for a whole archive.
             (self.progress.on_commit)(unit_end - (byte - start));
@@ -3934,18 +4011,25 @@ impl Run<'_> {
     }
 
     /// Stops a stream at a resume point, before it writes what doesn't fit.
-    /// `left` is the output still to write.
+    /// `left` is the output still to write. `credit` is space about to be
+    /// given back before anything is written: a resumed file's bytes past
+    /// its point, which the space check counted as free.
     fn ensure_room(
         &self,
         out: &Path,
         what: &str,
         left: u64,
         punching: Option<Punch>,
+        credit: u64,
     ) -> Result<()> {
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+        let avail = fsutil::available_space(out)?
+            .saturating_add(credit)
+            .saturating_sub(self.keep_free);
         let left = left.next_multiple_of(4096);
         let need = match punching {
-            Some(punch) => (stream_step() + BUF_SIZE as u64 + 2 * punch.margin).min(left),
+            Some(punch) => (stream_step() + BUF_SIZE as u64)
+                .saturating_add(punch.margin.saturating_mul(2))
+                .min(left),
             None => left,
         };
         if need > avail {
@@ -5690,6 +5774,13 @@ fn is_interrupt(e: &anyhow::Error) -> bool {
     e.chain()
         .filter_map(|c| c.downcast_ref::<io::Error>())
         .any(|io| io.kind() == io::ErrorKind::Interrupted)
+}
+
+/// The target of a symlink a stream hands over as its data.
+fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
+    String::from_utf8(link.unwrap_or_default())
+        .map(PathBuf::from)
+        .map_err(|_| anyhow!("the link target is not valid UTF-8"))
 }
 
 /// A write error that means the volume ran out of room, however deep the
