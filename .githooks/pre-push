@@ -6,8 +6,9 @@
 # running the whole suite from a fresh target folder can keep a laptop busy
 # for an hour.
 #
-# The clippy flags match the `check` job in .github/workflows/ci.yml. If you
-# change one, change the other.
+# The clippy flags match the first clippy run in the `check` job in
+# .github/workflows/ci.yml; if you change one, change the other. CI also runs
+# clippy with `--features rar`, which the hook leaves to CI.
 
 echo "Checking formatting..."
 cargo fmt --all --check || {
@@ -16,10 +17,12 @@ cargo fmt --all --check || {
   exit 1
 }
 
-# What the push changes: against its upstream, or against main for a new
-# branch. If neither is known, everything counts as changed.
-base=$(git merge-base HEAD '@{u}' 2>/dev/null) ||
-  base=$(git merge-base HEAD origin/main 2>/dev/null) ||
+# What the push changes: against main, or against its upstream where there is
+# no origin/main. Main comes first because after a rebase the upstream is the
+# old tip, and the diff would also hold everything main gained meanwhile. If
+# neither is known, everything counts as changed.
+base=$(git merge-base HEAD origin/main 2>/dev/null) ||
+  base=$(git merge-base HEAD '@{u}' 2>/dev/null) ||
   base=""
 if [ -n "$base" ]; then
   changed=$(git diff --name-only "$base" HEAD)
