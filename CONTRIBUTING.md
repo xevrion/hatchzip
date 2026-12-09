@@ -68,6 +68,8 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_CHANGE_AFTER=<n>` | Let that file be read back `n` times before changing it |
 | `HATCHZIP_STREAM_STEP=<bytes>` | Make a resume point every `<bytes>` of output instead of 256 MiB, and stream every file of at least twice that, even when it would fit whole |
 | `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, and as it is every time after |
+| `HATCHZIP_FREE_FILE=<path>` | Read the free space in bytes from that file each time it is asked, so a test can free space while a run waits |
+| `HATCHZIP_WAIT_POLL_MS=<ms>` | Poll free space that often while `--wait-for-space` waits, instead of every 5 seconds |
 | `HATCHZIP_NO_PUNCH=1` | Act as if the filesystem couldn't punch holes, as on FAT32 and exFAT |
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |
 | `HATCHZIP_IGNORE_CASE_AT=<path>` | Act so for that one folder, whatever the ones inside it do |
@@ -120,6 +122,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/cli/tests/streaming.rs`, `crates/cli/tests/targz.rs` | Freeing space inside a large file and inside a `.tar.gz`, killed at every step of a resume point |
 | `crates/cli/tests/cli.rs` | Exit codes, quiet mode, listing, completions and man page |
 | `crates/cli/tests/damaged.rs` | `--skip-damaged`: archives damaged at chosen offsets, with and without the flag, crashed and resumed |
+| `crates/cli/tests/wait_for_space.rs` | `--wait-for-space`: waiting, resuming, giving up and Ctrl+C, with the free space faked by a file |
 | `crates/cli/tests/restore.rs` | `restore` for every format, checked by independent readers and the real `unzip`, `7z` and `tar` |
 | `crates/cli/tests/pack.rs`, `crates/cli/tests/pack_remove.rs` | `pack`: the round trip, and a pack that removes its sources killed at every step, resumed and restored |
 | `docs/` | [How it works](docs/how-it-works.md), [format notes](docs/formats.md) |
