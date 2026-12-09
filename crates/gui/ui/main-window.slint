@@ -304,8 +304,8 @@ export component MainWindow inherits Window {
     // The row being dragged out, or -1, and whether the chosen rows go too.
     in property <int> drag-row: -1;
     in property <bool> drag-chosen;
-    // "2 items selected. ...", said after what Extract does, which a
-    // selection does not change.
+    // "2 items selected. ...", next to "Extract selected…"; what Extract
+    // does stays under the Remove box, as a selection does not change it.
     in property <string> selection-text;
     in property <PlanView> plan;
     in property <string> output;
@@ -427,10 +427,25 @@ export component MainWindow inherits Window {
     }
 
     if root.screen == Screen.empty: Rectangle {
-        background: root.drop-hover ? Theme.panel : transparent;
         if Theme.menu-edge: Line {
             y: 0;
             width: parent.width;
+        }
+        // Dragging is the main way in, so the window answers it: an outlined
+        // target that fades in rather than a tint nobody sees.
+        Rectangle {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            border-radius: 12px;
+            border-width: 2px;
+            border-color: root.drop-hover ? Palette.accent-background : transparent;
+            background: root.drop-hover ? Theme.drop-tint : transparent;
+            animate background, border-color {
+                duration: 120ms;
+                easing: ease-out;
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -439,10 +454,12 @@ export component MainWindow inherits Window {
             spacing: 14px;
             HorizontalLayout {
                 alignment: center;
-                DropIcon { }
+                DropIcon {
+                    stroke: root.drop-hover ? Palette.accent-background : Theme.faint;
+                }
             }
             Text {
-                text: root.drop-hover ? @tr("Drop the archive to open it") : @tr("No archive open");
+                text: root.drop-hover ? @tr("Drop the archive to open it") : @tr("Drop an archive here");
                 font-size: 16px;
                 font-weight: 600;
                 horizontal-alignment: center;
@@ -451,7 +468,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 Text {
-                    max-width: Theme.even-lines ? min(520px, intro-measure.preferred-width / ceil(intro-measure.preferred-width / 520px) + self.font-size) : 520px;
+                    max-width: min(520px, intro-measure.preferred-width / ceil(intro-measure.preferred-width / 520px) + self.font-size);
                     text: intro-measure.text;
                     color: Theme.muted;
                     horizontal-alignment: center;
@@ -474,7 +491,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 Text {
-                    max-width: Theme.even-lines ? min(520px, formats-measure.preferred-width / ceil(formats-measure.preferred-width / 520px) + self.font-size) : 520px;
+                    max-width: min(520px, formats-measure.preferred-width / ceil(formats-measure.preferred-width / 520px) + self.font-size);
                     text: root.formats;
                     wrap: word-wrap;
                     height: self.preferred-height;
@@ -485,13 +502,14 @@ export component MainWindow inherits Window {
             }
         }
         // The two paragraphs on one line each, unseen: their widths tell how
-        // many lines they wrap to, to share the text evenly between them.
+        // many lines they wrap to, to share the text evenly between them, so
+        // neither ends on one word (or, in Chinese, two characters).
         // Placed, so they stay out of this screen's size.
         intro-measure := Text {
             x: 0;
             y: 0;
             visible: false;
-            text: @tr("The archive is removed progressively during extraction, so only the space for the extracted files is required.");
+            text: @tr("HatchZip deletes the archive as it extracts, so you only need space for the files.");
             accessible-role: none;
         }
         formats-measure := Text {
@@ -717,13 +735,9 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     spacing: 6px;
                     horizontal-stretch: 1;
-                    CheckBox {
-                        text: @tr("Verify archive before extracting");
-                        checked <=> root.verify-first;
-                        toggled => {
-                            root.verify-first-toggled();
-                        }
-                    }
+                    // First, with what it does right under it: Extract
+                    // deletes the archive, and the switch for that should
+                    // not read as a minor option.
                     if !root.kept-only: CheckBox {
                         text: @tr("Remove the archive during extraction");
                         checked <=> root.remove-archive;
@@ -731,15 +745,35 @@ export component MainWindow inherits Window {
                             root.remove-archive-toggled();
                         }
                     }
+                    // Indented to the box's label, as its description; a
+                    // layout's padding, not the Text's, which clipped
+                    // Devanagari vowel signs.
+                    HorizontalLayout {
+                        padding-left: root.kept-only ? 0 : 28px;
+                        Text {
+                            text: root.remove-archive && !root.kept-only ? @tr("The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
+                            color: Theme.muted;
+                            font-size: Theme.small-size;
+                            wrap: word-wrap;
+                        }
+                    }
+                    CheckBox {
+                        text: @tr("Verify archive before extracting");
+                        checked <=> root.verify-first;
+                        toggled => {
+                            root.verify-first-toggled();
+                        }
+                    }
                 }
             }
 
             HorizontalLayout {
-                // Room between the hint and the buttons, without a wrapper:
-                // padding inside the Text's box clipped Devanagari vowel signs.
+                // Room between the selection and the buttons, without a
+                // wrapper: padding inside the Text's box clipped Devanagari
+                // vowel signs.
                 spacing: 12px;
                 Text {
-                    text: root.mode != Mode.fresh ? "" : (root.remove-archive && !root.kept-only ? @tr("The archive is removed progressively during extraction. An interrupted extraction can be resumed.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.")) + (root.selection-count > 0 ? " " + root.selection-text : "");
+                    text: root.mode == Mode.fresh && root.selection-count > 0 ? root.selection-text : "";
                     color: Theme.muted;
                     font-size: Theme.small-size;
                     wrap: word-wrap;

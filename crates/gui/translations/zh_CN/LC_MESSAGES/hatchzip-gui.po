@@ -58,11 +58,11 @@ msgstr "使用 MIT 或 Apache-2.0 许可证授权"
 msgid "Drop the archive to open it"
 msgstr "松开以打开压缩包"
 
-msgid "No archive open"
-msgstr "未打开压缩包"
+msgid "Drop an archive here"
+msgstr "将压缩包拖到这里"
 
-msgid "The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "解压过程中会逐步删除压缩包，因此只需为解压出的文件预留空间。"
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "HatchZip 边解压边删除压缩包，因此只需为解压出的文件预留空间。"
 
 msgid "Open archive…"
 msgstr "打开压缩包…"
@@ -88,8 +88,8 @@ msgstr "预留空间"
 msgid "GB. Enter a number, such as 2 or 0.5."
 msgstr "GB。请输入数字，例如 2 或 0.5。"
 
-msgid "The archive is removed progressively during extraction. An interrupted extraction can be resumed."
-msgstr "解压过程中会逐步删除压缩包。解压中断后可以继续。"
+msgid "The archive is deleted as files are extracted. Until the run finishes, it can be paused and restored."
+msgstr "解压文件的同时会删除压缩包。解压完成前，可以暂停解压并恢复压缩包。"
 
 msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
 msgstr "压缩包保持不变，因此需要为所有解压出的文件预留空间。解压中断后可以继续。"

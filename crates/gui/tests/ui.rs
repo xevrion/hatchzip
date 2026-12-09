@@ -118,6 +118,9 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(ui.get_screen(), Screen::Empty);
     assert_eq!(ui.get_keep_free(), "2");
     shot(ui.window(), &format!("{tag}-1-empty"));
+    ui.set_drop_hover(true);
+    shot(ui.window(), &format!("{tag}-1-drop-hover"));
+    ui.set_drop_hover(false);
 
     // A file dropped on the window opens it.
     (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
@@ -784,11 +787,17 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
         assert_eq!(chosen(path), Some(true), "{path} is chosen");
     }
     assert_eq!(chosen("Northwind/bin"), Some(false));
-    // Extract still removes the archive, and the footer still says so.
-    let removed = "The archive is removed progressively during extraction. An interrupted \
-                   extraction can be resumed. 2 items selected. Extracting the selection keeps \
-                   the archive unchanged.";
-    inside_window(&ui, removed);
+    // Extract still removes the archive, and the Remove box still says so,
+    // while the footer says what the selection does.
+    inside_window(
+        &ui,
+        "The archive is deleted as files are extracted. Until the run finishes, it can be \
+         paused and restored.",
+    );
+    inside_window(
+        &ui,
+        "2 items selected. Extracting the selection keeps the archive unchanged.",
+    );
     key(Key::Escape);
     assert_eq!(ui.get_selection_count(), 0, "Escape empties the selection");
     assert_eq!(chosen("Northwind/README.txt"), Some(false));
