@@ -371,9 +371,9 @@ mod tests {
 /// the drive, and an SSD answers many at a time.
 const FLUSH_THREADS: usize = 32;
 
-/// Flushes every file in `files`, reopened by its path, several at a time.
-/// Every file is tried, and only then is the first failure, in the order
-/// of `files`, returned with its index.
+/// Flushes every file in `files`, reopened by its path with [`flush_open`],
+/// several at a time. Every file is tried, and only then is the first
+/// failure, in the order of `files`, returned with its index.
 pub fn flush_files(files: &[PathBuf]) -> Result<(), (usize, std::io::Error)> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -386,7 +386,7 @@ pub fn flush_files(files: &[PathBuf]) -> Result<(), (usize, std::io::Error)> {
             let Some(path) = files.get(i) else {
                 return;
             };
-            if let Err(e) = open_existing_no_follow(path).and_then(|f| f.sync_all()) {
+            if let Err(e) = flush_open(path).and_then(|f| f.sync_all()) {
                 let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
                 if failed.as_ref().is_none_or(|(first, _)| i < *first) {
                     *failed = Some((i, e));

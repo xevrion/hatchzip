@@ -1051,9 +1051,10 @@ impl Job {
         let mut unflushed = self.unflushed.lock().unwrap_or_else(|e| e.into_inner());
         let paths: Vec<PathBuf> = unflushed.iter().map(|u| u.at.clone()).collect();
         // The test suite kills a run with half of them flushed.
-        let half = match cfg!(debug_assertions) {
-            true => paths.len() / 2,
-            false => paths.len(),
+        let half = if cfg!(debug_assertions) {
+            paths.len() / 2
+        } else {
+            paths.len()
         };
         let flushed = platform::flush_files(&paths[..half]).and_then(|()| {
             crash_point("mid-flush");
@@ -1071,15 +1072,7 @@ impl Job {
             };
             // A file that is gone or changed says more than the flush did.
             file.check()?;
-            let name = format!("'{}'", u.name.display());
-            let e = blocked(anyhow::Error::new(e), &name, restorable);
-            if e.downcast_ref::<Explained>().is_some() {
-                return Err(e);
-            }
-            return Err(e.context(Explained(format!(
-                "{name} could not be flushed to disk after it was extracted, so nothing more \
-                 was cut from the archive. Run the same command again to extract it again"
-            ))));
+            return Err(file.unflushed(e));
         }
         unflushed.clear();
         Ok(())
@@ -4110,6 +4103,37 @@ impl OnDisk<'_> {
         anyhow::Error::new(e).context(Explained(report))
     }
 
+    /// The file could not be opened or flushed before its batch was
+    /// claimed. Only a whole file is ever waiting for its flush.
+    fn unflushed(&self, e: io::Error) -> anyhow::Error {
+        self.unflushed_as(platform::unread_cause(&e), e)
+    }
+
+    /// What to say about a flush that failed with `e`, which the system
+    /// gave for `cause`.
+    fn unflushed_as(&self, cause: platform::Unread, e: io::Error) -> anyhow::Error {
+        let name = self.name.display();
+        let again = "Run the same command again to extract it again";
+        let persists = if_it_persists(self.restorable);
+        let report = match cause {
+            platform::Unread::Removed => return self.gone(),
+            platform::Unread::Blocked => {
+                let what = format!("'{name}'");
+                return blocked_if(|_| true, anyhow::Error::new(e), &what, self.restorable);
+            }
+            platform::Unread::Held => format!(
+                "'{name}' could not be flushed to disk after it was extracted, because another \
+                 program has the file open. Nothing more was cut from the archive. \
+                 {again}{persists}"
+            ),
+            platform::Unread::Other => format!(
+                "'{name}' could not be flushed to disk after it was extracted, so nothing more \
+                 was cut from the archive. {again}{persists}"
+            ),
+        };
+        anyhow::Error::new(e).context(Explained(report))
+    }
+
     /// Checks that what is at the path is what the run wrote: there, a file
     /// and not a link, and `len` bytes long.
     fn check(&self) -> Result<()> {
@@ -6607,6 +6631,64 @@ mod tests {
         let gone = on_disk(0, true).report(Unread::Removed, io::Error::other("gone"));
         assert!(gone.to_string().contains("'a' disappeared"), "{gone}");
         assert!(gone.to_string().contains(trust), "{gone}");
+    }
+
+    /// The same for a file that could not be flushed before its batch was
+    /// claimed, which is always a whole file the archive still holds.
+    #[test]
+    fn each_cause_of_an_unflushed_file_has_its_own_report() {
+        use platform::Unread;
+        let at = Path::new("out").join("a");
+        let on_disk = |restorable| OnDisk {
+            name: Path::new("a"),
+            at: &at,
+            from: 0,
+            len: 9,
+            part: false,
+            restorable,
+        };
+        let says = |file: &OnDisk, cause| {
+            let e = file.unflushed_as(cause, io::Error::other("the system's text"));
+            assert!(format!("{e:#}").ends_with(": the system's text"), "{e:#}");
+            assert!(e.downcast_ref::<Explained>().is_some(), "{e:#}");
+            e.to_string()
+        };
+
+        let text = says(&on_disk(true), Unread::Held);
+        assert!(
+            text.contains(
+                "'a' could not be flushed to disk after it was extracted, because another \
+                 program has the file open. Nothing more was cut"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Run the same command again to extract it again"),
+            "{text}"
+        );
+        assert!(text.contains("`hatchzip restore`"), "{text}");
+        assert!(!text.contains("antivirus"), "{text}");
+        let text = says(&on_disk(false), Unread::Held);
+        assert!(!text.contains("restore"), "{text}");
+
+        let text = says(&on_disk(true), Unread::Other);
+        assert!(
+            text.contains(
+                "'a' could not be flushed to disk after it was extracted, so nothing more \
+                 was cut"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("another program"), "{text}");
+
+        let text = says(&on_disk(true), Unread::Blocked);
+        assert!(
+            text.contains("antivirus software stopped 'a' from being extracted"),
+            "{text}"
+        );
+
+        let gone = on_disk(true).unflushed_as(Unread::Removed, io::Error::other("gone"));
+        assert!(gone.to_string().contains("'a' disappeared"), "{gone}");
     }
 
     /// A write that a scanner refused says so and what to do, in front of
