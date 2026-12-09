@@ -102,7 +102,7 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Password-protected ZIP (ZipCrypto, AES) and 7z (AES, encrypted headers too), proven before anything is deleted, never saved (CLI; tested including a real `zip -P` archive through a terminal prompt)
 - [x] Codec tests with archives from 7-Zip 25.01: Deflate64, bzip2, LZMA, PPMd in ZIP; LZMA, BCJ+LZMA2, bzip2, Deflate, PPMd in 7z
 - [x] Archives over 4 GiB: entries past the 4 GiB mark, crashed and resumed there (sparse test archive, Linux and macOS)
-- [ ] Tests for XZ in ZIP and Zstandard in 7z (7-Zip itself can't write those)
+- [x] Tests for XZ in ZIP and Zstandard in 7z (7-Zip 25.01 can't write those): fixtures from 7-Zip 26.05 and py7zr, and archives the tests write themselves with several entries and blocks, extracted in place, with `--keep-archive` and across a crash
 
 ## Website
 
