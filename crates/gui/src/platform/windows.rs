@@ -88,6 +88,11 @@ pub fn update_url() -> String {
     update_url_for(dir, local.as_deref())
 }
 
+/// AppImages exist only on Linux.
+pub fn appimage() -> Option<PathBuf> {
+    None
+}
+
 fn update_url_for(exe_dir: Option<&Path>, local_appdata: Option<&Path>) -> String {
     let Some(dir) = exe_dir else {
         return super::RELEASES.to_owned();

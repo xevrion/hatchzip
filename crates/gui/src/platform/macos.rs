@@ -48,6 +48,11 @@ pub fn update_url() -> String {
     super::download_url(dmg_for(cfg!(target_arch = "aarch64")))
 }
 
+/// AppImages exist only on Linux.
+pub fn appimage() -> Option<PathBuf> {
+    None
+}
+
 /// The faces with real bold weights for these scripts. `""` keeps the
 /// system font.
 ///
