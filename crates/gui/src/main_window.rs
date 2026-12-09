@@ -1513,7 +1513,7 @@ impl App {
             }
             None => {}
             Some(plan) => {
-                view.archive = plan.archive.display().to_string().into();
+                view.archive = platform::shown_path(&plan.archive).into();
                 view.archive_name = plan
                     .archive
                     .file_name()

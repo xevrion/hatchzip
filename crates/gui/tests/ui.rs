@@ -1808,7 +1808,21 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
     let view = ui.get_pack();
     assert_eq!(view.error, "", "{}", view.error);
     assert_eq!(ui.get_screen(), Screen::Pack);
-    assert_eq!(view.archive, archive.display().to_string());
+    // Where the archive goes, as a person reads and types paths: never the
+    // `\\?\` form a canonical path takes on Windows.
+    assert!(
+        !view.archive.starts_with(r"\\?\"),
+        "shown verbatim: {}",
+        view.archive
+    );
+    let shown = Path::new(view.archive.as_str());
+    assert_eq!(shown.file_name(), archive.file_name());
+    assert_eq!(
+        std::fs::canonicalize(shown.parent().unwrap()).unwrap(),
+        archive.parent().unwrap(),
+        "{}",
+        view.archive
+    );
     assert_eq!(view.files, 14);
     assert!(view.keep_plan.fits && view.remove_plan.fits);
     assert!(!ui.get_pack_remove(), "the folder is kept by default");
@@ -1929,9 +1943,10 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
     );
     assert!(!journal.exists());
     archive_matches(&archive, &pristine);
+    // Info-ZIP takes no `\\?\` path, which a canonical one is on Windows.
     if let Ok(out) = std::process::Command::new("unzip")
         .arg("-t")
-        .arg(&archive)
+        .arg(dir.path().join("Photos.zip"))
         .output()
     {
         assert!(
