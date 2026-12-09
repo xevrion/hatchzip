@@ -1,16 +1,13 @@
 use std::fs::File;
 use std::io;
-#[cfg(feature = "rar")]
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "rar")]
 use sha2::{Digest, Sha256};
 
 use crate::platform;
 
 const PREFIX_LEN: usize = 64;
-#[cfg(feature = "rar")]
 const SAMPLE_LEN: usize = 64 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +23,6 @@ pub(crate) struct VolumeBinding {
     id: platform::FileId,
     prefix: Vec<u8>,
     fingerprints: Vec<Fingerprint>,
-    #[cfg(feature = "rar")]
     #[serde(skip)]
     checked_id: OnceLock<platform::FileId>,
 }
@@ -42,7 +38,6 @@ impl PartialEq for VolumeBinding {
 impl Eq for VolumeBinding {}
 
 impl VolumeBinding {
-    #[cfg(feature = "rar")]
     pub(crate) fn capture(file: &File) -> io::Result<Self> {
         let len = file.metadata()?.len();
         if len == 0 {
@@ -93,7 +88,6 @@ impl VolumeBinding {
         Ok(true)
     }
 
-    #[cfg(feature = "rar")]
     fn check_fingerprint(&self, file: &File, available: u64) -> io::Result<bool> {
         let id = platform::file_id(file)?;
         if self.checked_id.get() == Some(&id) {
@@ -117,19 +111,13 @@ impl VolumeBinding {
         }
         Ok(true)
     }
-
-    #[cfg(not(feature = "rar"))]
-    fn check_fingerprint(&self, _file: &File, _available: u64) -> io::Result<bool> {
-        Err(io::Error::other("this build cannot verify RAR volumes"))
-    }
 }
 
 /// A kept volume never shrinks, so both ends remain available. Small
 /// volumes are hashed in full and large ones require only bounded reads.
-#[cfg(feature = "rar")]
 pub(crate) fn kept_sample(file: &File, len: u64) -> io::Result<[u8; 32]> {
     if file.metadata()?.len() != len {
-        return Err(io::Error::other("the original RAR volume length changed"));
+        return Err(io::Error::other("the original volume length changed"));
     }
     let prefix = len.min(SAMPLE_LEN as u64) as usize;
     let suffix = (len - prefix as u64).min(SAMPLE_LEN as u64) as usize;
@@ -155,7 +143,7 @@ fn read_into(file: &File, bytes: &mut [u8]) -> io::Result<()> {
     platform::read_exact_at(file, bytes, 0)
 }
 
-#[cfg(all(test, feature = "rar"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom, Write};

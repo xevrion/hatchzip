@@ -324,7 +324,6 @@ pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
     Ok(file.metadata()?.nlink())
 }
 
-#[cfg(feature = "rar")]
 pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
     // Device numbers identify mounts and can change after reconnecting a drive.
     Ok([0, file.metadata()?.ino()])

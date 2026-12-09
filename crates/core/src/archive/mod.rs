@@ -152,7 +152,7 @@ impl std::fmt::Display for MovedVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} is missing and still holds remaining RAR data. Reconnect the drive or return the original volume to continue",
+            "{} is missing and still holds remaining archive data. Reconnect the drive or return the original volume to continue",
             self.expected.display()
         )
     }
@@ -570,11 +570,18 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
-    // Volumes picked from other folders are only extracted from RAR sets so
-    // far, whatever name the set has.
-    #[cfg(feature = "rar")]
-    if storage.selected_volumes() && name != RAR {
-        bail!("{} is not a RAR archive", storage.primary().display());
+    // A set picked from several folders commits whole units, and its
+    // journal never holds a resume point inside one. A compressed tar is one
+    // stream that records such points as it goes, so it is refused here,
+    // before anything is touched, rather than left unable to resume.
+    if storage.selected_volumes()
+        && [targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&name.as_str())
+    {
+        bail!(
+            "{} is a compressed tar, whose parts can only be extracted from one folder. Put \
+             every part next to the first one and try again. Nothing was modified",
+            storage.primary().display()
+        );
     }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password, names),

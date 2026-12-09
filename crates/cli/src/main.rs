@@ -21,7 +21,7 @@ use cli::{
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
-    BlockRestarts, Damaged, Kind, PasswordNeeded, Restarts, WrongPassword,
+    BlockRestarts, Damaged, Kind, MissingVolume, PasswordNeeded, Restarts, WrongPassword,
 };
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::human;
@@ -156,6 +156,7 @@ fn open(
     only: Option<&[PathBuf]>,
     writable: bool,
     secret: Secret,
+    volumes: session::Volumes,
 ) -> Result<(State, Paths)> {
     let (primary, paths) = locate(archive)?;
     let reads = Arc::new(Reads::default());
@@ -175,6 +176,7 @@ fn open(
         writable,
         secret.password.clone(),
         secret.name_encoding,
+        volumes,
         &reads,
         |wrong| {
             // The bar would draw over the prompt.
@@ -215,7 +217,19 @@ fn open(
     if let Some(r) = reading {
         r.finish();
     }
-    let (state, used) = opened?;
+    let (state, used) = opened.map_err(|e| match e.downcast_ref::<MissingVolume>() {
+        // The core's advice is to gather the volumes in one folder; with
+        // --parts there is a better one.
+        Some(missing) if !volumes.given.is_empty() => anyhow::anyhow!(
+            "{} is missing: no part of that name is among the parts given, next to the first \
+             part or next to a part given. Give its path too. Nothing was modified",
+            missing.expected.file_name().map_or_else(
+                || missing.expected.display().to_string(),
+                |n| n.to_string_lossy().into_owned()
+            )
+        ),
+        _ => e,
+    })?;
     // Only a password that came from the prompt is carried to the next
     // archive; one given on the command line is given to each already.
     if asked && used.is_some() {
@@ -308,6 +322,13 @@ fn run(mut command: Command) -> Result<u8> {
             salvage,
             wait_for_space,
         } => {
+            if salvage && target.parts {
+                bail!(
+                    "--salvage reads one cut-off ZIP and cannot be combined with --parts. \
+                     Nothing was modified"
+                );
+            }
+            let (target, parts) = split_parts(target)?;
             if salvage {
                 let archives = distinct(&target.archives)?;
                 let out = target.output.as_deref();
@@ -331,6 +352,7 @@ fn run(mut command: Command) -> Result<u8> {
                 nested,
                 skip_damaged,
                 wait_for_space,
+                parts,
             };
             extract_all(target, opts)
         }
@@ -439,6 +461,17 @@ fn run(mut command: Command) -> Result<u8> {
             Ok(0)
         }
     }
+}
+
+/// With `--parts`, the first part as the one archive, and the other parts
+/// given; without it, the target as it is and no parts.
+fn split_parts(mut target: Target) -> Result<(Target, Vec<PathBuf>)> {
+    if !target.parts {
+        return Ok((target, Vec::new()));
+    }
+    let (first, rest) = session::first_of_parts(&target.archives)?;
+    target.archives = vec![first];
+    Ok((target, rest))
 }
 
 /// The archives as given, minus repeats. Volumes of one split set count
@@ -599,6 +632,7 @@ fn report_short(
 }
 
 fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {
+    let (target, parts) = split_parts(target)?;
     let archives = distinct(&target.archives)?;
     let code = each(&archives, false, |a| {
         check(
@@ -607,6 +641,7 @@ fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Resu
             target.secret.clone(),
             (keep, &replace),
             &space,
+            &parts,
         )
     });
     if archives.len() > 1 {
@@ -621,6 +656,7 @@ fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Resu
 }
 
 fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
+    let (target, parts) = split_parts(target)?;
     let archives = distinct(&target.archives)?;
     let mut results = Vec::with_capacity(archives.len());
     let mut first_code = 0;
@@ -632,6 +668,10 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
             None,
             false,
             target.secret.clone(),
+            session::Volumes {
+                given: &parts,
+                keep,
+            },
         ) {
             Ok((State::Fresh(job, out), _)) => {
                 let metadata = json::ArchiveMetadata {
@@ -949,8 +989,10 @@ fn check(
     secret: Secret,
     (keep, replace): (bool, &Replace),
     space: &Space,
+    parts: &[PathBuf],
 ) -> Result<u8> {
-    let (state, _) = open(archive, output, None, false, secret)?;
+    let volumes = session::Volumes { given: parts, keep };
+    let (state, _) = open(archive, output, None, false, secret, volumes)?;
     let fits = match state {
         State::Fresh(job, out) => {
             in_place_possible(&job, keep)?;
@@ -1041,7 +1083,7 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
 }
 
 fn list(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, None, false, secret)?.0 {
+    let job = match open(archive, None, None, false, secret, Default::default())?.0 {
         State::Fresh(job, _) | State::Resume(job, _) => job,
         State::Orphan(_) => bail!("no entries remain in this archive"),
     };
@@ -1075,7 +1117,14 @@ fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
     let mut first_code = 0;
 
     for archive in archives {
-        let (result, code) = match open(archive, None, None, false, secret.clone()) {
+        let (result, code) = match open(
+            archive,
+            None,
+            None,
+            false,
+            secret.clone(),
+            Default::default(),
+        ) {
             Ok((State::Fresh(job, _), _)) => {
                 (list_json_job(archive, job, json::ArchiveState::Fresh), 0)
             }
@@ -1173,7 +1222,7 @@ fn list_json_job(archive: &Path, job: Job, state: json::ArchiveState) -> json::L
 }
 
 fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, None, false, secret)?.0 {
+    let job = match open(archive, None, None, false, secret, Default::default())?.0 {
         State::Fresh(job, _) => job,
         _ => bail!(
             "this archive is partially extracted and cannot be tested. Run extract to resume it, or restore to undo it"
@@ -2055,6 +2104,8 @@ struct Options {
     skip_damaged: bool,
     /// Wait this long for space when the disk fills during a run.
     wait_for_space: Option<Duration>,
+    /// With `--parts`, the parts given besides the first one.
+    parts: Vec<PathBuf>,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -2181,6 +2232,8 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             // skip choices must not touch the files it left.
             nested_opts.replace = false;
             nested_opts.skip_existing = false;
+            // The parts given were the parent's, never a nested archive's.
+            nested_opts.parts.clear();
             // One summary for the phase, not one per archive.
             nested_opts.several = true;
             // The list above was the confirmation; each one is not asked
@@ -2361,7 +2414,11 @@ fn extract(
             session::keeps_archive(&journal, true)?;
         }
     }
-    let (state, paths) = open(archive, output, opts.only.as_deref(), true, secret)?;
+    let volumes = session::Volumes {
+        given: &opts.parts,
+        keep: opts.keep,
+    };
+    let (state, paths) = open(archive, output, opts.only.as_deref(), true, secret, volumes)?;
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {

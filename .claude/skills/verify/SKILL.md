@@ -51,6 +51,7 @@ Features (recipes in `features/`, index in `features/README.md`):
 | `tar-extract` | tar, same checks |
 | `resume-after-crash` | Process aborted after the journal write, same command resumes, output identical |
 | `pack-remove-sources` | `pack --remove-sources` removes the folder's files only after they are in a ZIP that independent readers accept |
+| `split-across-dirs` | `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive (a disk image on macOS) are extracted, every part freed on its own drive, the space check counts only the destination's drive; a crash resumes; a missing part leaves every part untouched |
 
 What every drive does: creates `<scratch>/runs/<feature>-<stamp>-<pid>/` (marker file inside), generates a deterministic source tree (text, random bytes, zeros, an empty file, nested folders, 16 files, about 3.5 MB) and an archive from it, runs the real binary on that archive, compares every output file with its source using `filecmp` (not hashes alone), and checks the archive and its `.hatchzip*` progress files are gone. Runs set `HATCHZIP_STATE_DIR` into the run dir so your real profile record is never touched.
 
@@ -106,6 +107,7 @@ Run the narrowest tests that cover the change, always with `-p <crate>` and `-j2
 | `crates/core/src/pack/` (including `remove.rs`) | `cargo test -p hatchzip -j2 --test pack --test pack_remove`. Then `drive pack-remove-sources`. |
 | `crates/core/src/platform/` | `cargo test -p hatchzip-core -j2 platform::` on this OS only. The other OSes are CI's. No `cfg(target_os)` outside this folder. |
 | `crates/cli/src` (flags, output, exit codes) | `cargo test -p hatchzip -j2 --test cli`, plus the end to end test file for the command you touched. Then `drive` a matching feature. |
+| Volumes picked from several folders (`Storage::open_selected_volumes`, `selected_volumes_space`, `--parts`) | `cargo test -p hatchzip-core -j2 archive::storage`, `cargo test -p hatchzip -j2 --test across_folders`, and `cargo test -p hatchzip-core -j2 --features rar --test kept_rar_volumes` for the RAR sets that share the code. Then `drive split-across-dirs`. |
 | `crates/gui` (Slint, translations) | `cargo test -p hatchzip-gui -j2 --test catalog` for any `@tr()` change (every catalog in `crates/gui/translations/` must be updated), `--test ui` for UI logic. Do not launch the app window. |
 | Docs, README, site only | No tests. Check numbers were measured and paste the measurement. |
 
