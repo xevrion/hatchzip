@@ -49,7 +49,7 @@ git config core.hooksPath .githooks
 | Hook | Checks |
 |---|---|
 | `pre-commit` | `cargo fmt --check` |
-| `pre-push` | Formatting, clippy and the test suite, matching CI |
+| `pre-push` | Formatting, and clippy on the crates the push changes (the whole workspace when `crates/core` or `Cargo.toml` changes). The test suite runs in CI; run the tests for what you changed before pushing. |
 
 ### Test knobs
 
