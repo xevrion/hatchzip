@@ -778,8 +778,18 @@ pub fn path_len(path: &Path) -> usize {
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
-/// Nothing to do: [`SYNC_EACH_FILE`] flushes every file, and
-/// [`rename_flushed`] flushes the new name of every rename.
+/// A batch's finished files are flushed together at its commit, on many
+/// threads, instead of one at a time as each is finished. Formats decoded
+/// on one thread (a compressed tar, a solid 7z block, RAR) otherwise wait
+/// for every `FlushFileBuffers` in turn: 30,000 files of 1 to 4 KB from a
+/// `.tar.gz` took 101 seconds that way and 43 flushed together, on an NVMe
+/// SSD. The flush reopens each file by its final name, which also flushes
+/// that name.
+pub const DEFER_FILE_SYNC: bool = true;
+
+/// Nothing to do: every file is flushed, by [`super::flush_files`] or as
+/// it is finished, and [`rename_flushed`] flushes the new name of every
+/// other rename.
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }

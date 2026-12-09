@@ -59,10 +59,12 @@ Debug builds read these environment variables. Release builds ignore them.
 |---|---|
 | `HATCHZIP_BATCH_ENTRIES=<n>` | Cap batches at `n` entries, to exercise many commits on a small archive |
 | `HATCHZIP_CRASH_AT=after-extract` or `after-journal` | Abort the process at that point of a batch |
+| `HATCHZIP_CRASH_AT=before-flush` or `mid-flush` | Abort before the files a batch or a compressed stream finished since the last commit or resume point are flushed, or once half of them are; on Windows those are flushed together there, elsewhere nothing is left to flush |
 | `HATCHZIP_CRASH_AT=restore-appended` or `restore-written` | Abort `restore` after it appended the new index, or after it also rewrote the 7z start header |
 | `HATCHZIP_CRASH_AT=stream-after-sync`, `stream-after-journal` or `stream-after-punch` | Abort at that step of a resume point while a large file is streamed |
 | `HATCHZIP_CRASH_AFTER=<n>` | Let that point pass `n` times before aborting |
 | `HATCHZIP_REMOVE_AFTER_EXTRACT=<path>`, `HATCHZIP_TRUNCATE_AFTER_EXTRACT=<path>` or `HATCHZIP_REPLACE_AFTER_EXTRACT=<path>` | Remove that extracted file, cut its last byte off, or put another file of the same length in its place, after it is flushed and before it is read back. The path is relative to the output folder, as the file is named at that moment: a streamed file is `<name>.hatchzip-part` at a resume point |
+| `HATCHZIP_REMOVE_BEFORE_FLUSH=<path>` | Remove that finished file, relative to the output folder, before its batch or resume point is flushed |
 | `HATCHZIP_CHANGE_AFTER=<n>` | Let that file be read back `n` times before changing it |
 | `HATCHZIP_STREAM_STEP=<bytes>` | Make a resume point every `<bytes>` of output instead of 256 MiB, and stream every file of at least twice that, even when it would fit whole |
 | `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, and as it is every time after |

@@ -217,6 +217,10 @@ pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
 #[cfg(target_os = "linux")]
 pub const SYNC_EACH_FILE: bool = false;
 
+/// Linux flushes a batch with one `syncfs`, and Android each file as it is
+/// finished: nothing is left for the commit to flush file by file.
+pub const DEFER_FILE_SYNC: bool = false;
+
 #[cfg(target_os = "linux")]
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     let f = File::open(output)?;

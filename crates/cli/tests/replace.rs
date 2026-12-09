@@ -331,6 +331,9 @@ fn a_crashed_run_resumes() {
     let points = [
         ("set-aside", 0),
         ("set-aside", 2),
+        ("before-flush", 0),
+        ("before-flush", 3),
+        ("mid-flush", 3),
         ("after-extract", 0),
         ("after-extract", 3),
         ("after-journal", 0),
@@ -413,7 +416,7 @@ fn restore(archive: &Path, out: &Path) -> Output {
 /// and the archive holds what is not extracted.
 #[test]
 fn restore_puts_the_replaced_files_back() {
-    for (point, after) in [("set-aside", 1), ("after-extract", 0)] {
+    for (point, after) in [("set-aside", 1), ("before-flush", 0), ("after-extract", 0)] {
         let (_tmp, archive, out) = setup();
         let before = fs::read(&archive).unwrap();
         let crashed = replace(

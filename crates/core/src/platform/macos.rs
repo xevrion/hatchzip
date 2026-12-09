@@ -250,6 +250,9 @@ pub const MAX_PATH_LEN: usize = 1023 - ".hatchzip-part".len();
 /// is the only call that gets data past the drive's own cache.
 pub const SYNC_EACH_FILE: bool = true;
 
+/// Each file is flushed as it is finished.
+pub const DEFER_FILE_SYNC: bool = false;
+
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }

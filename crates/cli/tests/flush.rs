@@ -1,0 +1,242 @@
+//! The flush before a commit or a resume point. On Windows the files a
+//! batch finished are flushed together there, after they got their names,
+//! so a run can be killed with finished files under their real names that
+//! were never flushed, or with half of them flushed. Killed at both moments,
+//! a run resumes; a finished file the journal does not claim is never
+//! trusted, even when a power cut zeroed it; and a file gone before the
+//! flush stops the run with nothing cut from the archive. Elsewhere the
+//! same points pass with nothing left to flush, and the same must hold.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use tempfile::TempDir;
+
+/// Resume points every 1 MiB, so a `.tar.gz` of the sample files crosses
+/// a few.
+const STEP: &str = "1048576";
+
+fn zip(dir: &Path, files: &Files) -> PathBuf {
+    zip_of(dir, "game.zip", files)
+}
+
+fn targz(dir: &Path, files: &Files) -> PathBuf {
+    targz_of(dir, "game.tar.gz", files)
+}
+
+fn solid_7z(dir: &Path, files: &Files) -> PathBuf {
+    sevenz_of(dir, "game.7z", files, true)
+}
+
+type Build = fn(&Path, &Files) -> PathBuf;
+
+/// Each format, the commit points one of its runs passes, and the debug
+/// knobs it runs with: ZIP in one-entry batches and in one batch, a
+/// `.tar.gz` with resume points, and a solid 7z, one block per commit.
+fn formats() -> Vec<(
+    &'static str,
+    Build,
+    Vec<(&'static str, &'static str)>,
+    Vec<u32>,
+)> {
+    vec![
+        (
+            "zip, one entry a batch",
+            zip as Build,
+            vec![("HATCHZIP_BATCH_ENTRIES", "1")],
+            vec![0, 7, 30],
+        ),
+        ("zip, one batch", zip, vec![], vec![0]),
+        (
+            "tar.gz",
+            targz,
+            vec![("HATCHZIP_STREAM_STEP", STEP)],
+            vec![0, 1, 2],
+        ),
+        (
+            "solid 7z",
+            solid_7z,
+            vec![("HATCHZIP_BATCH_ENTRIES", "1")],
+            vec![0, 1, 2],
+        ),
+    ]
+}
+
+/// Each format with no cap on its batches, so that before its first flush
+/// nothing of it is claimed: ZIP and a solid 7z in one batch, and a
+/// `.tar.gz` up to its first resume point.
+fn whole() -> [(&'static str, Build, &'static [(&'static str, &'static str)]); 3] {
+    [
+        ("zip", zip, &[]),
+        ("tar.gz", targz, &[("HATCHZIP_STREAM_STEP", STEP)]),
+        ("solid 7z", solid_7z, &[]),
+    ]
+}
+
+fn with<'a>(env: &[(&'a str, &'a str)], more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut all = env.to_vec();
+    all.extend_from_slice(more);
+    all
+}
+
+/// Writes zeros over every file under `dir`, keeping its length, as a power
+/// cut can leave a file whose name reached the disk and whose data did not.
+fn zero_every_file(dir: &Path) -> usize {
+    let mut zeroed = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            let meta = fs::symlink_metadata(&p).unwrap();
+            if meta.is_dir() {
+                stack.push(p);
+            } else if meta.is_file() {
+                fs::write(&p, vec![0u8; meta.len() as usize]).unwrap();
+                zeroed += 1;
+            }
+        }
+    }
+    zeroed
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                found.push(p);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn resumes_after_a_kill_before_or_during_the_flush() {
+    let files = sample_files();
+    for point in ["before-flush", "mid-flush"] {
+        for (format, build, env, afters) in formats() {
+            for after in afters {
+                let tmp = TempDir::new().unwrap();
+                let archive = build(tmp.path(), &files);
+                let out = tmp.path().join("out");
+                let after_s = after.to_string();
+                let what = format!("{format}, {point}#{after}");
+
+                let crashed = extract(
+                    &archive,
+                    &out,
+                    &with(
+                        &env,
+                        &[
+                            ("HATCHZIP_CRASH_AT", point),
+                            ("HATCHZIP_CRASH_AFTER", &after_s),
+                        ],
+                    ),
+                );
+                assert!(!crashed.status.success(), "{what} should have crashed");
+                for p in side_files(&archive) {
+                    assert!(p.exists(), "{what}: {} is missing", p.display());
+                }
+
+                assert_ok(&extract(&archive, &out, &env));
+                assert_tree(&out, &files);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// Killed before the first flush, every file in the output is one the
+/// journal does not claim. Zeroed, as a power cut
+/// could leave them, they must neither survive a resume nor be taken for
+/// extracted by a restore.
+#[test]
+fn unflushed_files_zeroed_after_a_kill_are_extracted_again() {
+    let files = sample_files();
+    for (format, build, env) in whole() {
+        for then in ["extract", "restore"] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path(), &files);
+            let out = tmp.path().join("out");
+            let what = format!("{format}, then {then}");
+
+            let crashed = extract(
+                &archive,
+                &out,
+                &with(
+                    env,
+                    &[
+                        ("HATCHZIP_CRASH_AT", "before-flush"),
+                        ("HATCHZIP_CRASH_AFTER", "0"),
+                    ],
+                ),
+            );
+            assert!(!crashed.status.success(), "{what}: should have crashed");
+            assert!(zero_every_file(&out) > 0, "{what}: nothing was written");
+
+            if then == "extract" {
+                assert_ok(&extract(&archive, &out, env));
+            } else {
+                let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+                assert_ok(&hatchzip(&["restore", a, "-o", o], &[]));
+                let left = files_under(&out);
+                assert!(left.is_empty(), "{what}: restore left {left:?}");
+                assert_no_side_files(&archive);
+                assert_ok(&extract(&archive, &out, &[]));
+            }
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A file that is gone when its flush comes stops the run before the
+/// journal claims it: the archive is neither truncated nor punched, and
+/// the same command, run again, extracts it.
+#[test]
+fn a_file_gone_before_the_flush_stops_the_run_with_nothing_cut() {
+    let files = sample_files();
+    // A `.tar.gz` writes this file first, so it is finished by the first
+    // resume point.
+    let removed = "game/config/settings.ini";
+    for (format, build, env) in whole() {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+
+        let run = extract(
+            &archive,
+            &out,
+            &with(env, &[("HATCHZIP_REMOVE_BEFORE_FLUSH", removed)]),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(
+            !run.status.success(),
+            "{format}: the run should have stopped"
+        );
+        assert!(
+            stderr.contains(&format!("'{removed}' disappeared")),
+            "{format}: {stderr}"
+        );
+        assert!(
+            fs::read(&archive).unwrap() == original,
+            "{format}: the archive was cut"
+        );
+
+        assert_ok(&extract(&archive, &out, env));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
