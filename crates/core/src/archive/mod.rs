@@ -50,6 +50,14 @@ pub trait SolidStream: Send + Sync {
     /// its reader holds the first volume weakly, and reads fail once the
     /// storage is gone.
     fn walk(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>>;
+    /// Whether every checksum of the walk from the point it was opened at
+    /// passed before anything was touched. A compressed tar's did, in the
+    /// scan that measured its profile. One that says no is walked once
+    /// more by the engine, writing nothing, before any of its bytes are
+    /// freed.
+    fn verified(&self) -> bool {
+        true
+    }
 }
 
 /// The walk a [`SolidStream`] produces: the tar's events and, at the
@@ -609,7 +617,7 @@ pub fn open(
     match name.as_str() {
         "zip" => zip::open(storage, tail, password, names),
         zip::SPLIT => zip::open_split(storage, tail, password, names),
-        "7z" => sevenz::open(storage, tail, password),
+        "7z" => sevenz::open(storage, tail, password, point),
         "tar" => tar::open(storage, tail),
         #[cfg(feature = "rar")]
         RAR => rar::open(storage, tail.is_some(), password),

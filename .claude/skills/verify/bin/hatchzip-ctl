@@ -38,6 +38,7 @@ FEATURES = [
     "split-across-dirs",
     "tar-stdin",
     "gui-pack-resume",
+    "7z-solid-single-block",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
 GUI_FEATURES = {"gui-pack-resume"}
@@ -490,6 +491,172 @@ def drive_resume(r: Run) -> dict:
     return {"comparison": cmp}
 
 
+def make_big_tree(root: Path, seed: int = 11) -> list:
+    """About 290 MiB: a third random bytes, the rest text, with files that run
+    across the 128 MiB and 256 MiB marks of the block's output, an empty file
+    and a symlink. Written in 64 KiB pieces so it takes a second, not minutes."""
+    rng = random.Random(seed)
+    words = [bytes(rng.choice(b"abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(2, 9))) for _ in range(5000)]
+    pool = b" ".join(rng.choice(words) for _ in range(300_000))[: 1 << 20]
+    sizes = [37 << 20, 1, 4096, 9 << 20, 123_457] + [rng.randint(1 << 16, 6 << 20) for _ in range(120)]
+    total, made, names = 290 << 20, 0, []
+    for i, size in enumerate(sizes):
+        if made >= total:
+            break
+        rel = f"d{i % 4}/s{i % 3}/f{i:03}.bin"
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb") as f:
+            left, k = size, 0
+            while left > 0:
+                n = min(left, 1 << 16)
+                if (i + k) % 3 == 0:
+                    f.write(rng.randbytes(n))
+                else:
+                    at = rng.randrange(0, (1 << 20) - n)
+                    f.write(pool[at : at + n])
+                left -= n
+                k += 1
+        made += size
+        names.append(rel)
+    (root / "empty.txt").write_bytes(b"")
+    os.symlink("d0/s0/f000.bin", root / "link")
+    return names + ["empty.txt", "link"]
+
+
+def lzma2_resets(archive: Path) -> dict:
+    """Follows the LZMA2 chunk headers of a 7z whose packed data is one stream,
+    decoding nothing: HatchZip's own map is what is under test, so this one is
+    independent of it. Returns the stream's span and every chunk after its
+    start that resets the dictionary, as (archive offset, output offset)."""
+    with open(archive, "rb") as f:
+        head = f.read(32)
+        start = 32
+        end = start + int.from_bytes(head[12:20], "little")
+        pos, out, resets, chunks = start, 0, [], 0
+        while pos < end:
+            f.seek(pos)
+            c = f.read(1)[0]
+            if c == 0:
+                pos += 1
+                break
+            chunks += 1
+            if c in (1, 2):
+                size = int.from_bytes(f.read(2), "big") + 1
+                hdr, packed = 3, size
+            else:
+                b = f.read(4)
+                size = (((c & 0x1F) << 16) | (b[0] << 8) | b[1]) + 1
+                packed = ((b[2] << 8) | b[3]) + 1
+                hdr = 6 if c >= 0xC0 else 5
+            if (c == 1 or c >= 0xE0) and out:
+                resets.append((pos, out))
+            pos += hdr + packed
+            out += size
+    return {"start": start, "stream_end": pos, "chunks": chunks, "output": out, "resets": resets}
+
+
+def allocated(path: Path) -> int:
+    return path.stat().st_blocks * 512
+
+
+def drive_7z_single_block(r: Run) -> dict:
+    hz = str(binary())
+    tool = "7zz" if shutil.which("7zz") else None
+    if tool is None:
+        raise Blocked("no 7zz on PATH; this feature needs 7-Zip's own multi-threaded LZMA2 encoder")
+    make_big_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    archive = r.work / "game.7z"
+    # 7-Zip's defaults, on 4 threads: one solid block, a dictionary reset
+    # every 4 x 32 MiB of output. -snl stores the symlink as a link.
+    r.run("7zz a -mmt4 (default level)", [tool, "a", "-t7z", "-mmt4", "-snl", "-bd", "-y", archive, "."], cwd=r.src)
+    slt = r.run("7zz l -slt", [tool, "l", "-slt", archive]).stdout
+    blocks = [l.split(" = ", 1)[1] for l in slt.splitlines() if l.startswith("Blocks = ")]
+    r.check("7-Zip wrote one solid block", blocks == ["1"], blocks)
+    mapped = lzma2_resets(archive)
+    r.save("lzma2-chunks.json", json.dumps(mapped, indent=2))
+    r.check("the block's LZMA2 data has at least 2 dictionary resets after its start", len(mapped["resets"]) >= 2, mapped["resets"])
+    size_before = archive.stat().st_size
+    alloc_before = allocated(archive)
+    first_byte = mapped["resets"][0][0] if mapped["resets"] else None
+    with open(archive, "rb") as f:
+        whole = f.read()
+    r.notes.append(f"archive written by {tool} -mmt4: {size_before} bytes, sha256 {hashlib.sha256(whole).hexdigest()}")
+
+    knob = {"HATCHZIP_STREAM_STEP": "1048576"}
+    checked = r.run("check --json (knob: 1 MiB step, so the block counts as large)", [hz, "check", "--json", "--keep-free", "1MB", "-o", r.out, archive], env_extra=knob)
+    r.save("check.json", checked.stdout)
+    try:
+        sb = json.loads(checked.stdout)["archives"][0]["solid_blocks"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        sb = None
+    r.check("check reports the block's restart points", bool(sb) and sb[0].get("restart_points") == len(mapped["resets"]), sb)
+    r.check("check left the archive untouched", archive.stat().st_size == size_before)
+
+    cmd = [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"]
+    crash = {**knob, "HATCHZIP_CRASH_AT": "stream-after-punch"}
+    first = r.run("extract, killed right after the first point is punched", cmd, env_extra=crash, expect="nonzero")
+    r.check("the run was killed, not finished", first.returncode != 0, first.returncode)
+    journal_path = archive.parent / f"{archive.name}.hatchzip"
+    r.check("archive and journal survive the crash", archive.exists() and journal_path.exists(), progress_files(archive))
+    if not (archive.exists() and journal_path.exists()):
+        return {}
+    journal = json.loads(journal_path.read_text())
+    r.save("journal-after-crash.json", json.dumps(journal, indent=2))
+    resume = journal.get("resume") or {}
+    stream = resume.get("stream") or {}
+    byte = resume.get("bit", 0) // 8
+    r.check("the journal holds a 7z resume point", stream.get("kind") == "7z", stream.get("kind"))
+    r.check("the journal is version 15 while the 7z point is in force", journal.get("version") == 15, journal.get("version"))
+    r.check(
+        "the point is the first dictionary reset, at the same archive byte and output offset",
+        (byte, stream.get("tar_pos")) == (first_byte, mapped["resets"][0][1] if mapped["resets"] else None),
+        {"journal": [byte, stream.get("tar_pos")], "chunk_walk": mapped["resets"][:1]},
+    )
+    committed = journal.get("committed_len")
+    now = archive.read_bytes()
+    alloc_after = allocated(archive)
+    freed = byte - mapped["start"]
+    stat = {
+        "size_before": size_before,
+        "size_after_crash": len(now),
+        "committed_len": committed,
+        "allocated_before": alloc_before,
+        "allocated_after_crash": alloc_after,
+        "punched_range": [mapped["start"], byte],
+    }
+    r.save("stat-after-crash.json", json.dumps(stat, indent=2))
+    r.check("the archive was cut only at the commit the journal records", len(now) == committed, stat)
+    r.check("every byte from the point on is untouched", now[byte:] == whole[byte:committed], {"from": byte, "to": committed})
+    r.check("the header bytes before the block are untouched", now[: mapped["start"]] == whole[: mapped["start"]])
+    r.check(
+        "freed blocks exist: the punched range no longer takes disk space",
+        alloc_after + freed <= len(now) + (4096 - len(now) % 4096) % 4096 + 2 * 65536,
+        {"allocated_after": alloc_after, "freed_bytes": freed, "length": len(now)},
+    )
+    r.check("the punched range reads as zeros", now[mapped["start"] + 4096 : byte - 4096] == bytes(byte - 8192 - mapped["start"]))
+    at = stream.get("at") or {}
+    open_file = (at.get("file") or {}).get("path")
+    if open_file:
+        part = r.out / f"{open_file}.hatchzip-part"
+        r.check("the file the point lies in has a part file holding at least what the journal claims", part.exists() and part.stat().st_size >= resume.get("written", 0), {"part": str(part), "written": resume.get("written")})
+    done = [p for p in r.out.rglob("*") if p.is_file() and not p.name.endswith(".hatchzip-part")] if r.out.exists() else []
+    same = [str(p.relative_to(r.out)) for p in done if filecmp.cmp(p, r.src / p.relative_to(r.out), shallow=False)]
+    r.check("every file finished before the point equals its source", len(done) > 0 and len(same) == len(done), {"finished": len(done), "identical": len(same)})
+    r.save("partial-output-manifest.txt", manifest(r.out) if r.out.exists() else "")
+
+    r.run("resume: the same command, no knobs", cmd)
+    r.check("archive is gone after the resume", not archive.exists())
+    r.check("no progress files left", progress_files(archive) == [], progress_files(archive))
+    cmp = compare_trees(r.src, r.out)
+    r.check("resumed output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    link = r.out / "link"
+    r.check("the symlink came out as a symlink to the same target", link.is_symlink() and os.readlink(link) == "d0/s0/f000.bin", os.readlink(link) if link.is_symlink() else None)
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"archive_bytes_before": size_before, "chunk_walk": {k: mapped[k] for k in ("chunks", "output")}, "after_crash": stat, "comparison": cmp}
+
+
 def drive_pack(r: Run) -> dict:
     hz = str(binary())
     folder = r.work / "tofu"
@@ -915,6 +1082,7 @@ DRIVERS = {
     "resume-after-crash": drive_resume,
     "pack-remove-sources": drive_pack,
     "tar-stdin": drive_tar_stdin,
+    "7z-solid-single-block": drive_7z_single_block,
 }
 
 

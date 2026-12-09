@@ -1,0 +1,531 @@
+//! A 7z solid block extracted as a stream: one LZMA2 block among others,
+//! decoded front to back while the archive bytes before its last restart
+//! point are punched away. Killed at every step of a resume point, resumed,
+//! and compared byte for byte; damaged before and after a point; journals
+//! that do not match; kept whole where nothing may be freed.
+//!
+//! The archives have three solid blocks, so the streamed one is neither the
+//! first unit extracted nor the last, and starts well past the archive's
+//! first byte. Its LZMA2 encoder resets the dictionary every 1 MiB of input,
+//! as 7-Zip does every 4 x dictionary on 4 or more threads, and
+//! `HATCHZIP_STREAM_STEP` shrinks the step between resume points to 1 MiB so
+//! every reset is one of them.
+
+mod common;
+
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use sevenz_rust2::encoder_options::Lzma2Options;
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+use tempfile::TempDir;
+
+const STEP: &str = "1048576";
+/// Input between two dictionary resets.
+const CHUNK: u64 = 1024 * 1024;
+const HUGE: &str = "game/data/huge.bin";
+
+/// Words with bursts of noise, so LZMA2 has both matches and literals.
+fn text(len: usize, seed: u64) -> Vec<u8> {
+    let words: Vec<&str> = "every byte of the block back into files while the disk stays \
+        nearly full and a crash at any moment loses nothing 7z lzma2 reset"
+        .split(' ')
+        .collect();
+    let noise = noise(len, seed);
+    let mut out = Vec::with_capacity(len + 16);
+    let mut i = 0usize;
+    while out.len() < len {
+        if i.is_multiple_of(97) {
+            out.extend_from_slice(&noise[out.len()..(out.len() + 512).min(len)]);
+        } else {
+            out.extend_from_slice(words[(i * 31 + seed as usize) % words.len()].as_bytes());
+            out.push(b' ');
+        }
+        i += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+/// `a/` is the first block, `game/` the large one, `z/` the last.
+fn files() -> Files {
+    let mut files = Files::new();
+    files.insert("a/readme.txt".into(), b"first block\n".to_vec());
+    files.insert("a/tiny.bin".into(), noise(3000, 1));
+    files.insert(HUGE.into(), text(9 * 1024 * 1024 + 777, 2));
+    files.insert("game/data/mid.bin".into(), noise(1536 * 1024, 3));
+    files.insert("game/data/empty.txt".into(), Vec::new());
+    for i in 0..40 {
+        files.insert(
+            format!("game/data/small/{i:02}.txt"),
+            text(20_000 + i, 10 + i as u64),
+        );
+    }
+    files.insert("game/data/tail.bin".into(), text(1024 * 1024 + 5, 4));
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    files
+}
+
+fn build(dir: &Path, files: &Files) -> PathBuf {
+    let path = dir.join("game.7z");
+    let mut w = ArchiveWriter::create(&path).unwrap();
+    // Two threads, not one: lzma-rust2 0.26's single-threaded writer given a
+    // chunk size writes data that neither it nor 7-Zip decodes ("Data
+    // Error" from `7zz t`). Its multi-threaded writer cuts the input the
+    // same way and gets it right.
+    w.set_content_methods(vec![Lzma2Options::from_level_mt(1, 2, CHUNK).into()]);
+    w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(EMPTY_DIR), None)
+        .unwrap();
+    for prefix in ["a/", "game/", "z/"] {
+        let group: Vec<_> = files
+            .iter()
+            .filter(|(n, _)| n.starts_with(prefix))
+            .collect();
+        let entries = group
+            .iter()
+            .map(|(n, _)| ArchiveEntry::new_file(n))
+            .collect();
+        let readers = group
+            .iter()
+            .map(|(_, d)| SourceReader::new(Cursor::new(d.to_vec())))
+            .collect();
+        w.push_archive_entries(entries, readers).unwrap();
+    }
+    w.finish().unwrap();
+    path
+}
+
+fn stream_env<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut env = vec![("HATCHZIP_STREAM_STEP", STEP)];
+    env.extend_from_slice(extra);
+    env
+}
+
+fn journal(archive: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
+}
+
+/// Bytes the archive occupies on disk, where the system can say.
+#[cfg(unix)]
+fn allocated(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(fs::metadata(path).ok()?.blocks() * 512)
+}
+
+#[cfg(not(unix))]
+fn allocated(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// What a crashed run must leave. The archive is cut only at commits, to
+/// the journal's `committed_len`, and a run stopped between journaling a
+/// commit and cutting leaves it longer; below that, every byte before the
+/// streamed block and every byte from the resume point on is as it was,
+/// and, where holes can be punched, the space between the block's start
+/// and the point is given back. A journal with a 7z point is version 15.
+fn check_crashed(archive: &Path, original: &[u8], punched: bool, what: &str) {
+    let now = fs::read(archive).unwrap();
+    let j = journal(archive);
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+    assert!(
+        now.len() == len || (now.len() > len && j["resume"].is_null()),
+        "{what}: {} bytes long, cut somewhere else than the commit at {len}",
+        now.len()
+    );
+    let Some(bit) = j["resume"]["bit"].as_u64() else {
+        assert!(
+            now[..len] == original[..len],
+            "{what}: changed with no resume point"
+        );
+        return;
+    };
+    assert_eq!(j["resume"]["stream"]["kind"], "7z", "{what}: {j}");
+    assert_eq!(j["version"], 15, "{what}: a 7z point in another version");
+    let (unit, byte) = (
+        j["resume"]["unit"].as_u64().unwrap() as usize,
+        (bit / 8) as usize,
+    );
+    assert!(
+        unit < byte && byte < len,
+        "{what}: point {byte} outside {unit}..{len}"
+    );
+    assert!(
+        now[..unit] == original[..unit],
+        "{what}: changed before the block"
+    );
+    assert!(
+        now[byte..] == original[byte..len],
+        "{what}: changed past the point"
+    );
+    if punched
+        && std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some()
+        && let Some(used) = allocated(archive)
+    {
+        let freed = (byte - unit) as u64;
+        assert!(
+            used + freed <= (len as u64).next_multiple_of(4096) + 2 * 65_536,
+            "{what}: {used} bytes of {len} still allocated past a punch of {freed}"
+        );
+    }
+}
+
+#[test]
+fn extracts_a_streamed_block_byte_identical() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_streamed_block_survives_a_crash_at_every_step_of_a_resume_point() {
+    let files = files();
+    for point in [
+        "stream-after-sync",
+        "stream-after-journal",
+        "stream-after-punch",
+    ] {
+        for after in ["0", "3", "6"] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path(), &files);
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let what = format!("{point}#{after}");
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", after),
+                ]),
+            );
+            assert!(!crashed.status.success(), "{what} should have crashed");
+            check_crashed(&archive, &original, point == "stream-after-punch", &what);
+
+            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// The verify pass, the commit of the streamed block and the commit of the
+/// block after it are crash points too.
+#[test]
+fn crashes_around_the_verify_pass_and_the_commits() {
+    let files = files();
+    for (point, after) in [
+        ("stream-verified", "0"),
+        ("after-extract", "1"),
+        ("after-journal", "1"),
+        ("after-extract", "2"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let what = format!("{point}#{after}");
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ]),
+        );
+        assert!(!crashed.status.success(), "{what} should have crashed");
+        check_crashed(&archive, &original, false, &what);
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn crashing_again_and_again_inside_one_block_is_harmless() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let mut points = Vec::new();
+    for point in [
+        "stream-after-punch",
+        "stream-after-sync",
+        "stream-after-journal",
+        "stream-after-punch",
+        "stream-after-punch",
+    ] {
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[("HATCHZIP_CRASH_AT", point), ("HATCHZIP_CRASH_AFTER", "1")]),
+        );
+        assert!(!crashed.status.success(), "{point} should have crashed");
+        check_crashed(&archive, &original, point == "stream-after-punch", point);
+        points.push(journal(&archive)["resume"].clone());
+    }
+    // Every run got further, and some stopped inside the big file, which a
+    // resume continues from its part file.
+    let bits: Vec<u64> = points.iter().map(|p| p["bit"].as_u64().unwrap()).collect();
+    assert!(bits.windows(2).all(|w| w[0] < w[1]), "{bits:?}");
+    let inside = |p: &serde_json::Value| {
+        p["stream"]["at"]["file"]["path"]
+            .as_str()
+            .is_some_and(|s| s.replace('\\', "/") == HUGE)
+            && p["written"].as_u64().unwrap() > 0
+    };
+    assert!(
+        points.iter().any(inside),
+        "no point inside {HUGE}: {points:?}"
+    );
+    // The last run goes on without the knobs: one step of 256 MiB.
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// Damage in the large block is found by the verify pass, before any of
+/// that block is freed. The block behind it was already extracted and cut,
+/// as for any 7z: that is what a block-by-block extraction does.
+#[test]
+fn a_damaged_block_is_found_before_its_first_byte_is_freed() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let mut bytes = fs::read(&archive).unwrap();
+    let at = bytes.len() / 2;
+    for b in &mut bytes[at..at + 64] {
+        *b ^= 0x5A;
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success(), "a damaged block extracted");
+    let j = journal(&archive);
+    assert!(j["resume"].is_null(), "a point in a damaged block: {j}");
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+    assert!(len > at, "the damaged block itself was committed");
+    let now = fs::read(&archive).unwrap();
+    assert!(now[..] == bytes[..len], "the damaged block changed");
+    if let Some(used) = allocated(&archive) {
+        assert!(
+            used + 65_536 >= len as u64,
+            "space inside the damaged block was freed: {used} of {len} allocated"
+        );
+    }
+}
+
+/// After a point, damage further on is found by the verify pass from that
+/// point: nothing more is freed, the journal stays as it was, and once the
+/// bytes are back the run completes.
+#[test]
+fn damage_found_on_resume_loses_no_progress() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let crash = stream_env(&[
+        ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ]);
+    assert!(!extract(&archive, &out, &crash).status.success());
+    let journal_before = fs::read(&side_files(&archive)[0]).unwrap();
+    let j = journal(&archive);
+    let byte = (j["resume"]["bit"].as_u64().unwrap() / 8) as usize;
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+
+    let mut bytes = fs::read(&archive).unwrap();
+    let at = (byte + len) / 2;
+    let saved = bytes[at..at + 64].to_vec();
+    for b in &mut bytes[at..at + 64] {
+        *b ^= 0x5A;
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let allocated_before = allocated(&archive);
+
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success());
+    assert_eq!(fs::read(&archive).unwrap(), bytes, "the archive changed");
+    assert_eq!(allocated(&archive), allocated_before, "more was freed");
+    assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), journal_before);
+
+    bytes[at..at + 64].copy_from_slice(&saved);
+    fs::write(&archive, &bytes).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A point that does not match the block, or a 7z point in a journal of
+/// another version, is refused before anything changes.
+#[test]
+fn a_journal_that_does_not_match_is_refused() {
+    let files = files();
+    type Edit = fn(&mut serde_json::Value);
+    let edits: [(&str, Edit); 4] = [
+        ("output offset", |j| {
+            let p = &mut j["resume"]["stream"]["tar_pos"];
+            *p = (p.as_u64().unwrap() + 1).into();
+        }),
+        ("restart byte", |j| {
+            let b = &mut j["resume"]["bit"];
+            *b = (b.as_u64().unwrap() + 8).into();
+        }),
+        ("written", |j| {
+            let w = &mut j["resume"]["written"];
+            *w = (w.as_u64().unwrap() + 1).into();
+        }),
+        ("version", |j| j["version"] = 14.into()),
+    ];
+    for (what, edit) in edits {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let crash = stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]);
+        assert!(!extract(&archive, &out, &crash).status.success());
+        let mut j = journal(&archive);
+        assert!(j["resume"]["written"].as_u64().unwrap() > 0, "{what}: {j}");
+        edit(&mut j);
+        fs::write(&side_files(&archive)[0], serde_json::to_vec(&j).unwrap()).unwrap();
+        let before = fs::read(&archive).unwrap();
+        let output = manifest(&out);
+
+        let run = extract(&archive, &out, &stream_env(&[]));
+        assert!(!run.status.success(), "{what}: a planted point was taken");
+        assert_eq!(
+            fs::read(&archive).unwrap(),
+            before,
+            "{what}: archive changed"
+        );
+        assert_eq!(manifest(&out), output, "{what}: output changed");
+    }
+}
+
+#[test]
+fn restore_refuses_a_partly_freed_block() {
+    let files = files();
+    for (point, after) in [("stream-after-punch", "1"), ("stream-after-journal", "0")] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let crash = stream_env(&[
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", after),
+        ]);
+        assert!(!extract(&archive, &out, &crash).status.success());
+        let before = fs::read(&archive).unwrap();
+        let journal = fs::read(&side_files(&archive)[0]).unwrap();
+        let run = hatchzip(
+            &[
+                "restore",
+                archive.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert!(!run.status.success(), "{point}: restore should refuse");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("cannot be restored"), "{point}: {stderr}");
+        assert_eq!(fs::read(&archive).unwrap(), before, "{point}: changed");
+        assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), journal);
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
+/// The space `check` asks for, in bytes, and what it printed.
+fn needed(archive: &Path, env: &[(&str, &str)]) -> (f64, String) {
+    let a = archive.to_str().unwrap();
+    let run = hatchzip(&["check", a, "--keep-free", "0"], env);
+    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    let line = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("required"))
+        .unwrap_or_else(|| panic!("no plan in:\n{stdout}"));
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let at = words.iter().position(|w| *w == "required").unwrap();
+    let value: f64 = words[at + 1]
+        .trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+        .parse()
+        .unwrap();
+    let scale = match words[at + 2].trim_matches(|c: char| !c.is_ascii_alphabetic()) {
+        "B" => 1.0,
+        "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        other => panic!("unit {other} in {line}"),
+    };
+    (value * scale, stdout)
+}
+
+/// The plan counts the space a streamed block gives back while it is
+/// extracted, and only where it can: without punching the block's whole
+/// output is needed next to the archive.
+#[test]
+fn the_space_check_counts_freeing_inside_the_block_only_where_it_works() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let block: u64 = files
+        .iter()
+        .filter(|(n, _)| n.starts_with("game/"))
+        .map(|(_, d)| d.len() as u64)
+        .sum();
+    let (streaming, said) = needed(&archive, &stream_env(&[]));
+    let (whole, _) = needed(&archive, &stream_env(&[("HATCHZIP_NO_PUNCH", "1")]));
+    assert!(whole >= block as f64, "without punching it needs {whole}");
+    // As for a tar.xz: NTFS frees in units of up to 1 MiB, which with 1 MiB
+    // steps can eat the whole saving there, never more.
+    if cfg!(windows) {
+        assert!(streaming <= whole, "{streaming} > {whole}:\n{said}");
+    } else {
+        assert!(streaming < whole, "{streaming} >= {whole}:\n{said}");
+    }
+}
+
+/// Where nothing may be freed, the block is extracted whole as before: the
+/// stream's crash points are never reached.
+#[test]
+fn kept_or_without_punching_the_block_is_extracted_whole() {
+    let files = files();
+    for (flags, env) in [
+        (&["--keep-archive"][..], &[][..]),
+        (&[][..], &[("HATCHZIP_NO_PUNCH", "1")][..]),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let mut env = stream_env(env);
+        env.push(("HATCHZIP_CRASH_AT", "stream-after-sync"));
+        let mut args = vec![
+            "extract",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--yes",
+        ];
+        args.extend_from_slice(flags);
+        assert_ok(&hatchzip(&args, &env));
+        assert_tree(&out, &files);
+        if flags.is_empty() {
+            assert_consumed(&archive);
+        } else {
+            assert_eq!(fs::read(&archive).unwrap(), original);
+        }
+    }
+}

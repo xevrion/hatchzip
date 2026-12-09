@@ -46,6 +46,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Split archive across drives](./split-across-dirs.md) covers `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive, a crash and resume, and a missing part that leaves everything untouched.
 - [Extract a tar from standard input](./tar-stdin.md) covers `extract -` for every tar format, a run killed mid-file and its rerun, and a ZIP refused.
 - [Pack a folder from the app, interrupted and continued](./gui-pack-resume.md) covers the desktop app's Pack screen removing files, killed mid-run and continued. Built with `launch --gui`.
+- [Free space inside one 7z solid block](./7z-solid-single-block.md) covers a default 7-Zip archive of one LZMA2 block, streamed, killed after the first punched point, resumed.
 
 ## Not mapped yet
 

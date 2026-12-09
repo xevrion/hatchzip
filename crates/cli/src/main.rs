@@ -858,9 +858,10 @@ fn solid_blocks(job: &Job, keep: bool) -> Option<Vec<json::CheckSolidBlock>> {
 }
 
 /// One line on what the large solid blocks of a 7z archive hold in the way
-/// of restart points. It reports what the archive is like and nothing more:
-/// no block is freed before it is fully extracted, so it must not read as
-/// if one were. A block whose search stopped at the time limit is reported
+/// of restart points. It reports what the archive is like: whether a block
+/// is streamed is decided by the extraction, from a search of the whole
+/// block, so the line only says when that happens. A block whose search
+/// stopped at the time limit is reported
 /// as searched in part: its count is of that part and no spacing is given.
 fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
     let spacing = |b: &BlockRestarts| match b.restarts {
@@ -926,7 +927,9 @@ fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
         }
     };
     Some(format!(
-        "{what}. A solid block is released only after it is fully extracted."
+        "{what}. An LZMA2 block with restart points is extracted as a stream when it does not \
+         fit whole, freeing its space as it goes; any other solid block is released only after \
+         it is fully extracted."
     ))
 }
 
@@ -3059,7 +3062,9 @@ mod tests {
     /// the block, and how far it got is said.
     #[test]
     fn the_note_claims_only_what_the_search_saw() {
-        let end = ". A solid block is released only after it is fully extracted.";
+        let end = ". An LZMA2 block with restart points is extracted as a stream when it does \
+                   not fit whole, freeing its space as it goes; any other solid block is \
+                   released only after it is fully extracted.";
         let whole = Restarts::Mapped {
             points: 37,
             widest: 134_217_728,

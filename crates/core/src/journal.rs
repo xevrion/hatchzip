@@ -79,7 +79,16 @@ const SELECTED_IN_PLACE_VERSION: u32 = 13;
 /// names, go on writing a half-extracted file at a path where none was
 /// begun, and leave the files of an uncommitted batch behind.
 const NAMES_VERSION: u32 = 14;
-const READABLE: [u32; 13] = [
+/// A journal whose resume point is inside a 7z block is written as version
+/// 15, whatever else the run does, for as long as the point is in force.
+/// Builds before it know the format name `7z` and would parse the rest: a
+/// point they do not know would read as damage, and with a point dropped
+/// they would take every file of the block after the first for output of a
+/// crashed batch, and delete it, while the archive bytes those files came
+/// from are already freed. Once the block commits the point goes, and the
+/// journal is written as the version its other fields need.
+const SEVENZ_POINT_VERSION: u32 = 15;
+const READABLE: [u32; 14] = [
     2,
     3,
     4,
@@ -93,6 +102,7 @@ const READABLE: [u32; 13] = [
     SELECTED_KEEP_VERSION,
     SELECTED_IN_PLACE_VERSION,
     NAMES_VERSION,
+    SEVENZ_POINT_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -778,6 +788,20 @@ impl Journal {
         }
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        // The 7z point version says nothing about the other fields, which
+        // are checked against the version they would be written as without
+        // the point.
+        let sevenz_point = journal.sevenz_point();
+        if sevenz_point != (version == SEVENZ_POINT_VERSION)
+            || (sevenz_point && journal.format != "7z")
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        let version = if sevenz_point {
+            journal.version_now()
+        } else {
+            version
+        };
         // A selection always keeps the archive. Damaged extraction, shared
         // pack restore and picked RAR volumes use separate journal versions.
         let case = version == CASE_VERSION;
@@ -891,7 +915,25 @@ impl Journal {
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
-        fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?)
+        // Selected volumes keep their own version: it records where the
+        // volumes are. Such a run never streams, and a load refuses a 7z
+        // point in any version but 15, so the two never meet in a journal
+        // that loads.
+        if !self.sevenz_point() || self.selected_volumes() {
+            return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
+        }
+        let mut value = serde_json::to_value(self)?;
+        value["version"] = SEVENZ_POINT_VERSION.into();
+        fsutil::write_atomic(&paths.journal, &serde_json::to_vec(&value)?)
+    }
+
+    /// Whether the resume point is inside a 7z block: see
+    /// [`SEVENZ_POINT_VERSION`].
+    fn sevenz_point(&self) -> bool {
+        self.resume
+            .as_ref()
+            .and_then(|r| r.stream.as_deref())
+            .is_some_and(|s| s.kind == crate::archive::targz::CodecKind::SevenZ)
     }
 
     /// Records that a run may save damaged entries and go on, which makes
@@ -1638,10 +1680,15 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, NAMES_VERSION + 1))
+        let err = Journal::load(&write(&dir, SEVENZ_POINT_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
+        // The 7z point version is only ever written with a 7z point.
+        let err = Journal::load(&write(&dir, SEVENZ_POINT_VERSION))
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
         let err = Journal::load(&write(&dir, 1)).err().unwrap();
         assert!(format!("{err:#}").contains("older HatchZip"), "{err:#}");
 

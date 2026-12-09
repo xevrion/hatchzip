@@ -1467,10 +1467,11 @@ pub fn plan(
         solid_block_bound: !fits
             && !keep_archive
             && !job.is_stream()
-            && job
-                .units
-                .iter()
-                .any(|u| u.items.len() > 1 && u.size() > free),
+            // A block that frees its space while it is extracted is not
+            // what holds the space.
+            && job.units.iter().enumerate().any(|(i, u)| {
+                u.items.len() > 1 && u.size() > free && job.streams_solid(i, reclaims).is_none()
+            }),
         archive_kept_whole: !keep_archive && job.kept_whole(reclaims),
     })
 }

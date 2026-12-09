@@ -84,7 +84,7 @@ fn stream_step() -> u64 {
 
 /// Units smaller than this are always extracted whole: streaming one would
 /// save less than a couple of steps.
-fn stream_threshold() -> u64 {
+pub(crate) fn stream_threshold() -> u64 {
     2 * stream_step()
 }
 
@@ -971,6 +971,20 @@ impl Job {
                 );
             }
             job.resume = Some(r.clone());
+            // A 7z block half streamed is continued only as a stream, and
+            // making it one follows its chunks from the point to the
+            // block's end. Refused here, before the archive is cut below.
+            if r.stream
+                .as_ref()
+                .is_some_and(|s| s.kind == archive::targz::CodecKind::SevenZ)
+                && job.solid_of(0).is_none()
+            {
+                bail!(
+                    "the journal of {} records part of a 7z block as extracted, but the block \
+                     cannot be continued from where it stopped. The archive will not be modified",
+                    job.storage.primary().display()
+                );
+            }
         }
         // The last run committed a batch but stopped before truncating. Cut
         // only once everything above agrees with the journal: one that does
@@ -1501,6 +1515,29 @@ impl Job {
         self.format.solid_unit(&self.units[i])
     }
 
+    /// The stream `units[i]` may be extracted as. A compressed tar's one
+    /// unit always is, and so is a half streamed unit. A unit among others
+    /// is only when freeing its bytes while it is extracted can help: the
+    /// run frees archive space on the output's disk, extracts every entry,
+    /// can punch, and the unit is large enough to save more than a couple
+    /// of steps. Never with volumes in several folders, which commit whole
+    /// units across drives and never punch, whatever `reclaims` says. The
+    /// cheap tests come first, since asking the format may read the unit's
+    /// packed data.
+    pub(crate) fn streams_solid(&self, i: usize, reclaims: bool) -> Option<&dyn SolidStream> {
+        let must = self.is_stream() || self.resumed(i).is_some();
+        if !must
+            && (!reclaims
+                || self.storage.selected_volumes()
+                || self.only.is_some()
+                || self.units[i].size() < stream_threshold()
+                || self.punch_support().is_none())
+        {
+            return None;
+        }
+        self.solid_of(i)
+    }
+
     /// Where `units[i]`'s bytes end: the top of the archive for the first
     /// unit, otherwise where the unit extracted before it begins.
     fn unit_end(&self, i: usize) -> u64 {
@@ -1543,7 +1580,7 @@ impl Job {
     /// saved yet; `reclaims` that freed archive space lands on the output's
     /// disk.
     pub fn space_needed(&self, fresh: bool, reclaims: bool) -> (u64, i128) {
-        let streamed = |i: usize, span: i128| match self.solid_of(i) {
+        let streamed = |i: usize, span: i128| match self.streams_solid(i, reclaims) {
             Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims)),
             None => self
                 .streams(i, reclaims)
@@ -2914,14 +2951,24 @@ impl Run<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Paused);
             }
-            if let Some(solid) = self.job.solid_of(next) {
-                let walk = solid.walk(self.job.resumed(next))?;
+            if let Some(solid) = self.solid_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
+                let from = self.job.resumed(next);
+                // Before the first byte of it is freed, every checksum the
+                // walk will meet has to pass. Damage stops the run here,
+                // with this unit still whole from its point on.
+                if !solid.verified() {
+                    let checked = solid.walk(from).and_then(|w| self.verify_stream(w));
+                    if !checked.map_err(|e| self.not_written(e, &what))? {
+                        return Ok(Outcome::Paused);
+                    }
+                }
+                let walk = solid.walk(from)?;
                 let extracted = self.stream_solid(next, walk, reclaims, &out);
                 let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
                     return Ok(Outcome::Paused);
                 };
-                if !self.commit(next, next + 1, extracted, &out)? {
+                if !self.commit(next, next + 1, extracted, true, &out)? {
                     return Ok(Outcome::Paused);
                 }
                 next += 1;
@@ -2933,7 +2980,7 @@ impl Run<'_> {
                 let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
                     return Ok(Outcome::Paused);
                 };
-                if !self.commit(next, next + 1, extracted, &out)? {
+                if !self.commit(next, next + 1, extracted, false, &out)? {
                     return Ok(Outcome::Paused);
                 }
                 next += 1;
@@ -2947,7 +2994,7 @@ impl Run<'_> {
             let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
                 return Ok(Outcome::Paused);
             };
-            if !self.commit(next, end, extracted, &out)? {
+            if !self.commit(next, end, extracted, false, &out)? {
                 return Ok(Outcome::Paused);
             }
             next = end;
@@ -3073,11 +3120,13 @@ impl Run<'_> {
     /// Commits `units[start..end]`, all extracted, and truncates the archive
     /// behind them. Returns `false` if a stop request interrupted the read
     /// back: nothing is claimed then, and the next run does the batch again.
+    /// `streamed` says the batch is one unit extracted as a stream.
     fn commit(
         &mut self,
         start: usize,
         end: usize,
         extracted: Extracted,
+        streamed: bool,
         out: &Path,
     ) -> Result<bool> {
         let Extracted { links, written } = extracted;
@@ -3170,10 +3219,7 @@ impl Run<'_> {
         // wrote one file after the other and is read back the same way, so
         // that a disk is never asked for more files at once than it was
         // given.
-        let together = !self.job.format.serial()
-            && batch
-                .iter()
-                .all(|u| self.job.format.solid_unit(u).is_none());
+        let together = !self.job.format.serial() && !streamed;
         match read_back(&written, self.checking(out), together) {
             Err(e) if is_interrupt(&e) => return Ok(false),
             done => done?,
@@ -3202,6 +3248,37 @@ impl Run<'_> {
             .context("shrinking the archive")?;
         (self.progress.on_commit)(new_len);
         Ok(true)
+    }
+
+    /// The stream `units[i]` is extracted as now, if any: a compressed tar
+    /// always, a half streamed unit always, and any other unit the format
+    /// can stream when its output wouldn't fit whole in the space there is
+    /// right now. When it fits, the ordinary path is faster: sevenz-rust2
+    /// decodes a block on several threads, and units go in parallel.
+    fn solid_now(&self, i: usize, reclaims: bool, out: &Path) -> Result<Option<&dyn SolidStream>> {
+        let Some(solid) = self.job.streams_solid(i, reclaims) else {
+            return Ok(None);
+        };
+        if self.job.is_stream() || self.job.resumed(i).is_some() || always_stream() {
+            return Ok(Some(solid));
+        }
+        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+        Ok((on_disk(&self.job.units[i]) > avail).then_some(solid))
+    }
+
+    /// Walks a stream to its end writing nothing, so that every checksum in
+    /// it is checked before any of its bytes are freed. Returns `false` if a
+    /// stop request interrupted it; nothing was touched then.
+    fn verify_stream(&self, mut walk: Box<dyn SolidWalker>) -> Result<bool> {
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            if let Event::End = walk.next(BUF_SIZE)? {
+                crash_point("stream-verified");
+                return Ok(true);
+            }
+        }
     }
 
     /// Whether `units[i]` is extracted by streaming: always if it is half
@@ -3924,7 +4001,11 @@ impl Run<'_> {
             if end > start && used.saturating_add(size) > budget {
                 break;
             }
-            if end > start && always_stream() && self.job.streams(end, reclaims).is_some() {
+            if end > start
+                && always_stream()
+                && (self.job.streams(end, reclaims).is_some()
+                    || self.job.streams_solid(end, reclaims).is_some())
+            {
                 break;
             }
             used += size;

@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
 
 use super::lzma2;
-use super::targz::{BUF, CodecKind, Event, StreamPoint, TarAt};
+use super::targz::{BUF, CodecKind, Event, Profile, StreamPoint, TarAt};
 use super::{Item, Kind, SolidWalker, WrongChecksum};
 use crate::fsutil;
 use crate::journal::Resume;
@@ -24,6 +24,7 @@ use crate::journal::Resume;
 const LINK_MAX: u64 = 64 * 1024;
 
 /// A file of the block, in the order its data comes.
+#[derive(Clone)]
 pub(super) struct File {
     pub item: Item,
     /// The CRC-32 the header records, if it records one.
@@ -31,6 +32,7 @@ pub(super) struct File {
 }
 
 /// What the walk needs to know about a block.
+#[derive(Clone)]
 pub(super) struct Block {
     /// Where the LZMA2 stream begins in the archive, and its length.
     pub start: u64,
@@ -42,6 +44,67 @@ pub(super) struct Block {
     /// The stream's restart points, from [`lzma2::map`].
     pub points: Vec<lzma2::Point>,
     pub files: Vec<File>,
+}
+
+impl Block {
+    /// What a walk from `from` (the start when `None`) would measure, as
+    /// [`super::walk_scan`] measures a compressed tar, worked out from the
+    /// header's sizes and the restart points alone: the output a 7z block
+    /// decodes to is fixed by the header, and so is where every file of it
+    /// begins. Points inside a link's target are passed over, as the walk
+    /// reads a target whole. Packed bytes are counted from `from`, not from
+    /// the archive's start.
+    pub(super) fn profile(&self, from: Option<lzma2::Point>) -> Profile {
+        let from = from.unwrap_or(lzma2::Point {
+            packed: 0,
+            output: 0,
+        });
+        let pad = |n: u64| n.next_multiple_of(4096) - n;
+        let mut p = Profile::default();
+        let (mut disk, mut last) = (0u64, 0u64);
+        let mut take = |q: &lzma2::Point, disk: u64| {
+            p.lead = p.lead.max(disk as i128 - (q.packed - from.packed) as i128);
+            p.gap = p.gap.max(disk - last);
+            last = disk;
+        };
+        let mut points = self
+            .points
+            .iter()
+            .filter(|q| q.output > from.output)
+            .peekable();
+        let mut begins = 0u64;
+        let mut links = 0u64;
+        for f in &self.files {
+            let (b, e) = (begins, begins + f.item.size);
+            begins = e;
+            // Done before the point: a walk from it starts with the file
+            // the point is in, or with the first one that begins there.
+            if b < from.output && e <= from.output {
+                continue;
+            }
+            while points.next_if(|q| q.output < b).is_some() {}
+            while let Some(q) = points.next_if(|q| q.output == b) {
+                take(q, disk);
+            }
+            match f.item.kind {
+                Kind::File => {
+                    let mut at = b.max(from.output);
+                    while let Some(q) = points.next_if(|q| q.output < e) {
+                        disk += q.output - at;
+                        at = q.output;
+                        take(q, disk);
+                    }
+                    disk += e - at + pad(f.item.size);
+                }
+                // Made at the very end, at their target's size.
+                _ => links += f.item.size + pad(f.item.size),
+            }
+        }
+        p.gap = p.gap.max(disk - last);
+        p.files = disk;
+        p.links = links;
+        p
+    }
 }
 
 /// The file being handed out.
@@ -90,54 +153,20 @@ impl<R: Read + Seek> Walker<R> {
         let (mut packed, mut out, mut next_file) = (0, 0, 0);
         let mut resumed = None;
         if let Some(r) = from {
-            let s = r
-                .stream
-                .as_ref()
-                .filter(|s| s.kind == CodecKind::SevenZ)
-                .ok_or_else(|| {
-                    anyhow!("the journal's resume point does not belong to a 7z block")
-                })?;
-            let invalid = || anyhow!("the journal's resume point does not match the 7z block");
-            packed = (r.bit / 8).checked_sub(block.start).ok_or_else(invalid)?;
+            let s = point_of(r)?;
+            packed = (r.bit / 8).checked_sub(block.start).ok_or_else(mismatch)?;
             if r.bit % 8 != 0
                 || !block
                     .points
                     .iter()
                     .any(|p| p.packed == packed && p.output == s.tar_pos)
             {
-                return Err(invalid());
+                return Err(mismatch());
             }
             out = s.tar_pos;
-            match &s.at {
-                TarAt::Boundary if r.written == 0 => {
-                    next_file = starts
-                        .iter()
-                        .position(|&st| st == out)
-                        .ok_or_else(invalid)?;
-                }
-                TarAt::File {
-                    path,
-                    size,
-                    data_start,
-                    ..
-                } => {
-                    next_file = block
-                        .files
-                        .iter()
-                        .zip(&starts)
-                        .position(|(f, st)| {
-                            st == data_start
-                                && f.item.path == *path
-                                && f.item.size == *size
-                                && f.item.kind == Kind::File
-                        })
-                        .ok_or_else(invalid)?;
-                    if out.checked_sub(*data_start) != Some(r.written) || r.written >= *size {
-                        return Err(invalid());
-                    }
-                    resumed = Some((r.written, r.crc));
-                }
-                _ => return Err(invalid()),
+            next_file = first_left(block.files.iter().map(|f| &f.item), r)?;
+            if matches!(s.at, TarAt::File { .. }) {
+                resumed = Some((r.written, r.crc));
             }
         }
         let next_point = block.points.partition_point(|p| p.output <= out);
@@ -345,6 +374,88 @@ impl<R: Read + Seek> Walker<R> {
     }
 }
 
+/// The 7z part of a resume point, refused if the point is any other
+/// codec's.
+pub(super) fn point_of(r: &Resume) -> Result<&StreamPoint> {
+    r.stream
+        .as_deref()
+        .filter(|s| s.kind == CodecKind::SevenZ)
+        .ok_or_else(|| anyhow!("the journal's resume point does not belong to a 7z block"))
+}
+
+fn mismatch() -> anyhow::Error {
+    anyhow!("the journal's resume point does not match the 7z block")
+}
+
+/// Which of a block's files, `items` in the order their data comes, a walk
+/// from `r` hands out first: the file the point lies inside, or the first
+/// one that begins exactly at it. The files before it are done, and the
+/// point claims them. Anything else about the point that does not agree
+/// with these files refuses it.
+pub(super) fn first_left<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    r: &Resume,
+) -> Result<usize> {
+    let s = point_of(r)?;
+    let out = s.tar_pos;
+    let mut begins = 0u64;
+    for (i, item) in items.into_iter().enumerate() {
+        match &s.at {
+            TarAt::Boundary if r.written == 0 && begins == out => return Ok(i),
+            TarAt::File {
+                path,
+                size,
+                data_start,
+                ..
+            } if begins == *data_start
+                && item.path == *path
+                && item.size == *size
+                && item.kind == Kind::File =>
+            {
+                if out.checked_sub(*data_start) != Some(r.written) || r.written >= *size {
+                    return Err(mismatch());
+                }
+                return Ok(i);
+            }
+            _ => {}
+        }
+        begins = begins.checked_add(item.size).ok_or_else(mismatch)?;
+    }
+    Err(mismatch())
+}
+
+/// What a walk measures, as `walk_scan` counts it for a compressed tar but
+/// with packed bytes counted from `began`, where the walk started: for
+/// tests to check [`Block::profile`] against the walk's own events.
+#[cfg(test)]
+pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u64, i128, u64) {
+    let mut p = Profile::default();
+    let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
+    loop {
+        match w.next(70_000).unwrap() {
+            Event::Entry { item, .. } if item.kind == Kind::File => size = item.size,
+            Event::Entry { item, .. } => p.links += item.size.next_multiple_of(4096),
+            Event::Data(d) => out += d.len() as u64,
+            Event::FileEnd => out += size.next_multiple_of(4096) - size,
+            Event::Point => {
+                let consumed = w.point_byte().unwrap() - began;
+                p.lead = p.lead.max(out as i128 - consumed as i128);
+                p.gap = p.gap.max(out - last);
+                last = out;
+            }
+            Event::End => break,
+        }
+    }
+    (out, p.links, p.lead, p.gap.max(out - last))
+}
+
+#[cfg(test)]
+impl Profile {
+    pub(super) fn key(&self) -> (u64, u64, i128, u64) {
+        (self.files, self.links, self.lead, self.gap)
+    }
+}
+
 fn clamp(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
@@ -464,6 +575,57 @@ mod tests {
             let (rest, _) = run(&mut walker).unwrap();
             assert_eq!(rest, data[from..]);
         }
+    }
+
+    /// The profile worked out from the header and the points is what the
+    /// walk itself measures, from the start and from every point, with the
+    /// point inside the link's target passed over as the walk passes it.
+    #[test]
+    fn the_profile_is_what_the_walk_measures() {
+        let (file, _, block) = sample();
+        let mut walker = Walker::new(Cursor::new(&file), block.clone(), None).unwrap();
+        let measured = measure(&mut walker, block.start);
+        assert_eq!(block.profile(None).key(), measured);
+        // Two files, each padded to 4 KiB, and the link at its target's size.
+        assert_eq!(measured.0, 2 * 4096);
+        assert_eq!(measured.1, 4096);
+
+        let (_, points) =
+            run(&mut Walker::new(Cursor::new(&file), block.clone(), None).unwrap()).unwrap();
+        for p in &points {
+            let at = block
+                .points
+                .iter()
+                .find(|q| block.start + q.packed == p.bit / 8)
+                .copied();
+            let mut walker = Walker::new(Cursor::new(&file), block.clone(), Some(p)).unwrap();
+            assert_eq!(
+                block.profile(at).key(),
+                measure(&mut walker, p.bit / 8),
+                "from {:?}",
+                at
+            );
+        }
+    }
+
+    /// Where a resumed walk begins: in the file the point lies inside, or
+    /// at the first file that begins where the point is.
+    #[test]
+    fn a_point_continues_the_file_it_lies_in() {
+        let (file, _, block) = sample();
+        let (_, points) =
+            run(&mut Walker::new(Cursor::new(&file), block.clone(), None).unwrap()).unwrap();
+        let items: Vec<&Item> = block.files.iter().map(|f| &f.item).collect();
+        let firsts: Vec<usize> = points
+            .iter()
+            .map(|p| first_left(items.iter().copied(), p).unwrap())
+            .collect();
+        // At 400 inside "a", at 1100 and 1900 inside "b".
+        assert_eq!(firsts, [0, 2, 2]);
+
+        let mut wrong = points[0].clone();
+        wrong.written += 1;
+        assert!(first_left(items.iter().copied(), &wrong).is_err());
     }
 
     #[test]
