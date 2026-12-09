@@ -142,6 +142,29 @@ impl std::fmt::Display for MissingVolume {
 
 impl std::error::Error for MissingVolume {}
 
+/// A file named like a part of the set starts where the archive's own data
+/// has already ended. The set is whole without it, so no advice about more
+/// parts goes with this.
+#[derive(Debug)]
+pub struct StrayVolume {
+    pub path: PathBuf,
+    pub first: PathBuf,
+}
+
+impl std::fmt::Display for StrayVolume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is named as a part of {}, but the archive ends before it, so it belongs to \
+             something else. Move it away and try again. Nothing was modified",
+            self.path.display(),
+            self.first.display()
+        )
+    }
+}
+
+impl std::error::Error for StrayVolume {}
+
 /// A paused extraction of selected volumes needs a volume at a new location.
 #[derive(Debug)]
 pub struct MovedVolume {

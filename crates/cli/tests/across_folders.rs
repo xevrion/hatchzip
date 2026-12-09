@@ -298,7 +298,13 @@ fn a_stray_file_past_the_end_in_a_folder_searched_is_refused() {
         let mut argv = args;
         argv.extend(["--parts", "-o", out.to_str().unwrap()]);
         argv.extend([first.to_str().unwrap(), parts[2].to_str().unwrap()]);
-        assert_refused(&hatchzip(&argv, &[]), "the archive ends before it");
+        let refused = hatchzip(&argv, &[]);
+        assert_refused(&refused, "game.7z.005 is named as a part of");
+        // The set is whole without it, so there is no advice to give the
+        // part after it.
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!stderr.contains("game.7z.006"), "{stderr}");
+        assert!(!stderr.contains("was not found"), "{stderr}");
     }
     assert_unchanged(&before);
     assert_no_side_files(&first);

@@ -248,12 +248,11 @@ impl Storage {
     /// extracting would delete it with the rest.
     pub(crate) fn refuse_parts_past(&self, end: u64) -> Result<()> {
         if let Some(stray) = self.parts.iter().skip(1).find(|p| p.start >= end) {
-            bail!(
-                "{} is named as a part of {}, but the archive ends before it, so it belongs to \
-                 something else. Move it away and try again. Nothing was modified",
-                stray.path.display(),
-                self.primary().display()
-            );
+            return Err(super::StrayVolume {
+                path: stray.path.clone(),
+                first: self.primary().to_path_buf(),
+            }
+            .into());
         }
         Ok(())
     }
