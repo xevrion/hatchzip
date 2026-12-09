@@ -14,9 +14,10 @@ pub use super::unix::{
     create_symlink_new, device, file_identity, flush_open, flush_renamed, foreign_owner, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
     name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_back_open,
-    read_back_read, remove_same, rename_flushed, same_file, same_filesystem, set_len_now,
-    symlink_is_ours, sync_dir, unlock_file, unlock_folder, unread_cause, zip_link_target, zip_mode,
+    open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
+    read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
+    same_filesystem, set_len_now, symlink_is_ours, sync_dir, unlock_file, unlock_folder,
+    unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of

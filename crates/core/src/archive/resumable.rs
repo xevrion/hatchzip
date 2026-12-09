@@ -808,7 +808,7 @@ mod tests {
             head.extend((data.len() as u32).to_le_bytes());
             let path = dir.join(format!("name-{len}.gz"));
             std::fs::write(&path, &head).unwrap();
-            let decoded = gzip_decode_all(&mut open_gzip(&path, &GzPoint::start()));
+            let decoded = gzip_decode_all(&mut open_gzip(&path, &GzPoint::start()).1);
             match decoded {
                 Ok(out) => assert!(ok && out == data, "{len}"),
                 Err(e) => assert!(!ok && format!("{e:#}").contains("longer than"), "{e:#}"),
@@ -829,10 +829,12 @@ mod tests {
         }
     }
 
-    fn open_gzip(path: &std::path::Path, at: &GzPoint) -> Gzip {
+    /// The storage comes back too: a reader reads only while it is open.
+    fn open_gzip(path: &std::path::Path, at: &GzPoint) -> (Storage, Gzip) {
         let storage = Storage::open(path, false).unwrap();
         let len = storage.original_len();
-        Gzip::new(storage.reader(None), len, at).unwrap()
+        let gzip = Gzip::new(storage.reader(None), len, at).unwrap();
+        (storage, gzip)
     }
 
     /// A multi-member stream, with every optional header field, an empty
@@ -853,7 +855,7 @@ mod tests {
         let path = dir.join("multi.gz");
         std::fs::write(&path, &file).unwrap();
 
-        let mut g = open_gzip(&path, &GzPoint::start());
+        let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
         let mut points = Vec::new();
         let mut written = 0;
         let mut buf = vec![0; 100_000];
@@ -875,7 +877,7 @@ mod tests {
         assert!(points.iter().any(|(p, _)| p.bit % 8 != 0));
 
         for (p, at) in &points {
-            let mut g = open_gzip(&path, p);
+            let (_storage, mut g) = open_gzip(&path, p);
             let rest = gzip_decode_all(&mut g).unwrap();
             assert!(
                 rest == data[*at..],
@@ -894,7 +896,7 @@ mod tests {
         let path = dir.join("bad.gz");
         let fails = |bytes: &[u8]| -> String {
             std::fs::write(&path, bytes).unwrap();
-            let mut g = open_gzip(&path, &GzPoint::start());
+            let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
             match gzip_decode_all(&mut g) {
                 Ok(_) => String::new(),
                 Err(e) => format!("{e:#}"),

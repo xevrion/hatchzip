@@ -270,6 +270,20 @@ pub fn set_len_now(file: &File, len: u64) -> io::Result<()> {
     file.set_len(len)
 }
 
+/// Reads at `offset` without the file's position, so threads can share one
+/// handle on the archive.
+pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+}
+
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, buf, offset)
+}
+
 /// The moment a wall-clock time names in the local zone, with the offset in
 /// effect at that date rather than today's.
 pub fn local_time(

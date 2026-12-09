@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -32,8 +32,13 @@ pub struct Tail {
 pub struct Storage {
     parts: Arc<[Part]>,
     /// The first part stays open and locked for the whole run, so two runs
-    /// can't eat the same archive.
-    first: File,
+    /// can't eat the same archive. Its reads, writes, cuts and punches go
+    /// through this handle rather than its path, because an archive handed
+    /// over as an open file may have no path that opens it again. RAR is the
+    /// exception: its volume checks still open the first volume by name.
+    /// Readers share it; a change takes it alone, since cutting on Windows
+    /// moves the handle's position and so do reads there.
+    first: Arc<RwLock<File>>,
     /// Set for an extraction that keeps the archive. Every method that
     /// changes the archive's bytes refuses from then on, so a bug elsewhere
     /// can't cost the user an archive they asked to keep.
@@ -208,7 +213,7 @@ impl Storage {
             .enumerate()
             .map(|(i, part)| {
                 let id = if i == 0 {
-                    VolumeBinding::capture(&self.first)
+                    VolumeBinding::capture(&self.first())
                 } else {
                     platform::open_read_no_follow(&part.path)
                         .and_then(|f| VolumeBinding::capture(&f))
@@ -364,7 +369,7 @@ impl Storage {
         };
         Ok(Self {
             parts: parts.into(),
-            first,
+            first: Arc::new(RwLock::new(first)),
             whole: AtomicBool::new(false),
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
@@ -377,6 +382,14 @@ impl Storage {
     /// The file's identity from when it was opened, if it is one file.
     pub(super) fn identity(&self) -> Option<platform::Identity> {
         self.identity
+    }
+
+    fn first(&self) -> RwLockReadGuard<'_, File> {
+        self.first.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn first_alone(&self) -> RwLockWriteGuard<'_, File> {
+        self.first.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether this storage has already been verified against an .sfv file.
@@ -414,8 +427,15 @@ impl Storage {
     pub fn hard_linked(&self) -> Option<&Path> {
         self.parts
             .iter()
-            .find(|p| platform::link_count(&p.path).is_ok_and(|n| n > 1))
-            .map(|p| p.path.as_path())
+            .enumerate()
+            .find(|(i, p)| {
+                let count = match i {
+                    0 => platform::file_link_count(&self.first()),
+                    _ => platform::link_count(&p.path),
+                };
+                count.is_ok_and(|n| n > 1)
+            })
+            .map(|(_, p)| p.path.as_path())
     }
 
     pub fn primary(&self) -> &Path {
@@ -444,6 +464,11 @@ impl Storage {
                 // The caller has checked that the committed prefix survives.
                 // A different file at a retired part's name ends this set.
                 original_rar_len(&p.path, &bindings[i], u64::MAX, Some(p.len))?.unwrap_or_default()
+            } else if i == 0 {
+                self.first()
+                    .metadata()
+                    .with_context(|| format!("reading {}", p.path.display()))?
+                    .len()
             } else {
                 match fs::metadata(&p.path) {
                     Ok(m) => m.len(),
@@ -487,10 +512,11 @@ impl Storage {
                 break;
             }
             if i == 0 {
-                self.check_first_rar(u64::MAX)?;
-                platform::set_len_now(&self.first, len)?;
+                let first = self.first_alone();
+                self.check_first_rar(&first, u64::MAX)?;
+                platform::set_len_now(&first, len)?;
                 if self.rar_bindings().is_some() {
-                    self.first.sync_all()?;
+                    first.sync_all()?;
                 }
             } else if p.start >= len {
                 self.remove_part(i)?;
@@ -523,7 +549,7 @@ impl Storage {
             }
             let (offset, len) = (start - p.start, end - start);
             let punched = if i == 0 {
-                platform::punch_hole(&self.first, offset, len)
+                platform::punch_hole(&self.first_alone(), offset, len)
             } else {
                 OpenOptions::new()
                     .write(true)
@@ -558,8 +584,9 @@ impl Storage {
                 Ok(())
             };
             let done = if i == 0 {
-                self.check_first_rar(keep)
-                    .and_then(|()| shrink(&self.first))
+                let first = self.first_alone();
+                self.check_first_rar(&first, keep)
+                    .and_then(|()| shrink(&first))
             } else {
                 match self.open_part_for_write(i, keep) {
                     Ok(f) => shrink(&f),
@@ -609,23 +636,23 @@ impl Storage {
     }
 
     fn write_part(&self, i: usize, at: u64, bytes: &[u8]) -> io::Result<()> {
-        let write = |mut f: &File| -> io::Result<()> {
-            f.seek(SeekFrom::Start(at))?;
-            io::Write::write_all(&mut f, bytes)?;
+        let write = |f: &File| -> io::Result<()> {
+            platform::write_all_at(f, bytes, at)?;
             f.sync_all()
         };
         if i == 0 {
             // On Windows the locked handle is the only one allowed to write.
-            self.check_first_rar(u64::MAX)?;
-            write(&self.first)
+            let first = self.first_alone();
+            self.check_first_rar(&first, u64::MAX)?;
+            write(&first)
         } else {
             write(&self.open_part_for_write(i, u64::MAX)?)
         }
     }
 
-    fn check_first_rar(&self, stable: u64) -> io::Result<()> {
+    fn check_first_rar(&self, first: &File, stable: u64) -> io::Result<()> {
         if let Some(bindings) = self.rar_bindings() {
-            check_rar_binding(&self.first, &bindings[0], stable)?;
+            check_rar_binding(first, &bindings[0], stable)?;
         }
         Ok(())
     }
@@ -680,6 +707,7 @@ impl Storage {
             .map_or(self.original_len(), |t| t.start + t.bytes.len() as u64);
         Reader {
             parts: self.parts.clone(),
+            first: Arc::downgrade(&self.first),
             open: None,
             tail,
             len,
@@ -966,6 +994,11 @@ fn numbered(base: &Path, width: usize, n: u64) -> PathBuf {
 /// end records, and zeros never match a signature.
 pub struct Reader {
     parts: Arc<[Part]>,
+    /// Weak, so a reader left over never keeps the archive open or locked
+    /// after its storage is gone.
+    first: Weak<RwLock<File>>,
+    /// The other volumes are still opened by path, one at a time, so a set
+    /// of hundreds of volumes doesn't need hundreds of handles.
     open: Option<(usize, File)>,
     tail: Option<Arc<Tail>>,
     len: u64,
@@ -1028,15 +1061,22 @@ impl Reader {
         let part = &self.parts[i];
         let room = (part.start + part.len).min(live_end) - self.pos;
         let room = room.min(buf.len() as u64) as usize;
-        if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
-            self.open = File::open(&part.path).ok().map(|f| (i, f));
-        }
-        let n = match &mut self.open {
-            Some((_, f)) => {
-                f.seek(SeekFrom::Start(self.pos - part.start))?;
-                f.read(&mut buf[..room])?
+        let at = self.pos - part.start;
+        let n = if i == 0 {
+            let first = self
+                .first
+                .upgrade()
+                .ok_or_else(|| io::Error::other("the archive is no longer open"))?;
+            let first = first.read().unwrap_or_else(PoisonError::into_inner);
+            platform::read_at(&first, &mut buf[..room], at)?
+        } else {
+            if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
+                self.open = File::open(&part.path).ok().map(|f| (i, f));
             }
-            None => 0,
+            match &self.open {
+                Some((_, f)) => platform::read_at(f, &mut buf[..room], at)?,
+                None => 0,
+            }
         };
         let n = if n == 0 {
             self.reads.gaps.fetch_add(1, Ordering::Relaxed);
@@ -1281,6 +1321,26 @@ mod tests {
         assert_eq!(&all[..100], &[1u8; 100]);
         assert_eq!(&all[100..], &[0u8; 100]);
         assert!(storage.reads().gaps.load(Ordering::Relaxed) > 0);
+    }
+
+    /// The first volume is read through the handle opened at the start, not
+    /// its path, so it still reads after it is renamed away: a picked
+    /// document on Android has no path to open again.
+    #[test]
+    fn the_first_volume_reads_after_its_path_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        fs::write(&path, [5u8; 100]).unwrap();
+        let storage = Storage::open(&path, false).unwrap();
+        // Windows refuses to rename a file open without FILE_SHARE_DELETE.
+        if fs::rename(&path, dir.path().join("moved.bin")).is_err() {
+            return;
+        }
+        assert_eq!(storage.current_len().unwrap(), 100);
+        let mut all = Vec::new();
+        storage.reader(None).read_to_end(&mut all).unwrap();
+        assert_eq!(all, [5u8; 100]);
+        assert_eq!(storage.reads().gaps.load(Ordering::Relaxed), 0);
     }
 
     /// `.z01` up to `.z99`, then `.z100`; upper case stays; the `.zip` and

@@ -346,8 +346,7 @@ impl Solid {
 /// Whether the zstd stream opens with a tar header, reading only as far as
 /// the first one. Used to tell a plain `.zst` of one file from a compressed
 /// tar before either is offered.
-pub(crate) fn holds_tar(storage: &Storage) -> Result<bool> {
-    let storage = Arc::new(Storage::open(storage.primary(), false)?);
+pub(crate) fn holds_tar(storage: &Arc<Storage>) -> Result<bool> {
     let solid = Solid::new(storage.clone(), None)?;
     let mut feed = ZstdFeed::new(storage.clone(), solid.frames.clone(), 0, 0);
     let mut first = [0u8; 512];
