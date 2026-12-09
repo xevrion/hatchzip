@@ -1895,8 +1895,6 @@ fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
     Ok(0)
 }
 
-/// `extract --salvage`: the complete entries of a ZIP without a sound
-/// index. Status 6 when anything was lost or may be.
 /// `extract -`: a tar, compressed or not, read from standard input and
 /// written as it arrives. Nothing is stored, journaled or resumed; a rerun
 /// reads the stream again and keeps every file already there.
@@ -1994,6 +1992,8 @@ fn extract_stdin(command: Command) -> Result<u8> {
     Ok(0)
 }
 
+/// `extract --salvage`: the complete entries of a ZIP without a sound
+/// index. Status 6 when anything was lost or may be.
 fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<u8> {
     let done = hatchzip_core::salvage::salvage_zip(archive, output, keep_free)?;
     say!(

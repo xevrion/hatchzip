@@ -20,7 +20,7 @@
 //! against the free space before it is written, with the size its tar header
 //! gives, and the run stops with [`NoSpace`] when one does not fit.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::archive::{Damaged, Kind, Unit, tar::describe};
-use crate::engine::{self, PIPE_PART_SUFFIX, human, link_on_the_way};
+use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
 use crate::{folders, fsutil, platform, session};
 
@@ -185,12 +185,17 @@ fn stopped(e: anyhow::Error, done: &Streamed) -> anyhow::Error {
     if done.files == 0 && done.kept.is_empty() {
         return e;
     }
+    let files = match done.files {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    };
     let note = format!(
-        "{} files ({}) were extracted into {} before this and are kept. Running the same \
+        "{files} ({}) {} extracted into {} before this and {} kept. Running the same \
          command again reads the stream from the start and keeps every file already there",
-        done.files,
         human(done.bytes),
-        done.output.display()
+        if done.files == 1 { "was" } else { "were" },
+        done.output.display(),
+        if done.files == 1 { "is" } else { "are" },
     );
     // The markers front ends look for stay outermost.
     if let Some(n) = e.downcast_ref::<NoSpace>() {
@@ -199,7 +204,8 @@ fn stopped(e: anyhow::Error, done: &Streamed) -> anyhow::Error {
     if e.is::<Damaged>() {
         return Damaged(anyhow!("{e:#}. {note}")).into();
     }
-    e.context(note)
+    // What stopped the run reads first, then what it left.
+    anyhow!("{e:#}. {note}")
 }
 
 /// A reader that remembers whether it reached its end.
@@ -229,7 +235,7 @@ fn read_entries(
     let mut archive = ::tar::Archive::new(input);
     let mut links = Vec::new();
     let mut made = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = Seen::default();
     let entries = archive.entries().context("reading the tar")?;
     for (n, entry) in entries.enumerate() {
         let mut e = entry.map_err(|err| {
@@ -247,12 +253,7 @@ fn read_entries(
         };
         let path = &item.path;
         check_name(path, out)?;
-        if item.kind != Kind::Dir && !seen.insert(path.clone()) {
-            bail!(
-                "'{}' appears more than once in the archive; extraction stopped",
-                path.display()
-            );
-        }
+        seen.add(path, &item.kind, out)?;
         let dest = out.join(path);
         let taken = fs::symlink_metadata(&dest);
         match &item.kind {
@@ -322,6 +323,75 @@ fn read_entries(
         }
     }
     Ok((links, made))
+}
+
+/// Every path the stream has written or will make a link at, and every
+/// folder on the way to one, with its case folded. In-place extraction
+/// checks the whole layout before it starts ([`engine::check_layout`]); a
+/// stream meets its entries one at a time, so each is checked against those
+/// before it, before anything of it is written. A path the run made itself
+/// is then never mistaken for one that was already in the folder.
+#[derive(Default)]
+struct Seen {
+    /// Folded path: the path as the archive has it, and what it is when it
+    /// is not a folder.
+    paths: HashMap<String, (PathBuf, Option<&'static str>)>,
+}
+
+impl Seen {
+    fn add(&mut self, path: &Path, kind: &Kind, out: &Path) -> Result<()> {
+        let what = match kind {
+            Kind::Dir => None,
+            Kind::File => Some("a file"),
+            Kind::Symlink => Some("a symbolic link"),
+            Kind::HardLink(_) => Some("a hard link"),
+        };
+        let folders = path
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| (p, None));
+        let mut chain: Vec<(&Path, Option<&'static str>)> = folders.collect();
+        chain.reverse();
+        chain.push((path, what));
+        for (at, is) in chain {
+            let key = fsutil::fold_name(&at.to_string_lossy());
+            if let Some((before, was)) = self.paths.get(&key) {
+                if before != at {
+                    // Two folders alone just merge where case is ignored.
+                    if was.is_some() || is.is_some() {
+                        CaseClashes::check_pair(out, before, at)?;
+                    }
+                } else {
+                    match (was, is) {
+                        (None, None) => {}
+                        (Some(_), Some(_)) => bail!(
+                            "'{}' appears more than once in the archive; extraction refused",
+                            at.display()
+                        ),
+                        (Some(was), None) if at != path => bail!(
+                            "'{}' is {was}, but '{}' requires a folder at that location; \
+                             extraction refused",
+                            at.display(),
+                            path.display()
+                        ),
+                        (Some(was), None) => bail!(
+                            "'{}' is both {was} and a folder in the archive; extraction refused",
+                            at.display()
+                        ),
+                        (None, Some(is)) => bail!(
+                            "'{}' is {is}, but the archive has a folder at that location \
+                             before it; extraction refused",
+                            at.display()
+                        ),
+                    }
+                    continue;
+                }
+            }
+            self.paths.insert(key, (at.to_path_buf(), is));
+        }
+        Ok(())
+    }
 }
 
 /// Refuses a name this system cannot create, one HatchZip writes files

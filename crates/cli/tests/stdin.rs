@@ -212,6 +212,69 @@ fn options_that_need_a_file_are_refused() {
     assert!(!out.exists());
 }
 
+fn tar_with(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, kind, data) in entries {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(*kind);
+        h.set_mode(0o644);
+        if *kind == tar::EntryType::Symlink {
+            h.set_size(0);
+            b.append_link(&mut h, name, std::str::from_utf8(data).unwrap())
+                .unwrap();
+        } else {
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, name, *data).unwrap();
+        }
+    }
+    b.into_inner().unwrap()
+}
+
+/// Where case is ignored, the second name would land on the first's file.
+/// A path the run wrote itself is never "kept" as if it had been there.
+#[test]
+fn names_that_differ_only_in_case_are_refused_where_case_is_ignored() {
+    let tar = tar_with(&[
+        ("A.txt", tar::EntryType::Regular, b"upper"),
+        ("a.txt", tar::EntryType::Regular, b"lower"),
+    ]);
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let run = pipe(&tar, &out, &[], &[("HATCHZIP_IGNORE_CASE", "1")]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let said = stderr(&run);
+    assert!(said.contains("differ only in case"), "{said}");
+    assert!(said.contains("1 file (5 B) was extracted"), "{said}");
+    assert!(!stdout(&run).contains("kept"), "{}", stdout(&run));
+    assert_eq!(fs::read(out.join("A.txt")).unwrap(), b"upper");
+}
+
+/// A link is made after the last entry, so nothing may be written where it
+/// will be: a file under it would end up in a folder in its place.
+#[test]
+fn a_file_under_a_link_entry_is_refused_before_it_is_written() {
+    let tar = tar_with(&[
+        ("lnk", tar::EntryType::Symlink, b"victim"),
+        ("lnk/pwn.txt", tar::EntryType::Regular, b"pwned"),
+    ]);
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let run = pipe(&tar, &out, &[], &[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let said = stderr(&run);
+    // Windows shows the path with a backslash.
+    assert!(
+        said.contains("'lnk' is a symbolic link, but 'lnk"),
+        "{said}"
+    );
+    assert!(said.contains("pwn.txt' requires a folder"), "{said}");
+    assert!(fs::symlink_metadata(out.join("lnk")).is_err());
+    // A rerun stops the same way instead of keeping a folder for the link.
+    let again = pipe(&tar, &out, &[], &[]);
+    assert_eq!(again.status.code(), Some(1), "{}", stderr(&again));
+    assert!(fs::symlink_metadata(out.join("lnk")).is_err());
+}
+
 #[test]
 fn a_name_hatchzip_writes_under_is_refused() {
     let mut files = Files::new();

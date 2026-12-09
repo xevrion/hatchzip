@@ -364,6 +364,15 @@ impl CaseClashes {
         Ok(())
     }
 
+    /// Refuses `a` and `b`, two paths in `out` that differ only in case, as
+    /// [`CaseClashes::check`] refuses such a pair of a whole archive: for an
+    /// extraction that meets its names one at a time.
+    pub(crate) fn check_pair(out: &Path, a: &Path, b: &Path) -> Result<()> {
+        let mut clashes = Self::default();
+        clashes.add_pair(a, b);
+        clashes.check(out)
+    }
+
     fn add_pair(&mut self, a: &Path, b: &Path) {
         self.met_in
             .entry(meeting_folder(a, b))
@@ -551,8 +560,6 @@ pub(crate) fn check_units(
     Ok(())
 }
 
-/// The body of [`Job::check_layout`], over any list of units, so a listing
-/// that never opened an archive is checked the same way.
 /// The suffix HatchZip gives a file while it writes it that `path` ends a
 /// component with, if any. Every file is first written under its name plus
 /// such a suffix. An entry named so would share that name with another
@@ -574,6 +581,8 @@ pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// The body of [`Job::check_layout`], over any list of units, so a listing
+/// that never opened an archive is checked the same way.
 pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
     let key = |p: &Path| crate::fsutil::fold_name(&p.to_string_lossy());
     let items = || units.iter().flat_map(|u| &u.items);
