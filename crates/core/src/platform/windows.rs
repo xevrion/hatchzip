@@ -815,6 +815,19 @@ pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Flushes a file a batch has finished writing: `FlushFileBuffers`, after
+/// which it is durable. With [`DEFER_FILE_SYNC`] the engine flushes files
+/// at the commit instead and does not call this.
+pub fn stage_file(file: &File, _out: &Path) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Nothing to do for a folder that holds new names of a batch; see
+/// [`sync_dir`].
+pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
+    sync_dir(dir)
+}
+
 /// Flushes the entry `path` names, which commits a rename's new name to the
 /// volume: `FlushFileBuffers` makes the metadata transaction behind it
 /// reach the disk. A read handle is not enough, so the entry is opened for

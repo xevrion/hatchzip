@@ -2552,8 +2552,10 @@ impl OpenFile {
     }
 
     /// Gives the finished file its metadata and its real name. `flush` is
-    /// as in [`place`].
-    fn finish(self, job: &Job, flush: bool) -> Result<()> {
+    /// as in [`place`]. A file only staged here is durable once
+    /// `platform::sync_batch` has run for `out`, which every point and
+    /// commit does before the journal claims the file.
+    fn finish(self, job: &Job, out: &Path, flush: bool) -> Result<()> {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
@@ -2562,7 +2564,7 @@ impl OpenFile {
         }
         platform::apply_mode(&self.file, self.item.mode)?;
         if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
-            self.file.sync_all()?;
+            platform::stage_file(&self.file, out)?;
         }
         drop(self.file);
         // A deferred flush reopens the file by its new name, which flushes
@@ -2997,7 +2999,6 @@ impl Run<'_> {
         // take back, since its archive bytes are about to be truncated.
         self.job
             .flush_finished(out, self.journal.resume.is_none())?;
-        platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
             // Links are only recorded here and made at the end, so their
             // folders may not exist yet. A folder the batch created through
@@ -3024,9 +3025,12 @@ impl Run<'_> {
                 }
             }
             for d in &dirs {
-                fsutil::sync_dir(d)?;
+                fsutil::stage_dir(d, out)?;
             }
         }
+        // Last: where files and folders are only staged as they are
+        // finished, this is what makes them durable.
+        platform::sync_batch(out).context("flushing extracted files to disk")?;
         crash_point("after-extract");
 
         // Other programs on the computer, antivirus software above all, can
@@ -3626,7 +3630,7 @@ impl Run<'_> {
                     let path = f.item.path.clone();
                     let parent = f.dest.parent().map(Path::to_path_buf);
                     let whole = f.unread(false);
-                    f.finish(&self.job, flush_names)
+                    f.finish(&self.job, out, flush_names)
                         .with_context(|| format!("extracting '{}'", path.display()))?;
                     written.extend(whole);
                     dirs.extend(parent);
@@ -3707,10 +3711,9 @@ impl Run<'_> {
         }
         self.job
             .flush_finished(out, self.journal.resume.is_none())?;
-        platform::sync_batch(out).context("flushing extracted files to disk")?;
         if platform::SYNC_EACH_FILE {
-            // Files are flushed by now; their names live in the folders,
-            // which may be new themselves.
+            // Files are flushed or staged by now; their names live in the
+            // folders, which may be new themselves.
             let mut done = HashSet::new();
             for d in dirs.drain() {
                 let mut dir = Some(d.as_path());
@@ -3718,7 +3721,7 @@ impl Run<'_> {
                     if !done.insert(d.to_path_buf()) {
                         break;
                     }
-                    fsutil::sync_dir(d)?;
+                    fsutil::stage_dir(d, out)?;
                     if d == out {
                         break;
                     }
@@ -3726,6 +3729,8 @@ impl Run<'_> {
                 }
             }
         }
+        // After the folders, as in `commit`.
+        platform::sync_batch(out).context("flushing extracted files to disk")?;
         dirs.clear();
         crash_point("stream-after-sync");
 
@@ -5290,7 +5295,8 @@ impl DiskSink<'_> {
         }
         platform::apply_mode(&dst, item.mode)?;
         if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
-            dst.sync_all()?;
+            // Durable once the commit has run `platform::sync_batch`.
+            platform::stage_file(&dst, self.out)?;
         }
         Ok(())
     }

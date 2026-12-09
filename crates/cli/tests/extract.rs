@@ -152,6 +152,60 @@ fn resumes_after_a_crash_at_any_point() {
     }
 }
 
+/// A kill leaves the files of a batch that was written but not journaled
+/// whole; a power cut need not. Where a batch's files become durable
+/// together, when the batch is flushed, a cut before that can leave any of
+/// them under its real name with its length and none of its data, or with
+/// nothing in it. Both are put there in place of what the killed run left,
+/// and the next run and `restore` must go by the journal alone.
+#[test]
+fn files_a_power_cut_emptied_before_their_commit_are_extracted_again() {
+    fn files_below(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => files_below(&path, found),
+                false => found.push(path),
+            }
+        }
+    }
+
+    for (keeps_length, then) in [(true, "extract"), (false, "extract"), (true, "restore")] {
+        let tmp = TempDir::new().unwrap();
+        let files = sample_files();
+        let archive = build_zip(tmp.path(), &files);
+        let whole = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+
+        // The first batch holds every entry, so nothing is journaled yet.
+        let crashed = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "after-extract")]);
+        assert!(!crashed.status.success(), "{then}: should have crashed");
+        let mut written = Vec::new();
+        files_below(&out, &mut written);
+        assert_eq!(written.len(), files.len(), "{then}: the batch is not whole");
+        for path in &written {
+            let len = fs::metadata(path).unwrap().len();
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_len(0).unwrap();
+            if keeps_length {
+                file.set_len(len).unwrap();
+            }
+        }
+
+        if then == "restore" {
+            assert_ok(&hatchzip(&["restore", archive.to_str().unwrap()], &[]));
+            assert_no_side_files(&archive);
+            assert!(
+                fs::read(&archive).unwrap() == whole,
+                "the restored archive is not the one that was extracted"
+            );
+        }
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
 #[test]
 fn an_output_file_that_disappears_mid_run_is_extracted_again() {
     // The second name also covers spaces, non-ASCII and a folder, in the

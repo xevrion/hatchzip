@@ -43,7 +43,7 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Shared storage is a FUSE file system, where `syncfs` does not reach the
-/// disk, so each file is flushed on its own as on macOS.
+/// disk, so each file is flushed on its own.
 pub const SYNC_EACH_FILE: bool = true;
 
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
