@@ -1,6 +1,11 @@
 /target
 # Agent worktrees and local tool state.
-/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/verify/
+# Proof output written by the verify skill.
+/.verify-artifacts/
 /result
 /result-*
 .DS_Store

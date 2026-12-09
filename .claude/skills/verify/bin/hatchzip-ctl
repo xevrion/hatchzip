@@ -1,0 +1,640 @@
+#!/usr/bin/env python3
+"""hatchzip-ctl: build, check and drive the HatchZip CLI to prove a change.
+
+HatchZip deletes the archive it extracts, so this tool only ever works on
+archives it generates itself inside a scratch directory, and compares what
+comes out with the generating files byte for byte. It never takes an archive
+or a folder path from the caller.
+
+Subcommands: launch, doctor, drive, evidence, cleanup. Every one prints one
+JSON object on stdout and takes --help. Progress goes to stderr.
+"""
+
+import argparse
+import datetime
+import filecmp
+import hashlib
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[4]
+ARTIFACTS = REPO / ".verify-artifacts"
+MARKER = ".hatchzip-verify-run"
+FEATURES = [
+    "zip-extract",
+    "7z-solid-extract",
+    "tar-extract",
+    "resume-after-crash",
+    "pack-remove-sources",
+]
+
+
+def scratch_root() -> Path:
+    env = os.environ.get("HATCHZIP_VERIFY_SCRATCH")
+    if env:
+        return Path(env).resolve()
+    return Path(tempfile.gettempdir()) / f"hatchzip-verify-{os.getuid()}"
+
+
+def target_dir() -> Path:
+    env = os.environ.get("CARGO_TARGET_DIR")
+    return Path(env).resolve() if env else scratch_root() / "target"
+
+
+def binary() -> Path:
+    return target_dir() / "debug" / "hatchzip"
+
+
+def emit(obj: dict, code: int = 0) -> None:
+    print(json.dumps(obj, indent=2, sort_keys=False))
+    sys.exit(code)
+
+
+def fail(msg: str, hint: str, code: int = 1, **extra) -> None:
+    emit({"ok": False, "error": msg, "next": hint, **extra}, code)
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def newest_source_mtime() -> float:
+    newest = 0.0
+    for sub in ("crates/core/src", "crates/cli/src"):
+        for p in (REPO / sub).rglob("*.rs"):
+            newest = max(newest, p.stat().st_mtime)
+    for p in (REPO / "Cargo.lock", REPO / "crates/core/Cargo.toml", REPO / "crates/cli/Cargo.toml"):
+        if p.exists():
+            newest = max(newest, p.stat().st_mtime)
+    return newest
+
+
+def load_average() -> list:
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        return []
+
+
+def pinned_env() -> dict:
+    """The environment with the toolchain pinned by rust-toolchain.toml first on PATH.
+
+    A cargo on PATH can be a plain symlink to the stable toolchain, which ignores
+    the pin. `rustup which` run inside the repo resolves the pinned one.
+    """
+    env = dict(os.environ)
+    try:
+        out = subprocess.run(["rustup", "which", "cargo"], capture_output=True, text=True, timeout=30, cwd=REPO)
+        if out.returncode == 0 and out.stdout.strip():
+            env["PATH"] = str(Path(out.stdout.strip()).parent) + os.pathsep + env.get("PATH", "")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return env
+
+
+def tool_version(argv: list) -> str | None:
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=20, cwd=REPO, env=pinned_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = (out.stdout or out.stderr).strip().splitlines()
+    return text[0] if text else None
+
+
+# ---------------------------------------------------------------- launch
+
+
+def cmd_launch(args) -> None:
+    cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
+    env = dict(pinned_env(), CARGO_TARGET_DIR=str(target_dir()))
+    plan = {"cmd": cmd, "cwd": str(REPO), "CARGO_TARGET_DIR": str(target_dir()), "binary": str(binary())}
+    if args.dry_run:
+        emit({"ok": True, "dry_run": True, "would_run": plan})
+    if shutil.which("cargo", path=env["PATH"]) is None:
+        fail("cargo is not on PATH", "install the pinned toolchain (rust-toolchain.toml) and put cargo on PATH")
+    started = time.time()
+    log(f"building: {' '.join(cmd)} (target {target_dir()})")
+    proc = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
+    tail = (proc.stderr or "").strip().splitlines()[-15:]
+    if proc.returncode != 0 or not binary().exists():
+        fail(
+            "build failed",
+            "fix the compile error shown in build_tail, then run launch again",
+            build_tail=tail,
+            exit_code=proc.returncode,
+        )
+    emit(
+        {
+            "ok": True,
+            "binary": str(binary()),
+            "version": tool_version([str(binary()), "--version"]),
+            "rustc": tool_version(["rustc", "--version"]),
+            "profile": "debug (crash and batch knobs only exist in debug builds)",
+            "build_seconds": round(time.time() - started, 1),
+            "build_tail": tail[-3:],
+            "next": "hatchzip-ctl doctor",
+        }
+    )
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def cmd_doctor(args) -> None:
+    checks = []
+
+    def check(name: str, ok: bool, detail, required: bool = True) -> None:
+        checks.append({"name": name, "ok": ok, "required": required, "detail": detail})
+
+    b = binary()
+    check("binary exists", b.exists(), str(b))
+    if b.exists():
+        ver = tool_version([str(b), "--version"])
+        check("binary runs", ver is not None, ver)
+        stale = b.stat().st_mtime < newest_source_mtime()
+        check("binary newer than every source file", not stale, "stale: run launch again" if stale else "fresh")
+    check("target dir is outside the repo", REPO not in target_dir().parents and target_dir() != REPO, str(target_dir()))
+    toolchain = tool_version(["rustc", "--version"])
+    check("pinned toolchain (rust-toolchain.toml, 1.95) active in the repo", bool(toolchain and "1.95" in toolchain), toolchain)
+    git_head = tool_version(["git", "rev-parse", "--short", "HEAD"])
+    check("git HEAD", git_head is not None, git_head)
+    zip_ok = shutil.which("zip") is not None
+    check("zip (independent ZIP writer, falls back to python zipfile)", zip_ok, shutil.which("zip"), required=False)
+    sevenz = next((t for t in ("7zz", "7z", "7za") if shutil.which(t)), None)
+    check("7zz or 7z (needed by the 7z-solid-extract feature)", sevenz is not None, sevenz, required=False)
+    check("unzip (independent ZIP reader)", shutil.which("unzip") is not None, shutil.which("unzip"), required=False)
+    free = shutil.disk_usage(tempfile.gettempdir()).free
+    check("40 MB free in the temp dir", free > 40 * 1024 * 1024, f"{free // (1024 * 1024)} MB free")
+    load = load_average()
+    cpus = os.cpu_count() or 1
+    check(
+        "machine load is below 2x cores (the repo's guard hook blocks test runners above its limit)",
+        bool(load) and load[0] < cpus * 2,
+        {"load": load, "cores": cpus},
+        required=False,
+    )
+    runs = scratch_root() / "runs"
+    stale_runs = sorted(p.name for p in runs.iterdir()) if runs.exists() else []
+    check("no leftover run directories", not stale_runs, stale_runs, required=False)
+    ok = all(c["ok"] for c in checks if c["required"])
+    emit(
+        {
+            "ok": ok,
+            "read_only": True,
+            "checks": checks,
+            "next": "hatchzip-ctl drive <feature>" if ok else "fix the failed required checks above (launch builds the binary)",
+        },
+        0 if ok else 1,
+    )
+
+
+# ---------------------------------------------------------------- fixtures
+
+
+def make_tree(root: Path, seed: int = 7) -> list:
+    """Deterministic mixed content: text, random bytes, zeros, empty, nested."""
+    rng = random.Random(seed)
+    words = ["archive", "extract", "journal", "truncate", "batch", "unit", "tail", "commit"]
+
+    def text(n: int) -> bytes:
+        return " ".join(rng.choice(words) for _ in range(n)).encode()
+
+    files = {
+        "readme.txt": text(3000),
+        "empty.bin": b"",
+        "docs/notes.txt": text(30000),
+        "docs/deep/a/b/c.txt": text(500),
+        "data/random1.bin": rng.randbytes(1_500_000),
+        "data/random2.bin": rng.randbytes(700_000),
+        "data/zeros.bin": bytes(1_000_000),
+        "src/main.rs": text(2000),
+    }
+    for i in range(8):
+        files[f"small/f{i}.txt"] = text(40 + i * 17)
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    return sorted(files)
+
+
+def compare_trees(src: Path, out: Path) -> dict:
+    """Byte for byte: same file set, every file identical."""
+    src_files = sorted(str(p.relative_to(src)) for p in src.rglob("*") if p.is_file())
+    out_files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()) if out.exists() else []
+    missing = sorted(set(src_files) - set(out_files))
+    extra = sorted(set(out_files) - set(src_files))
+    differ = [rel for rel in sorted(set(src_files) & set(out_files)) if not filecmp.cmp(src / rel, out / rel, shallow=False)]
+    total = sum((src / r).stat().st_size for r in src_files)
+    return {
+        "files_in_source": len(src_files),
+        "files_in_output": len(out_files),
+        "bytes_compared": total,
+        "missing": missing,
+        "extra": extra,
+        "differ": differ,
+        "identical": not (missing or extra or differ) and bool(src_files),
+    }
+
+
+def manifest(root: Path) -> str:
+    lines = []
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            lines.append(f"{sha256_file(p)}  {p.relative_to(root)}")
+    return "\n".join(lines) + "\n"
+
+
+def progress_files(archive: Path) -> list:
+    return sorted(p.name for p in archive.parent.iterdir() if p.name.startswith(archive.name) and p.name != archive.name)
+
+
+def make_zip(src: Path, archive: Path) -> str:
+    if shutil.which("zip"):
+        subprocess.run(["zip", "-q", "-r", str(archive), "."], cwd=src, check=True)
+        return "Info-ZIP zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(src.rglob("*")):
+            if p.is_file():
+                z.write(p, p.relative_to(src))
+    return "python zipfile"
+
+
+def make_7z(src: Path, archive: Path) -> str:
+    tool = next((t for t in ("7zz", "7z", "7za") if shutil.which(t)), None)
+    if tool is None:
+        raise Blocked("no 7zz, 7z or 7za on PATH; install p7zip or 7-Zip to drive the 7z feature")
+    # -ms=1m caps a solid block at 1 MiB so the archive has several blocks.
+    # The 7-Zip default puts everything in one block, which cannot be freed early.
+    subprocess.run([tool, "a", "-t7z", "-ms=1m", "-mx=1", "-bd", "-y", str(archive), "."], cwd=src, check=True, capture_output=True)
+    return f"{tool} -ms=1m"
+
+
+def make_tar(src: Path, archive: Path) -> str:
+    with tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as t:
+        for p in sorted(src.rglob("*")):
+            if p.is_file():
+                t.add(p, arcname=str(p.relative_to(src)), recursive=False)
+    return "python tarfile"
+
+
+class Blocked(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- drive
+
+
+class Run:
+    """One drive: a scratch dir, a transcript, and a list of checks."""
+
+    def __init__(self, feature: str):
+        self.feature = feature
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.dir = scratch_root() / "runs" / f"{feature}-{stamp}-{os.getpid()}"
+        self.dir.mkdir(parents=True)
+        (self.dir / MARKER).write_text(f"created by hatchzip-ctl pid {os.getpid()}\n")
+        self.src = self.dir / "source"
+        self.out = self.dir / "out"
+        self.work = self.dir / "work"
+        self.state = self.dir / "state"
+        for d in (self.src, self.work, self.state):
+            d.mkdir()
+        day = datetime.date.today().isoformat()
+        evid = ARTIFACTS / f"{day}-{feature}"
+        n = 2
+        while evid.exists():
+            evid = ARTIFACTS / f"{day}-{feature}-{n}"
+            n += 1
+        self.evidence = evid
+        self.evidence.mkdir(parents=True)
+        self.commands = []
+        self.checks = []
+        self.notes = []
+
+    def run(self, name: str, argv: list, env_extra: dict | None = None, expect=(0,), cwd: Path | None = None) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["HATCHZIP_STATE_DIR"] = str(self.state)  # keep the extraction record out of the real profile
+        env.update(env_extra or {})
+        started = time.time()
+        proc = subprocess.run(argv, env=env, cwd=cwd or self.work, capture_output=True, text=True)
+        rec = {
+            "step": name,
+            "argv": [str(a) for a in argv],
+            "env": {k: v for k, v in (env_extra or {}).items()},
+            "exit": proc.returncode,
+            "expected_exit": list(expect),
+            "seconds": round(time.time() - started, 2),
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+        }
+        self.commands.append(rec)
+        if expect == "nonzero":
+            self.check(f"{name}: exit {proc.returncode}", proc.returncode != 0, "expected a nonzero exit (killed on purpose)")
+        else:
+            self.check(f"{name}: exit {proc.returncode}", proc.returncode in expect, f"expected one of {list(expect)}")
+        return proc
+
+    def check(self, name: str, ok: bool, detail=None) -> bool:
+        self.checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        log(f"  [{'ok' if ok else 'FAIL'}] {name}")
+        return bool(ok)
+
+    def save(self, rel: str, text: str) -> None:
+        (self.evidence / rel).write_text(text)
+
+    def finish(self, extra: dict) -> dict:
+        ok = all(c["ok"] for c in self.checks)
+        transcript = []
+        for c in self.commands:
+            envs = " ".join(f"{k}={v}" for k, v in c["env"].items())
+            transcript.append(f"$ {envs + ' ' if envs else ''}{' '.join(c['argv'])}")
+            transcript.append(f"(exit {c['exit']}, {c['seconds']}s)")
+            if c["stdout"].strip():
+                transcript.append(c["stdout"].rstrip())
+            if c["stderr"].strip():
+                transcript.append("[stderr] " + c["stderr"].rstrip())
+            transcript.append("")
+        self.save("transcript.txt", "\n".join(transcript))
+        result = {
+            "ok": ok,
+            "feature": self.feature,
+            "head": tool_version(["git", "rev-parse", "--short", "HEAD"]),
+            "binary": str(binary()),
+            "binary_version": tool_version([str(binary()), "--version"]),
+            "run_dir": str(self.dir),
+            "evidence_dir": str(self.evidence),
+            "checks": self.checks,
+            "notes": self.notes,
+            **extra,
+        }
+        self.save("result.json", json.dumps({**result, "commands": self.commands}, indent=2))
+        return result
+
+
+def require_binary() -> None:
+    b = binary()
+    if not b.exists():
+        fail(f"no binary at {b}", "run: hatchzip-ctl launch")
+    if b.stat().st_mtime < newest_source_mtime():
+        fail(f"{b} is older than the sources", "run: hatchzip-ctl launch (or doctor to see why)")
+
+
+def extract_flow(r: Run, kind: str, writer) -> dict:
+    """Generate source + archive, list/test it, extract in place, compare."""
+    hz = str(binary())
+    tree = make_tree(r.src)
+    archive = r.work / f"sample.{kind}"
+    how = writer(r.src, archive)
+    size_before = archive.stat().st_size
+    sha_before = sha256_file(archive)
+    r.save("source-manifest.txt", manifest(r.src))
+    r.notes.append(f"archive written by {how}: {size_before} bytes, sha256 {sha_before}")
+    listed = r.run("list", [hz, "list", "--json", archive])
+    r.save("list.json", listed.stdout)
+    r.run("check", [hz, "check", "--json", "--keep-free", "1MB", "-o", r.out, archive])
+    r.save("check.json", r.commands[-1]["stdout"])
+    r.run("test (read-only)", [hz, "test", archive])
+    r.check("archive untouched by list, check and test", archive.exists() and sha256_file(archive) == sha_before)
+    r.run("extract in place", [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"])
+    r.check("archive is gone (the tool destroyed its input)", not archive.exists())
+    r.check("no progress files left next to the archive", progress_files(archive) == [], progress_files(archive))
+    cmp = compare_trees(r.src, r.out)
+    r.check("output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"archive_bytes_before": size_before, "comparison": cmp, "files_generated": len(tree)}
+
+
+def drive_zip(r: Run) -> dict:
+    return extract_flow(r, "zip", make_zip)
+
+
+def drive_7z(r: Run) -> dict:
+    return extract_flow(r, "7z", make_7z)
+
+
+def drive_tar(r: Run) -> dict:
+    return extract_flow(r, "tar", make_tar)
+
+
+def drive_resume(r: Run) -> dict:
+    hz = str(binary())
+    make_tree(r.src)
+    archive = r.work / "sample.zip"
+    how = make_zip(r.src, archive)
+    size_before = archive.stat().st_size
+    r.notes.append(f"archive written by {how}: {size_before} bytes")
+    r.save("source-manifest.txt", manifest(r.src))
+    cmd =[hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"]
+    # Debug-build knobs: two entries per batch, abort right after the journal write.
+    crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "2"}
+    first = r.run("extract, killed after the 2nd journal write", cmd, env_extra=crash, expect="nonzero")
+    r.check("the run was killed, not finished", first.returncode != 0, first.returncode)
+    left = progress_files(archive)
+    r.check("archive and journal survive the crash", archive.exists() and f"{archive.name}.hatchzip" in left, left)
+    size_now = archive.stat().st_size if archive.exists() else None
+    r.check("archive was already truncated (progress was made)", size_now is not None and 0 < size_now < size_before, {"before": size_before, "after_crash": size_now})
+    journal = archive.parent / f"{archive.name}.hatchzip"
+    if journal.exists():
+        r.save("journal-after-crash.json", journal.read_text())
+    r.save("partial-output-manifest.txt", manifest(r.out) if r.out.exists() else "")
+    r.run("resume: same command, no knobs", cmd, env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+    r.check("archive is gone after the resume", not archive.exists())
+    r.check("no progress files left", progress_files(archive) == [], progress_files(archive))
+    cmp = compare_trees(r.src, r.out)
+    r.check("resumed output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"comparison": cmp}
+
+
+def drive_pack(r: Run) -> dict:
+    hz = str(binary())
+    folder = r.work / "tofu"
+    folder.mkdir()
+    make_tree(folder)
+    shutil.copytree(folder, r.src, dirs_exist_ok=True)  # pristine copy to compare against
+    r.save("source-manifest.txt", manifest(r.src))
+    archive = r.work / "tofu.zip"
+    r.run("pack --check (writes nothing)", [hz, "pack", "--check", "--remove-sources", folder])
+    r.check("pack --check wrote no archive", not archive.exists())
+    r.check("pack --check removed nothing", sum(1 for p in folder.rglob("*") if p.is_file()) == 16)
+    r.run("pack --remove-sources", [hz, "pack", "--remove-sources", "-y", "--keep-free", "1MB", folder, "-o", archive])
+    r.check("archive exists", archive.exists() and archive.stat().st_size > 0, archive.stat().st_size if archive.exists() else None)
+    leftover = [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()] if folder.exists() else []
+    r.check("every source file was removed from the folder", leftover == [], leftover)
+    r.check("no progress files left", progress_files(archive) == [] and not any(p.name.startswith("tofu.zip.") for p in r.work.iterdir()), sorted(p.name for p in r.work.iterdir()))
+    sha = sha256_file(archive)
+    r.notes.append(f"archive sha256 {sha}")
+    if shutil.which("unzip"):
+        r.run("unzip -t (independent reader)", ["unzip", "-t", archive])
+    with zipfile.ZipFile(archive) as z:  # independent reader, not HatchZip
+        bad = z.testzip()
+        r.check("python zipfile reads every entry and CRC", bad is None, bad)
+        z.extractall(r.out)
+    cmp = compare_trees(r.src, r.out)
+    r.check("archive content equals the removed files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
+
+
+DRIVERS = {
+    "zip-extract": drive_zip,
+    "7z-solid-extract": drive_7z,
+    "tar-extract": drive_tar,
+    "resume-after-crash": drive_resume,
+    "pack-remove-sources": drive_pack,
+}
+
+
+def cmd_drive(args) -> None:
+    if args.dry_run:
+        emit(
+            {
+                "ok": True,
+                "dry_run": True,
+                "feature": args.feature,
+                "would_do": [
+                    f"create a scratch run dir under {scratch_root() / 'runs'}",
+                    "generate source files and an archive there (never a user archive)",
+                    f"run {binary()} on that generated archive only",
+                    f"write evidence to {ARTIFACTS}/<date>-{args.feature}/",
+                ],
+            }
+        )
+    require_binary()
+    log(f"driving {args.feature}")
+    r = Run(args.feature)
+    try:
+        extra = DRIVERS[args.feature](r)
+    except Blocked as e:
+        r.check("preconditions", False, str(e))
+        result = r.finish({})
+        result["blocked"] = str(e)
+        result["next"] = "install the missing tool, or report this feature as not verified"
+        emit(result, 2)
+    except subprocess.CalledProcessError as e:
+        r.check("fixture generation", False, f"{e.cmd} exited {e.returncode}")
+        emit(r.finish({}), 1)
+    result = r.finish(extra)
+    result["next"] = "read evidence_dir/result.json, then hatchzip-ctl cleanup (evidence is kept)"
+    emit(result, 0 if result["ok"] else 1)
+
+
+# ---------------------------------------------------------------- evidence
+
+
+def cmd_evidence(args) -> None:
+    if not ARTIFACTS.exists():
+        emit({"ok": True, "runs": [], "next": "hatchzip-ctl drive <feature>"})
+    runs = []
+    for d in sorted(ARTIFACTS.iterdir()):
+        if not d.is_dir():
+            continue
+        entry = {"dir": str(d), "files": sorted(p.name for p in d.iterdir())}
+        res = d / "result.json"
+        if res.exists():
+            try:
+                data = json.loads(res.read_text())
+                entry["ok"] = data.get("ok")
+                entry["checks_passed"] = f"{sum(1 for c in data['checks'] if c['ok'])}/{len(data['checks'])}"
+            except (ValueError, KeyError):
+                entry["ok"] = None
+        runs.append(entry)
+    emit({"ok": True, "artifacts_dir": str(ARTIFACTS), "runs": runs})
+
+
+# ---------------------------------------------------------------- cleanup
+
+
+def cmd_cleanup(args) -> None:
+    runs = scratch_root() / "runs"
+    victims = []
+    skipped = []
+    if runs.exists():
+        for d in sorted(runs.iterdir()):
+            if (d / MARKER).exists():
+                victims.append(d)
+            else:
+                skipped.append(str(d))
+    removed = []
+    if not args.dry_run:
+        for d in victims:
+            shutil.rmtree(d)
+            removed.append(str(d))
+        if runs.exists() and not any(runs.iterdir()):
+            runs.rmdir()
+    target_note = None
+    if args.build:
+        t = target_dir()
+        # Only a directory cargo made, and never the repo or a parent of it.
+        safe = t.exists() and (t / "CACHEDIR.TAG").exists() and REPO != t and t not in REPO.parents
+        if not safe:
+            fail("refusing to remove the build dir", f"{t} is missing, not a cargo target dir, or contains the repo")
+        target_note = str(t)
+        if not args.dry_run:
+            shutil.rmtree(t)
+    emit(
+        {
+            "ok": True,
+            "dry_run": args.dry_run,
+            "run_dirs": [str(v) for v in victims] if args.dry_run else removed,
+            "skipped_not_ours": skipped,
+            "build_dir": target_note,
+            "evidence_kept": str(ARTIFACTS),
+            "note": "only directories holding the hatchzip-ctl marker are removed; .verify-artifacts is never touched",
+        }
+    )
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(
+        prog="hatchzip-ctl",
+        description="Build, check and drive HatchZip on archives it generates itself. JSON on stdout.",
+        epilog="Env: CARGO_TARGET_DIR (build dir, default <scratch>/target), HATCHZIP_VERIFY_SCRATCH (scratch root).",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("launch", help="build the CLI once into a scratch target dir (cargo build -p hatchzip -j2)")
+    s.add_argument("--jobs", type=int, default=2, help="cargo -j value (default 2; the machine is shared)")
+    s.add_argument("--dry-run", action="store_true", help="print the build command and paths, build nothing")
+    s.set_defaults(fn=cmd_launch)
+
+    s = sub.add_parser("doctor", help="read-only: is the binary built, fresh and is the environment worth driving")
+    s.set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("drive", help="generate an archive in scratch, run the real CLI on it, compare byte for byte")
+    s.add_argument("feature", choices=FEATURES, help="one of: " + ", ".join(FEATURES))
+    s.add_argument("--dry-run", action="store_true", help="say what would happen, create nothing")
+    s.set_defaults(fn=cmd_drive)
+
+    s = sub.add_parser("evidence", help="list the proof directories under .verify-artifacts with their pass counts")
+    s.set_defaults(fn=cmd_evidence)
+
+    s = sub.add_parser("cleanup", help="remove this tool's scratch run dirs (never evidence)")
+    s.add_argument("--build", action="store_true", help="also remove the cargo target dir launch built (rebuildable)")
+    s.add_argument("--dry-run", action="store_true", help="list what would be removed, remove nothing")
+    s.set_defaults(fn=cmd_cleanup)
+
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

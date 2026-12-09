@@ -1,0 +1,49 @@
+# HatchZip verification map
+
+This directory is the maintained source for verifying the user-facing behavior of the `hatchzip` command. Read the index before driving, then use the matching feature file as the recipe.
+
+## Baseline preconditions
+
+- Build once with `hatchzip-ctl launch`, with `CARGO_TARGET_DIR` pointing at a scratch directory outside the repo.
+- Run `hatchzip-ctl doctor` and require `"ok": true`. A stale binary fails it.
+- Every drive generates its own source files and archive in `<scratch>/runs/`. Never point `hatchzip extract` at an archive you did not generate in this run: it deletes it.
+- Extraction records go to a `HATCHZIP_STATE_DIR` inside the run directory, so the real profile is untouched.
+
+## Driving conventions
+
+- Start every recipe from an empty run directory; the helper makes one per drive.
+- Run `hatchzip-ctl drive <feature>`. The helper runs the exact commands each feature file lists.
+- Treat flags literally. `--keep-free 1MB` keeps the run small and is required on a nearly full scratch disk.
+- Crash proofs use the debug-build knobs `HATCHZIP_BATCH_ENTRIES`, `HATCHZIP_CRASH_AT` and `HATCHZIP_CRASH_AFTER`. Release builds ignore them.
+- Do not remove proof artifacts during cleanup.
+
+## Proof and skip reporting
+
+- Capture the command, its exit code, stdout, stderr and the environment knobs used.
+- Extraction proof includes the archive's sha256 before, a read-only check that it was untouched by `list`, `check` and `test`, and its absence after.
+- Output proof is a byte for byte comparison with the generating files and a sha256 manifest of both trees.
+- Record the feature ID with every artifact (it is in the artifact directory name).
+- Report an unreachable path with the attempted command and the unmet precondition (for example no `7zz`).
+- Do not report a skipped format as verified through a different one.
+- State what a macOS run cannot cover: Linux `syncfs` and hole punching, Windows locks and flushes. CI covers those.
+
+## Feature entry contract
+
+Each feature file starts with an H1 title and one paragraph describing the user-visible behavior. It then uses exactly four H2 sections in this order.
+
+1. `Sub-features` lists short IDs with one line for each behavior.
+2. `How to get to it (user POV)` lists every user entry point.
+3. `Driving it with hatchzip-ctl` starts with `Preconditions:` and uses labeled bullets that pair each user action with an exact command and observable result.
+4. `Gotchas` lists traps that can waste or invalidate a verification run.
+
+## Features
+
+- [Extract a ZIP in place](./zip-extract.md) covers list, check, test, extract and the archive's removal for a ZIP.
+- [Extract a 7z with solid blocks](./7z-solid-extract.md) covers a multi-block 7z, the one format where block size sets the space cost.
+- [Extract a tar in place](./tar-extract.md) covers a plain tar, which has no index and is cut at its truncation point.
+- [Resume after a crash](./resume-after-crash.md) covers a killed extraction continued by running the same command.
+- [Pack and remove sources](./pack-remove-sources.md) covers `pack --remove-sources`, which destroys a folder instead of an archive.
+
+## Not mapped yet
+
+`.tar.gz` and the other compressed tars, RAR (needs `--features rar`), split archives, `--only`, `--skip-damaged`, `--salvage`, `restore`, `pack --restore` and `--finish`, passwords, and the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.
