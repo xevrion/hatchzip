@@ -59,6 +59,39 @@ pub(crate) fn android_rules_forced() -> bool {
     cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ANDROID_RULES").is_some()
 }
 
+/// The archive [`open_exclusive`] opened, held for the whole run. Where the
+/// storage can't lock the archive, as Android's shared storage can't, it
+/// also holds a lock taken in the state folder in its place; both are let go
+/// together when this drops, or by the system if the process dies.
+pub struct Exclusive {
+    file: fs::File,
+    _stand_in: Option<fs::File>,
+}
+
+impl Exclusive {
+    pub(crate) fn new(file: fs::File, stand_in: Option<fs::File>) -> Self {
+        Self {
+            file,
+            _stand_in: stand_in,
+        }
+    }
+}
+
+/// A file opened only to read needs no lock.
+impl From<fs::File> for Exclusive {
+    fn from(file: fs::File) -> Self {
+        Self::new(file, None)
+    }
+}
+
+impl std::ops::Deref for Exclusive {
+    type Target = fs::File;
+
+    fn deref(&self) -> &fs::File {
+        &self.file
+    }
+}
+
 /// What tells whether a file is still the one that was read: its size, its
 /// modification and change times, and which file on which volume it is.
 /// Pack compares it before it removes anything.

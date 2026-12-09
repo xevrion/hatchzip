@@ -38,7 +38,7 @@ pub struct Storage {
     /// exception: its volume checks still open the first volume by name.
     /// Readers share it; a change takes it alone, since cutting on Windows
     /// moves the handle's position and so do reads there.
-    first: Arc<RwLock<File>>,
+    first: Arc<RwLock<platform::Exclusive>>,
     /// Set for an extraction that keeps the archive. Every method that
     /// changes the archive's bytes refuses from then on, so a bug elsewhere
     /// can't cost the user an archive they asked to keep.
@@ -353,7 +353,9 @@ impl Storage {
                 )),
             })?
         } else {
-            File::open(path).with_context(|| format!("opening {}", path.display()))?
+            File::open(path)
+                .with_context(|| format!("opening {}", path.display()))?
+                .into()
         };
         let identity = if parts.len() == 1 {
             platform::file_identity(&first).ok()
@@ -377,11 +379,11 @@ impl Storage {
         self.identity
     }
 
-    fn first(&self) -> RwLockReadGuard<'_, File> {
+    fn first(&self) -> RwLockReadGuard<'_, platform::Exclusive> {
         self.first.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn first_alone(&self) -> RwLockWriteGuard<'_, File> {
+    fn first_alone(&self) -> RwLockWriteGuard<'_, platform::Exclusive> {
         self.first.write().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -993,7 +995,7 @@ pub struct Reader {
     parts: Arc<[Part]>,
     /// Weak, so a reader left over never keeps the archive open or locked
     /// after its storage is gone.
-    first: Weak<RwLock<File>>,
+    first: Weak<RwLock<platform::Exclusive>>,
     /// The other volumes are still opened by path, one at a time, so a set
     /// of hundreds of volumes doesn't need hundreds of handles.
     open: Option<(usize, File)>,

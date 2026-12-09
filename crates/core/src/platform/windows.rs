@@ -107,13 +107,14 @@ pub fn unlock_file(_path: &Path) -> io::Result<()> {
 /// Opens the archive for writing so that nobody else can write to it. A
 /// byte-range lock would be mandatory here and block our own readers, so the
 /// share mode does the job instead: other handles may read, never write.
-pub fn open_exclusive(path: &Path) -> io::Result<File> {
+pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
     use std::os::windows::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .open(path)
+        .map(super::Exclusive::from)
         .map_err(|e| match e.raw_os_error() {
             Some(ERROR_SHARING_VIOLATION) => io::ErrorKind::WouldBlock.into(),
             _ => e,
