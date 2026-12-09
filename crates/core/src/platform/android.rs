@@ -12,20 +12,26 @@ pub use super::linux::*;
 /// Opens the archive for writing and makes sure no other HatchZip run has it.
 /// The lock is advisory, so it never gets in the way of our own readers.
 /// The standard library's `File::try_lock` is unsupported on Android, so
-/// this asks for the same `flock` itself.
+/// this asks for the same `flock` itself. Shared storage (`/sdcard`) has
+/// no locks and answers `ENOSYS`, so the archive is opened unlocked there
+/// rather than refused; two runs on one archive at once go unnoticed there.
 pub fn open_exclusive(path: &Path) -> io::Result<File> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)?;
-    // SAFETY: the descriptor is open for as long as `file` is.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(file);
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EWOULDBLOCK) => Err(io::ErrorKind::WouldBlock.into()),
-        _ => Err(e),
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => Err(io::ErrorKind::WouldBlock.into()),
+            Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL) => Ok(file),
+            _ => Err(e),
+        };
     }
 }
 
@@ -37,7 +43,8 @@ pub use super::unix::android_name_problem as name_problem;
 pub const SYMLINKS: bool = false;
 
 /// An app has no home folder to keep state in, and nothing should be
-/// written before the app has said where, so there is none yet.
+/// written before the app has said where with `session::set_state_dir`,
+/// so there is none yet.
 pub fn state_dir() -> Option<std::path::PathBuf> {
     None
 }

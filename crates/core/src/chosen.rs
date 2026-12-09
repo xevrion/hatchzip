@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -49,8 +50,22 @@ struct Record {
     volume_replacements: Vec<(usize, PathBuf)>,
 }
 
+/// The state folder a front end named, which wins over the system's.
+static NAMED: OnceLock<PathBuf> = OnceLock::new();
+
+/// See [`crate::session::set_state_dir`].
+pub(crate) fn name_state_dir(dir: PathBuf) {
+    let _ = NAMED.set(dir);
+}
+
+/// The folder records go in: the one a front end named, else the system's.
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    NAMED.get().cloned().or_else(platform::state_dir)
+}
+
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
-/// `$XDG_STATE_HOME/hatchzip`, which defaults to `~/.local/state/hatchzip`.
+/// `$XDG_STATE_HOME/hatchzip`, which defaults to `~/.local/state/hatchzip`,
+/// unless a front end named another folder.
 fn dir() -> Option<PathBuf> {
     // The test suites keep their records away from the person running them.
     if cfg!(test) {
@@ -61,7 +76,7 @@ fn dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(d));
     }
-    Some(platform::state_dir()?.join("outputs"))
+    Some(state_dir()?.join("outputs"))
 }
 
 /// One file per archive, named after its path. Two paths sharing a name
@@ -356,6 +371,14 @@ pub(crate) fn forget_pack(archive: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_state_folder_wins_over_the_systems() {
+        let named = std::env::temp_dir().join("hatchzip-test-named-state");
+        name_state_dir(named.clone());
+        assert_eq!(state_dir(), Some(named));
+        assert!(crate::session::has_state_dir());
+    }
 
     #[test]
     fn a_pack_record_vouches_for_no_extraction() {

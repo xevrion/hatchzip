@@ -15,6 +15,21 @@ use crate::engine::Job;
 use crate::fsutil;
 use crate::journal::{Journal, Paths, Plan};
 
+/// Names the folder where extraction and pack records are kept, for a
+/// system with no such folder of its own: Android has none until the app
+/// says where. Call it before opening anything; only the earliest call
+/// counts.
+pub fn set_state_dir(dir: PathBuf) {
+    crate::chosen::name_state_dir(dir);
+}
+
+/// Whether records have a folder to go in, from the system or
+/// [`set_state_dir`]. Without one, extraction in place and pack refuse to
+/// start, since they could not be resumed.
+pub fn has_state_dir() -> bool {
+    crate::chosen::state_dir().is_some()
+}
+
 /// A complete, explicitly located RAR set, opened for listing and testing.
 #[cfg(feature = "rar")]
 pub struct VolumeInspection(Job);
