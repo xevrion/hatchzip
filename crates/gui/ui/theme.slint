@@ -35,6 +35,8 @@ export global Theme {
     out property <brush> scrim: dark ? #000000a0 : #00000059;
     out property <length> gutter: 20px;
     out property <length> title-size: 18px;
+    // Headings inside a window: prompts, the plan's answer, a failed open.
+    out property <length> heading-size: 15px;
     // Set from Rust for the language on screen (`locale::style`). A family
     // the system has for the script, since the fallback some systems pick
     // lacks glyphs (Simplified Chinese on Windows) or a bold weight. Empty

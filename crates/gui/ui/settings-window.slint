@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
-import { Theme, Line, VLine, PathBlock } from "theme.slint";
+import { Theme, Line, VLine, PathBlock, PathLine } from "theme.slint";
 
 // Which file manager the right-click menu belongs to, so the labels can
 // name it and still follow a language change.
@@ -125,8 +125,16 @@ component SwitchRow inherits HorizontalLayout {
 component ResetPrompt inherits Rectangle {
     callback reset();
     callback cancel();
+    property <bool> shown;
 
     background: Theme.scrim;
+    // The scrim and card fade in, so a large window doesn't flash dark.
+    // Closing stays instant.
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: 150ms;
+        easing: ease-out;
+    }
     // Swallows clicks meant for what is underneath.
     TouchArea { }
 
@@ -165,7 +173,7 @@ component ResetPrompt inherits Rectangle {
                 spacing: 10px;
                 Text {
                     text: @tr("Reset all settings?");
-                    font-size: 15px;
+                    font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
@@ -202,6 +210,10 @@ component ResetPrompt inherits Rectangle {
     init => {
         // The safe answer has the keyboard, so Enter never resets by accident.
         cancel-button.focus();
+        // Read before it changes, or there is nothing to fade from.
+        if root.opacity == 0 {
+            root.shown = true;
+        }
     }
 }
 
@@ -403,7 +415,8 @@ export component SettingsWindow inherits Window {
                         }
                         Field {
                             label: @tr("Appearance");
-                            note: @tr("System follows the light or dark setting of the operating system.");
+                            // Only System needs explaining; Light and Dark say it.
+                            note: root.appearance-index == 0 ? @tr("Follows the light or dark setting of the operating system.") : "";
                             HorizontalLayout {
                                 alignment: start;
                                 ComboBox {
@@ -557,7 +570,7 @@ export component SettingsWindow inherits Window {
                             // macOS adds Quick Actions turned off, and only
                             // the person may turn them on.
                             if root.file-manager == FileManager.finder && root.shell-menu-on: Text {
-                                text: @tr("macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions.");
+                                text: @tr("macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions.");
                                 color: Theme.muted;
                                 font-size: Theme.small-size;
                                 wrap: word-wrap;
@@ -578,7 +591,9 @@ export component SettingsWindow inherits Window {
                             note: @tr("Settings are saved here as soon as they change.");
                             HorizontalLayout {
                                 spacing: 8px;
-                                PathBlock {
+                                // One line: the button beside it shows the
+                                // file, and a wrapped path broke its words.
+                                PathLine {
                                     text: root.settings-path;
                                     label: @tr("Settings file");
                                     horizontal-stretch: 1;

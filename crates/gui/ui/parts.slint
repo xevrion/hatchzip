@@ -120,7 +120,7 @@ export component SpaceVerdict inherits Text {
     height: self.preferred-height;
     // A size up from the rows, so the answer leads the panel and still
     // stands out where a script draws every weight alike.
-    font-size: 15px;
+    font-size: Theme.heading-size;
     font-weight: 600;
     color: root.stale ? Theme.muted : root.plan.refusal == "" && root.plan.fits ? Theme.success : Theme.danger;
 }
@@ -414,8 +414,16 @@ export component PasswordPrompt inherits Rectangle {
     in property <bool> wrong;
     callback ok(string);
     callback cancel();
+    property <bool> shown;
 
     background: Theme.scrim;
+    // The scrim and card fade in, so a large window doesn't flash dark.
+    // Closing stays instant.
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: 150ms;
+        easing: ease-out;
+    }
     // Swallows clicks meant for what is underneath.
     TouchArea { }
 
@@ -444,7 +452,7 @@ export component PasswordPrompt inherits Rectangle {
                 spacing: 10px;
                 Text {
                     text: @tr("Password required");
-                    font-size: 15px;
+                    font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
@@ -486,6 +494,10 @@ export component PasswordPrompt inherits Rectangle {
 
     init => {
         input.focus();
+        // Read before it changes, or there is nothing to fade from.
+        if root.opacity == 0 {
+            root.shown = true;
+        }
     }
 }
 
@@ -502,8 +514,15 @@ export component ReplacePrompt inherits Rectangle {
     // 0 replace, 1 skip, 2 keep both, and whether it is for the rest too.
     callback answer(int, bool);
     callback cancel();
+    property <bool> shown;
 
     background: Theme.scrim;
+    // Fades in like the password prompt.
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: 150ms;
+        easing: ease-out;
+    }
     // Swallows clicks meant for what is underneath.
     TouchArea { }
 
@@ -536,7 +555,7 @@ export component ReplacePrompt inherits Rectangle {
                 spacing: 8px;
                 Text {
                     text: @tr("Replace or skip files");
-                    font-size: 15px;
+                    font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
@@ -588,5 +607,8 @@ export component ReplacePrompt inherits Rectangle {
 
     init => {
         scope.focus();
+        if root.opacity == 0 {
+            root.shown = true;
+        }
     }
 }

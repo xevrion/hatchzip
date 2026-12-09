@@ -271,7 +271,7 @@ fn every_setting_applies_at_once_and_is_saved() {
     // macOS adds the Quick Actions turned off, so the page says how to turn
     // them on while the switch is on. Only the property is set here, so this
     // machine's Finder menu is left alone.
-    let hint = "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions.";
+    let hint = "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions.";
     let shows_hint = |settings: &SettingsWindow| {
         ElementHandle::find_by_accessible_label(settings, hint)
             .next()

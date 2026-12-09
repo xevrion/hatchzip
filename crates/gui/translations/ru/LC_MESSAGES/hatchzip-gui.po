@@ -460,8 +460,8 @@ msgstr "Дополнительно"
 msgid "Appearance"
 msgstr "Тема"
 
-msgid "System follows the light or dark setting of the operating system."
-msgstr "«Системная» следует светлому или тёмному оформлению операционной системы."
+msgid "Follows the light or dark setting of the operating system."
+msgstr "Следует светлому или тёмному оформлению операционной системы."
 
 msgid "System"
 msgstr "Системная"
@@ -634,10 +634,10 @@ msgstr "За один раз можно перетащить не больше {
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Элементы, перетащенные из архива, ещё извлекаются. Повторите попытку, когда они будут готовы."
 
-msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customise…, and tick the HatchZip actions."
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions."
 msgstr "macOS добавляет их выключенными. Включите их один раз: нажмите правой кнопкой на архив в Finder, выберите «Быстрые действия», затем «Настроить…» и отметьте действия HatchZip."
 
-msgid "To see them, tick them once under Quick Actions, Customise… in Finder."
+msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Чтобы они появились, один раз отметьте их в Finder: «Быстрые действия», «Настроить…»."
 
 #: ui/messages.slint
