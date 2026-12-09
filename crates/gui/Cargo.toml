@@ -89,7 +89,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The `implement` macro for the drop source names this crate directly.
-windows-core = "0.62.2"
+windows-core = "0.101.0"
 
 [features]
 # RAR archives, through UnRAR's C++ source and its own license; see
