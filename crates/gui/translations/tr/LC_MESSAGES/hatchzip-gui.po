@@ -783,3 +783,15 @@ msgid "{} file had changed after it was packed, so the archive's copy was put ne
 msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
 msgstr[0] "{} dosya paketlendikten sonra değişmişti, bu yüzden arşivdeki kopyası numaralı bir adla yanına kondu."
 msgstr[1] "{} dosya paketlendikten sonra değişmişti, bu yüzden arşivdeki kopyaları numaralı adlarla yanlarına kondu."
+
+msgid "Finish putting the files back"
+msgstr "Dosyaları geri koymayı tamamla"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Dosyaların {} içinden bu klasöre geri konması yarıda kesildi. Geri konmuş dosyalar yeniden klasörde."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Klasör, planı gösterildikten sonra değişti, bu yüzden hiçbir şey paketlenmedi. Paketlemeden önce plana yeniden bakın."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "O paket artık yok, bu yüzden hiçbir şey geri konmadı."

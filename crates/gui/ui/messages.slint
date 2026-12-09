@@ -34,6 +34,8 @@ export global Messages {
     public function drag-too-large(size: string) -> string { return @tr("Up to {} can be dragged out at once. Use Extract selected… for more.", size); }
     public function pack-folder-title() -> string { return @tr("Select a folder to pack"); }
     public function pack-save-title() -> string { return @tr("Save the archive as"); }
+    public function pack-folder-changed() -> string { return @tr("The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."); }
+    public function pack-nothing-to-put-back() -> string { return @tr("That pack is no longer there, so nothing was put back."); }
     public function pack-files(size: string, number: string, n: int) -> string { return @tr("{} in {} file" | "{} in {} files" % n, size, number); }
     public function pack-left(number: string, n: int) -> string { return @tr("{} file is still in the folder." | "{} files are still in the folder." % n, number); }
     public function pack-both(number: string, n: int) -> string { return @tr("{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name." | "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names." % n, number); }

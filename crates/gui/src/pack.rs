@@ -9,9 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
 use hatchzip_core::human;
-use hatchzip_core::pack::{self, Method, Stopped, remove};
+use hatchzip_core::pack::remove::{self, FolderId};
+use hatchzip_core::pack::{self, Method, Stopped};
 
 use crate::PlanView;
 
@@ -33,6 +34,12 @@ pub struct Planned {
     /// An interrupted pack of this folder that removes its files: only
     /// going on with it, or putting the files back, is offered.
     pub resuming: bool,
+    /// Putting the files back from an interrupted pack of this folder was
+    /// started and stopped: only finishing that is offered.
+    pub restoring: bool,
+    /// Which folder was planned. A run goes ahead only in the same one, so
+    /// the name typed into the prompt is for the folder that was shown.
+    pub folder: FolderId,
 }
 
 impl Planned {
@@ -104,10 +111,27 @@ fn why(e: anyhow::Error) -> String {
 /// Plans `folder` both ways into `chosen`, or into the archive an
 /// interrupted pack of it was going into, or into the default name.
 pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Planned> {
+    let canonical = std::fs::canonicalize(folder)
+        .with_context(|| format!("cannot open the folder {}", folder.display()))?;
+    let id = FolderId::of(&canonical)?;
     let archive = match chosen {
         Some(a) => a.to_path_buf(),
         None => remove::interrupted(folder).unwrap_or_else(|| default_archive(folder)),
     };
+    if remove::restoring(&archive) && remove::packs_from(&archive, folder) {
+        return Ok(Planned {
+            archive,
+            files: 0,
+            bytes: 0,
+            free: 0,
+            keep_free,
+            keep: Err(String::new()),
+            remove: Err(String::new()),
+            resuming: false,
+            restoring: true,
+            folder: id,
+        });
+    }
     let removing = remove::plan(folder, &archive, &options(keep_free));
     if let Ok(p) = &removing
         && p.resuming()
@@ -121,6 +145,8 @@ pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Plan
             keep: Err(String::new()),
             remove: Ok(p.needed),
             resuming: true,
+            restoring: false,
+            folder: p.source_id,
         });
     }
     let keeping = pack::plan(folder, &archive, METHOD);
@@ -140,6 +166,8 @@ pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Plan
         keep: keeping.map(|p| p.needed).map_err(why),
         remove: removing.map(|p| p.needed).map_err(why),
         resuming: false,
+        restoring: false,
+        folder: id,
     })
 }
 
@@ -162,6 +190,15 @@ pub enum Ran {
     /// finished, put back or its journal gone since the screen was drawn.
     /// Nothing was started.
     NothingToContinue,
+    /// The folder's path names another folder than the one that was shown,
+    /// such as one a link now leads to. Nothing was started.
+    FolderChanged,
+    /// Asked to put back the files of a pack whose journal is gone or names
+    /// another folder now. Nothing was started.
+    NothingToPutBack,
+    /// Putting the files back stopped between two steps; finishing it goes
+    /// on from there.
+    RestorePaused,
 }
 
 /// What a run was asked to do. Only [`How::Remove`] follows the typed name;
@@ -184,9 +221,12 @@ pub struct Counters {
 
 /// Packs `folder` into `archive`, removing each file once the engine says
 /// it is safe unless `how` keeps the folder. Planned again first: the folder
-/// may have changed since the person looked.
+/// may have changed since the person looked. `shown` is the folder that
+/// was planned on screen; the run follows its own plan only when that plan
+/// is of the same folder.
 pub fn run(
     folder: &Path,
+    shown: FolderId,
     archive: &Path,
     how: How,
     keep_free: u64,
@@ -197,6 +237,9 @@ pub fn run(
     };
     if how != How::Keep {
         let plan = remove::plan(folder, archive, &options(keep_free))?;
+        if plan.source_id != shown {
+            return Ok(Ran::FolderChanged);
+        }
         // The plan the run follows is the one checked: a journal that went
         // since the screen was drawn would otherwise make Continue start a
         // fresh pack that removes files, with no prompt.
@@ -229,6 +272,9 @@ pub fn run(
         };
     }
     let plan = pack::plan(folder, archive, METHOD)?;
+    if FolderId::of(&plan.source)? != shown {
+        return Ok(Ran::FolderChanged);
+    }
     if plan.needed.saturating_add(keep_free) > plan.available {
         return Ok(Ran::NoSpace(Box::new(self::plan(
             folder,
@@ -245,9 +291,20 @@ pub fn run(
     }
 }
 
-/// Puts back every file an interrupted pack into `archive` took out of its
-/// folder, and removes the archive.
-pub fn put_back(archive: &Path, keep_free: u64, counters: &Counters) -> Result<Ran> {
+/// Puts back every file an interrupted pack into `archive` took out of
+/// `folder`, and removes the archive. Only when the journal there is still
+/// a pack of that folder, the one `shown`: a screen drawn earlier must not
+/// restore some other pack that took the archive's name since.
+pub fn put_back(
+    archive: &Path,
+    folder: &Path,
+    shown: FolderId,
+    keep_free: u64,
+    counters: &Counters,
+) -> Result<Ran> {
+    if !remove::packs_from(archive, folder) || FolderId::of(folder).ok() != Some(shown) {
+        return Ok(Ran::NothingToPutBack);
+    }
     match remove::restore(archive, None, keep_free, &counters.stop, &mut || {
         hatchzip_core::engine::Progress {
             on_bytes: Box::new(|_| {}),
@@ -255,8 +312,14 @@ pub fn put_back(archive: &Path, keep_free: u64, counters: &Counters) -> Result<R
         }
     })? {
         remove::RestoreOutcome::Finished(r) => Ok(Ran::Restored { both: r.both }),
-        remove::RestoreOutcome::Paused => bail!("putting the files back was stopped"),
+        remove::RestoreOutcome::Paused => Ok(Ran::RestorePaused),
     }
+}
+
+/// Putting the files back into the folder `archive` was packed from was
+/// started and has not completed.
+pub fn restore_started(archive: &Path) -> bool {
+    remove::restoring(archive)
 }
 
 /// A failed run left its journal, so continuing or putting the files back
@@ -281,6 +344,8 @@ mod tests {
             keep,
             remove,
             resuming: false,
+            restoring: false,
+            folder: FolderId { file: 1, volume: 1 },
         }
     }
 

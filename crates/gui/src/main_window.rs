@@ -1443,6 +1443,11 @@ impl App {
         self.runner.forget_request();
         *self.runner.task.borrow_mut() = None;
         show_task(&ui, TaskView::default());
+        // An archive still opening would come back over this screen, and
+        // its Extract next to a pack: what it finds is no longer wanted.
+        self.next_generation();
+        self.next_plan_generation();
+        self.loading_timer.stop();
         *self.packing.folder.borrow_mut() = Some(folder);
         *self.packing.chosen.borrow_mut() = None;
         ui.set_pack_remove(false);
@@ -1540,7 +1545,17 @@ impl App {
                     .into();
                 view.keep_plan = plan.view(&plan.keep);
                 view.remove_plan = plan.view(&plan.remove);
-                view.resumable = pack::resumable(&plan.archive);
+                view.restoring = plan.restoring;
+                if plan.restoring {
+                    view.files_text = "".into();
+                }
+                // Read from the disk only when no run is going, not on every
+                // tick of one.
+                if !p.running() {
+                    view.resumable = pack::resumable(&plan.archive);
+                    view.restoring |= matches!(p.phase.get(), PackPhase::Failed)
+                        && pack::restore_started(&plan.archive);
+                }
             }
         }
         if p.phase.get() == PackPhase::Failed {
@@ -1615,13 +1630,13 @@ impl App {
         if self.packing.running() || self.runner.running() {
             return;
         }
-        let (Some(folder), Some(archive)) = (
+        let (Some(folder), Some((archive, shown))) = (
             self.packing.folder.borrow().clone(),
             self.packing
                 .planned
                 .borrow()
                 .as_ref()
-                .map(|p| p.archive.clone()),
+                .map(|p| (p.archive.clone(), p.folder)),
         ) else {
             return;
         };
@@ -1637,7 +1652,7 @@ impl App {
             });
         let keep_free = self.keep_free.get();
         std::thread::spawn(move || {
-            let ran = pack::run(&folder, &archive, how, keep_free, &counters);
+            let ran = pack::run(&folder, shown, &archive, how, keep_free, &counters);
             post(move |app| app.pack_ended(ran));
         });
     }
@@ -1654,12 +1669,30 @@ impl App {
                 p.left.set(left);
                 p.phase.set(PackPhase::Done);
             }
-            Ok(pack::Ran::NothingToContinue) => {
-                // Back to a fresh plan of the folder as it is now, keeping
-                // it: removing files again means the box and the prompt.
+            // Nothing was started: back to a fresh plan of the folder as it
+            // is now, keeping it, so removing files again means the box and
+            // the prompt. A restore that stopped is planned again too, and
+            // the folder opens on finishing it.
+            Ok(
+                ran @ (pack::Ran::NothingToContinue
+                | pack::Ran::FolderChanged
+                | pack::Ran::NothingToPutBack
+                | pack::Ran::RestorePaused),
+            ) => {
                 if p.quit_when_stopped.get() {
                     let _ = slint::quit_event_loop();
                     return;
+                }
+                let ui = self.ui();
+                let messages = ui.global::<Messages>();
+                match ran {
+                    pack::Ran::FolderChanged => {
+                        self.notify(&messages.invoke_pack_folder_changed(), true);
+                    }
+                    pack::Ran::NothingToPutBack => {
+                        self.notify(&messages.invoke_pack_nothing_to_put_back(), true);
+                    }
+                    _ => {}
                 }
                 self.ui().set_pack_remove(false);
                 self.plan_pack();
@@ -1707,13 +1740,14 @@ impl App {
         if self.packing.running() || self.runner.running() {
             return;
         }
-        let Some(archive) = self
-            .packing
-            .planned
-            .borrow()
-            .as_ref()
-            .map(|p| p.archive.clone())
-        else {
+        let (Some(folder), Some((archive, shown))) = (
+            self.packing.folder.borrow().clone(),
+            self.packing
+                .planned
+                .borrow()
+                .as_ref()
+                .map(|p| (p.archive.clone(), p.folder)),
+        ) else {
             return;
         };
         let counters = Arc::new(pack::Counters::default());
@@ -1723,7 +1757,7 @@ impl App {
         self.show_pack();
         let keep_free = self.keep_free.get();
         std::thread::spawn(move || {
-            let ran = pack::put_back(&archive, keep_free, &counters);
+            let ran = pack::put_back(&archive, &folder, shown, keep_free, &counters);
             post(move |app| app.pack_ended(ran));
         });
     }
@@ -1857,6 +1891,10 @@ impl App {
     }
 
     fn extract(&self) {
+        // One run at a time in a window: a pack is one.
+        if self.packing.running() {
+            return;
+        }
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
@@ -1922,7 +1960,7 @@ impl App {
     /// archive would, then extracts only those, keeping the archive
     /// whatever "Remove the archive during extraction" says.
     fn extract_selected(&self) {
-        if self.runner.running() || self.mode.get() != Mode::Fresh {
+        if self.runner.running() || self.packing.running() || self.mode.get() != Mode::Fresh {
             return;
         }
         let chosen = match self.entries.borrow().as_ref() {
@@ -2004,7 +2042,10 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        if self.runner.running() || self.mode.get() != Mode::Fresh || self.ui().get_relocated_rar()
+        if self.runner.running()
+            || self.packing.running()
+            || self.mode.get() != Mode::Fresh
+            || self.ui().get_relocated_rar()
         {
             return;
         }
@@ -2071,6 +2112,9 @@ impl App {
             .as_ref()
             .map(|t| (t.nested.clone(), t.written.clone()))
             .unwrap_or_default();
+        if self.packing.running() {
+            return;
+        }
         let nested: Vec<PathBuf> = nested
             .into_iter()
             .filter(|p| hatchzip_core::archive::nested_kind(p).is_some())
@@ -2112,7 +2156,7 @@ impl App {
 
     /// Stops a half-done extraction for good and makes the archive whole.
     fn give_back(&self) {
-        if self.runner.running() {
+        if self.runner.running() || self.packing.running() {
             return;
         }
         let Some(archive) = self
@@ -2140,6 +2184,9 @@ impl App {
     }
 
     fn test(&self) {
+        if self.packing.running() {
+            return;
+        }
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };

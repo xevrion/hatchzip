@@ -36,6 +36,9 @@ export struct PackView {
     // An earlier pack of this folder that removes its files was interrupted;
     // only going on with it or putting the files back is offered.
     resuming: bool,
+    // Putting this folder's files back from an interrupted pack was started
+    // and stopped; only finishing it is offered.
+    restoring: bool,
     free: string,
     reserved: string,
     keep-need: string,
@@ -109,7 +112,7 @@ component PackSpace inherits VerticalLayout {
             vertical-alignment: center;
         }
     }
-    if root.pack.phase != PackPhase.planning && root.pack.error == "": VerticalLayout {
+    if root.pack.phase != PackPhase.planning && root.pack.error == "" && !root.pack.restoring: VerticalLayout {
         spacing: 6px;
         SpaceVerdict {
             plan: root.chosen;
@@ -222,7 +225,7 @@ export component PackScreen inherits VerticalLayout {
                     label: @tr("Save as");
                     horizontal-stretch: 1;
                 }
-                if root.idle && !root.pack.resuming: Button {
+                if root.idle && !root.pack.resuming && !root.pack.restoring: Button {
                     text: @tr("Browse…");
                     clicked => {
                         root.change-output();
@@ -230,7 +233,7 @@ export component PackScreen inherits VerticalLayout {
                 }
             }
 
-            if root.idle && root.pack.error == "" && !root.pack.resuming: VerticalLayout {
+            if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
                 spacing: 6px;
                 CheckBox {
                     text: @tr("Remove files from the folder as they are packed");
@@ -252,6 +255,12 @@ export component PackScreen inherits VerticalLayout {
 
             if root.idle && root.pack.resuming: Text {
                 text: @tr("Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder.", root.pack.archive-name);
+                wrap: word-wrap;
+                font-weight: 600;
+            }
+
+            if root.idle && root.pack.restoring: Text {
+                text: @tr("Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again.", root.pack.archive-name);
                 wrap: word-wrap;
                 font-weight: 600;
             }
@@ -335,7 +344,7 @@ export component PackScreen inherits VerticalLayout {
                 root.back();
             }
         }
-        if root.idle && root.pack.error == "" && !root.pack.resuming: Button {
+        if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: Button {
             text: root.remove ? @tr("Pack and remove files…") : @tr("Pack");
             primary: true;
             enabled: root.chosen.ready && root.chosen.fits;
@@ -343,13 +352,21 @@ export component PackScreen inherits VerticalLayout {
                 root.begin();
             }
         }
-        if (root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable): Button {
+        if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
             text: @tr("Put the files back");
             clicked => {
                 root.put-back();
             }
         }
-        if (root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable): Button {
+        // A restore that stopped only goes on to its end.
+        if root.pack.restoring && (root.idle || root.pack.phase == PackPhase.failed): Button {
+            text: @tr("Finish putting the files back");
+            primary: true;
+            clicked => {
+                root.put-back();
+            }
+        }
+        if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
             text: @tr("Continue packing");
             primary: true;
             enabled: !root.idle || root.pack.remove-plan.fits;

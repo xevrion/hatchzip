@@ -783,3 +783,15 @@ msgid "{} file had changed after it was packed, so the archive's copy was put ne
 msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
 msgstr[0] "{} fichero cambió después de comprimirse, así que la copia del archivo se puso a su lado con un nombre numerado."
 msgstr[1] "{} ficheros cambiaron después de comprimirse, así que las copias del archivo se pusieron a su lado con nombres numerados."
+
+msgid "Finish putting the files back"
+msgstr "Terminar de devolver los ficheros"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Se interrumpió la devolución de los ficheros de {} a esta carpeta. Los ficheros ya devueltos vuelven a estar en la carpeta."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "La carpeta cambió después de mostrarse su plan, así que no se comprimió nada. Revisa el plan de nuevo antes de comprimir."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Esa compresión ya no existe, así que no se devolvió nada."

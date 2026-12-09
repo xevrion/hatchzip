@@ -783,3 +783,15 @@ msgid "{} file had changed after it was packed, so the archive's copy was put ne
 msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
 msgstr[0] "{} fil hade ändrats efter att den packats, så arkivets kopia lades bredvid den med ett numrerat namn."
 msgstr[1] "{} filer hade ändrats efter att de packats, så arkivets kopior lades bredvid dem med numrerade namn."
+
+msgid "Finish putting the files back"
+msgstr "Lägg tillbaka resten av filerna"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Återläggningen av filerna från {} till den här mappen avbröts. Filerna som redan lagts tillbaka finns i mappen igen."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Mappen ändrades efter att dess plan visades, så inget packades. Titta på planen igen innan du packar."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Den packningen finns inte längre, så inget lades tillbaka."

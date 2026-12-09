@@ -82,6 +82,27 @@ pub(super) struct Own {
     pub mtime: Option<i64>,
 }
 
+/// Which folder a path names, whatever it is called: the file and the
+/// volume, never the times, which change as files leave it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FolderId {
+    pub file: u64,
+    pub volume: u64,
+}
+
+impl FolderId {
+    /// The folder `path` names now, through every link on the way to it
+    /// but not a link at the end.
+    pub fn of(path: &Path) -> Result<Self> {
+        let id =
+            platform::path_identity(path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Self {
+            file: id.file,
+            volume: id.volume,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Journal {
     kind: String,
@@ -93,6 +114,10 @@ pub(super) struct Journal {
     pub id: String,
     /// The folder being packed, canonical.
     pub source: PathBuf,
+    /// Which folder that was when the pack began. A resume goes on only in
+    /// the same one: a path can come to name another folder, through a
+    /// link put where a parent was.
+    pub source_id: FolderId,
     /// The folder itself as it was before anything was removed from it,
     /// for a restore to give back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,9 +212,10 @@ fn inside(name: &str) -> bool {
 }
 
 impl Journal {
+    /// `source` is the folder's canonical path and which folder it is.
     pub fn new(
         id: String,
-        source: &Path,
+        (source, source_id): (&Path, FolderId),
         archive: &Path,
         method: Method,
         zip64: bool,
@@ -206,6 +232,7 @@ impl Journal {
             id,
             own,
             source: source.to_path_buf(),
+            source_id,
             archive: archive.to_path_buf(),
             method: method.into(),
             level,
@@ -352,7 +379,7 @@ mod tests {
     fn journal() -> Journal {
         let mut j = Journal::new(
             new_id(),
-            Path::new("/data/site"),
+            (Path::new("/data/site"), FolderId { file: 1, volume: 1 }),
             Path::new("/data/site.zip"),
             Method::Deflate(6),
             false,

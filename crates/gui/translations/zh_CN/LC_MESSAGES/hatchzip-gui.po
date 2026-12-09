@@ -767,3 +767,15 @@ msgstr[0] "仍有 {} 个文件在文件夹中。"
 msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
 msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
 msgstr[0] "有 {} 个文件在打包后发生了变化，因此压缩包中的副本以带编号的名称放在其旁边。"
+
+msgid "Finish putting the files back"
+msgstr "完成放回文件"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "从 {} 将文件放回此文件夹的过程被中断。已放回的文件重新在文件夹中。"
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "显示计划之后文件夹发生了变化，因此没有打包任何内容。打包前请再查看一次计划。"
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "该打包已不存在，因此没有放回任何文件。"

@@ -799,3 +799,15 @@ msgid_plural "{} files had changed after they were packed, so the archive's copi
 msgstr[0] "{} файл изменился после упаковки, поэтому копия из архива положена рядом под именем с номером."
 msgstr[1] "{} файла изменились после упаковки, поэтому копии из архива положены рядом под именами с номерами."
 msgstr[2] "{} файлов изменились после упаковки, поэтому копии из архива положены рядом под именами с номерами."
+
+msgid "Finish putting the files back"
+msgstr "Завершить возврат файлов"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Возврат файлов из {} в эту папку был прерван. Уже возвращённые файлы снова находятся в папке."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Папка изменилась после того, как был показан её план, поэтому ничего не упаковано. Посмотрите план ещё раз перед упаковкой."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Этой упаковки больше нет, поэтому ничего не возвращено."
