@@ -64,6 +64,12 @@ use crate::{folders, fsutil, platform, replace};
 const BATCH_MAX_UNITS: usize = 512;
 const BATCH_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const BUF_SIZE: usize = 1024 * 1024;
+/// How much of an entry a sink gathers before it writes it. A decoder
+/// returns what one buffer of its input decodes to, and the zip crate hands
+/// it 8 KiB at a time: 250 MiB that deflate could not shrink came out of it
+/// in 32,006 reads, and went to the file in as many writes. Gathered, they
+/// are 970. libarchive hands a ZIP entry's data on 256 KiB at a time.
+const GATHER: usize = 256 * 1024;
 const MAX_SYMLINK: u64 = 64 * 1024;
 
 /// Output written between two resume points of a streamed unit. Each point
@@ -2077,6 +2083,28 @@ fn fill(data: &mut dyn Read, buf: &mut [u8], piece: usize) -> Filled {
     filled
 }
 
+/// Reads `data` into `buf` until [`GATHER`] bytes are there, the data ends
+/// or a read fails. Every read is offered `room` bytes, whatever is in the
+/// buffer already, so the decoder is asked exactly what it is asked when
+/// each read is written before the next: [`fill`] with one read, again and
+/// again. What the reads before a failed one returned is kept, as there.
+/// `buf` holds `GATHER + room` bytes.
+fn gather(data: &mut dyn Read, buf: &mut [u8], room: usize) -> Filled {
+    let mut filled = Filled {
+        len: 0,
+        ended: false,
+        failed: None,
+    };
+    while filled.len < GATHER && filled.failed.is_none() && !filled.ended {
+        match data.read(&mut buf[filled.len..filled.len + room]) {
+            Ok(0) => filled.ended = true,
+            Ok(n) => filled.len += n,
+            Err(e) => filled.failed = Some(e),
+        }
+    }
+    filled
+}
+
 /// How much a sink has read of an entry, and the CRC-32 of it where that
 /// is needed: for the read back, and for comparing two passes over a unit.
 /// An extraction that does neither sums nothing, as before.
@@ -3793,7 +3821,7 @@ impl Run<'_> {
                 out,
                 stop: self.stop,
                 on_bytes,
-                buf: vec![0; BUF_SIZE],
+                buf: vec![0; GATHER + BUF_SIZE],
                 links: Vec::new(),
                 written: reads_back.then(Vec::new),
                 only: self.job.selection(),
@@ -3828,7 +3856,7 @@ impl Run<'_> {
                         out,
                         stop: self.stop,
                         on_bytes,
-                        buf: vec![0; BUF_SIZE],
+                        buf: vec![0; GATHER + BUF_SIZE],
                         links: Vec::new(),
                         written: reads_back.then(Vec::new),
                         only: self.job.selection(),
@@ -5039,7 +5067,7 @@ impl DiskSink<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
-            let read = fill(data, &mut self.buf, piece);
+            let read = fill(data, &mut self.buf[..BUF_SIZE], piece);
             tally.add(&self.buf[..read.len]);
             if let Some(e) = read.failed {
                 let left = item.size.saturating_sub(tally.bytes);
@@ -5055,7 +5083,7 @@ impl DiskSink<'_> {
     fn piece(&self) -> usize {
         match self.watch.job.skip {
             true => PIECE,
-            false => self.buf.len(),
+            false => BUF_SIZE,
         }
     }
 
@@ -5195,7 +5223,13 @@ impl DiskSink<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
-            let read = fill(data, &mut self.buf, piece);
+            // Where damage is gone past, the reads have to be the ones the
+            // second pass over the unit makes. Anywhere else small ones
+            // are gathered, so that the file is written in few calls.
+            let read = match piece < BUF_SIZE {
+                true => fill(data, &mut self.buf[..BUF_SIZE], piece),
+                false => gather(data, &mut self.buf, BUF_SIZE),
+            };
             // What fits in the size the archive records is written before a
             // longer entry is refused, and what was read is written before
             // a failed read is reported, so nothing that decoded is left
@@ -5656,6 +5690,108 @@ mod tests {
         let read = fill(&mut d, &mut buf, 32);
         assert_eq!((read.len, read.ended), (10, false));
         assert_eq!(d.reads, [32]);
+    }
+
+    /// A sink that writes gathers what a decoder returns in small reads, so
+    /// that a file is not written a few kilobytes at a time. The decoder
+    /// cannot tell: it is asked for the same reads in the same order as
+    /// when each one is written before the next, the same bytes come out,
+    /// and what came before a failed read is handed on with the failure.
+    #[test]
+    fn gathered_reads_are_the_reads_of_one_at_a_time() {
+        const ROOM: usize = 1 << 20;
+        /// Hands out up to `step` bytes a read, and fails any read that
+        /// would reach byte `fails_at`, as a decoder does.
+        struct Decoder {
+            at: usize,
+            len: usize,
+            step: usize,
+            fails_at: usize,
+            reads: Vec<usize>,
+        }
+        impl Read for Decoder {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads.push(buf.len());
+                let n = buf.len().min(self.step).min(self.len - self.at);
+                if self.at + n > self.fails_at {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "damaged"));
+                }
+                for (i, b) in buf[..n].iter_mut().enumerate() {
+                    *b = ((self.at + i) % 251) as u8;
+                }
+                self.at += n;
+                Ok(n)
+            }
+        }
+        struct Drained {
+            bytes: Vec<u8>,
+            failed: bool,
+            /// What each read was offered.
+            reads: Vec<usize>,
+            /// How much a sink would have written each time.
+            writes: Vec<usize>,
+        }
+        fn drain(mut d: Decoder, next: fn(&mut dyn Read, &mut [u8]) -> Filled) -> Drained {
+            let mut buf = vec![0; GATHER + ROOM];
+            let (mut bytes, mut writes) = (Vec::new(), Vec::new());
+            loop {
+                let read = next(&mut d, &mut buf);
+                bytes.extend_from_slice(&buf[..read.len]);
+                writes.push(read.len);
+                if read.ended || read.failed.is_some() {
+                    return Drained {
+                        bytes,
+                        failed: read.failed.is_some(),
+                        reads: d.reads,
+                        writes,
+                    };
+                }
+            }
+        }
+        let len = 2 * ROOM + 5000;
+        for (step, fails_at) in [
+            (8192, usize::MAX),
+            (8192, 0),
+            (8192, GATHER + 100),
+            (8192, len - 1),
+            (1000, usize::MAX),
+            (1000, 2 * GATHER),
+            // A decoder that fills what it is offered: one read a write.
+            (ROOM, usize::MAX),
+            (ROOM, ROOM + 1),
+        ] {
+            let decoder = || Decoder {
+                at: 0,
+                len,
+                step,
+                fails_at,
+                reads: Vec::new(),
+            };
+            let one = drain(decoder(), |d, buf| fill(d, &mut buf[..ROOM], ROOM));
+            let many = drain(decoder(), |d, buf| gather(d, buf, ROOM));
+            let case = format!("reads of {step}, failing at {fails_at}");
+            assert_eq!(many.reads, one.reads, "{case}");
+            assert!(many.reads.iter().all(|&offered| offered == ROOM), "{case}");
+            assert!(many.bytes == one.bytes, "{case}");
+            assert_eq!(many.failed, one.failed, "{case}");
+            assert_eq!(many.failed, fails_at < len, "{case}");
+            let before_failure = match fails_at < len {
+                true => fails_at / step * step,
+                false => len,
+            };
+            assert_eq!(many.bytes.len(), before_failure, "{case}");
+            // Every write but the last holds at least GATHER, and less than
+            // one read more.
+            let (_, full) = many.writes.split_last().unwrap();
+            assert!(
+                full.iter().all(|&w| w >= GATHER && w < GATHER + step),
+                "{case}: {:?}",
+                many.writes
+            );
+            if step == ROOM {
+                assert!(full.iter().all(|&w| w == ROOM), "{case}");
+            }
+        }
     }
 
     /// The list of damaged entries is left in the output folder under its
