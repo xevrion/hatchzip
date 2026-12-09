@@ -50,11 +50,31 @@ macro_rules! say {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     QUIET.store(cli.quiet, Ordering::Relaxed);
+    name_state_dir();
     let code = match run(cli.command) {
         Ok(code) => code,
         Err(e) => fail(&e),
     };
     ExitCode::from(code)
+}
+
+/// Names a folder for extraction and pack records where the system has
+/// none, as on Android, where the core leaves that to the app. A shell
+/// there (Termux) has a home folder, so the command keeps its records
+/// where it would on Linux: `$XDG_STATE_HOME/hatchzip`, defaulting to
+/// `~/.local/state/hatchzip`.
+fn name_state_dir() {
+    if session::has_state_dir() {
+        return;
+    }
+    let absolute = |name| {
+        let path = PathBuf::from(std::env::var_os(name)?);
+        path.is_absolute().then_some(path)
+    };
+    let base = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")));
+    if let Some(base) = base {
+        session::set_state_dir(base.join("hatchzip"));
+    }
 }
 
 /// Prints an error and returns the exit status it calls for.
