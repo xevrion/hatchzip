@@ -247,6 +247,22 @@ fn an_ambiguous_name_stays_cp437_unless_told() {
     );
     assert_eq!(run.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&run.stderr).contains("cp932"));
+
+    // --salvage reads names on its own, without the option, so the two are
+    // refused together rather than the option being ignored.
+    let archive = write_zip(tmp.path(), "a.zip", &[entry()]);
+    let run = hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "--salvage",
+            "--name-encoding",
+            "cp932",
+        ],
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(2));
+    assert!(archive.exists());
 }
 
 /// The override beats detection, whatever detection would say.

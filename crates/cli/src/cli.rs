@@ -261,7 +261,7 @@ pub enum Command {
         /// The archive is only read, as with --keep-archive
         #[arg(
             long,
-            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first", "wait_for_space"]
+            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first", "wait_for_space", "name_encoding"]
         )]
         salvage: bool,
         /// When the disk fills during a run, wait for free space and resume
