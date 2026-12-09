@@ -6,7 +6,7 @@ mod common;
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::*;
@@ -118,7 +118,12 @@ fn a_rerun_keeps_every_file_already_there() {
     let said = stdout(&again);
     assert!(said.contains("Extracted 1 file"), "{said}");
     assert!(said.contains("were kept as they were"), "{said}");
-    assert!(said.contains("game/config/settings.ini"), "{said}");
+    // Printed with the system's separator: a backslash on Windows.
+    // `Path::new` with slashes would display them as they are, so build it.
+    let kept = PathBuf::from_iter(["game", "config", "settings.ini"])
+        .display()
+        .to_string();
+    assert!(said.contains(&kept), "{said}");
 }
 
 #[test]
