@@ -32,9 +32,10 @@ pub struct Tail {
 pub struct Storage {
     parts: Arc<[Part]>,
     /// The first part stays open and locked for the whole run, so two runs
-    /// can't eat the same archive. Every read, write, cut and punch of it
-    /// goes through this handle rather than its path, because an archive
-    /// handed over as an open file may have no path that opens it again.
+    /// can't eat the same archive. Its reads, writes, cuts and punches go
+    /// through this handle rather than its path, because an archive handed
+    /// over as an open file may have no path that opens it again. RAR is the
+    /// exception: its volume checks still open the first volume by name.
     /// Readers share it; a change takes it alone, since cutting on Windows
     /// moves the handle's position and so do reads there.
     first: Arc<RwLock<File>>,
@@ -1320,6 +1321,26 @@ mod tests {
         assert_eq!(&all[..100], &[1u8; 100]);
         assert_eq!(&all[100..], &[0u8; 100]);
         assert!(storage.reads().gaps.load(Ordering::Relaxed) > 0);
+    }
+
+    /// The first volume is read through the handle opened at the start, not
+    /// its path, so it still reads after it is renamed away: a picked
+    /// document on Android has no path to open again.
+    #[test]
+    fn the_first_volume_reads_after_its_path_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        fs::write(&path, [5u8; 100]).unwrap();
+        let storage = Storage::open(&path, false).unwrap();
+        // Windows refuses to rename a file open without FILE_SHARE_DELETE.
+        if fs::rename(&path, dir.path().join("moved.bin")).is_err() {
+            return;
+        }
+        assert_eq!(storage.current_len().unwrap(), 100);
+        let mut all = Vec::new();
+        storage.reader(None).read_to_end(&mut all).unwrap();
+        assert_eq!(all, [5u8; 100]);
+        assert_eq!(storage.reads().gaps.load(Ordering::Relaxed), 0);
     }
 
     /// `.z01` up to `.z99`, then `.z100`; upper case stays; the `.zip` and

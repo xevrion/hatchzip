@@ -44,9 +44,10 @@ use targz::Profile;
 pub trait SolidStream: Send + Sync {
     /// What a scan measured about the output: see [`targz::Profile`].
     fn profile(&self) -> &targz::Profile;
-    /// Walks the archive from `from`, or from its start. The walk depends
-    /// on nothing but the archive, so the box outlives the cloneable
-    /// handle it came from.
+    /// Walks the archive from `from`, or from its start. The box outlives
+    /// the cloneable handle it came from, but not the archive's `Storage`:
+    /// its reader holds the first volume weakly, and reads fail once the
+    /// storage is gone.
     fn walk(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>>;
 }
 
