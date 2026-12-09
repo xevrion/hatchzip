@@ -634,3 +634,41 @@ msgstr "RAR वॉल्यूम {} चुनें"
 
 msgid "RAR volume {} is still missing. Reopen the archive to try again."
 msgstr "RAR वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "एक्सट्रैक्शन पूरा हुआ, सिवाय क्षतिग्रस्त प्रविष्टियों के।"
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "आर्काइव में 1 प्रविष्टि क्षतिग्रस्त है और पूरी एक्सट्रैक्ट नहीं हुई।"
+msgstr[1] "आर्काइव में {} प्रविष्टियाँ क्षतिग्रस्त हैं और पूरी एक्सट्रैक्ट नहीं हुईं।"
+
+msgid "This list is saved in {}."
+msgstr "यह सूची {} में सहेजी गई है।"
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "आर्काइव की एक प्रविष्टि क्षतिग्रस्त है: उसका डेटा डीकोड नहीं होता। HatchZip क्षतिग्रस्त प्रविष्टियों को छोड़कर आगे बढ़ सकता है। हर प्रविष्टि का जितना हिस्सा डीकोड होता है, वह उसके नाम में .damaged जोड़कर सहेजा जाता है, और बाकी प्रविष्टियाँ हमेशा की तरह एक्सट्रैक्ट होती हैं। आर्काइव रखा जाता है, इसलिए कुछ नहीं खोता।"
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "आर्काइव की एक प्रविष्टि क्षतिग्रस्त है: उसका डेटा डीकोड नहीं होता। HatchZip क्षतिग्रस्त प्रविष्टियों को छोड़कर आगे बढ़ सकता है। हर प्रविष्टि का जितना हिस्सा डीकोड होता है, वह उसके नाम में .damaged जोड़कर सहेजा जाता है, और बाकी प्रविष्टियाँ हमेशा की तरह एक्सट्रैक्ट होती हैं। इसके बाद उनका डेटा बाकी सबके साथ आर्काइव से हटा दिया जाता है, इसलिए कोई दूसरा प्रोग्राम उसे दोबारा पढ़ने की कोशिश नहीं कर सकता। ठोस ब्लॉक में, जो डेटा डीकोड नहीं हो सकता उसके बाद की फ़ाइलें बिना कुछ सहेजे खो जाती हैं।"
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: कुछ भी डीकोड नहीं हो सका, इसलिए कुछ नहीं सहेजा गया।"
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: बिना कुछ सहेजे खो गई, क्योंकि वह उसी ठोस ब्लॉक की एक क्षतिग्रस्त प्रविष्टि के बाद आती है।"
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: {} को {} नाम से सहेजा गया, पर उसका डेटा चेकसम से मेल नहीं खाता, इसलिए उसका कुछ हिस्सा गलत है।"
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{0}: {2} में से {1} को {3} नाम से सहेजा गया, जहाँ उसका डेटा डीकोड होना बंद हो गया।"
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: {} को {} नाम से सहेजा गया, पर उसका डेटा अंत तक बिना गड़बड़ी के डीकोड नहीं हुआ।"
+
+msgid "Remove their data and continue"
+msgstr "उनका डेटा हटाएँ और जारी रखें"
+
+msgid "Continue past damaged entries"
+msgstr "क्षतिग्रस्त प्रविष्टियों को छोड़कर जारी रखें"

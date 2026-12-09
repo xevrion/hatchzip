@@ -646,3 +646,42 @@ msgstr "Выберите том RAR {}"
 
 msgid "RAR volume {} is still missing. Reopen the archive to try again."
 msgstr "По-прежнему отсутствует том RAR {}. Откройте архив снова, чтобы повторить попытку."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "Извлечение завершено, кроме повреждённых элементов."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "{} элемент в архиве повреждён и извлечён не полностью."
+msgstr[1] "{} элемента в архиве повреждены и извлечены не полностью."
+msgstr[2] "{} элементов в архиве повреждены и извлечены не полностью."
+
+msgid "This list is saved in {}."
+msgstr "Этот список сохранён в {}."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "Один из элементов архива повреждён: его данные не удаётся декодировать. HatchZip может пропускать повреждённые элементы. То, что удалось декодировать, сохраняется под именем элемента с добавлением .damaged, а остальные элементы извлекаются как обычно. Архив сохраняется, поэтому ничего не теряется."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "Один из элементов архива повреждён: его данные не удаётся декодировать. HatchZip может пропускать повреждённые элементы. То, что удалось декодировать, сохраняется под именем элемента с добавлением .damaged, а остальные элементы извлекаются как обычно. Затем данные повреждённых элементов удаляются из архива вместе с остальными, поэтому никакая другая программа не сможет снова попытаться их прочитать. В непрерывном блоке файлы, идущие после данных, которые не удаётся декодировать, теряются, и от них ничего не сохраняется."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: ничего не удалось декодировать, поэтому ничего не сохранено."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: потеряно без сохранения, так как идёт после повреждённого элемента в том же непрерывном блоке."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: сохранено {} под именем {}, но данные не совпадают с контрольной суммой, поэтому часть из них неверна."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{}: сохранено {} из {} под именем {}, дальше данные не декодируются."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: сохранено {} под именем {}, но данные не удалось без сбоев декодировать до конца."
+
+msgid "Remove their data and continue"
+msgstr "Удалить их данные и продолжить"
+
+msgid "Continue past damaged entries"
+msgstr "Продолжить, пропуская повреждённые"

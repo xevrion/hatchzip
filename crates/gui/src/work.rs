@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::storage::Reads;
-use hatchzip_core::archive::{Kind, PasswordNeeded, WrongPassword};
+use hatchzip_core::archive::{DamagedData, Kind, PasswordNeeded, WrongPassword};
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
-use hatchzip_core::journal::{Journal, Paths};
+use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::session::{self, Output, SpacePlan, State};
 
 use crate::settings::Existing;
@@ -73,6 +73,11 @@ pub enum Request {
         nested: Option<Written>,
         /// Missing RAR volumes explicitly located in the main window.
         selected_rar: Vec<PathBuf>,
+        /// Save what decodes of a damaged entry as `NAME.damaged` and go on
+        /// past it. Never set at the start: the window offers it once a run
+        /// has stopped at a damaged entry, and only after the person has
+        /// confirmed.
+        skip_damaged: bool,
     },
     Test {
         archive: PathBuf,
@@ -118,6 +123,29 @@ impl Request {
             }
             _ => false,
         }
+    }
+
+    /// Lets the next run go past damaged entries. Returns false for anything
+    /// else, which does not extract.
+    pub fn set_skip_damaged(&mut self) -> bool {
+        match self {
+            Self::Extract { skip_damaged, .. } => {
+                *skip_damaged = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the next run goes past damaged entries.
+    pub fn skips_damaged(&self) -> bool {
+        matches!(
+            self,
+            Self::Extract {
+                skip_damaged: true,
+                ..
+            }
+        )
     }
 
     /// Remembers a password that worked, so a rerun after a pause doesn't
@@ -175,6 +203,10 @@ pub enum Update {
         /// The files this run wrote, which each offered archive is checked
         /// against again when its own job starts.
         written: Written,
+        /// The entries a run allowed to go past damage saved as far as they
+        /// decoded, and the list of them left in the output folder.
+        damaged: Vec<DamagedEntry>,
+        list: Option<PathBuf>,
     },
     Tested(usize),
     /// The archive is whole again, holding this many entries; the ones
@@ -201,6 +233,9 @@ pub struct Failure {
     /// Files appeared at paths the archive writes after they were listed,
     /// so no choice covers them. The window has its own translated sentence.
     pub appeared: bool,
+    /// The run stopped at an entry whose data does not decode, and going
+    /// past it is something the window can offer.
+    pub damaged: bool,
 }
 
 /// Runs a request to the end, a pause or an error. Errors are reported as an
@@ -225,6 +260,7 @@ pub fn run(
             only,
             nested,
             selected_rar,
+            skip_damaged,
         } => extract(
             archive,
             output.clone(),
@@ -238,6 +274,7 @@ pub fn run(
                 only: only.clone(),
                 nested: nested.clone(),
                 selected_rar,
+                skip_damaged: *skip_damaged,
             },
             Secret {
                 password: password.clone(),
@@ -275,11 +312,16 @@ pub fn run(
         } else {
             sentence(&format!("{e:#}"))
         };
+        // Only offered for a run that was not allowed to go past damage and
+        // left a journal to go on from.
+        let damaged =
+            resumable && !request.skips_damaged() && e.chain().any(|c| c.is::<DamagedData>());
         send(Update::Failed(Failure {
             message,
             resumable,
             cancelled,
             appeared: false,
+            damaged,
         }));
     }
 }
@@ -335,6 +377,7 @@ struct Choices<'a> {
     only: Option<Vec<PathBuf>>,
     nested: Option<Written>,
     selected_rar: &'a [PathBuf],
+    skip_damaged: bool,
 }
 
 fn extract(
@@ -355,6 +398,7 @@ fn extract(
         only,
         nested: nested_run,
         selected_rar,
+        skip_damaged,
     } = choices;
     // The file was an archive the run wrote whole when the offer was made.
     // It may have been replaced since, or a part the person had may have
@@ -431,34 +475,23 @@ fn extract(
         #[cfg(not(feature = "rar"))]
         bail!("This build does not support RAR archives");
     }?;
-    // An extraction that was allowed to go past damaged entries is finished
-    // from the command line, which lists them and ends with a status that
-    // says so. This window has neither, and would show it as done.
-    if let State::Orphan(journal) | State::Resume(_, journal) = &opened
-        && journal.skip_damaged
-    {
-        anyhow::bail!(
-            "this extraction was continued from the command line with --skip-damaged, which goes \
-             past damaged entries and lists them when it ends. Complete it there, with \
-             `hatchzip extract` and the same archive, or stop it with `hatchzip restore`. \
-             It was not continued here"
-        );
-    }
     let (job, journal) = match opened {
         State::Orphan(mut journal) => {
-            let warning = engine::finish_orphaned(&mut journal, &paths)?.notice();
+            let done = engine::finish_orphaned(&mut journal, &paths)?;
             send(Update::Extracted {
                 selected: journal.only.is_some(),
                 output: journal.output,
                 keep: journal.keep,
-                warning,
+                warning: done.warning,
                 nested: Vec::new(),
                 nested_partial: false,
                 written: Arc::default(),
+                damaged: done.damaged,
+                list: done.list,
             });
             return Ok(());
         }
-        State::Resume(job, journal) => {
+        State::Resume(mut job, mut journal) => {
             resumed = true;
             // The journal remembers the files the person kept or asked to
             // see beside the archive's copy; neither is the run's.
@@ -474,6 +507,11 @@ fn extract(
                 return Ok(());
             }
             send(Update::Planned(plan));
+            // The person confirmed this before the request was made, and a
+            // run that was not asked again stops at damage as before.
+            if skip_damaged {
+                session::skip_damaged(&mut job, &mut journal, &paths)?;
+            }
             session::clear_uncommitted(&job, &journal.output)?;
             (job, journal)
         }
@@ -504,6 +542,7 @@ fn extract(
                                 resumable: false,
                                 cancelled: true,
                                 appeared: false,
+                                damaged: false,
                             }));
                             return Ok(());
                         };
@@ -552,6 +591,7 @@ fn extract(
                     resumable: false,
                     cancelled: false,
                     appeared: true,
+                    damaged: false,
                 }));
                 return Ok(());
             }
@@ -608,18 +648,20 @@ fn extract(
     };
     match run.execute()? {
         Outcome::Finished(done) => {
-            let warning = done.notice();
             counters.archive.store(0, Ordering::Relaxed);
             let parent_primary = session::locate(archive).ok().map(|(p, _)| p);
+            // A damaged entry is saved as NAME.damaged, so nothing of it is
+            // at its own path.
+            let lost: HashSet<&Path> = done.damaged.iter().map(|d| d.path.as_path()).collect();
             let written: HashSet<PathBuf> = candidates
                 .iter()
-                .filter(|path| !kept.contains(*path))
+                .filter(|path| !kept.contains(*path) && !lost.contains(path.as_path()))
                 .filter_map(|path| std::path::absolute(output.join(path)).ok())
                 .collect();
             let mut seen = HashSet::new();
             let nested: Vec<PathBuf> = candidates
                 .into_iter()
-                .filter(|path| !kept.contains(path))
+                .filter(|path| !kept.contains(path) && !lost.contains(path.as_path()))
                 .filter_map(|path| {
                     // A split set is one archive, named by its first volume,
                     // and only when the run wrote all of it; the parent
@@ -635,10 +677,12 @@ fn extract(
                 output,
                 keep,
                 selected,
-                warning,
+                warning: done.warning.clone(),
                 nested_partial: resumed && !nested.is_empty(),
                 nested,
                 written: Arc::new(written),
+                damaged: done.damaged.clone(),
+                list: done.list.clone(),
             });
         }
         Outcome::Paused => send(Update::Paused),
@@ -791,6 +835,7 @@ mod tests {
             only: None,
             nested: None,
             selected_rar: Vec::new(),
+            skip_damaged: false,
         };
         assert!(extract.set_keep_free(500_000_000));
         match extract {
@@ -1528,6 +1573,7 @@ mod tests {
             only: None,
             nested: None,
             selected_rar: Vec::new(),
+            skip_damaged: false,
         }
     }
 
@@ -1544,6 +1590,7 @@ mod tests {
             only: None,
             nested: None,
             selected_rar: Vec::new(),
+            skip_damaged: false,
         }
     }
 
@@ -1587,14 +1634,12 @@ mod tests {
     }
 
     /// An extraction that a command line run allowed to go past damaged
-    /// entries is never continued here, where it would end as "extracted"
-    /// with no list of what did not come out: it fails with a message that
-    /// names the command line, and stays as it was.
+    /// entries is finished here like any other: this window shows the list
+    /// of what was damaged, and with none met it ends as an ordinary run.
     #[test]
-    fn an_extraction_that_goes_past_damage_is_left_to_the_command_line() {
+    fn an_extraction_that_goes_past_damage_is_finished_here() {
         let dir = tempfile::tempdir().unwrap();
         let archive = make_zip(dir.path(), None);
-        let before = std::fs::read(&archive).unwrap();
         let out = dir.path().join("out");
         let counters = Arc::new(Counters::default());
 
@@ -1613,26 +1658,96 @@ mod tests {
 
         counters.reset();
         let updates = collect(&extract(&archive, None, false), &counters);
-        let [checking, failed] = &updates[..] else {
-            panic!("{updates:?}");
-        };
-        assert_eq!(checking, "checking");
-        assert!(
-            failed.starts_with("failed: ")
-                && failed.contains("--skip-damaged")
-                && failed.contains("hatchzip extract"),
-            "{failed}"
+        assert_eq!(
+            updates.last().map(String::as_str),
+            Some("extracted, archive kept"),
+            "{updates:?}"
         );
-        assert!(!updates.iter().any(|u| u.starts_with("extracted")));
-        assert_eq!(std::fs::read(&archive).unwrap(), before);
-        assert!(paths.exists(), "the progress is kept for the command line");
-        let (journal, _) = Journal::load(&paths).unwrap();
-        assert!(journal.skip_damaged);
+        assert!(!paths.exists());
     }
 
-    /// Nor is such an extraction stopped here, where the restore would end
-    /// as an ordinary one without a word about the damaged entries: it
-    /// fails with a message that names `hatchzip restore`, and stays as it
+    /// A stored entry with one flipped byte, which fails its checksum.
+    fn make_damaged_zip(dir: &Path) -> PathBuf {
+        let path = dir.join("game.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for i in 0..20 {
+            w.start_file(format!("data/file{i}.bin"), opts).unwrap();
+            w.write_all(&vec![i as u8; 10_000 + i * 100]).unwrap();
+        }
+        w.finish().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let run = vec![7u8; 200];
+        let at = bytes.windows(200).position(|w| w == run).unwrap();
+        bytes[at + 100] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// A run that meets a damaged entry stops and offers to go past it. The
+    /// offered run saves what decoded as NAME.damaged, extracts the rest,
+    /// and reports the entry with the list's place in the output folder.
+    #[test]
+    fn a_damaged_entry_is_offered_and_then_gone_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_damaged_zip(dir.path());
+        let out = dir.path().join("out");
+        let counters = Arc::new(Counters::default());
+        let mut request = extract(&archive, Some(out.clone()), false);
+
+        let seen = Mutex::new(Vec::new());
+        let go = |request: &Request, counters: &Arc<Counters>| {
+            seen.lock().unwrap().clear();
+            run(
+                request,
+                counters,
+                &|u| seen.lock().unwrap().push(u),
+                &mut |_| None,
+                &mut |_, _, _| None,
+            );
+        };
+        go(&request, &counters);
+        let stopped = seen.lock().unwrap().pop();
+        let Some(Update::Failed(f)) = stopped else {
+            panic!("the run stops at the damaged entry");
+        };
+        assert!(f.damaged && f.resumable, "{}", f.message);
+        assert!(!out.join("data/file7.bin.damaged").exists());
+
+        assert!(request.set_skip_damaged());
+        counters.reset();
+        go(&request, &counters);
+        let done = seen.lock().unwrap().pop();
+        let Some(Update::Extracted {
+            damaged,
+            list,
+            nested,
+            written,
+            ..
+        }) = done
+        else {
+            panic!("the run goes past the damaged entry");
+        };
+        // Nothing is at the damaged entry's own path, so the files the run
+        // wrote, which each nested archive is checked against, leave it out.
+        assert!(written.contains(&out.join("data/file6.bin")));
+        assert!(!written.contains(&out.join("data/file7.bin")));
+        assert!(nested.is_empty());
+        let [entry] = &damaged[..] else {
+            panic!("{damaged:?}");
+        };
+        assert_eq!(entry.path, Path::new("data/file7.bin"));
+        assert_eq!(list, Some(out.join(engine::DAMAGED_LIST)));
+        assert!(out.join("data/file7.bin.damaged").exists());
+        assert!(!out.join("data/file7.bin").exists());
+        assert!(out.join("data/file6.bin").exists());
+        assert!(!session::locate(&archive).unwrap().1.exists());
+    }
+
+    /// A restore of an extraction that went past damage is not done here,
+    /// where it would end as an ordinary one without a word about the
+    /// damaged entries: it fails with a message that names `hatchzip restore`, and stays as it
     /// was.
     #[test]
     fn an_extraction_that_goes_past_damage_is_restored_from_the_command_line() {
@@ -1930,6 +2045,7 @@ mod tests {
             only: None,
             nested: None,
             selected_rar: Vec::new(),
+            skip_damaged: false,
         };
         assert_eq!(collect(&request, &counters), ["checking", "no space"]);
         assert!(!session::locate(&archive).unwrap().1.exists());

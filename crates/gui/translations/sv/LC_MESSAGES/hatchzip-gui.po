@@ -634,3 +634,41 @@ msgstr "Välj RAR-volym {}"
 
 msgid "RAR volume {} is still missing. Reopen the archive to try again."
 msgstr "RAR-volymen {} saknas fortfarande. Öppna arkivet igen för att försöka på nytt."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "Uppackningen är klar, förutom de skadade posterna."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "1 post är skadad i arkivet och packades inte upp helt."
+msgstr[1] "{} poster är skadade i arkivet och packades inte upp helt."
+
+msgid "This list is saved in {}."
+msgstr "Listan sparas i {}."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "En post i arkivet är skadad: dess data går inte att avkoda. HatchZip kan gå vidare förbi skadade poster. Det som går att avkoda av varje post sparas under postens namn med .damaged tillagt, och övriga poster packas upp som vanligt. Arkivet behålls, så ingenting går förlorat."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "En post i arkivet är skadad: dess data går inte att avkoda. HatchZip kan gå vidare förbi skadade poster. Det som går att avkoda av varje post sparas under postens namn med .damaged tillagt, och övriga poster packas upp som vanligt. Därefter tas de skadade posternas data bort ur arkivet tillsammans med resten, så inget annat program kan försöka läsa dem igen. I ett sammanhängande block går filerna efter data som inte kan avkodas förlorade utan att något sparas."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: inget gick att avkoda, så ingenting sparades."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: förlorad utan att något sparades, eftersom den kommer efter en skadad post i samma sammanhängande block."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: {} sparades som {}, men dess data stämmer inte med kontrollsumman, så en del av den är felaktig."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{}: {} av {} sparades som {}, där dess data slutade gå att avkoda."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: {} sparades som {}, men dess data avkodades inte felfritt ända till slutet."
+
+msgid "Remove their data and continue"
+msgstr "Ta bort deras data och fortsätt"
+
+msgid "Continue past damaged entries"
+msgstr "Fortsätt förbi skadade poster"

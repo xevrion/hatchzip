@@ -247,6 +247,30 @@ impl Runner {
         }
     }
 
+    /// Runs the last extraction again, this time going past damaged entries,
+    /// as the failed state offers once the person has confirmed. Only this
+    /// window's run: nothing is saved, and a run started later stops at
+    /// damage again.
+    pub fn skip_damaged(&self) {
+        if self.running() {
+            return;
+        }
+        let offered = self
+            .task
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| t.view.damaged_offer);
+        let allowed = offered
+            && self
+                .request
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(Request::set_skip_damaged);
+        if allowed {
+            self.launch(|_| {});
+        }
+    }
+
     fn launch(&self, before: impl FnOnce(&Counters) + Send + 'static) {
         let Some(request) = self.request.borrow().clone() else {
             return;

@@ -357,6 +357,7 @@ export component MainWindow inherits Window {
     callback replace-cancel();
     callback shell-menu-toggled();
     callback give-back();
+    callback skip-damaged();
     callback verify-first-toggled();
     callback remove-archive-toggled();
     callback open-settings();
@@ -842,6 +843,9 @@ export component MainWindow inherits Window {
                         }
                         give-back => {
                             root.give-back();
+                        }
+                        skip-damaged => {
+                            root.skip-damaged();
                         }
                     }
                 }
