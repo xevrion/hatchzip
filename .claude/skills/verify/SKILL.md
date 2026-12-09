@@ -1,0 +1,116 @@
+---
+name: verify
+description: Prove a HatchZip change works with real evidence. HatchZip is a Rust CLI and desktop app that extracts archives in place and deletes the archive as it goes. Use this to build the CLI once, generate throwaway archives, run the real binary on them, compare the output byte for byte and keep the proof, or to pick the narrowest tests for a change. Reach for it before calling any change to extraction, the journal, storage, pack or a format "done".
+---
+
+# Verify HatchZip
+
+The surface is the `hatchzip` command (`crates/cli`). The engine is `crates/core`; the desktop app (`crates/gui`, Slint) sits on the same engine. Read `AGENTS.md` first; its rule applies here: a behavior is not finished until it ran for real, a real archive extracted, the output compared byte for byte, the crash tests passing.
+
+**Never run `extract` on an archive you cannot recreate. It deletes it.** The helper below only works on archives it generates in a scratch dir, and has no argument that takes a path from you. Do not hand-run `hatchzip extract` on anything else.
+
+All helper paths are relative to the repo root (or worktree root). Run them as `.claude/skills/verify/bin/hatchzip-ctl <subcommand>`. Every subcommand prints one JSON object, has `--help`, and the ones that remove things have `--dry-run`.
+
+## Launch
+
+For a CLI there is no server. Launch builds the binary once; each drive starts its own process in its own scratch dir.
+
+```sh
+export CARGO_TARGET_DIR=<scratch dir outside the repo>/hz-target   # keeps target/ out of the repo and out of other agents' way
+.claude/skills/verify/bin/hatchzip-ctl launch            # cargo build -p hatchzip -j2 (debug)
+```
+
+- Ready means JSON with `"ok": true` and a `binary` path. It is a debug build on purpose: the crash and batch knobs (`HATCHZIP_CRASH_AT`, `HATCHZIP_BATCH_ENTRIES`, ...) only exist in debug builds.
+- The repo pins Rust 1.95 in `rust-toolchain.toml`. A `cargo` on PATH can be a plain symlink to the stable toolchain, which ignores the pin (on one machine it built with 1.99.1). The helper puts the pinned toolchain first on PATH itself (`rustup which cargo` run in the repo) and reports `rustc` in the launch JSON. For hand-run `cargo` commands, git hooks and commits, do the same: `export PATH="$(dirname "$(rustup which cargo)"):$PATH"` from inside the repo.
+- Build only once per change. Rerun `launch` after you edit `crates/core/src` or `crates/cli/src`; `doctor` tells you when the binary is stale.
+- The machine is often heavily loaded. `-j2` is the default and stays. Do not build the GUI crate just to verify engine work.
+- Teardown: see Cleanup. `launch --dry-run` shows the command and paths without building.
+
+## Doctor
+
+Read-only. Run it first, and again whenever something looks off.
+
+```sh
+.claude/skills/verify/bin/hatchzip-ctl doctor
+```
+
+It checks: binary exists and runs, binary is newer than every `.rs` source, target dir is outside the repo, Rust 1.95 is the active toolchain, git HEAD, `zip` / `7zz` / `unzip` availability, free temp space, machine load, leftover run dirs. Exit 0 means worth driving. A missing `7zz` makes only the 7z feature unavailable (reported as blocked, exit 2), not the others.
+
+## Drive
+
+```sh
+.claude/skills/verify/bin/hatchzip-ctl drive <feature>
+```
+
+Features (recipes in `features/`, index in `features/README.md`):
+
+| Feature | What it proves |
+|---|---|
+| `zip-extract` | ZIP written by Info-ZIP `zip`, extracted in place, archive gone, output identical |
+| `7z-solid-extract` | 7z with several solid blocks (`-ms=1m`), same checks |
+| `tar-extract` | tar, same checks |
+| `resume-after-crash` | Process aborted after the journal write, same command resumes, output identical |
+| `pack-remove-sources` | `pack --remove-sources` removes the folder's files only after they are in a ZIP that independent readers accept |
+
+What every drive does: creates `<scratch>/runs/<feature>-<stamp>-<pid>/` (marker file inside), generates a deterministic source tree (text, random bytes, zeros, an empty file, nested folders, 16 files, about 3.5 MB) and an archive from it, runs the real binary on that archive, compares every output file with its source using `filecmp` (not hashes alone), and checks the archive and its `.hatchzip*` progress files are gone. Runs set `HATCHZIP_STATE_DIR` into the run dir so your real profile record is never touched.
+
+The helper covers the happy paths and one crash. For a new format, a new crash point or a new refusal, add a feature file and a driver in `bin/hatchzip-ctl` rather than hand-running commands. If the change area is not covered by any feature, say so in your report; do not claim a neighbouring feature proves it. A skipped feature is reported as skipped, with the unmet precondition.
+
+When a drive fails: read `evidence_dir/transcript.txt`, which has every command, its environment knobs, exit code, stdout and stderr. Do not retry until the cause is understood.
+
+## Evidence
+
+Every drive writes to `<repo>/.verify-artifacts/<YYYY-MM-DD>-<feature>/` (gitignored; a repeat run the same day gets `-2`, `-3`):
+
+- `result.json`: pass/fail, every check with its detail, every command with exit code, stdout, stderr and the environment knobs used, HEAD and binary version.
+- `transcript.txt`: the same commands as a readable log.
+- `source-manifest.txt` and `output-manifest.txt`: sha256 of every file before and after.
+- `list.json` and `check.json` (extract features): `hatchzip list --json` and `check --json` of the generated archive.
+- `journal-after-crash.json` and `partial-output-manifest.txt` (resume feature): the saved state between the crash and the resume.
+
+Proof standards:
+
+- Exercise the real command path. No test-only endpoints; the only non-user inputs are the documented debug-build env knobs, and a crash proof records which ones.
+- Capture the action and the resulting state: the command, its exit code, the output tree and the archive's disappearance, not just "exit 0".
+- Verify side effects: the archive and its `.hatchzip`, `.hatchzip-tail`, `.hatchzip-folders` files are gone after a clean finish, and present after a crash.
+- Compare byte for byte against the files the archive was generated from. A count of files is not proof.
+- State what you did not verify. Windows and Linux behavior (`syncfs`, hole punching, mandatory locks) is not covered by a macOS run, and only CI runs those.
+- `hatchzip-ctl evidence` lists the proof directories with their pass counts; paste the `result.json` checks into your report or PR.
+
+## Cleanup
+
+```sh
+.claude/skills/verify/bin/hatchzip-ctl cleanup --dry-run
+.claude/skills/verify/bin/hatchzip-ctl cleanup --build      # also removes the cargo target dir launch built
+```
+
+- Removes only run dirs that hold the helper's marker file, and with `--build` only a directory containing `CACHEDIR.TAG` that is not the repo or a parent of it. It never touches `.verify-artifacts/`.
+- There is no server to stop. If you started a background build yourself, kill it by PID, never `pkill -f`.
+- When you are done, `rm -rf` the exact scratch `CARGO_TARGET_DIR` you used if `cleanup --build` did not (disk is tight; the build is rebuildable).
+- After cleanup, run `hatchzip-ctl evidence` and confirm your proof directory is still listed.
+
+## Helpers
+
+- `bin/hatchzip-ctl launch | doctor | drive <feature> | evidence | cleanup`: the only helper. Env: `CARGO_TARGET_DIR` (build dir), `HATCHZIP_VERIFY_SCRATCH` (scratch root, default `$TMPDIR/hatchzip-verify-<uid>`). Needs Python 3.9 or newer. Standard library only.
+- Exit codes: 0 ok, 1 failed check or error (JSON `error` and `next` say what to do), 2 blocked by a missing tool.
+- HatchZip's own exit codes (from `hatchzip --help`): 0 ok, 1 failure with progress saved, 2 bad command line, 3 not enough space, 4 damaged archive, 5 password, 6 finished past damaged entries, 130 paused.
+
+## Test budget
+
+Run the narrowest tests that cover the change, always with `-p <crate>` and `-j2`, and a test-threads cap if the machine is loaded. A guard hook may deny test runners while the load is high: wait and retry, never bypass it. The full suite is for CI and the final pre-merge run only (`cargo test --workspace --locked --no-fail-fast`, plus clippy `cargo clippy --all-targets --locked -- -D warnings` and `cargo fmt --all --check`).
+
+| Change area | Run |
+|---|---|
+| `crates/core/src/archive/{zip,sevenz,tar,targz,...}.rs`, a format | `cargo test -p hatchzip-core -j2 archive::`, then `cargo test -p hatchzip -j2 --test formats` (and `--test targz`, `--test tarxz`, `--test tarbz2`, `--test tarzst` for those formats). Then `drive` the matching feature. |
+| `engine.rs`, `journal.rs`, `session.rs`, `restore.rs`, `archive/storage.rs` (crash safety) | `cargo test -p hatchzip -j2 --test extract` (must keep `resumes_after_a_crash_at_any_point` passing), `--test streaming`, `--test restore`, `--test journal`, `--test keep`. Then `drive resume-after-crash`. A new step needs a new crash point. |
+| `crates/core/src/pack/` (including `remove.rs`) | `cargo test -p hatchzip -j2 --test pack --test pack_remove`. Then `drive pack-remove-sources`. |
+| `crates/core/src/platform/` | `cargo test -p hatchzip-core -j2 platform::` on this OS only. The other OSes are CI's. No `cfg(target_os)` outside this folder. |
+| `crates/cli/src` (flags, output, exit codes) | `cargo test -p hatchzip -j2 --test cli`, plus the end to end test file for the command you touched. Then `drive` a matching feature. |
+| `crates/gui` (Slint, translations) | `cargo test -p hatchzip-gui -j2 --test catalog` for any `@tr()` change (every catalog in `crates/gui/translations/` must be updated), `--test ui` for UI logic. Do not launch the app window. |
+| Docs, README, site only | No tests. Check numbers were measured and paste the measurement. |
+
+Add `-- --test-threads=2` to any of these when load is above the core count. Before pushing, the repo's pre-push hook runs fmt, clippy and the whole suite; that is the one place the full suite runs locally, and it is slow.
+
+## Land your own work
+
+This skill was written for the repo's PR flow: conventional commit titles (`fix(journal): ...`, `docs: ...`), no em dashes or unicode arrows anywhere, no AI attribution. State in the PR which feature you drove and paste the check list from `result.json`.
