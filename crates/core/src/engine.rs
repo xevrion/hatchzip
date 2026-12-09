@@ -553,27 +553,31 @@ pub(crate) fn check_units(
 
 /// The body of [`Job::check_layout`], over any list of units, so a listing
 /// that never opened an archive is checked the same way.
+/// The suffix HatchZip gives a file while it writes it that `path` ends a
+/// component with, if any. Every file is first written under its name plus
+/// such a suffix. An entry named so would share that name with another
+/// entry's file, and which of the two is lost would depend on timing. Pack
+/// writes an archive under its name plus its own suffix and removes one an
+/// earlier run left, and so does an extraction from a pipe, so an archive
+/// may not bring one of those either.
+pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
+    path.iter().find_map(|c| {
+        let name = c.to_string_lossy().to_lowercase();
+        [
+            PART_SUFFIX,
+            PIPE_PART_SUFFIX,
+            crate::pack::TEMP_SUFFIX,
+            crate::pack::remove::WORK_SUFFIX,
+        ]
+        .into_iter()
+        .find(|s| name.ends_with(*s))
+    })
+}
+
 pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
     let key = |p: &Path| crate::fsutil::fold_name(&p.to_string_lossy());
     let items = || units.iter().flat_map(|u| &u.items);
-    // Every file is first written under its name plus the suffix. An
-    // entry named so would share that name with another entry's file,
-    // and which of the two is lost would depend on timing. Pack writes
-    // an archive under its name plus its own suffix and removes one an
-    // earlier run left, so an archive may not bring one of those either.
-    if let Some((item, suffix)) = items().find_map(|i| {
-        i.path.iter().find_map(|c| {
-            let name = c.to_string_lossy().to_lowercase();
-            [
-                PART_SUFFIX,
-                crate::pack::TEMP_SUFFIX,
-                crate::pack::remove::WORK_SUFFIX,
-            ]
-            .into_iter()
-            .find(|s| name.ends_with(*s))
-            .map(|s| (i, s))
-        })
-    }) {
+    if let Some((item, suffix)) = items().find_map(|i| writing_suffix(&i.path).map(|s| (i, s))) {
         bail!(
             "'{}' uses a name ending in {suffix}, which HatchZip gives a file while it \
              writes it, so extraction is refused. Extract this archive with another program. \
@@ -1928,6 +1932,13 @@ fn threads_per_unit(units: usize) -> u32 {
 
 /// Added to a file's name while it is written.
 pub(crate) const PART_SUFFIX: &str = ".hatchzip-part";
+
+/// Added to a file's name while an extraction from a pipe writes it. Kept
+/// apart from [`PART_SUFFIX`] because a rerun removes a leftover one: the
+/// pipe can be read again, while a part file of an extraction in place may
+/// hold the only copy of bytes already cut from its archive. The same
+/// length, so [`platform::MAX_PATH_LEN`] holds for both.
+pub(crate) const PIPE_PART_SUFFIX: &str = ".hatchzip-pipe";
 
 /// Added to an archive's name for its journal, saved tail and folder list,
 /// and to a split ZIP's `.zip` for its stub; see [`crate::journal::Paths`].

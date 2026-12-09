@@ -82,7 +82,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
 /// commit id `git archive` records. Shared with compressed tar, so both
 /// refuse and accept exactly the same entries. A hard link's size is left
 /// at 0 for [`super::size_links`] to fill in.
-pub(super) fn describe<R: Read>(
+pub(crate) fn describe<R: Read>(
     e: &mut ::tar::Entry<'_, R>,
 ) -> Result<Option<(Item, Option<Vec<u8>>)>> {
     let (pax_mtime, pax_sparse) = pax_fields(e)?;

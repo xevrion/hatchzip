@@ -29,8 +29,10 @@ libz-rs-sys = "0.6.8"
 # BCJ and delta filters the chain declares, already in the tree through
 # sevenz-rust2. The container itself is parsed in archive/xz.rs, since the
 # crate's container types are private. Core only decodes: the encoder and
-# lzip halves stay out of this build.
-lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization"] }
+# lzip halves stay out of this build. Its own front-to-back `XzReader`
+# ("xz") reads a .tar.xz from a pipe, where nothing can be parsed from the
+# end; its sha2 is the one already in the tree.
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization", "xz"] }
 # A zstd stream is a sequence of independent frames, so a frame start is a
 # resume point that needs no window. The frame structure is parsed in
 # archive/tarzst.rs; this crate decodes one bounded frame at a time. Already

@@ -185,6 +185,16 @@ The cache was emptied without root. For B the disk image was detached and attach
 
 Not measured: a hard disk, a USB drive, a network share, or any disk other than this SSD. There a pass takes as long as reading the block from that disk does, and the search covers less of the block before its limit. A single read that stalls is not interrupted: the limit is asked between reads. Also not measured: Linux and Windows, other 7-Zip versions and thread counts, and other programs that write 7z.
 
+## Standard input
+
+`extract -` (`crates/core/src/stream.rs`) reads a tar from a pipe, front to back, with the decoders' own streaming readers (flate2's `MultiGzDecoder`, bzip2's `MultiBzDecoder`, lzma-rust2's `XzReader`, zstd's `Decoder`), never the resumable ones in-place extraction uses. The first six bytes choose the decoder; PK, 7z and RAR signatures are refused before the output folder is created, since a ZIP and a 7z keep their index at the end. Nothing is truncated or journaled.
+
+Entry names and kinds go through the same `tar::describe` as every tar, and the same name checks as an extraction: names that leave the folder, names the system can't create, paths through a link and HatchZip's own writing suffixes are refused, and so is a path that appears twice. Each file goes to `NAME.hatchzip-pipe`, is flushed, and is renamed without replacing anything. Anything already at an entry's path is read past and kept, so a rerun of a stream that stopped adds only what is missing. A leftover `.hatchzip-pipe` is removed, which is safe because the stream can always give its bytes again. In-place extraction's `.hatchzip-part` is never removed, since it can hold bytes already cut from an archive. Links are made, and folder modes and times set, after the last entry, as in-place extraction does.
+
+A download cut between two entries reads like a tar that ends, so the run requires the end marker (a zero block) before end of input, and then drains the decoder so its checksum (gzip CRC-32, xz check, zstd checksum) is verified. Either failure exits with status 4, keeping the files written. The free space is checked before each file against its header size plus `--keep-free`, and `ENOSPC` during a write is reported the same way: status 3, and the part file removed.
+
+`crates/cli/tests/stdin.rs` covers every format, a cut-off stream, a rerun over a finished and a partial output, leftover part files, ZIP and 7z refusal, and the space stop. `.claude/skills/verify/features/tar-stdin.md` kills a real run mid-file and checks the rerun.
+
 ## `.tar.bz2`
 
 The scan finds bzip2 block and end signatures at every bit offset. A candidate is accepted only when the preceding block decodes with its stored CRC in a synthetic one-block stream. False signatures inside compressed data are ignored. Every stream's combined CRC is checked, including concatenated streams. Restarting a block needs its bit offset, level and running combined CRC, with no window; the tar state and crash protocol are shared with gzip and xz through `targz::Feed` and `TarStream`. Real GNU tar 1.35 and bzip2 1.0.8 fixtures cover levels 1 and 9, multiple blocks, concatenated streams, split sets, damage and signatures inside a Huffman table and the second block's bitmap.

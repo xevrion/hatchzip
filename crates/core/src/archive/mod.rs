@@ -13,7 +13,7 @@ mod sevenz;
 #[allow(dead_code)]
 mod sevenz_walk;
 pub mod storage;
-mod tar;
+pub(crate) mod tar;
 mod tarbz2;
 pub mod targz;
 pub mod tarxz;
