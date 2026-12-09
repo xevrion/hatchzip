@@ -1324,7 +1324,6 @@ pub(crate) fn file_link_count(file: &File) -> io::Result<u64> {
     Ok(file_info(file)?.nNumberOfLinks.into())
 }
 
-#[cfg(feature = "rar")]
 pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
     let info = file_info(file)?;
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);

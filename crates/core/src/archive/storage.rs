@@ -121,7 +121,11 @@ impl Storage {
         Self::open_paths(volume_set(path)?, writable)
     }
 
-    #[cfg(feature = "rar")]
+    /// Opens a split set whose volumes need not all be next to the first
+    /// one: each file in `selected` stands for the volume whose name it has.
+    /// A volume not given is looked for next to the first volume, then next
+    /// to the last one given before it. A volume found nowhere before one
+    /// that was given is a [`super::MissingVolume`], and nothing is opened.
     pub(crate) fn open_selected_volumes(
         primary: &Path,
         selected: &[PathBuf],
@@ -133,58 +137,103 @@ impl Storage {
             return Self::open(primary, writable);
         }
         let primary = std::path::absolute(primary)?;
-        // Only RAR sets are opened from picked volumes so far.
-        let naming = VolumeNaming::of_first(&primary)
-            .filter(|naming| matches!(naming, VolumeNaming::Rar(_)))
-            .context("Open the first volume of the RAR set")?;
+        let naming = VolumeNaming::of_first(&primary).with_context(|| {
+            format!(
+                "{} is not the first part of a split archive",
+                primary.display()
+            )
+        })?;
         let mut choices = HashMap::with_capacity(selected.len());
         for path in selected {
             let path = std::path::absolute(path)?;
-            let name = path.file_name().context("Select a RAR volume file")?;
+            let name = path.file_name().context("Select a volume file")?;
             if naming.continuation(&path).is_none() {
                 bail!(
-                    "{} is not a continuation volume of {}",
+                    "{} is not a later volume of {}",
                     path.display(),
                     primary.display()
                 );
             }
             if !path.is_file() {
-                bail!("{} is not an available RAR volume file", path.display());
+                bail!("{} is not an available volume file", path.display());
             }
-            if choices.insert(name.to_os_string(), path).is_some() {
-                bail!("Select only one file for each missing RAR volume");
+            if let Some(earlier) = choices.insert(name.to_os_string(), path.clone())
+                && !crate::fsutil::same_path(&earlier, &path)
+            {
+                bail!(
+                    "{} and {} are both given for the same volume. Give only one",
+                    earlier.display(),
+                    path.display()
+                );
             }
         }
 
-        let mut paths = vec![primary];
-        let mut picked_dir: Option<PathBuf> = None;
-        while let Some(next) = naming.volume(paths.len()) {
+        // A volume not given is looked for in these folders.
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in std::iter::once(&primary)
+            .chain(choices.values())
+            .filter_map(|p| p.parent())
+        {
+            if !dirs.iter().any(|d| crate::fsutil::same_path(d, dir)) {
+                dirs.push(dir.to_path_buf());
+            }
+        }
+        // Where the volume named like `next` is: the file given for it, else
+        // the one file of that name in those folders. Two files for one
+        // volume would leave it to chance which one is extracted and deleted.
+        fn find(
+            next: &Path,
+            choices: &mut HashMap<std::ffi::OsString, PathBuf>,
+            dirs: &[PathBuf],
+        ) -> Result<Option<PathBuf>> {
             let name = next.file_name().expect("a volume has a name");
-            if let Some(path) = choices.remove(name) {
-                if next.exists() {
-                    bail!(
-                        "{} is already available next to the first volume",
-                        next.display()
-                    );
+            let mut found = choices.remove(name);
+            for candidate in dirs.iter().map(|d| d.join(name)) {
+                if !candidate.is_file() {
+                    continue;
                 }
-                picked_dir = path.parent().map(Path::to_path_buf);
+                match &found {
+                    None => found = Some(candidate),
+                    Some(f) if crate::fsutil::same_path(f, &candidate) => {}
+                    Some(f) => bail!(
+                        "{} and {} are both named as one volume of this archive. Move one of \
+                         them away. Nothing was modified",
+                        f.display(),
+                        candidate.display()
+                    ),
+                }
+            }
+            Ok(found)
+        }
+
+        let last = naming.last();
+        let last_name = last.as_deref().and_then(Path::file_name);
+        let mut paths = vec![primary.clone()];
+        while let Some(next) = naming.volume(paths.len()) {
+            if let Some(path) = find(&next, &mut choices, &dirs)? {
                 paths.push(path);
-            } else if next.exists() {
-                paths.push(next);
-            } else if let Some(path) = picked_dir
-                .as_ref()
-                .map(|dir| dir.join(name))
-                .filter(|path| path.is_file())
-            {
-                paths.push(path);
-            } else if choices.is_empty() {
-                break;
-            } else {
+                continue;
+            }
+            let given_later = choices
+                .keys()
+                .any(|name| Some(name.as_os_str()) != last_name);
+            if given_later {
                 return Err(super::MissingVolume { expected: next }.into());
+            }
+            break;
+        }
+        // A split ZIP ends with its `.zip`, which holds the index.
+        if let Some(last) = last {
+            match find(&last, &mut choices, &dirs)? {
+                Some(path) => paths.push(path),
+                None => return Err(super::MissingVolume { expected: last }.into()),
             }
         }
         if !choices.is_empty() {
-            bail!("The selected RAR volumes do not belong to this set");
+            bail!(
+                "The volumes given do not all belong to {}",
+                primary.display()
+            );
         }
         Ok(Self::open_paths(paths, writable)?.with_volume_selection())
     }
@@ -193,12 +242,22 @@ impl Storage {
         self.selected_volumes
     }
 
+    /// The name the volume after the last one would have, next to the first
+    /// one, for a set whose names say nothing about how many there are. A
+    /// split ZIP's names do: it ends with its `.zip`.
+    pub(crate) fn volume_after_last(&self) -> Option<PathBuf> {
+        let naming = VolumeNaming::of_first(self.primary())?;
+        match naming.last() {
+            Some(_) => None,
+            None => naming.volume(self.parts.len()),
+        }
+    }
+
     pub(crate) fn with_volume_selection(mut self) -> Self {
         self.selected_volumes = true;
         self
     }
 
-    #[cfg(feature = "rar")]
     pub(crate) fn identify_volumes(&mut self) -> Result<()> {
         let ids = self
             .parts
@@ -222,16 +281,13 @@ impl Storage {
         Ok(())
     }
 
-    #[cfg(feature = "rar")]
     pub(crate) fn sample_kept_volumes(&self) -> Result<Vec<[u8; 32]>> {
         self.parts
             .iter()
             .map(|part| {
                 File::open(&part.path)
                     .and_then(|file| super::bound_volume::kept_sample(&file, part.len))
-                    .with_context(|| {
-                        format!("checking the kept RAR volume {}", part.path.display())
-                    })
+                    .with_context(|| format!("checking the kept volume {}", part.path.display()))
             })
             .collect()
     }
@@ -253,7 +309,7 @@ impl Storage {
     fn check_volume_lengths(&self, committed: u64, restoring: bool) -> Result<()> {
         if let Some(bindings) = self.volume_bindings() {
             if bindings.len() != self.parts.len() || committed > self.original_len() {
-                bail!("The recorded RAR volumes do not match this extraction");
+                bail!("The recorded volumes do not match this extraction");
             }
             let last = self.parts.iter().rposition(|part| part.start < committed);
             for (i, (part, binding)) in self.parts.iter().zip(bindings).enumerate() {
@@ -282,7 +338,7 @@ impl Storage {
                 }
                 if have < needed {
                     bail!(
-                        "{} is missing or shorter than the remaining RAR data. Put the original volume back to continue",
+                        "{} is missing or shorter than the remaining archive data. Put the original volume back to continue",
                         part.path.display()
                     );
                 }
@@ -734,7 +790,7 @@ impl Storage {
 
 fn check_volume_binding(file: &File, binding: &VolumeBinding, stable: u64) -> io::Result<()> {
     if !binding.matches(file, stable)? {
-        return Err(io::Error::other("it is no longer the original RAR volume"));
+        return Err(io::Error::other("it is no longer the original volume"));
     }
     Ok(())
 }
@@ -811,7 +867,7 @@ pub(crate) fn remove_bound_volumes(
     bindings: &[VolumeBinding],
 ) -> Result<()> {
     if parts.len() != bindings.len() {
-        bail!("The recorded RAR volumes do not match this extraction");
+        bail!("The recorded volumes do not match this extraction");
     }
     for ((path, len), binding) in parts.iter().zip(bindings) {
         original_volume_len(path, binding, u64::MAX, Some(*len))?;
@@ -868,6 +924,12 @@ pub fn volume_path_in(primary: &Path, index: usize, count: usize) -> Option<Path
         });
     }
     volume_path(primary, index)
+}
+
+/// Whether `path` is named as the first volume of a split set, wherever its
+/// other volumes are: `.001`, `.z01`, `.part1.rar` or a `.rar`.
+pub fn names_first_volume(path: &Path) -> bool {
+    VolumeNaming::of_first(path).is_some()
 }
 
 /// Whether `primary` is the first segment of a native split ZIP by its name,
@@ -1223,7 +1285,6 @@ fn rar_spelling(path: &Path) -> Option<RarSet> {
 
 /// How the volumes of a set are named when some were picked from other
 /// folders: a picked file stands for the volume whose name it has.
-#[cfg(feature = "rar")]
 enum VolumeNaming {
     Rar(RarSet),
     /// `name.001`, `name.002`, ...: the number's width is kept.
@@ -1231,12 +1292,16 @@ enum VolumeNaming {
         base: PathBuf,
         width: usize,
     },
+    /// `name.z01`, `name.z02`, ..., and last `name.zip`.
+    Zip(ZipSet),
 }
 
-#[cfg(feature = "rar")]
 impl VolumeNaming {
     /// The naming of the set whose first volume is `primary`.
     fn of_first(primary: &Path) -> Option<Self> {
+        if let Some(zip) = split_zip_naming(primary) {
+            return Some(Self::Zip(zip));
+        }
         if let Some(rar) = rar_naming(primary) {
             return (rar.index == 0).then_some(Self::Rar(rar));
         }
@@ -1244,21 +1309,39 @@ impl VolumeNaming {
         (n == 1).then_some(Self::Numbered { base, width })
     }
 
+    /// The volume `index` of the numbered run, next to the first volume. A
+    /// split ZIP's `.zip` is not one of them: see [`Self::last`].
     fn volume(&self, index: usize) -> Option<PathBuf> {
         match self {
             Self::Rar(rar) => rar.volume(index),
             Self::Numbered { base, width } => Some(numbered(base, *width, index as u64 + 1)),
+            Self::Zip(zip) => Some(zip.segment(index)),
+        }
+    }
+
+    /// The volume that ends the set whatever its count, next to the first.
+    fn last(&self) -> Option<PathBuf> {
+        match self {
+            Self::Zip(zip) => Some(zip.last()),
+            _ => None,
         }
     }
 
     /// The index of the volume after the first that `path` is named as, in
-    /// whatever folder it is.
+    /// whatever folder it is. A split ZIP's `.zip` counts as one too.
     fn continuation(&self, path: &Path) -> Option<usize> {
+        let name = path.file_name()?;
         let index = match self {
             Self::Rar(_) => rar_spelling(path)?.index,
             Self::Numbered { .. } => usize::try_from(split_suffix(path)?.2.checked_sub(1)?).ok()?,
+            Self::Zip(_) => match zip_naming(path)?.disk {
+                Some(disk) => disk,
+                None => {
+                    let last = self.last()?;
+                    return (last.file_name() == Some(name)).then_some(usize::MAX);
+                }
+            },
         };
-        let name = path.file_name()?;
         (index > 0 && self.volume(index).as_deref().and_then(Path::file_name) == Some(name))
             .then_some(index)
     }
@@ -1492,7 +1575,6 @@ mod tests {
 
     /// A picked file stands for a later volume of the set by its name alone,
     /// in any folder, and never for the first one or another set's volume.
-    #[cfg(feature = "rar")]
     #[test]
     fn picked_volumes_are_matched_by_name() {
         let here = Path::new("/here");
@@ -1518,6 +1600,102 @@ mod tests {
         assert_eq!(split.continuation(&there.join("game.part02.rar")), None);
         assert!(VolumeNaming::of_first(&here.join("game.7z.002")).is_none());
         assert!(VolumeNaming::of_first(&here.join("game.7z")).is_none());
+
+        let zip = VolumeNaming::of_first(&here.join("game.z01")).unwrap();
+        assert!(matches!(zip, VolumeNaming::Zip(_)));
+        assert_eq!(zip.volume(1), Some(here.join("game.z02")));
+        assert_eq!(zip.last(), Some(here.join("game.zip")));
+        assert_eq!(zip.continuation(&there.join("game.z02")), Some(1));
+        assert_eq!(zip.continuation(&there.join("game.zip")), Some(usize::MAX));
+        assert_eq!(zip.continuation(&there.join("game.z01")), None);
+        assert_eq!(zip.continuation(&there.join("other.z02")), None);
+        assert_eq!(zip.continuation(&there.join("other.zip")), None);
+        assert_eq!(zip.continuation(&there.join("game.7z.002")), None);
+        assert!(VolumeNaming::of_first(&here.join("game.z02")).is_none());
+        assert!(split.last().is_none() && rar.last().is_none());
+    }
+
+    /// Volumes given from other folders are found by name, the ones not
+    /// given next to the first volume or the last one given, and a gap
+    /// before a volume that was given is refused before anything is opened.
+    #[test]
+    fn selected_volumes_are_gathered_from_their_folders() {
+        let root = std::env::temp_dir().join(format!("hatchzip-picked-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        for (dir, name) in [
+            (&a, "game.7z.001"),
+            (&a, "game.7z.002"),
+            (&b, "game.7z.003"),
+            (&b, "game.7z.004"),
+            (&a, "set.z01"),
+            (&b, "set.z02"),
+            (&b, "set.zip"),
+        ] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let names =
+            |s: &Storage| -> Vec<PathBuf> { s.parts().iter().map(|p| p.path.clone()).collect() };
+
+        let first = a.join("game.7z.001");
+        let s = Storage::open_selected_volumes(&first, &[b.join("game.7z.003")], false).unwrap();
+        assert!(s.selected_volumes());
+        let expected = [
+            a.join("game.7z.001"),
+            a.join("game.7z.002"),
+            b.join("game.7z.003"),
+            b.join("game.7z.004"),
+        ];
+        assert_eq!(names(&s), expected);
+        // Every part given, in any order, the first one's neighbours too.
+        let all = [
+            expected[3].clone(),
+            expected[1].clone(),
+            expected[2].clone(),
+        ];
+        let s = Storage::open_selected_volumes(&first, &all, false).unwrap();
+        assert_eq!(names(&s), expected);
+
+        let zip = Storage::open_selected_volumes(&a.join("set.z01"), &[b.join("set.z02")], false)
+            .unwrap();
+        assert_eq!(
+            names(&zip),
+            [a.join("set.z01"), b.join("set.z02"), b.join("set.zip")]
+        );
+        // A segment not given is found next to any part that was.
+        let zip = Storage::open_selected_volumes(&a.join("set.z01"), &[b.join("set.zip")], false)
+            .unwrap();
+        assert_eq!(names(&zip).len(), 3);
+        fs::rename(b.join("set.zip"), root.join("set.zip")).unwrap();
+        let no_index =
+            Storage::open_selected_volumes(&a.join("set.z01"), &[b.join("set.z02")], false);
+        let missing = no_index.err().unwrap();
+        assert_eq!(
+            missing
+                .downcast_ref::<super::super::MissingVolume>()
+                .unwrap()
+                .expected,
+            a.join("set.zip")
+        );
+
+        // Two files for one volume are never left to chance.
+        fs::write(b.join("game.7z.002"), "another").unwrap();
+        let twice = Storage::open_selected_volumes(&first, &[b.join("game.7z.003")], false);
+        assert!(format!("{:#}", twice.err().unwrap()).contains("both named as one volume"));
+        fs::remove_file(b.join("game.7z.002")).unwrap();
+
+        fs::rename(b.join("game.7z.003"), root.join("game.7z.003")).unwrap();
+        let gap = Storage::open_selected_volumes(&first, &[b.join("game.7z.004")], false);
+        let missing = gap.err().unwrap();
+        assert_eq!(
+            missing
+                .downcast_ref::<super::super::MissingVolume>()
+                .unwrap()
+                .expected,
+            a.join("game.7z.003")
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// What front ends show while an archive opens: every reader counts, a

@@ -328,7 +328,7 @@ fn in_place_rar_crashes(set: Fixture) {
                 assert!(!refused.status.success());
                 assert!(
                     String::from_utf8_lossy(&refused.stderr)
-                        .contains("no longer the original RAR volume")
+                        .contains("no longer the original volume")
                 );
                 assert_eq!(fs::read(needed).unwrap(), changed);
                 assert_eq!(fs::read(&paths.journal).unwrap(), progress);
@@ -338,7 +338,9 @@ fn in_place_rar_crashes(set: Fixture) {
                 fs::rename(needed, &moved).unwrap();
                 let refused = run_child(root, relocated, set, "resume-in-place");
                 assert!(!refused.status.success());
-                assert!(String::from_utf8_lossy(&refused.stderr).contains("remaining RAR data"));
+                assert!(
+                    String::from_utf8_lossy(&refused.stderr).contains("remaining archive data")
+                );
                 assert_eq!(files(&root.join("output")), partial);
                 assert!(paths.exists());
                 if set.folder == RAR4.folder {
@@ -349,10 +351,7 @@ fn in_place_rar_crashes(set: Fixture) {
                     let refused = run_child(root, relocated, set, "relocate");
                     assert!(!refused.status.success());
                     let error = String::from_utf8_lossy(&refused.stderr);
-                    assert!(
-                        error.contains("no longer the original RAR volume"),
-                        "{error}"
-                    );
+                    assert!(error.contains("no longer the original volume"), "{error}");
                     assert_eq!(fs::read(&paths.journal).unwrap(), progress);
                     assert_eq!(files(&root.join("output")), partial);
 
@@ -537,10 +536,7 @@ fn kept_rar_volumes_resume_after_a_commit() {
             let refused = run_child(root, relocated, set, "relocate");
             assert!(!refused.status.success());
             let error = String::from_utf8_lossy(&refused.stderr);
-            assert!(
-                error.contains("no longer the original RAR volume"),
-                "{error}"
-            );
+            assert!(error.contains("no longer the original volume"), "{error}");
             assert_eq!(fs::read(&paths.journal).unwrap(), progress);
             assert_eq!(files(&root.join("output")), partial);
         }

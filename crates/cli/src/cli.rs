@@ -64,6 +64,9 @@ Examples:
   hatchzip check game.zip --keep-archive
                                        Show whether a standard extraction fits
   hatchzip x game.7z.001 -o D:\\Games   Extract a split archive from any of its parts
+  hatchzip extract --parts C:\\Dl\\game.7z.001 E:\\More\\game.7z.003
+                                       Extract a split archive whose parts are on several
+                                       drives; each part is freed on its own drive
   hatchzip extract patch.zip -o Game --replace
                                        Extract over an existing folder, replacing its files
   hatchzip extract a.zip b.7z c.tar.gz Extract several archives, one after another
@@ -167,6 +170,15 @@ pub enum Command {
             Several archives are extracted one after another. The space for each one is \
             checked just before it starts, and the first one that does not complete stops \
             the run.\n\n\
+            With --parts, the archives given are the parts of one split archive (.7z.001, \
+            .zip.001, .z01 and .zip, or RAR volumes) whose parts are in different folders or \
+            on different drives, in any order. The first part must be among them; a part not \
+            given is found by name next to the first part or next to a part given. A part \
+            found nowhere, or found twice, stops the run before anything is modified. Each \
+            part is freed on its own drive as the extraction passes it, and the space check \
+            counts only what is freed on the destination's drive. Progress files stay next to \
+            the first part, and a resume uses the parts where the run found them, with or \
+            without --parts. A compressed tar split across folders is refused.\n\n\
             With --nested, once the archives given are done, the files each one wrote are \
             checked by name and signature for archives, and those are extracted too, each in \
             its own folder next to it. One level only: archives inside those are not scanned. \
@@ -518,6 +530,11 @@ pub struct Target {
     /// With several archives, each one is extracted into this folder
     #[arg(short, long, value_name = "DIR")]
     pub output: Option<PathBuf>,
+    /// The ARCHIVE arguments are the parts of one split archive, kept in
+    /// different folders or on different drives, in any order. Parts not
+    /// given are found next to the first part or next to a part given
+    #[arg(long)]
+    pub parts: bool,
     #[command(flatten)]
     pub secret: Secret,
 }

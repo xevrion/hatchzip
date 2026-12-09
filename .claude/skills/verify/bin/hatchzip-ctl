@@ -35,6 +35,7 @@ FEATURES = [
     "tar-extract",
     "resume-after-crash",
     "pack-remove-sources",
+    "split-across-dirs",
 ]
 
 
@@ -494,7 +495,220 @@ def drive_pack(r: Run) -> dict:
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
 
+class SecondDrive:
+    """A second filesystem for the parts that live elsewhere.
+
+    On macOS it is a small disk image attached without root and without
+    Finder (-nobrowse), detached again on exit. Elsewhere, or when that
+    fails, it is a plain folder on the same drive, and the drive says so:
+    the space check then has nothing to tell apart.
+    """
+
+    def __init__(self, r: "Run", size_mb: int = 32):
+        self.mount = r.dir / "drive-b"
+        self.mount.mkdir()
+        self.image = None
+        self.real = False
+        if sys.platform == "darwin" and shutil.which("hdiutil"):
+            image = r.dir / "drive-b.dmg"
+            made = subprocess.run(
+                ["hdiutil", "create", "-size", f"{size_mb}m", "-fs", "HFS+", "-volname", "hzdriveb", "-quiet", str(image)],
+                capture_output=True, text=True,
+            )
+            if made.returncode == 0:
+                attached = subprocess.run(
+                    ["hdiutil", "attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", str(self.mount), str(image)],
+                    capture_output=True, text=True,
+                )
+                if attached.returncode == 0:
+                    self.image = image
+                    self.real = os.stat(self.mount).st_dev != os.stat(r.dir).st_dev
+        if not self.real:
+            r.notes.append("second folder is on the same drive as the first: no disk image could be attached")
+
+    def detach(self) -> None:
+        if self.image is not None:
+            subprocess.run(["hdiutil", "detach", "-quiet", str(self.mount)], capture_output=True)
+            self.image = None
+
+
+def make_7z_split(src: Path, folder: Path, volume: str) -> tuple:
+    """`sample.7z.001`, `.002`, ... in `folder`, several solid blocks across them."""
+    tool = next((t for t in ("7zz", "7z", "7za") if shutil.which(t)), None)
+    if tool is None:
+        raise Blocked("no 7zz, 7z or 7za on PATH; install p7zip or 7-Zip to drive split-across-dirs")
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [tool, "a", "-t7z", "-ms=256k", "-mx=1", f"-v{volume}", "-bd", "-y", str(folder / "sample.7z"), "."],
+        cwd=src, check=True, capture_output=True,
+    )
+    parts = sorted(folder.glob("sample.7z.*"))
+    return parts, f"{tool} -ms=256k -v{volume}"
+
+
+def make_split_zip(src: Path, folder: Path, volume: str) -> tuple:
+    """`sample.z01`, ..., `sample.zip` in `folder`, as Info-ZIP `zip -s` writes them."""
+    if not shutil.which("zip"):
+        raise Blocked("no Info-ZIP zip on PATH; it writes the split ZIP")
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["zip", "-q", "-r", "-s", volume, str(folder / "sample.zip"), "."], cwd=src, check=True)
+    segments = sorted(folder.glob("sample.z[0-9]*"))
+    return segments + [folder / "sample.zip"], f"Info-ZIP zip -s {volume}"
+
+
+def move_second_half(parts: list, to: Path) -> list:
+    """Moves the later half of the parts to `to`; returns every part's path now."""
+    to.mkdir(parents=True, exist_ok=True)
+    keep = (len(parts) + 1) // 2
+    moved = []
+    for p in parts[keep:]:
+        dest = to / p.name
+        shutil.copyfile(p, dest)  # across filesystems, so copy and remove
+        p.unlink()
+        moved.append(dest)
+    return parts[:keep] + moved
+
+
+def parts_manifest(parts: list) -> str:
+    return "".join(f"{sha256_file(p) if p.exists() else 'GONE':64}  {p}\n" for p in parts)
+
+
+def side_files_of(first: Path) -> list:
+    return sorted(p.name for p in first.parent.iterdir() if p.name.startswith(first.name + ".hatchzip"))
+
+
+def drive_split_across_dirs(r: Run) -> dict:
+    """Three runs on sets whose later parts are on a second drive: a clean
+    extraction (7z and split ZIP), one killed and resumed, and one with a
+    part missing, which must leave every part untouched."""
+    hz = str(binary())
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    drive_b = SecondDrive(r)
+    a_root = r.work / "drive-a"
+    extra = {"second_drive_is_a_separate_filesystem": drive_b.real}
+    try:
+        # ---- 1. clean extraction, with the per-drive space check
+        for kind, writer in (("7z", make_7z_split), ("split-zip", make_split_zip)):
+            folder_a, folder_b = a_root / f"{kind}-a", drive_b.mount / f"{kind}-b"
+            parts, how = writer(r.src, folder_a, "512k")
+            r.notes.append(f"{kind}: {len(parts)} parts written by {how}")
+            r.check(f"{kind}: the set has at least 4 parts", len(parts) >= 4, [p.name for p in parts])
+            parts = move_second_half(parts, folder_b)
+            first, later = parts[0], parts[len(parts) // 2 + len(parts) % 2]
+            r.save(f"{kind}-parts-before.txt", parts_manifest(parts))
+            before = {p: sha256_file(p) for p in parts}
+            out = r.dir / f"out-{kind}"
+            # Only the first part and the first part on drive B: the rest are
+            # found next to them.
+            given = [first, later]
+            checked = r.run(f"{kind}: check --json --parts", [hz, "check", "--json", "--parts", "-o", out, *given])
+            r.save(f"{kind}-check.json", checked.stdout)
+            r.check(f"{kind}: parts untouched by check", all(sha256_file(p) == h for p, h in before.items()))
+            if kind == "7z":
+                # The same set with every part on drive A, in two folders:
+                # all the space it frees lands on the destination's drive.
+                half = len(parts) // 2 + len(parts) % 2
+                same = []
+                for i, p in enumerate(parts):
+                    dest = a_root / ("same-a" if i < half else "same-b") / p.name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(p, dest)
+                    same.append(dest)
+                base = r.run("7z: check --json --parts, every part on drive A", [hz, "check", "--json", "--parts", "-o", out, same[0], same[half]])
+                r.save("7z-check-same-drive.json", base.stdout)
+                try:
+                    need_cross = json.loads(checked.stdout)["archives"][0]["space_plan"]["needed_bytes"]
+                    need_same = json.loads(base.stdout)["archives"][0]["space_plan"]["needed_bytes"]
+                except (ValueError, KeyError, IndexError, TypeError) as e:
+                    need_cross = need_same = None
+                    r.check("7z: check --json has a space plan", False, str(e))
+                extra["needed_bytes_parts_on_two_drives"] = need_cross
+                extra["needed_bytes_parts_on_one_drive"] = need_same
+                if drive_b.real and need_cross is not None:
+                    r.check(
+                        "7z: space freed on drive B is not counted for the output on drive A",
+                        need_cross > need_same,
+                        {"two_drives": need_cross, "one_drive": need_same},
+                    )
+                for s in same:
+                    s.unlink()
+            r.run(f"{kind}: extract --parts", [hz, "extract", "--parts", "-o", out, "-y", "--keep-free", "1MB", *given])
+            left = [str(p) for p in parts if p.exists()]
+            r.check(f"{kind}: every part is gone from both folders", left == [], left)
+            r.check(f"{kind}: no progress files left next to the first part", side_files_of(first) == [], side_files_of(first))
+            cmp = compare_trees(r.src, out)
+            r.check(f"{kind}: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ", "bytes_compared")})
+            r.save(f"{kind}-output-manifest.txt", manifest(out))
+
+        # ---- 2. killed after a commit, resumed with the same command
+        folder_a, folder_b = a_root / "crash-a", drive_b.mount / "crash-b"
+        parts, how = make_7z_split(r.src, folder_a, "512k")
+        parts = move_second_half(parts, folder_b)
+        first, later = parts[0], parts[len(parts) // 2 + len(parts) % 2]
+        out = r.dir / "out-crash"
+        cmd = [hz, "extract", "--parts", "-o", out, "-y", "--keep-free", "1MB", first, later]
+        r.save("crash-parts-before.txt", parts_manifest(parts))
+        # Killed while extracting the third batch: two were committed and
+        # the archive cut behind them.
+        crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-extract", "HATCHZIP_CRASH_AFTER": "2"}
+        killed = r.run("crash: extract --parts, killed in the 3rd batch", cmd, env_extra=crash, expect="nonzero")
+        r.check("crash: the run was killed, not finished", killed.returncode != 0, killed.returncode)
+        journal_path = first.parent / f"{first.name}.hatchzip"
+        r.check("crash: the journal survives next to the first part", journal_path.exists(), side_files_of(first))
+        r.save("crash-parts-after-crash.txt", parts_manifest(parts))
+        if journal_path.exists():
+            journal = json.loads(journal_path.read_text())
+            r.save("journal-after-crash.json", json.dumps(journal, indent=2))
+            committed, start, freed, wrong = journal["committed_len"], 0, [], []
+            for path, length in journal["parts"]:
+                if start >= committed:
+                    (wrong if Path(path).exists() else freed).append(path)
+                start += length
+            r.check("crash: every part past what the journal still needs is already freed", wrong == [], {"still_there": wrong, "freed": freed})
+            r.check("crash: the journal records the parts where they are, on both drives", [Path(p) for p, _ in journal["parts"]] == parts, [p for p, _ in journal["parts"]])
+            extra["crash_parts_freed_before_resume"] = freed
+        r.save("partial-output-manifest.txt", manifest(out) if out.exists() else "")
+        r.run("crash: resume, same command, no crash knobs", cmd, env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+        left = [str(p) for p in parts if p.exists()]
+        r.check("crash: every part is gone from both folders after the resume", left == [], left)
+        r.check("crash: no progress files left", side_files_of(first) == [], side_files_of(first))
+        cmp = compare_trees(r.src, out)
+        r.check("crash: resumed output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ", "bytes_compared")})
+        r.save("crash-output-manifest.txt", manifest(out))
+
+        # ---- 3. a part missing: refused, nothing touched
+        folder_a, folder_b = a_root / "missing-a", drive_b.mount / "missing-b"
+        parts, how = make_7z_split(r.src, folder_a, "512k")
+        parts = move_second_half(parts, folder_b)
+        first, last = parts[0], parts[-1]
+        gone = parts[-2]
+        aside = r.dir / "elsewhere"
+        aside.mkdir()
+        shutil.copyfile(gone, aside / gone.name)
+        gone.unlink()
+        present = [p for p in parts if p.exists()]
+        before = {p: sha256_file(p) for p in present}
+        r.save("missing-parts-before.txt", parts_manifest(parts))
+        out = r.dir / "out-missing"
+        for step, argv in (
+            ("missing: check --parts", [hz, "check", "--parts", "-o", out, first, last]),
+            ("missing: extract --parts", [hz, "extract", "--parts", "-o", out, "-y", "--keep-free", "1MB", first, last]),
+        ):
+            refused = r.run(step, argv, expect=(1,))
+            r.check(f"{step}: names the missing part", f"{gone.name} is missing" in refused.stderr, refused.stderr.strip())
+            r.check(f"{step}: says nothing was modified", "Nothing was modified" in refused.stderr, refused.stderr.strip())
+        r.check("missing: every remaining part is byte for byte as before", all(p.exists() and sha256_file(p) == h for p, h in before.items()), parts_manifest(present))
+        r.check("missing: no progress files were written", side_files_of(first) == [], side_files_of(first))
+        r.check("missing: no output folder was made", not out.exists())
+        r.save("missing-parts-after.txt", parts_manifest(parts))
+    finally:
+        drive_b.detach()
+    return extra
+
+
 DRIVERS = {
+    "split-across-dirs": drive_split_across_dirs,
     "zip-extract": drive_zip,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,

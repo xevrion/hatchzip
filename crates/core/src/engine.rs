@@ -753,13 +753,13 @@ impl Job {
         Self::open_storage(Storage::open(path, writable)?, password, None, reads)
     }
 
-    #[cfg(feature = "rar")]
     pub(crate) fn open_selected_volumes(
         primary: &Path,
         selected: &[PathBuf],
         writable: bool,
         keep: bool,
         password: Option<&str>,
+        names: Option<NameEncoding>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let mut storage = Storage::open_selected_volumes(primary, selected, writable)?;
@@ -772,18 +772,42 @@ impl Job {
         if keep || !writable {
             storage.protect();
         }
-        let mut job = Self::open_storage(storage, password, None, reads)?;
+        // A set that ends early reads as a damaged archive; the likely cause
+        // is a later part that is somewhere else.
+        let after = storage.volume_after_last();
+        let opened = Self::open_storage(storage, password, names, reads);
+        let mut job = opened.map_err(|e| match after.as_deref().and_then(Path::file_name) {
+            Some(next)
+                if !e.is::<archive::PasswordNeeded>() && !e.is::<archive::WrongPassword>() =>
+            {
+                e.context(format!(
+                    "{} was not found next to the first part or next to a part given. If the \
+                     archive has more parts, give the path of the next one too. Nothing was \
+                     modified",
+                    next.to_string_lossy()
+                ))
+            }
+            _ => e,
+        })?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
 
-    pub(crate) fn reopen_volume_prefix(&self, committed: u64) -> Result<Self> {
+    /// The volumes left of a selected set once restore has rebuilt it, plus
+    /// `new_last`, the `.zip` restore wrote for a split ZIP whose own one
+    /// the extraction deleted.
+    pub(crate) fn reopen_volume_prefix(
+        &self,
+        committed: u64,
+        new_last: Option<&Path>,
+    ) -> Result<Self> {
         let paths = self
             .storage
             .parts()
             .iter()
             .take_while(|part| part.start < committed)
             .map(|part| part.path.clone())
+            .chain(new_last.map(Path::to_path_buf))
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_volume_selection();
         Self::open_storage(storage, None, None, Default::default())
@@ -817,14 +841,13 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        #[cfg(feature = "rar")]
         if journal.selected_volumes() && journal.keep {
             let samples = journal.kept_volume_samples()?;
             for (i, (path, expected_len)) in journal.active_parts().iter().enumerate() {
                 match fs::metadata(path) {
                     Ok(metadata) if metadata.is_file() && metadata.len() == *expected_len => {}
                     Ok(_) => bail!(
-                        "{} has changed. Put the original RAR volume back to continue. Nothing was modified",
+                        "{} has changed. Put the original volume back to continue. Nothing was modified",
                         path.display()
                     ),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -847,10 +870,10 @@ impl Job {
                     .and_then(|file| {
                         crate::archive::bound_volume::kept_sample(&file, *expected_len)
                     })
-                    .with_context(|| format!("checking the kept RAR volume {}", path.display()))?;
+                    .with_context(|| format!("checking the kept volume {}", path.display()))?;
                 if sample != samples[i] {
                     bail!(
-                        "{} is no longer the original RAR volume. Put the original volume back to continue. Nothing was modified",
+                        "{} is no longer the original volume. Put the original volume back to continue. Nothing was modified",
                         path.display()
                     );
                 }
@@ -1381,7 +1404,9 @@ impl Job {
     pub fn in_place_refusal(&self) -> Option<String> {
         if self.selected_volumes_require_keep() {
             return Some(
-                "RAR volumes selected in separate locations are kept during extraction".into(),
+                "Volumes selected in separate locations that cannot be identified are kept \
+                 during extraction"
+                    .into(),
             );
         }
         self.format.refuses_in_place().or_else(|| {
@@ -1514,8 +1539,11 @@ impl Job {
 
     /// Replays whole units of a selected set against the destination drive.
     /// A unit can span several volumes, so the bytes freed at commit may land
-    /// on more than one drive. The offset is in the joined archive.
-    pub(crate) fn selected_volumes_space(&self, out: &Path) -> ((u64, i128), bool) {
+    /// on more than one drive, and only those on the destination's count.
+    /// The offset is in the joined archive. `fresh` means the saved index
+    /// (the tail) is still to be written; it is charged to the destination
+    /// whichever drive its file is on, and given back at the end.
+    pub(crate) fn selected_volumes_space(&self, out: &Path, fresh: bool) -> ((u64, i128), bool) {
         let parts = self.storage.parts();
         let mut before = Vec::with_capacity(parts.len());
         let mut total = 0;
@@ -1536,8 +1564,13 @@ impl Job {
         };
         let reclaimable = local_before(self.top);
         let mut previous = reclaimable;
-        let mut extra = 0;
-        let mut peak = 0;
+        let tail = if fresh {
+            i128::from(self.storage.original_len().saturating_sub(self.tail_start))
+        } else {
+            0
+        };
+        let mut extra = tail;
+        let mut peak = extra;
         for unit in &self.units {
             extra += i128::from(on_disk(unit));
             peak = peak.max(extra);
@@ -1545,9 +1578,10 @@ impl Job {
             extra -= i128::from(previous - remaining);
             previous = remaining;
         }
-        // The first volume's remaining headers only go at final cleanup.
-        extra -= i128::from(previous);
-        ((peak as u64, extra), reclaimable > 0)
+        // The first volume's remaining headers only go at final cleanup,
+        // with the saved index.
+        extra -= i128::from(previous) + tail;
+        ((peak.max(0) as u64, extra), reclaimable > 0)
     }
 
     /// What streaming `units[i]` costs in free space: `(rise, net)`, the most
@@ -2813,7 +2847,7 @@ impl Run<'_> {
             || (!self.journal.keep
                 && self.job.storage.volume_bindings() != self.journal.volume_bindings()?.as_deref())
         {
-            bail!("The selected RAR set does not match this extraction. Nothing was modified");
+            bail!("The selected volumes do not match this extraction. Nothing was modified");
         }
         let out = self.journal.output.clone();
         let created: Vec<PathBuf> = out

@@ -210,7 +210,6 @@ pub(crate) fn volume_bindings(
         .filter(|ids| ids.len() == parts.len())
 }
 
-#[cfg(feature = "rar")]
 pub(crate) fn kept_volume_samples(
     archive: &Path,
     output: &Path,

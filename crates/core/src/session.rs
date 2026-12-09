@@ -72,8 +72,16 @@ pub fn inspect_volumes(
             "this archive is partially extracted and cannot be tested. Resume or restore it first"
         );
     }
-    Job::open_selected_volumes(primary, selected, false, true, password, reads.clone())
-        .map(VolumeInspection)
+    Job::open_selected_volumes(
+        primary,
+        selected,
+        false,
+        true,
+        password,
+        None,
+        reads.clone(),
+    )
+    .map(VolumeInspection)
 }
 
 /// Opens the selected set and checks the password required to read it.
@@ -114,6 +122,35 @@ fn with_rar_password<T>(
         };
         *password = Some(entered);
     }
+}
+
+/// The first part of one split archive among `parts`, given in any order
+/// and from any folders, and the other parts, for [`Volumes::given`].
+pub fn first_of_parts(parts: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let mut first: Option<&PathBuf> = None;
+    for part in parts.iter().filter(|p| storage::names_first_volume(p)) {
+        match first {
+            Some(f) if !fsutil::same_path(f, part) => bail!(
+                "{} and {} are both first parts. Give the parts of one archive. Nothing was \
+                 modified",
+                f.display(),
+                part.display()
+            ),
+            _ => first = Some(part),
+        }
+    }
+    let Some(first) = first else {
+        bail!(
+            "none of the parts given is the first part of a split archive, such as \
+             game.7z.001, game.z01 or game.part1.rar. Give it too. Nothing was modified"
+        );
+    };
+    let rest = parts
+        .iter()
+        .filter(|p| !fsutil::same_path(p, first))
+        .cloned()
+        .collect();
+    Ok((first.clone(), rest))
 }
 
 /// The first volume of the archive and where its journal lives. Paths are
@@ -312,7 +349,16 @@ pub fn open(
     reads: &Arc<Reads>,
 ) -> Result<State> {
     open_any(
-        primary, paths, output, only, writable, password, None, reads, false,
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        None,
+        Volumes::default(),
+        reads,
+        false,
     )
 }
 
@@ -324,7 +370,18 @@ pub(crate) fn open_shared(
     output: Output,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    open_any(primary, paths, output, None, true, None, None, reads, true)
+    open_any(
+        primary,
+        paths,
+        output,
+        None,
+        true,
+        None,
+        None,
+        Volumes::default(),
+        reads,
+        true,
+    )
 }
 
 /// `names` is how a ZIP's names that are not UTF-8 are read in a fresh
@@ -339,6 +396,7 @@ fn open_any(
     writable: bool,
     password: Option<&str>,
     names: Option<NameEncoding>,
+    volumes: Volumes,
     reads: &Arc<Reads>,
     shared: bool,
 ) -> Result<State> {
@@ -421,7 +479,27 @@ fn open_any(
         check_no_links_on_the_way(&job, &journal.output)?;
         return Ok(State::Resume(job, journal));
     }
-    let job = Job::open_names(primary, writable, password, names, reads.clone())?;
+    if volumes.given.is_empty() {
+        let job = Job::open_names(primary, writable, password, names, reads.clone())?;
+        return open_fresh(job, paths, output, only, writable);
+    }
+    // Only a run whose journal is next to the first volume is recorded,
+    // and a run on selected volumes that can't be recorded never resumes.
+    if !paths.beside_archive() {
+        bail!(
+            "the progress files of an archive whose parts are in several folders must be next \
+             to its first part. Nothing was modified"
+        );
+    }
+    let job = Job::open_selected_volumes(
+        primary,
+        volumes.given,
+        writable,
+        volumes.keep,
+        password,
+        names,
+        reads.clone(),
+    )?;
     open_fresh(job, paths, output, only, writable)
 }
 
@@ -626,6 +704,7 @@ fn open_selected_volumes(
         writable,
         mode == VolumeOpenMode::Keep,
         password,
+        None,
         reads.clone(),
     )?;
     if mode == VolumeOpenMode::InPlace {
@@ -688,7 +767,7 @@ pub(crate) fn check_first_part_gone(journal: &Journal) -> Result<()> {
     }
     if journal.selected_volumes() {
         bail!(
-            "{} is missing and the RAR extraction has work left. Put the first volume back to resume. Nothing was modified",
+            "{} is missing and the extraction has work left. Put the first volume back to resume. Nothing was modified",
             journal.active_parts()[0].0.display()
         );
     }
@@ -865,10 +944,27 @@ pub fn open_encrypted(
         writable,
         password,
         None,
+        Volumes::default(),
         reads,
         ask,
         |_, _| {},
     )
+}
+
+/// The volumes of a split set given one by one, for a set whose volumes are
+/// not all next to its first one: each stands for the volume whose name it
+/// has, and the volumes not given are looked for by name next to the first
+/// one and next to each one given. A volume found nowhere is refused as a
+/// [`crate::archive::MissingVolume`] before anything is touched.
+///
+/// Only a fresh extraction uses them. One already under way goes on with
+/// the volumes its journal recorded, wherever they were.
+#[derive(Clone, Copy, Default)]
+pub struct Volumes<'a> {
+    pub given: &'a [PathBuf],
+    /// Whether the archive is kept. Volumes freed in place are identified
+    /// first, so that a file put in a volume's place is never cut.
+    pub keep: bool,
 }
 
 /// The password in the first line of the file at `path`, without its line
@@ -925,6 +1021,7 @@ pub fn open_encrypted_noting(
     writable: bool,
     mut password: Option<String>,
     names: Option<NameEncoding>,
+    volumes: Volumes,
     reads: &Arc<Reads>,
     mut ask: impl FnMut(bool) -> Option<String>,
     mut slow: impl FnMut(&Path, u64),
@@ -939,6 +1036,7 @@ pub fn open_encrypted_noting(
             writable,
             password.as_deref(),
             names,
+            volumes,
             reads,
             false,
         );
@@ -1320,7 +1418,10 @@ pub fn plan(
     let selected_volumes = job.storage.selected_volumes();
     let must_keep_selected = job.selected_volumes_require_keep();
     if must_keep_selected && !keep_archive {
-        bail!("RAR volumes selected in separate locations are kept during extraction");
+        bail!(
+            "Volumes selected in separate locations that cannot be identified are kept during \
+             extraction"
+        );
     }
     job.check_case(out)?;
     check_destination(out, resuming)?;
@@ -1336,7 +1437,7 @@ pub fn plan(
             !selected_volumes && fsutil::same_filesystem(job.storage.primary(), out),
         )
     } else if selected_volumes {
-        job.selected_volumes_space(out)
+        job.selected_volumes_space(out, !resuming)
     } else {
         let reclaims = fsutil::same_filesystem(job.storage.primary(), out);
         (job.space_needed(!resuming, reclaims), reclaims)
@@ -1587,14 +1688,11 @@ fn begin_with(
                 .check_volume_prefix(job.storage.original_len())?;
             job.storage.volume_bindings()
         };
-        #[cfg(feature = "rar")]
         let kept_samples = if keep_archive && selected.is_some() {
             job.storage.sample_kept_volumes()?
         } else {
             Vec::new()
         };
-        #[cfg(not(feature = "rar"))]
-        let kept_samples = Vec::new();
         crate::chosen::remember(&paths.archive, &output, selected, ids, kept_samples)?;
     }
     // A choice for a file that has gone since it was made has nothing to

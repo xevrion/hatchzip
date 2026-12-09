@@ -65,11 +65,13 @@ pub(crate) const DAMAGED_VERSION: u32 = 10;
 /// delete whatever is at the paths of the entries left to do, and extract
 /// over what appears there.
 const SHARED_VERSION: u32 = 11;
-/// A kept extraction with volumes selected in separate locations. Only RAR
-/// sets write it so far.
+/// A kept extraction with volumes selected in separate locations. Builds
+/// before 0.1.15 wrote it only for RAR sets and refuse it for any other
+/// format, without modifying anything.
 const SELECTED_KEEP_VERSION: u32 = 12;
 /// An in-place extraction with selected volumes records which files it may
-/// shorten or remove when it resumes. Only RAR sets write it so far.
+/// shorten or remove when it resumes. As with [`SELECTED_KEEP_VERSION`],
+/// builds before 0.1.15 refuse it for anything but RAR.
 const SELECTED_IN_PLACE_VERSION: u32 = 13;
 /// One that reads a ZIP's names that are not UTF-8 as something other than
 /// CP437 writes version 14, whatever else it does. A build before that
@@ -568,7 +570,7 @@ impl Journal {
         }
         crate::chosen::volume_bindings(&self.active_parts()[0].0, &self.output, &self.parts)
             .map(Some)
-            .context("HatchZip could not confirm the original selected RAR volumes")
+            .context("HatchZip could not confirm the original selected volumes")
     }
 
     pub(crate) fn active_parts(&self) -> &[(PathBuf, u64)] {
@@ -579,10 +581,9 @@ impl Journal {
         }
     }
 
-    #[cfg(feature = "rar")]
     pub(crate) fn kept_volume_samples(&self) -> Result<Vec<[u8; 32]>> {
         crate::chosen::kept_volume_samples(&self.active_parts()[0].0, &self.output, &self.parts)
-            .context("HatchZip could not confirm the original kept RAR volumes")
+            .context("HatchZip could not confirm the original kept volumes")
     }
 
     #[cfg(feature = "rar")]
@@ -594,9 +595,8 @@ impl Journal {
         if !self.selected_volumes() {
             return Ok(());
         }
-        let replacements =
-            crate::chosen::volume_replacements(archive, &self.output, &self.parts)
-                .context("HatchZip could not confirm the selected RAR volume locations")?;
+        let replacements = crate::chosen::volume_replacements(archive, &self.output, &self.parts)
+            .context("HatchZip could not confirm the selected volume locations")?;
         if !replacements.is_empty() || self.parts[0].0 != archive {
             let mut parts = self.parts.clone();
             // Keep the record's original spelling in the journal. Recovery
@@ -618,9 +618,9 @@ impl Journal {
                 let (old, _) = parts
                     .get_mut(index)
                     .filter(|_| index > 0)
-                    .context("A saved RAR volume location is out of range")?;
+                    .context("A saved volume location is out of range")?;
                 if !path.is_absolute() || path.file_name() != old.file_name() {
-                    bail!("A saved RAR volume location has the wrong name");
+                    bail!("A saved volume location has the wrong name");
                 }
                 *old = path;
             }
@@ -649,15 +649,25 @@ impl Journal {
                         == Some(ids)
                 })
             };
-            if plan.format != crate::archive::RAR
-                || plan.shared
-                || plan.tail_start != storage.original_len()
+            // RAR keeps its index in every volume's headers and saves no
+            // tail; the other formats save theirs as any extraction does.
+            let rar = plan.format == crate::archive::RAR;
+            // Names read as a code page need a version of their own too.
+            if names.is_some() {
+                bail!(
+                    "this ZIP's names are not UTF-8, and an archive whose parts are in several \
+                     folders is only extracted with names that are. Put every part next to the \
+                     first one and try again. Nothing was modified"
+                );
+            }
+            if plan.shared
+                || (rar && plan.tail_start != storage.original_len())
                 || !paths.beside_archive()
                 || !fsutil::same_path(&paths.archive, storage.primary())
                 || !chosen
             {
                 bail!(
-                    "HatchZip cannot start an extraction with these selected RAR volumes. Nothing was modified"
+                    "HatchZip cannot start an extraction with these selected volumes. Nothing was modified"
                 );
             }
             if plan.keep {
@@ -892,6 +902,14 @@ impl Journal {
         if self.format == crate::archive::RAR {
             bail!("saving damaged entries is not available for RAR archives. Nothing was modified");
         }
+        // Its version records the volumes' places, and this one would
+        // replace it.
+        if self.selected_volumes() {
+            bail!(
+                "saving damaged entries is not available for an archive whose parts are in \
+                 several folders. Nothing was modified"
+            );
+        }
         if self.replace.is_some() {
             bail!(
                 "damaged entries cannot be saved in an extraction that replaces existing files. \
@@ -907,7 +925,7 @@ impl Journal {
     }
 
     /// The version a journal with these fields is written as, for any but
-    /// selected RAR volumes.
+    /// selected volumes.
     fn version_now(&self) -> u32 {
         if self.names.is_some() {
             return NAMES_VERSION;
@@ -963,12 +981,15 @@ impl Journal {
         if split != (storage::is_split_zip(&paths.archive) && self.parts.len() > 1) {
             return Err(foreign());
         }
+        let rar = self.format == crate::archive::RAR;
         if self.selected_volumes() {
-            if self.format != crate::archive::RAR
-                || self.resume.is_some()
+            // A RAR restore only ever appends; the other formats patch
+            // their index in place, as they do in one folder. Their links
+            // are checked below like any journal's.
+            if self.resume.is_some()
                 || (self.keep && self.restoring.is_some())
-                || self.restoring.as_ref().is_some_and(|undo| !undo.is_empty())
-                || !self.links.is_empty()
+                || (rar && self.restoring.as_ref().is_some_and(|undo| !undo.is_empty()))
+                || (rar && !self.links.is_empty())
                 || !paths.beside_archive()
                 || !self.chosen_volumes(&paths.archive)
             {
@@ -994,7 +1015,11 @@ impl Journal {
             .iter()
             .try_fold(0u64, |sum, (_, l)| sum.checked_add(*l))
             .ok_or_else(|| anyhow!("{} is damaged", paths.journal.display()))?;
-        if self.selected_volumes() && (self.tail_start != len || self.committed_len > len) {
+        if self.selected_volumes()
+            && ((rar && self.tail_start != len)
+                || self.tail_start > len
+                || self.committed_len > len)
+        {
             return Err(foreign());
         }
         let within = |(at, bytes): &(u64, Vec<u8>)| {
