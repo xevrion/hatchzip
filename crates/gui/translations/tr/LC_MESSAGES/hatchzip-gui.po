@@ -672,3 +672,126 @@ msgstr "Verilerini sil ve devam et"
 
 msgid "Continue past damaged entries"
 msgstr "Hasarlı öğeleri atlayıp devam et"
+
+msgid "Pack a folder…"
+msgstr "Klasör paketle…"
+
+msgid "Required, files kept"
+msgstr "Gerekli, dosyalar korunursa"
+
+msgid "Required, files removed"
+msgstr "Gerekli, dosyalar silinirse"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "Dosyaları paketlendikçe silmek yalnızca {} gerektirir."
+
+msgid "Save as"
+msgstr "Farklı kaydet"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "Dosyaları paketlendikçe klasörden sil"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "Her dosya yalnızca arşive yazılıp diske kaydedildikten ve aslıyla karşılaştırıldıktan sonra silinir. Dosyalar çöp kutusuna taşınmaz: ZIP tek kopya olur."
+
+msgid "The folder is left exactly as it is."
+msgstr "Klasör olduğu gibi bırakılır."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "Bu klasörün {} içine paketlenmesi yarıda kesildi. Paketlenmiş dosyalar arşivde ve artık klasörde değil."
+
+msgid "Packing complete"
+msgstr "Paketleme tamamlandı"
+
+msgid "Packing paused"
+msgstr "Paketleme duraklatıldı"
+
+msgid "Packing failed"
+msgstr "Paketleme başarısız oldu"
+
+msgid "Packing stopped"
+msgstr "Paketleme durduruldu"
+
+msgid "Putting the files back"
+msgstr "Dosyalar geri konuyor"
+
+msgid "Packing {}"
+msgstr "{} paketleniyor"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "İlerleme kaydedildi: şimdiye kadar paketlenen dosyalar arşivde. Paketleme şu anda ya da daha sonra devam ettirilebilir."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "Hiçbir şey saklanmadı ve klasör değişmedi."
+
+msgid "{} was created. The folder was not changed."
+msgstr "{} oluşturuldu. Klasör değişmedi."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{} oluşturuldu. Dosyalar klasörden silindi."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "Dosyalar {} içine geri kondu. Arşiv silindi."
+
+msgid "Pack and remove files…"
+msgstr "Paketle ve dosyaları sil…"
+
+msgid "Pack"
+msgstr "Paketle"
+
+msgid "Put the files back"
+msgstr "Dosyaları geri koy"
+
+msgid "Continue packing"
+msgstr "Paketlemeye devam et"
+
+msgid "This is not a backup"
+msgstr "Bu bir yedek değildir"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "Her dosya paketlendikçe {} içinden kalıcı olarak silinir, çöp kutusuna taşınmaz. {} tek kopya olur."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "Paketleme duraklatılıp daha sonra devam ettirilebilir ve dosyalar arşivden geri konabilir."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "Devam etmek için klasörün adını yazın: {}"
+
+msgid "Folder name"
+msgstr "Klasör adı"
+
+msgid "Remove and pack"
+msgstr "Sil ve paketle"
+
+msgid "Select a folder to pack"
+msgstr "Paketlenecek klasörü seç"
+
+msgid "Save the archive as"
+msgstr "Arşivi farklı kaydet"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{1} dosyada {0}"
+msgstr[1] "{1} dosyada {0}"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} dosya hâlâ klasörde."
+msgstr[1] "{} dosya hâlâ klasörde."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} dosya paketlendikten sonra değişmişti, bu yüzden arşivdeki kopyası numaralı bir adla yanına kondu."
+msgstr[1] "{} dosya paketlendikten sonra değişmişti, bu yüzden arşivdeki kopyaları numaralı adlarla yanlarına kondu."
+
+msgid "Finish putting the files back"
+msgstr "Dosyaları geri koymayı tamamla"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Dosyaların {} içinden bu klasöre geri konması yarıda kesildi. Geri konmuş dosyalar yeniden klasörde."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Klasör, planı gösterildikten sonra değişti, bu yüzden hiçbir şey paketlenmedi. Paketlemeden önce plana yeniden bakın."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "O paket artık yok, bu yüzden hiçbir şey geri konmadı."

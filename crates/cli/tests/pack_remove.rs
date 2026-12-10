@@ -554,6 +554,81 @@ fn killed_before_the_journal_exists() {
     }
 }
 
+/// This computer's record of the pack into `archive`, as saved.
+fn record_of(archive: &Path) -> Option<Vec<u8>> {
+    let archive = fs::canonicalize(archive.parent().unwrap())
+        .unwrap()
+        .join(archive.file_name().unwrap());
+    fs::read_dir(state_dir().join("packs"))
+        .ok()?
+        .flatten()
+        .filter_map(|r| fs::read(r.path()).ok())
+        .find(|b| {
+            serde_json::from_slice::<serde_json::Value>(b)
+                .is_ok_and(|v| v["archive"].as_str() == archive.to_str())
+        })
+}
+
+#[test]
+fn a_run_that_finds_the_working_file_held_leaves_it_and_its_record() {
+    let t = tree();
+    // Another run recorded the pack and created and locked the working
+    // file, and has not saved its journal yet.
+    let out = pack(&t, &[], &[("HATCHZIP_CRASH_AT", "pack-after-record")]);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    let record = record_of(&t.archive).expect("the other run's record");
+    let other = fs::File::create_new(&t.work).unwrap();
+    other.try_lock().unwrap();
+
+    let out = pack(&t, &[], &[]);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("another HatchZip run is packing into"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(t.work.exists(), "the other run's working file was removed");
+    assert_eq!(fs::metadata(&t.work).unwrap().len(), 0);
+    assert_eq!(
+        record_of(&t.archive).as_deref(),
+        Some(record.as_slice()),
+        "the other run's record was changed"
+    );
+    assert!(!t.journal.exists());
+    assert_eq!(holdings(&t.src), t.held, "a file was removed");
+    drop(other);
+}
+
+#[test]
+fn a_resume_refuses_another_folder_put_at_the_path() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    // The interrupted folder is moved away and another one takes its name.
+    let moved = t.tmp.path().join("site-moved");
+    fs::rename(&t.src, &moved).unwrap();
+    fs::create_dir(&t.src).unwrap();
+    fs::write(t.src.join("index.html"), b"a different folder").unwrap();
+    let other = holdings(&t.src);
+    let kept = holdings(&moved);
+
+    let out = pack(&t, &[], &[]);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("is not the folder this pack was taking files from"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(holdings(&t.src), other, "the other folder was changed");
+    assert_eq!(holdings(&moved), kept, "the interrupted folder was changed");
+    assert!(t.journal.exists() && t.work.exists());
+
+    // With the original back at its path, the pack goes on.
+    fs::remove_dir_all(&t.src).unwrap();
+    fs::rename(&moved, &t.src).unwrap();
+    assert_ok(&pack(&t, &[], &[]));
+    assert_packed(&t, "after the original folder came back");
+}
+
 #[test]
 fn killed_after_an_entry_is_compressed() {
     let last = files_and_links(&tree()) - 1;

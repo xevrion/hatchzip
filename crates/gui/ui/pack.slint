@@ -1,0 +1,491 @@
+// Packing a folder into a ZIP: the screen the main window shows for a
+// folder, and the prompt that stands between the person and a pack that
+// removes the folder's files.
+import { Button, CheckBox, LineEdit, Spinner, Palette } from "std-widgets.slint";
+import { Theme, Line, VLine, Meter, PathLine, FolderIcon } from "theme.slint";
+import { PlanView, SpaceVerdict } from "parts.slint";
+
+export enum PackPhase {
+    // Walking the folder; nothing is shown yet.
+    planning,
+    // The plan is on screen, waiting for the person.
+    idle,
+    working,
+    pausing,
+    // A pack that removes its files stopped between two batches.
+    paused,
+    // A pack that keeps the folder was stopped; it left nothing.
+    stopped,
+    done,
+    failed,
+    // Putting the files back from the archive.
+    restoring,
+    restored,
+}
+
+export struct PackView {
+    phase: PackPhase,
+    folder-name: string,
+    archive: string,
+    archive-name: string,
+    size: string,
+    files: int,
+    files-text: string,
+    // The folder could not be packed at all: why, in the engine's words.
+    error: string,
+    // An earlier pack of this folder that removes its files was interrupted;
+    // only going on with it or putting the files back is offered.
+    resuming: bool,
+    // Putting this folder's files back from an interrupted pack was started
+    // and stopped; only finishing it is offered.
+    restoring: bool,
+    free: string,
+    reserved: string,
+    keep-need: string,
+    remove-need: string,
+    // A verdict each way, for the space panel's verdict line.
+    keep-plan: PlanView,
+    remove-plan: PlanView,
+    fraction: float,
+    amounts: string,
+    // The engine's error when a run failed.
+    message: string,
+    // A failed or paused pack left its journal, so it can go on.
+    resumable: bool,
+    // Packed but still in the folder, after a pack that removes its files.
+    left: int,
+    left-text: string,
+    // Files that had changed after they were packed, so both copies are in
+    // the folder after putting them back.
+    both: int,
+    both-text: string,
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> strong;
+    in property <bool> bad;
+    spacing: 12px;
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+        height: self.preferred-height;
+    }
+    Text {
+        text: root.value;
+        horizontal-alignment: right;
+        font-weight: root.strong ? 600 : 400;
+        color: root.bad ? Theme.danger : Palette.foreground;
+    }
+}
+
+// Both ways side by side, the chosen one in bold, as the extraction's panel
+// shows keeping and removing the archive.
+component PackSpace inherits VerticalLayout {
+    in property <PackView> pack;
+    in property <bool> remove;
+    property <PlanView> chosen: root.remove ? root.pack.remove-plan : root.pack.keep-plan;
+    padding: 16px;
+    spacing: 6px;
+    alignment: start;
+
+    Text {
+        text: @tr("Disk space");
+        color: Theme.muted;
+        font-size: Theme.small-size;
+        font-weight: 600;
+    }
+    if root.pack.phase == PackPhase.planning: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Spinner {
+            indeterminate: true;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: @tr("Calculating…");
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+    if root.pack.phase != PackPhase.planning && root.pack.error == "" && !root.pack.restoring: VerticalLayout {
+        spacing: 6px;
+        SpaceVerdict {
+            plan: root.chosen;
+        }
+        Row {
+            label: @tr("Available");
+            value: root.pack.free;
+        }
+        if !root.pack.resuming: Row {
+            label: @tr("Required, files kept");
+            value: root.pack.keep-need;
+            strong: !root.remove;
+            bad: !root.remove && !root.chosen.fits;
+        }
+        Row {
+            label: @tr("Required, files removed");
+            value: root.pack.remove-need;
+            strong: root.remove;
+            bad: root.remove && !root.chosen.fits;
+        }
+        Row {
+            label: @tr("Reserved");
+            value: root.pack.reserved;
+        }
+        Meter {
+            value: root.chosen.meter;
+            bad: !root.chosen.fits;
+        }
+        if !root.remove && !root.chosen.fits && root.pack.remove-plan.fits: Text {
+            text: @tr("Removing files as they are packed requires only {}.", root.pack.remove-need);
+            wrap: word-wrap;
+            height: self.preferred-height;
+            color: Theme.muted;
+            font-size: Theme.small-size;
+        }
+    }
+}
+
+export component PackScreen inherits VerticalLayout {
+    in property <PackView> pack;
+    in-out property <bool> remove;
+    callback change-output();
+    callback remove-toggled();
+    callback begin();
+    callback pause();
+    callback resume();
+    callback put-back();
+    callback open-folder();
+    callback back();
+
+    property <bool> idle: root.pack.phase == PackPhase.idle;
+    property <bool> running: root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.restoring;
+    property <PlanView> chosen: root.remove ? root.pack.remove-plan : root.pack.keep-plan;
+
+    if Theme.menu-edge: Line { }
+    HorizontalLayout {
+        padding-left: Theme.gutter;
+        padding-right: 12px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            FolderIcon {
+                width: 22px;
+                height: 22px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: root.pack.folder-name;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.pack.phase == PackPhase.planning ? @tr("Calculating…") : root.pack.files-text;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+    }
+    Line { }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: Theme.gutter;
+            spacing: 10px;
+            alignment: start;
+
+            if root.pack.error != "": Text {
+                text: root.pack.error;
+                wrap: word-wrap;
+                color: Theme.danger;
+            }
+
+            if root.pack.error == "" && root.pack.phase != PackPhase.planning: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Save as");
+                    vertical-alignment: center;
+                    width: 112px;
+                }
+                PathLine {
+                    text: root.pack.archive;
+                    label: @tr("Save as");
+                    horizontal-stretch: 1;
+                }
+                if root.idle && !root.pack.resuming && !root.pack.restoring: Button {
+                    text: @tr("Browse…");
+                    clicked => {
+                        root.change-output();
+                    }
+                }
+            }
+
+            if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
+                spacing: 6px;
+                CheckBox {
+                    text: @tr("Remove files from the folder as they are packed");
+                    checked <=> root.remove;
+                    toggled => {
+                        root.remove-toggled();
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 28px;
+                    Text {
+                        text: root.remove ? @tr("Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy.") : @tr("The folder is left exactly as it is.");
+                        color: root.remove ? Theme.danger : Theme.muted;
+                        font-size: Theme.small-size;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.idle && root.pack.resuming: Text {
+                text: @tr("Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder.", root.pack.archive-name);
+                wrap: word-wrap;
+                font-weight: 600;
+            }
+
+            if root.idle && root.pack.restoring: Text {
+                text: @tr("Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again.", root.pack.archive-name);
+                wrap: word-wrap;
+                font-weight: 600;
+            }
+
+            // The run, once it started.
+            if !root.idle && root.pack.phase != PackPhase.planning: VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.pack.phase == PackPhase.done ? @tr("Packing complete")
+                        : root.pack.phase == PackPhase.paused ? @tr("Packing paused")
+                        : root.pack.phase == PackPhase.failed ? @tr("Packing failed")
+                        : root.pack.phase == PackPhase.stopped ? @tr("Packing stopped")
+                        : root.pack.phase == PackPhase.restoring ? @tr("Putting the files back")
+                        : root.pack.phase == PackPhase.restored ? @tr("Restore complete")
+                        : @tr("Packing {}", root.pack.folder-name);
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.paused: VerticalLayout {
+                    spacing: 8px;
+                    Meter {
+                        value: root.pack.fraction;
+                        accessible-role: progress-indicator;
+                        accessible-value: round(root.pack.fraction * 100);
+                        accessible-value-minimum: 0;
+                        accessible-value-maximum: 100;
+                    }
+                    Text {
+                        text: root.pack.amounts;
+                    }
+                }
+                if root.pack.phase == PackPhase.restoring: HorizontalLayout {
+                    alignment: start;
+                    Spinner {
+                        indeterminate: true;
+                        width: 16px;
+                        height: 16px;
+                    }
+                }
+                Text {
+                    text: root.pack.phase == PackPhase.pausing ? @tr("Pausing after the current batch…")
+                        : root.pack.phase == PackPhase.paused ? @tr("Progress is saved: the files packed so far are in the archive. Packing can be continued now or later.")
+                        : root.pack.phase == PackPhase.stopped ? @tr("Nothing was kept, and the folder was not changed.")
+                        : root.pack.phase == PackPhase.done && !root.remove ? @tr("{} was created. The folder was not changed.", root.pack.archive-name)
+                        : root.pack.phase == PackPhase.done ? @tr("{} was created. The files were removed from the folder.", root.pack.archive-name)
+                        : root.pack.phase == PackPhase.restored ? @tr("The files were put back into {}. The archive was removed.", root.pack.folder-name)
+                        : root.pack.phase == PackPhase.failed ? root.pack.message
+                        : "";
+                    wrap: word-wrap;
+                    color: root.pack.phase == PackPhase.failed ? Theme.danger : Palette.foreground;
+                }
+                if root.pack.phase == PackPhase.done && root.pack.left > 0: Text {
+                    text: root.pack.left-text;
+                    wrap: word-wrap;
+                    color: Theme.muted;
+                }
+                if root.pack.phase == PackPhase.restored && root.pack.both > 0: Text {
+                    text: root.pack.both-text;
+                    wrap: word-wrap;
+                    color: Theme.muted;
+                }
+            }
+        }
+        VLine { }
+        PackSpace {
+            width: 260px;
+            pack: root.pack;
+            remove: root.remove || root.pack.resuming;
+        }
+    }
+    Line { }
+
+    HorizontalLayout {
+        padding: Theme.gutter;
+        padding-top: 12px;
+        spacing: 8px;
+        alignment: end;
+        if !root.running: Button {
+            text: @tr("Back");
+            clicked => {
+                root.back();
+            }
+        }
+        if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: Button {
+            text: root.remove ? @tr("Pack and remove files…") : @tr("Pack");
+            primary: true;
+            enabled: root.chosen.ready && root.chosen.fits;
+            clicked => {
+                root.begin();
+            }
+        }
+        if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
+            text: @tr("Put the files back");
+            clicked => {
+                root.put-back();
+            }
+        }
+        // A restore that stopped only goes on to its end.
+        if root.pack.restoring && (root.idle || root.pack.phase == PackPhase.failed): Button {
+            text: @tr("Finish putting the files back");
+            primary: true;
+            clicked => {
+                root.put-back();
+            }
+        }
+        if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
+            text: @tr("Continue packing");
+            primary: true;
+            enabled: !root.idle || root.pack.remove-plan.fits;
+            clicked => {
+                root.resume();
+            }
+        }
+        // A pack that keeps the folder has nothing worth keeping halfway,
+        // so it is cancelled; one that removes files pauses between batches.
+        if root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing: Button {
+            text: root.remove ? (root.pack.phase == PackPhase.pausing ? @tr("Pausing…") : @tr("Pause")) : @tr("Cancel");
+            enabled: root.pack.phase == PackPhase.working;
+            clicked => {
+                root.pause();
+            }
+        }
+        if root.pack.phase == PackPhase.done || root.pack.phase == PackPhase.restored: Button {
+            text: @tr("Open folder");
+            primary: true;
+            clicked => {
+                root.open-folder();
+            }
+        }
+    }
+}
+
+// Asked before a pack that removes the folder's files starts: the person
+// types the folder's name, as the command line asks.
+export component PackConfirm inherits Rectangle {
+    in property <PackView> pack;
+    callback confirm(string);
+    callback cancel();
+    property <bool> shown;
+    property <bool> matches: typed.text == root.pack.folder-name;
+
+    background: Theme.scrim;
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: 150ms;
+        easing: ease-out;
+    }
+    TouchArea { }
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: min(460px, root.width - 32px);
+            height: card.preferred-height;
+            background: Palette.background;
+            border-radius: Theme.card-radius;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow;
+
+            card := VerticalLayout {
+                padding: Theme.gutter;
+                spacing: 10px;
+                Text {
+                    text: @tr("This is not a backup");
+                    font-size: Theme.heading-size;
+                    font-weight: 600;
+                }
+                Text {
+                    text: @tr("Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy.", root.pack.folder-name, root.pack.archive-name);
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("Packing can be paused and continued later, and the files can be put back from the archive.");
+                    wrap: word-wrap;
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                }
+                Text {
+                    text: @tr("To go ahead, type the folder's name: {}", root.pack.folder-name);
+                    wrap: word-wrap;
+                }
+                typed := LineEdit {
+                    accessible-label: @tr("Folder name");
+                    accepted => {
+                        if root.matches {
+                            root.confirm(self.text);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: @tr("Cancel");
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                    Button {
+                        text: @tr("Remove and pack");
+                        primary: true;
+                        enabled: root.matches;
+                        clicked => {
+                            root.confirm(typed.text);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        typed.focus();
+        if root.opacity == 0 {
+            root.shown = true;
+        }
+    }
+}

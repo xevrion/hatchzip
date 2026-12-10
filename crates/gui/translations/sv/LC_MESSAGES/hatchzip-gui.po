@@ -672,3 +672,126 @@ msgstr "Ta bort deras data och fortsätt"
 
 msgid "Continue past damaged entries"
 msgstr "Fortsätt förbi skadade poster"
+
+msgid "Pack a folder…"
+msgstr "Packa en mapp…"
+
+msgid "Required, files kept"
+msgstr "Behövs om filerna behålls"
+
+msgid "Required, files removed"
+msgstr "Behövs om filerna tas bort"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "Om filerna tas bort medan de packas behövs bara {}."
+
+msgid "Save as"
+msgstr "Spara som"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "Ta bort filerna från mappen medan de packas"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "Varje fil tas bort först när den finns i arkivet, har skrivits till disken och jämförts med originalet. Filerna flyttas inte till papperskorgen: ZIP-filen blir den enda kopian."
+
+msgid "The folder is left exactly as it is."
+msgstr "Mappen lämnas precis som den är."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "Packningen av den här mappen till {} avbröts. Filerna som redan packats finns i arkivet och inte längre i mappen."
+
+msgid "Packing complete"
+msgstr "Packningen är klar"
+
+msgid "Packing paused"
+msgstr "Packningen har pausats"
+
+msgid "Packing failed"
+msgstr "Packningen misslyckades"
+
+msgid "Packing stopped"
+msgstr "Packningen har stoppats"
+
+msgid "Putting the files back"
+msgstr "Lägger tillbaka filerna"
+
+msgid "Packing {}"
+msgstr "Packar {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "Förloppet har sparats: filerna som packats hittills finns i arkivet. Du kan fortsätta packningen nu eller senare."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "Inget sparades, och mappen ändrades inte."
+
+msgid "{} was created. The folder was not changed."
+msgstr "{} har skapats. Mappen ändrades inte."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{} har skapats. Filerna har tagits bort från mappen."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "Filerna har lagts tillbaka i {}. Arkivet har tagits bort."
+
+msgid "Pack and remove files…"
+msgstr "Packa och ta bort filer…"
+
+msgid "Pack"
+msgstr "Packa"
+
+msgid "Put the files back"
+msgstr "Lägg tillbaka filerna"
+
+msgid "Continue packing"
+msgstr "Fortsätt packningen"
+
+msgid "This is not a backup"
+msgstr "Det här är ingen säkerhetskopia"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "Varje fil tas bort permanent från {} när den packas och flyttas inte till papperskorgen. {} blir den enda kopian."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "Packningen kan pausas och fortsätta senare, och filerna kan läggas tillbaka från arkivet."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "Skriv mappens namn för att fortsätta: {}"
+
+msgid "Folder name"
+msgstr "Mappens namn"
+
+msgid "Remove and pack"
+msgstr "Ta bort och packa"
+
+msgid "Select a folder to pack"
+msgstr "Välj en mapp att packa"
+
+msgid "Save the archive as"
+msgstr "Spara arkivet som"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{} i {} fil"
+msgstr[1] "{} i {} filer"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} fil finns kvar i mappen."
+msgstr[1] "{} filer finns kvar i mappen."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} fil hade ändrats efter att den packats, så arkivets kopia lades bredvid den med ett numrerat namn."
+msgstr[1] "{} filer hade ändrats efter att de packats, så arkivets kopior lades bredvid dem med numrerade namn."
+
+msgid "Finish putting the files back"
+msgstr "Lägg tillbaka resten av filerna"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Återläggningen av filerna från {} till den här mappen avbröts. Filerna som redan lagts tillbaka finns i mappen igen."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Mappen ändrades efter att dess plan visades, så inget packades. Titta på planen igen innan du packar."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Den packningen finns inte längre, så inget lades tillbaka."

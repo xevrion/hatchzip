@@ -672,3 +672,126 @@ msgstr "Eliminar sus datos y continuar"
 
 msgid "Continue past damaged entries"
 msgstr "Continuar sin las entradas dañadas"
+
+msgid "Pack a folder…"
+msgstr "Comprimir una carpeta…"
+
+msgid "Required, files kept"
+msgstr "Necesario (ficheros conservados)"
+
+msgid "Required, files removed"
+msgstr "Necesario (ficheros eliminados)"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "Eliminar los ficheros a medida que se comprimen solo necesita {}."
+
+msgid "Save as"
+msgstr "Guardar como"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "Eliminar los ficheros de la carpeta a medida que se comprimen"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "Cada fichero se elimina solo cuando ya está en el archivo, escrito en disco y comparado con el original. Los ficheros no van a la papelera: el ZIP pasa a ser la única copia."
+
+msgid "The folder is left exactly as it is."
+msgstr "La carpeta se queda exactamente como está."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "La compresión de esta carpeta en {} se interrumpió. Los ficheros ya comprimidos están en el archivo y ya no están en la carpeta."
+
+msgid "Packing complete"
+msgstr "Compresión completada"
+
+msgid "Packing paused"
+msgstr "Compresión en pausa"
+
+msgid "Packing failed"
+msgstr "Error en la compresión"
+
+msgid "Packing stopped"
+msgstr "Compresión detenida"
+
+msgid "Putting the files back"
+msgstr "Devolviendo los ficheros"
+
+msgid "Packing {}"
+msgstr "Comprimiendo {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "El progreso está guardado: los ficheros comprimidos hasta ahora están en el archivo. La compresión se puede continuar ahora o más tarde."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "No se conservó nada y la carpeta no se modificó."
+
+msgid "{} was created. The folder was not changed."
+msgstr "Se creó {}. La carpeta no se modificó."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "Se creó {}. Los ficheros se eliminaron de la carpeta."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "Los ficheros se devolvieron a {}. El archivo se eliminó."
+
+msgid "Pack and remove files…"
+msgstr "Comprimir y eliminar ficheros…"
+
+msgid "Pack"
+msgstr "Comprimir"
+
+msgid "Put the files back"
+msgstr "Devolver los ficheros"
+
+msgid "Continue packing"
+msgstr "Continuar la compresión"
+
+msgid "This is not a backup"
+msgstr "Esto no es una copia de seguridad"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "Cada fichero se elimina de {} para siempre al comprimirse, sin pasar por la papelera. {} pasa a ser la única copia."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "La compresión se puede pausar y continuar más tarde, y los ficheros se pueden devolver desde el archivo."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "Para continuar, escribe el nombre de la carpeta: {}"
+
+msgid "Folder name"
+msgstr "Nombre de la carpeta"
+
+msgid "Remove and pack"
+msgstr "Eliminar y comprimir"
+
+msgid "Select a folder to pack"
+msgstr "Seleccionar la carpeta que comprimir"
+
+msgid "Save the archive as"
+msgstr "Guardar el archivo como"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{} en {} fichero"
+msgstr[1] "{} en {} ficheros"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} fichero sigue en la carpeta."
+msgstr[1] "{} ficheros siguen en la carpeta."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} fichero cambió después de comprimirse, así que la copia del archivo se puso a su lado con un nombre numerado."
+msgstr[1] "{} ficheros cambiaron después de comprimirse, así que las copias del archivo se pusieron a su lado con nombres numerados."
+
+msgid "Finish putting the files back"
+msgstr "Terminar de devolver los ficheros"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Se interrumpió la devolución de los ficheros de {} a esta carpeta. Los ficheros ya devueltos vuelven a estar en la carpeta."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "La carpeta cambió después de mostrarse su plan, así que no se comprimió nada. Revisa el plan de nuevo antes de comprimir."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Esa compresión ya no existe, así que no se devolvió nada."

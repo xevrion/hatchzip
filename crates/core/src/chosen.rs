@@ -342,6 +342,16 @@ pub(crate) fn pack_id(archive: &Path, source: &Path) -> Option<String> {
         .map(|r| r.id)
 }
 
+/// The folder and the id of the pack into `archive` this computer recorded,
+/// whichever folder it was.
+pub(crate) fn pack_record(archive: &Path) -> Option<(PathBuf, String)> {
+    pack_file(archive)
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
+        .filter(|r| fsutil::same_path(&r.archive, archive))
+        .map(|r| (r.source, r.id))
+}
+
 /// The archives this computer recorded starting to pack `source` into.
 pub(crate) fn packing_into(source: &Path) -> Vec<PathBuf> {
     let Some(records) = dir().and_then(|d| fs::read_dir(d.join("packs")).ok()) else {

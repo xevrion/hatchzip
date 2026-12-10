@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+pub use super::journal::FolderId;
 use super::journal::{self, Folder, Journal, Kept};
 use super::writer::{self, Changed, Known, Meta, Record, SourceRead, Writer};
 use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Stopped, Walk};
@@ -128,6 +129,8 @@ pub(super) fn refuse_if_packing(archive: &Path) -> Result<()> {
 pub struct Plan {
     /// The folder, canonical.
     pub source: PathBuf,
+    /// Which folder that path named when it was planned.
+    pub source_id: FolderId,
     /// The archive's name once it is complete.
     pub archive: PathBuf,
     /// Where it is written until then.
@@ -289,6 +292,8 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
     Ok(Some(Plan {
         available: fsutil::available_space(places.folder())?,
         source,
+        // The folder is gone, so there is nothing to tell it by.
+        source_id: journal.source_id,
         archive,
         work: places.work,
         journal: places.journal,
@@ -335,6 +340,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         );
     }
     super::check_source(&source, &meta)?;
+    let source_id = FolderId::of(&source)?;
     let archive = super::archive_place(archive, &source)?;
     let places = Places::of(&source, &archive);
     let resume = open_journal(&places)?;
@@ -347,6 +353,14 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                     archive.display(),
                     journal.source.display(),
                     archive.display()
+                );
+            }
+            if journal.source_id != source_id {
+                bail!(
+                    "{} is not the folder this pack was taking files from: a folder of the same \
+                     name, or a link on the way to it, was put there since. Put the original \
+                     folder back at that path and run the command again. Nothing was modified",
+                    source.display()
                 );
             }
             if journal.restoring {
@@ -634,6 +648,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     Ok(Plan {
         available,
         source,
+        source_id,
         archive,
         work: places.work,
         journal: places.journal,
@@ -1896,31 +1911,59 @@ fn stopped(e: &anyhow::Error) -> bool {
             .any(|io| io.get_ref().is_some_and(|i| i.is::<Stopped>()))
 }
 
+/// Refuses when another run holds `work` locked. Nothing is changed either
+/// way; the lock taken to ask is let go at once.
+fn refuse_if_held(work: &Path) -> Result<()> {
+    match platform::open_existing_no_follow(work) {
+        Ok(file) => lock(&file, work).map_err(|e| e.context("Nothing was modified")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("opening {}", work.display())),
+    }
+}
+
+/// Why [`begin`] failed, and whether this run held the working file by
+/// then. Only a run that held it may remove it: one that did not found it
+/// locked by another run, whose archive it is.
+struct Begin {
+    error: anyhow::Error,
+    held: bool,
+}
+
 /// Creates the archive under its working name and saves the journal that
 /// names it, for a pack this computer has just recorded.
-fn begin(places: &Places, journal: Journal) -> Result<(Journal, File)> {
+fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
+    let unheld = |error: anyhow::Error| Begin { error, held: false };
     let file = match platform::create_new_no_follow(&places.work) {
         Ok(file) => file,
         // Left empty by a run that stopped here; the plan checked.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let file = platform::open_existing_no_follow(&places.work)
-                .with_context(|| format!("opening {}", places.work.display()))?;
-            if file.metadata()?.len() != 0 {
-                bail!(
+                .with_context(|| format!("opening {}", places.work.display()))
+                .map_err(unheld)?;
+            let len = file
+                .metadata()
+                .with_context(|| format!("reading {}", places.work.display()))
+                .map_err(unheld)?
+                .len();
+            if len != 0 {
+                return Err(unheld(anyhow!(
                     "{} appeared since the folder was checked. Nothing was modified",
                     places.work.display()
-                );
+                )));
             }
             file
         }
         Err(e) => {
-            return Err(e).with_context(|| format!("creating {}", places.work.display()));
+            return Err(unheld(
+                anyhow::Error::from(e).context(format!("creating {}", places.work.display())),
+            ));
         }
     };
-    lock(&file, &places.work)?;
-    fsutil::sync_dir(places.folder())?;
+    lock(&file, &places.work).map_err(unheld)?;
+    let held = |error: anyhow::Error| Begin { error, held: true };
+    fsutil::sync_dir(places.folder()).map_err(held)?;
     crash_point("pack-after-create");
-    journal.save(&places.journal)?;
+    journal.save(&places.journal).map_err(held)?;
     crash_point("pack-after-start");
     Ok((journal, file))
 }
@@ -1954,6 +1997,11 @@ pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Out
             (journal, file)
         }
         None => {
+            // Another run that holds the working file is between creating
+            // it and saving its journal: its record and its file are its
+            // own, so neither is touched.
+            refuse_if_held(&places.work)?;
+            let before = chosen::pack_record(&places.archive);
             // The record before anything a resume would act on, and the
             // archive before the journal that names it.
             let id = journal::new_id();
@@ -1961,24 +2009,39 @@ pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Out
             crash_point("pack-after-record");
             let journal = Journal::new(
                 id,
-                &places.source,
+                (&places.source, plan.source_id),
                 &places.archive,
                 plan.method,
                 plan.zip64,
                 plan.folders.clone(),
                 plan.own,
             );
-            let begun = begin(&places, journal);
-            if begun.is_err() && !present(&places.journal).unwrap_or(true) {
-                // Nothing was packed, and with no journal nothing ever
-                // will be under this record. An empty archive goes too:
-                // the plan made sure that no one else's was there.
-                if fs::symlink_metadata(&places.work).is_ok_and(|m| m.is_file() && m.len() == 0) {
-                    let _ = fs::remove_file(&places.work);
+            match begin(&places, journal) {
+                Ok(begun) => begun,
+                Err(Begin { error, held }) => {
+                    if held && !present(&places.journal).unwrap_or(true) {
+                        // Nothing was packed, and with no journal nothing
+                        // ever will be under this record. The empty archive
+                        // this run held goes too.
+                        if fs::symlink_metadata(&places.work)
+                            .is_ok_and(|m| m.is_file() && m.len() == 0)
+                        {
+                            let _ = fs::remove_file(&places.work);
+                        }
+                        chosen::forget_pack(&places.archive);
+                    } else if !held {
+                        // Someone else's file: give back the record this
+                        // run wrote over, or take this run's away.
+                        match before {
+                            Some((source, id)) => {
+                                let _ = chosen::remember_pack(&places.archive, &source, &id);
+                            }
+                            None => chosen::forget_pack(&places.archive),
+                        }
+                    }
+                    return Err(error);
                 }
-                chosen::forget_pack(&places.archive);
             }
-            begun?
         }
     };
     let resumed = !journal.entries.is_empty();
@@ -2136,6 +2199,42 @@ fn finish_as_it_is(
     }
     run.finish_archive(point)?;
     Ok(run.journal)
+}
+
+/// The archive an interrupted pack of `source` was going into, as this
+/// computer recorded starting it, while its journal is still there. A front
+/// end that lets the person name the archive finds it here when they come
+/// back to the folder, instead of planning a second pack beside it.
+pub fn interrupted(source: &Path) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(source).ok()?;
+    chosen::packing_into(&canonical)
+        .into_iter()
+        .find(|a| packs_from(a, source))
+}
+
+/// Whether the journal next to `archive` is a pack of the folder `source`
+/// names now: the same path and the same folder, not one put at its path
+/// since. What a front end checks before it acts on a journal it found
+/// earlier.
+pub fn packs_from(archive: &Path, source: &Path) -> bool {
+    let (Ok(canonical), Ok(places)) = (fs::canonicalize(source), named(archive)) else {
+        return false;
+    };
+    let Ok(id) = FolderId::of(&canonical) else {
+        return false;
+    };
+    present(&places.journal).unwrap_or(false)
+        && Journal::load(&places.journal)
+            .is_ok_and(|j| fsutil::same_path(&j.source, &canonical) && j.source_id == id)
+}
+
+/// Whether a restore of the pack into `archive` was started and has not
+/// completed: only finishing it, with [`restore`], goes on from there.
+pub fn restoring(archive: &Path) -> bool {
+    named(archive)
+        .ok()
+        .and_then(|places| Journal::load(&places.journal).ok())
+        .is_some_and(|j| j.restoring)
 }
 
 /// What [`finish`] did.
@@ -2566,7 +2665,7 @@ mod tests {
         };
         let journal = Journal::new(
             "id".into(),
-            &source,
+            (&source, FolderId::of(&source).unwrap()),
             &archive,
             crate::pack::Method::Store,
             true,

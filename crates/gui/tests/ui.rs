@@ -20,7 +20,7 @@ use hatchzip_gui::args::{TaskArgs, TaskKind};
 use hatchzip_gui::backend::Drops;
 use hatchzip_gui::settings::Settings;
 use hatchzip_gui::{
-    EntryRow, MainWindow, Mode, Palette, Phase, PlanView, Screen, TaskView, TaskWindow,
+    EntryRow, MainWindow, Mode, PackPhase, Palette, Phase, PlanView, Screen, TaskView, TaskWindow,
     main_window, task_window,
 };
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
@@ -1688,6 +1688,522 @@ fn tree_accessibility_edges(scheme: ColorScheme) {
     ui.hide().unwrap();
 }
 
+/// A folder of a few files of different kinds, nested, for packing.
+fn make_folder(dir: &Path) -> PathBuf {
+    let folder = dir.join("Photos");
+    for sub in ["2023", "2024/raw", "empty"] {
+        std::fs::create_dir_all(folder.join(sub)).unwrap();
+    }
+    std::fs::write(folder.join("notes.txt"), b"Trip notes.\n").unwrap();
+    std::fs::write(folder.join("blank"), b"").unwrap();
+    for i in 0..12u32 {
+        let data: Vec<u8> = (0..20_000 + i * 700)
+            .map(|n| (n.wrapping_mul(2_654_435_761u32.wrapping_add(i)) >> 13) as u8)
+            .collect();
+        let sub = if i % 2 == 0 { "2023" } else { "2024/raw" };
+        std::fs::write(folder.join(sub).join(format!("img{i:02}.jpg")), data).unwrap();
+    }
+    folder
+}
+
+/// A file's bytes and when it was last modified; `None` for a folder.
+type Contents = Option<(Vec<u8>, std::time::SystemTime)>;
+
+/// Every file and folder under `root` by path, with what it holds: anything
+/// a pack might touch.
+fn manifest(root: &Path) -> Vec<(PathBuf, Contents)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            if meta.is_dir() {
+                stack.push(path);
+                out.push((rel, None));
+            } else {
+                out.push((
+                    rel,
+                    Some((std::fs::read(&path).unwrap(), meta.modified().unwrap())),
+                ));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Every file of `pristine` is in `archive` under its path in the folder,
+/// with the same bytes, and the archive holds no other file.
+fn archive_matches(archive: &Path, pristine: &Path) {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+    let mut files = 0;
+    for (rel, data) in manifest(pristine) {
+        let Some((bytes, _)) = data else { continue };
+        let name = rel.to_string_lossy().replace('\\', "/");
+        let mut entry = zip
+            .by_name(&name)
+            .unwrap_or_else(|e| panic!("{name} missing from the archive: {e}"));
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut got).unwrap();
+        assert!(got == bytes, "{name} differs from the original");
+        files += 1;
+    }
+    let in_zip = (0..zip.len())
+        .filter(|&i| !zip.by_index(i).unwrap().is_dir())
+        .count();
+    assert_eq!(in_zip, files, "the archive holds only the folder's files");
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), &target).unwrap();
+        }
+    }
+}
+
+fn pack_phase(ui: &MainWindow) -> PackPhase {
+    ui.get_pack().phase
+}
+
+/// Packs a folder from the main window both ways: keeping it, which leaves
+/// every file as it was; asking to remove its files and cancelling, which
+/// changes nothing; and removing them, paused halfway and continued from
+/// the screen the folder opens on again, into a ZIP holding every byte.
+fn pack_flow(scheme: ColorScheme, tag: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = make_folder(dir.path());
+    let pristine = dir.path().join("pristine");
+    copy_tree(&folder, &pristine);
+    let before = manifest(&folder);
+    let archive = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("Photos.zip");
+    let journal = archive.with_file_name("Photos.zip.hatchzip-pack");
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    inside_window(&ui, "Pack a folder…");
+
+    // Picking a folder shows its plan; nothing is written.
+    let picked = folder.clone();
+    main_window::answer_folder_picker(move || Some(picked.clone()));
+    ui.invoke_pack_folder();
+    let w = ui.as_weak();
+    wait_until("the pack plan", move || {
+        pack_phase(&w.unwrap()) == PackPhase::Idle
+    });
+    let view = ui.get_pack();
+    assert_eq!(view.error, "", "{}", view.error);
+    assert_eq!(ui.get_screen(), Screen::Pack);
+    // Where the archive goes, as a person reads and types paths: never the
+    // `\\?\` form a canonical path takes on Windows.
+    assert!(
+        !view.archive.starts_with(r"\\?\"),
+        "shown verbatim: {}",
+        view.archive
+    );
+    let shown = Path::new(view.archive.as_str());
+    assert_eq!(shown.file_name(), archive.file_name());
+    assert_eq!(
+        std::fs::canonicalize(shown.parent().unwrap()).unwrap(),
+        archive.parent().unwrap(),
+        "{}",
+        view.archive
+    );
+    assert_eq!(view.files, 14);
+    assert!(view.keep_plan.fits && view.remove_plan.fits);
+    assert!(!ui.get_pack_remove(), "the folder is kept by default");
+    inside_window(&ui, "The folder is left exactly as it is.");
+    shot(ui.window(), &format!("{tag}-pack-1-plan"));
+
+    // Kept: the archive appears and the folder is exactly as it was.
+    click_control(&ui, "Pack");
+    let w = ui.as_weak();
+    wait_until("the pack that keeps the folder", move || {
+        matches!(pack_phase(&w.unwrap()), PackPhase::Done | PackPhase::Failed)
+    });
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Done,
+        "{}",
+        ui.get_pack().message
+    );
+    inside_window(&ui, "Photos.zip was created. The folder was not changed.");
+    shot(ui.window(), &format!("{tag}-pack-2-kept"));
+    assert!(manifest(&folder) == before, "keeping the folder changed it");
+    archive_matches(&archive, &pristine);
+    assert!(!journal.exists());
+    click_control(&ui, "Back");
+    assert_eq!(ui.get_screen(), Screen::Empty);
+    std::fs::remove_file(&archive).unwrap();
+
+    // Asked to remove the files, then cancelled: nothing changes. A wrong
+    // name typed into the prompt starts nothing either.
+    (drops.on_drop.borrow().as_ref().unwrap())(folder.clone());
+    let w = ui.as_weak();
+    wait_until("the pack plan again", move || {
+        pack_phase(&w.unwrap()) == PackPhase::Idle
+    });
+    ui.set_pack_remove(true);
+    ui.invoke_pack_remove_toggled();
+    inside_window(
+        &ui,
+        "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy.",
+    );
+    shot(ui.window(), &format!("{tag}-pack-3-remove-chosen"));
+    click_control(&ui, "Pack and remove files…");
+    assert!(ui.get_pack_confirm_shown(), "removing files asks first");
+    inside_window(&ui, "To go ahead, type the folder's name: Photos");
+    shot(ui.window(), &format!("{tag}-pack-4-confirm"));
+    ui.invoke_pack_confirmed("photos".into());
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Idle,
+        "a wrong name starts nothing"
+    );
+    click_control(&ui, "Cancel");
+    assert!(!ui.get_pack_confirm_shown());
+    assert_eq!(pack_phase(&ui), PackPhase::Idle);
+    assert!(manifest(&folder) == before, "cancelling changed the folder");
+    assert!(
+        !archive.exists() && !journal.exists(),
+        "cancelling wrote something"
+    );
+
+    // Removing, a file a batch, paused after it started: what is packed is
+    // out of the folder, and the rest is still there.
+    // SAFETY: the test is one thread at this point, and the engine reads the
+    // knob only while it runs.
+    unsafe { std::env::set_var("HATCHZIP_BATCH_ENTRIES", "1") };
+    click_control(&ui, "Pack and remove files…");
+    ui.invoke_pack_confirmed("Photos".into());
+    assert!(!ui.get_pack_confirm_shown());
+    assert_eq!(pack_phase(&ui), PackPhase::Working);
+    ui.invoke_pack_pause();
+    let w = ui.as_weak();
+    wait_until("the pack to pause", move || {
+        !matches!(
+            pack_phase(&w.unwrap()),
+            PackPhase::Working | PackPhase::Pausing
+        )
+    });
+    unsafe { std::env::remove_var("HATCHZIP_BATCH_ENTRIES") };
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Paused,
+        "{}",
+        ui.get_pack().message
+    );
+    assert!(ui.get_pack().resumable);
+    assert!(journal.exists(), "a paused pack keeps its journal");
+    shot(ui.window(), &format!("{tag}-pack-5-paused"));
+
+    // Back looks at the folder again, which opens on the interrupted pack,
+    // as it would after a crash: going on asks nothing more.
+    click_control(&ui, "Back");
+    let w = ui.as_weak();
+    wait_until("the interrupted pack", move || {
+        pack_phase(&w.unwrap()) == PackPhase::Idle
+    });
+    assert!(ui.get_pack().resuming, "{}", ui.get_pack().error);
+    shot(ui.window(), &format!("{tag}-pack-6-resume"));
+    click_control(&ui, "Continue packing");
+    assert!(!ui.get_pack_confirm_shown());
+    let w = ui.as_weak();
+    wait_until("the pack to finish", move || {
+        matches!(pack_phase(&w.unwrap()), PackPhase::Done | PackPhase::Failed)
+    });
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Done,
+        "{}",
+        ui.get_pack().message
+    );
+    inside_window(
+        &ui,
+        "Photos.zip was created. The files were removed from the folder.",
+    );
+    shot(ui.window(), &format!("{tag}-pack-7-removed"));
+    assert!(
+        !folder.exists(),
+        "every file went, and the empty folder with them"
+    );
+    assert!(!journal.exists());
+    archive_matches(&archive, &pristine);
+    // Info-ZIP takes no `\\?\` path, which a canonical one is on Windows.
+    if let Ok(out) = std::process::Command::new("unzip")
+        .arg("-t")
+        .arg(dir.path().join("Photos.zip"))
+        .output()
+    {
+        assert!(
+            out.status.success(),
+            "unzip -t: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    click_control(&ui, "Back");
+    assert_eq!(ui.get_screen(), Screen::Empty);
+
+    // Continue packing on a paused screen whose journal went behind its
+    // back, as `hatchzip pack --restore` or `--finish` in a terminal would
+    // leave it: nothing starts, nothing is removed, and the folder is shown
+    // again as a fresh plan that keeps it, with no prompt skipped.
+    let dir = tempfile::tempdir().unwrap();
+    let folder = make_folder(dir.path());
+    let archive = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("Photos.zip");
+    let journal = archive.with_file_name("Photos.zip.hatchzip-pack");
+    let work = archive.with_file_name("Photos.zip.hatchzip-packing");
+    (drops.on_drop.borrow().as_ref().unwrap())(folder.clone());
+    let w = ui.as_weak();
+    wait_until("the second folder's plan", move || {
+        pack_phase(&w.unwrap()) == PackPhase::Idle
+    });
+    ui.set_pack_remove(true);
+    ui.invoke_pack_remove_toggled();
+    click_control(&ui, "Pack and remove files…");
+    ui.invoke_pack_confirmed("Photos".into());
+    ui.invoke_pack_pause();
+    let w = ui.as_weak();
+    wait_until("the second pack to pause", move || {
+        !matches!(
+            pack_phase(&w.unwrap()),
+            PackPhase::Working | PackPhase::Pausing
+        )
+    });
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Paused,
+        "{}",
+        ui.get_pack().message
+    );
+    assert!(
+        ui.get_pack().resumable,
+        "the screen offers Continue packing"
+    );
+    let paused = manifest(&folder);
+    std::fs::remove_file(&journal).unwrap();
+    let _ = std::fs::remove_file(&work);
+    std::fs::write(folder.join("new since.txt"), b"added after the pause\n").unwrap();
+    let now = manifest(&folder);
+    assert!(now.len() == paused.len() + 1);
+    click_control(&ui, "Continue packing");
+    let w = ui.as_weak();
+    wait_until("the stale Continue to be refused", move || {
+        let ui = w.unwrap();
+        ui.get_pack().phase == PackPhase::Idle && !ui.get_pack().resuming
+    });
+    assert!(!ui.get_pack_confirm_shown());
+    assert!(!ui.get_pack_remove(), "back to keeping the folder");
+    assert!(
+        manifest(&folder) == now,
+        "a stale Continue changed the folder"
+    );
+    assert!(
+        !archive.exists() && !journal.exists() && !work.exists(),
+        "a stale Continue wrote a pack"
+    );
+    shot(ui.window(), &format!("{tag}-pack-8-stale-continue"));
+    ui.hide().unwrap();
+    pack_identity_flow(scheme, tag);
+}
+
+/// The files and what each holds, not when it was changed: what a restore
+/// must bring back.
+fn contents(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    manifest(root)
+        .into_iter()
+        .map(|(p, c)| (p, c.map(|(bytes, _)| bytes)))
+        .collect()
+}
+
+/// Puts another folder where `folder` was and returns where the original
+/// went, so a path names something else than what the screen showed.
+fn swap_folder(folder: &Path) -> PathBuf {
+    let moved = folder.with_file_name("Photos-moved");
+    std::fs::rename(folder, &moved).unwrap();
+    std::fs::create_dir(folder).unwrap();
+    std::fs::write(folder.join("other.txt"), b"a different folder\n").unwrap();
+    moved
+}
+
+fn unswap_folder(folder: &Path, moved: &Path) {
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::rename(moved, folder).unwrap();
+}
+
+fn wait_for_notice(ui: &MainWindow, what: &str) {
+    let w = ui.as_weak();
+    wait_until(what, move || {
+        let ui = w.unwrap();
+        ui.get_pack().phase == PackPhase::Idle && !ui.get_notice().is_empty()
+    });
+}
+
+/// A run, Put the files back and an interrupted restore each act only on
+/// the folder the screen showed: another folder put at its path since is
+/// left alone and the screen says so, and a restore that stopped is offered
+/// to the end.
+fn pack_identity_flow(scheme: ColorScheme, tag: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    // Enough files, packed one a batch, for a pause to land halfway.
+    let folder = dir.path().join("Photos");
+    std::fs::create_dir(&folder).unwrap();
+    for i in 0..200u32 {
+        std::fs::write(folder.join(format!("p{i:03}.txt")), format!("photo {i}\n")).unwrap();
+    }
+    let pristine = contents(&folder);
+    let archive = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("Photos.zip");
+    let journal = archive.with_file_name("Photos.zip.hatchzip-pack");
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    let open = |ui: &MainWindow| {
+        ui.set_notice("".into());
+        (drops.on_drop.borrow().as_ref().unwrap())(folder.clone());
+        let w = ui.as_weak();
+        wait_until("the plan", move || {
+            pack_phase(&w.unwrap()) == PackPhase::Idle
+        });
+    };
+
+    // The folder shown is swapped for another before the typed name: the
+    // run packs neither.
+    open(&ui);
+    let moved = swap_folder(&folder);
+    let (other, original) = (manifest(&folder), manifest(&moved));
+    ui.set_pack_remove(true);
+    ui.invoke_pack_remove_toggled();
+    click_control(&ui, "Pack and remove files…");
+    ui.invoke_pack_confirmed("Photos".into());
+    wait_for_notice(&ui, "the swapped folder to be refused");
+    inside_window(
+        &ui,
+        "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing.",
+    );
+    assert!(!ui.get_pack_remove());
+    assert!(
+        manifest(&folder) == other,
+        "the folder put there was changed"
+    );
+    assert!(manifest(&moved) == original, "the folder shown was changed");
+    assert!(!archive.exists() && !journal.exists());
+    shot(ui.window(), &format!("{tag}-pack-9-folder-changed"));
+    unswap_folder(&folder, &moved);
+
+    // A pack paused halfway: some files are in the archive and out of the
+    // folder.
+    open(&ui);
+    ui.set_pack_remove(true);
+    ui.invoke_pack_remove_toggled();
+    click_control(&ui, "Pack and remove files…");
+    // SAFETY: the engine reads the knob only while it runs, on one thread.
+    unsafe { std::env::set_var("HATCHZIP_BATCH_ENTRIES", "1") };
+    ui.invoke_pack_confirmed("Photos".into());
+    let watched = folder.clone();
+    wait_until("some files to be packed", move || {
+        std::fs::read_dir(&watched).map_or(0, |d| d.count()) < 190
+    });
+    ui.invoke_pack_pause();
+    let w = ui.as_weak();
+    wait_until("the pack to pause", move || {
+        pack_phase(&w.unwrap()) == PackPhase::Paused
+    });
+    unsafe { std::env::remove_var("HATCHZIP_BATCH_ENTRIES") };
+    let left = contents(&folder);
+    assert!(
+        left.len() < pristine.len() && !left.is_empty(),
+        "{}",
+        left.len()
+    );
+
+    // Put the files back, pressed after another folder took the path: the
+    // pack and both folders are left as they are.
+    let moved = swap_folder(&folder);
+    let (other, original) = (manifest(&folder), manifest(&moved));
+    let kept_journal = std::fs::read(&journal).unwrap();
+    click_control(&ui, "Put the files back");
+    wait_for_notice(&ui, "the stale Put the files back to be refused");
+    assert_eq!(
+        ui.get_notice(),
+        "That pack is no longer there, so nothing was put back."
+    );
+    assert!(
+        manifest(&folder) == other,
+        "the folder put there was changed"
+    );
+    assert!(
+        manifest(&moved) == original,
+        "the folder packed was changed"
+    );
+    assert_eq!(std::fs::read(&journal).unwrap(), kept_journal);
+    unswap_folder(&folder, &moved);
+
+    // Putting the files back started and stopped, as a closed window or a
+    // crash leaves it: the folder opens on finishing it, and that brings
+    // every file back.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let stopped = hatchzip_core::pack::remove::restore(&archive, None, 0, &stop, &mut || {
+        hatchzip_core::engine::Progress {
+            on_bytes: Box::new(|_| {}),
+            on_commit: Box::new(|_| {}),
+        }
+    })
+    .unwrap();
+    assert!(matches!(
+        stopped,
+        hatchzip_core::pack::remove::RestoreOutcome::Paused
+    ));
+    assert!(hatchzip_core::pack::remove::restoring(&archive));
+    open(&ui);
+    let view = ui.get_pack();
+    assert!(view.restoring && !view.resuming, "{}", view.error);
+    inside_window(&ui, "Finish putting the files back");
+    shot(ui.window(), &format!("{tag}-pack-10-restore-interrupted"));
+    click_control(&ui, "Finish putting the files back");
+    let w = ui.as_weak();
+    wait_until("the files to be put back", move || {
+        matches!(
+            pack_phase(&w.unwrap()),
+            PackPhase::Restored | PackPhase::Failed
+        )
+    });
+    assert_eq!(
+        pack_phase(&ui),
+        PackPhase::Restored,
+        "{}",
+        ui.get_pack().message
+    );
+    assert!(
+        contents(&folder) == pristine,
+        "a file did not come back as it was"
+    );
+    assert!(!archive.exists() && !journal.exists());
+    ui.hide().unwrap();
+}
+
 fn inside_window(ui: &MainWindow, label: &str) -> ElementHandle {
     let _ = ui.window().take_snapshot().unwrap();
     let element = ElementHandle::find_by_accessible_label(ui, label)
@@ -2219,6 +2735,10 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
 #[test]
 fn windows_end_to_end() {
     let data = tempfile::tempdir().unwrap();
+    // The records of the folders extractions and packs start in, kept away
+    // from the profile of whoever runs this.
+    // SAFETY: no other thread exists yet in this one-test binary.
+    unsafe { std::env::set_var("HATCHZIP_STATE_DIR", data.path().join("state")) };
     let linux = std::env::consts::OS == "linux";
     if linux {
         // SAFETY: no other thread exists yet in this one-test binary.
@@ -2259,6 +2779,7 @@ fn windows_end_to_end() {
         give_back_on_screen_flow(scheme, tag);
         #[cfg(feature = "rar")]
         rar_volume_flow(scheme, tag);
+        pack_flow(scheme, tag);
         if linux {
             shell_switch_flow(scheme, tag, data.path());
         }

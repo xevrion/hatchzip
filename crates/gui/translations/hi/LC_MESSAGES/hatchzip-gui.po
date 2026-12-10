@@ -672,3 +672,126 @@ msgstr "उनका डेटा हटाएँ और जारी रखे�
 
 msgid "Continue past damaged entries"
 msgstr "क्षतिग्रस्त प्रविष्टियों को छोड़कर जारी रखें"
+
+msgid "Pack a folder…"
+msgstr "फ़ोल्डर पैक करें…"
+
+msgid "Required, files kept"
+msgstr "ज़रूरी, फ़ाइलें रखने पर"
+
+msgid "Required, files removed"
+msgstr "ज़रूरी, फ़ाइलें हटाने पर"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "पैक होते ही फ़ाइलें हटाने पर केवल {} चाहिए।"
+
+msgid "Save as"
+msgstr "इस रूप में सहेजें"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "पैक होते ही फ़ाइलों को फ़ोल्डर से हटाएँ"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "हर फ़ाइल तभी हटाई जाती है जब वह आर्काइव में हो, डिस्क पर लिखी जा चुकी हो और मूल फ़ाइल से मिलाई जा चुकी हो। फ़ाइलें ट्रैश में नहीं जातीं: ZIP ही इकलौती कॉपी रह जाती है।"
+
+msgid "The folder is left exactly as it is."
+msgstr "फ़ोल्डर जैसा है वैसा ही रहता है।"
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "इस फ़ोल्डर को {} में पैक करना बीच में रुक गया था। जो फ़ाइलें पैक हो चुकी हैं वे आर्काइव में हैं और अब फ़ोल्डर में नहीं हैं।"
+
+msgid "Packing complete"
+msgstr "पैकिंग पूरी हुई"
+
+msgid "Packing paused"
+msgstr "पैकिंग रुकी हुई है"
+
+msgid "Packing failed"
+msgstr "पैकिंग विफल हुई"
+
+msgid "Packing stopped"
+msgstr "पैकिंग रोक दी गई"
+
+msgid "Putting the files back"
+msgstr "फ़ाइलें वापस रखी जा रही हैं"
+
+msgid "Packing {}"
+msgstr "{} पैक हो रहा है"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "प्रगति सहेज ली गई है: अब तक पैक हुई फ़ाइलें आर्काइव में हैं। पैकिंग अभी या बाद में जारी रखी जा सकती है।"
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "कुछ भी नहीं रखा गया, और फ़ोल्डर में कोई बदलाव नहीं हुआ।"
+
+msgid "{} was created. The folder was not changed."
+msgstr "{} बन गया। फ़ोल्डर में कोई बदलाव नहीं हुआ।"
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{} बन गया। फ़ाइलें फ़ोल्डर से हटा दी गईं।"
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "फ़ाइलें {} में वापस रख दी गईं। आर्काइव हटा दिया गया है।"
+
+msgid "Pack and remove files…"
+msgstr "पैक करें और फ़ाइलें हटाएँ…"
+
+msgid "Pack"
+msgstr "पैक करें"
+
+msgid "Put the files back"
+msgstr "फ़ाइलें वापस रखें"
+
+msgid "Continue packing"
+msgstr "पैकिंग जारी रखें"
+
+msgid "This is not a backup"
+msgstr "यह बैकअप नहीं है"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "हर फ़ाइल पैक होते ही {} से हमेशा के लिए हटा दी जाती है, ट्रैश में नहीं जाती। {} ही इकलौती कॉपी रह जाती है।"
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "पैकिंग रोकी जा सकती है और बाद में जारी रखी जा सकती है, और फ़ाइलें आर्काइव से वापस रखी जा सकती हैं।"
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "आगे बढ़ने के लिए फ़ोल्डर का नाम लिखें: {}"
+
+msgid "Folder name"
+msgstr "फ़ोल्डर का नाम"
+
+msgid "Remove and pack"
+msgstr "हटाएँ और पैक करें"
+
+msgid "Select a folder to pack"
+msgstr "पैक करने के लिए फ़ोल्डर चुनें"
+
+msgid "Save the archive as"
+msgstr "आर्काइव इस रूप में सहेजें"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{1} फ़ाइल में {0}"
+msgstr[1] "{1} फ़ाइलों में {0}"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} फ़ाइल अभी भी फ़ोल्डर में है।"
+msgstr[1] "{} फ़ाइलें अभी भी फ़ोल्डर में हैं।"
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} फ़ाइल पैक होने के बाद बदल गई थी, इसलिए आर्काइव की कॉपी उसके पास नंबर वाले नाम से रखी गई।"
+msgstr[1] "{} फ़ाइलें पैक होने के बाद बदल गई थीं, इसलिए आर्काइव की कॉपियाँ उनके पास नंबर वाले नामों से रखी गईं।"
+
+msgid "Finish putting the files back"
+msgstr "फ़ाइलें वापस रखना पूरा करें"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "{} से इस फ़ोल्डर में फ़ाइलें वापस रखना बीच में रुक गया था। जो फ़ाइलें वापस रखी जा चुकी हैं वे फिर से फ़ोल्डर में हैं।"
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "योजना दिखाए जाने के बाद फ़ोल्डर बदल गया, इसलिए कुछ भी पैक नहीं हुआ। पैक करने से पहले योजना फिर से देखें।"
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "वह पैक अब मौजूद नहीं है, इसलिए कुछ भी वापस नहीं रखा गया।"

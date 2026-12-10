@@ -685,3 +685,129 @@ msgstr "Удалить их данные и продолжить"
 
 msgid "Continue past damaged entries"
 msgstr "Продолжить, пропуская повреждённые"
+
+msgid "Pack a folder…"
+msgstr "Упаковать папку…"
+
+msgid "Required, files kept"
+msgstr "Нужно (файлы сохраняются)"
+
+msgid "Required, files removed"
+msgstr "Нужно (файлы удаляются)"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "При удалении файлов по мере упаковки требуется всего {}."
+
+msgid "Save as"
+msgstr "Сохранить как"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "Удалять файлы из папки по мере упаковки"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "Каждый файл удаляется только после того, как он записан в архив, сброшен на диск и сверен с оригиналом. Файлы не попадают в корзину: ZIP становится единственной копией."
+
+msgid "The folder is left exactly as it is."
+msgstr "Папка остаётся в точности как есть."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "Упаковка этой папки в {} была прервана. Уже упакованные файлы находятся в архиве и больше не находятся в папке."
+
+msgid "Packing complete"
+msgstr "Упаковка завершена"
+
+msgid "Packing paused"
+msgstr "Упаковка приостановлена"
+
+msgid "Packing failed"
+msgstr "Ошибка упаковки"
+
+msgid "Packing stopped"
+msgstr "Упаковка остановлена"
+
+msgid "Putting the files back"
+msgstr "Возврат файлов"
+
+msgid "Packing {}"
+msgstr "Упаковка {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "Прогресс сохранён: уже упакованные файлы находятся в архиве. Упаковку можно продолжить сейчас или позже."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "Ничего не сохранено, папка не изменена."
+
+msgid "{} was created. The folder was not changed."
+msgstr "{} создан. Папка не изменена."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{} создан. Файлы удалены из папки."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "Файлы возвращены в {}. Архив удалён."
+
+msgid "Pack and remove files…"
+msgstr "Упаковать и удалить файлы…"
+
+msgid "Pack"
+msgstr "Упаковать"
+
+msgid "Put the files back"
+msgstr "Вернуть файлы"
+
+msgid "Continue packing"
+msgstr "Продолжить упаковку"
+
+msgid "This is not a backup"
+msgstr "Это не резервная копия"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "Каждый файл безвозвратно удаляется из {} по мере упаковки, а не перемещается в корзину. {} становится единственной копией."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "Упаковку можно приостановить и продолжить позже, а файлы можно вернуть из архива."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "Чтобы продолжить, введите имя папки: {}"
+
+msgid "Folder name"
+msgstr "Имя папки"
+
+msgid "Remove and pack"
+msgstr "Удалить и упаковать"
+
+msgid "Select a folder to pack"
+msgstr "Выбрать папку для упаковки"
+
+msgid "Save the archive as"
+msgstr "Сохранить архив как"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{} в {} файле"
+msgstr[1] "{} в {} файлах"
+msgstr[2] "{} в {} файлах"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} файл всё ещё в папке."
+msgstr[1] "{} файла всё ещё в папке."
+msgstr[2] "{} файлов всё ещё в папке."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} файл изменился после упаковки, поэтому копия из архива положена рядом под именем с номером."
+msgstr[1] "{} файла изменились после упаковки, поэтому копии из архива положены рядом под именами с номерами."
+msgstr[2] "{} файлов изменились после упаковки, поэтому копии из архива положены рядом под именами с номерами."
+
+msgid "Finish putting the files back"
+msgstr "Завершить возврат файлов"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Возврат файлов из {} в эту папку был прерван. Уже возвращённые файлы снова находятся в папке."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Папка изменилась после того, как был показан её план, поэтому ничего не упаковано. Посмотрите план ещё раз перед упаковкой."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Этой упаковки больше нет, поэтому ничего не возвращено."

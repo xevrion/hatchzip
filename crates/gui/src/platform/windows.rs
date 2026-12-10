@@ -115,6 +115,21 @@ pub fn font_family(language: &str) -> &'static str {
     }
 }
 
+/// A path as Explorer shows it. Canonical paths here come back verbatim,
+/// `\\?\C:\...` or `\\?\UNC\server\share\...`, which nobody types and
+/// other programs refuse; the prefix only tells Windows not to parse the
+/// rest, so the plain form names the same file.
+pub fn shown_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text,
+    }
+}
+
 /// `%APPDATA%\HatchZip`, which roams with the user's profile.
 pub fn config_dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
@@ -315,6 +330,24 @@ mod tests {
 
     fn local_appdata(root: &Path) -> PathBuf {
         root.join("AppData").join("Local")
+    }
+
+    #[test]
+    fn paths_are_shown_without_the_verbatim_prefix() {
+        assert_eq!(
+            shown_path(Path::new(r"\\?\C:\Users\me\Photos.zip")),
+            r"C:\Users\me\Photos.zip"
+        );
+        assert_eq!(
+            shown_path(Path::new(r"\\?\UNC\nas\share\Photos.zip")),
+            r"\\nas\share\Photos.zip"
+        );
+        assert_eq!(shown_path(Path::new(r"D:\Photos.zip")), r"D:\Photos.zip");
+        // Only a drive or a share is safe to show plainly.
+        assert_eq!(
+            shown_path(Path::new(r"\\?\Volume{1}\Photos.zip")),
+            r"\\?\Volume{1}\Photos.zip"
+        );
     }
 
     fn default_folder(root: &Path) -> PathBuf {

@@ -2,8 +2,9 @@ import { Button, CheckBox, LineEdit, ListView, Palette, ScrollView } from "std-w
 import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon, DropIcon } from "theme.slint";
 import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt } from "parts.slint";
+import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
 
-export enum Screen { empty, loading, opened, error }
+export enum Screen { empty, loading, opened, error, pack }
 
 // Fresh: nothing extracted yet. Resume: a run stopped halfway. Orphan: every
 // file is out and only the side files are left to clean up.
@@ -343,6 +344,12 @@ export component MainWindow inherits Window {
     // changing the right-click menu.
     in property <string> notice;
     in property <bool> notice-bad;
+    // A folder being packed into a ZIP.
+    in property <PackView> pack;
+    // Off keeps the folder: the archive is written next to it and nothing
+    // in the folder changes.
+    in-out property <bool> pack-remove;
+    in property <bool> pack-confirm-shown;
     // Set by the opened screen; see where the notice is placed.
     property <length> footer-top;
 
@@ -375,8 +382,19 @@ export component MainWindow inherits Window {
     callback about();
     callback check-for-updates();
     callback quit();
+    callback pack-folder();
+    callback pack-change-output();
+    callback pack-remove-toggled();
+    callback pack-start();
+    callback pack-confirmed(string);
+    callback pack-confirm-cancel();
+    callback pack-pause();
+    callback pack-resume();
+    callback pack-put-back();
+    callback pack-open-folder();
+    callback pack-back();
 
-    title: root.screen == Screen.opened ? root.archive-name + " - HatchZip" : "HatchZip";
+    title: root.screen == Screen.opened ? root.archive-name + " - HatchZip" : root.screen == Screen.pack ? root.pack.folder-name + " - HatchZip" : "HatchZip";
     preferred-width: 980px;
     preferred-height: 660px;
     min-width: 640px;
@@ -393,6 +411,13 @@ export component MainWindow inherits Window {
                 enabled: root.can-open;
                 activated => {
                     root.open-archive();
+                }
+            }
+            MenuItem {
+                title: @tr("Pack a folder…");
+                enabled: root.can-open;
+                activated => {
+                    root.pack-folder();
                 }
             }
             MenuItem {
@@ -482,11 +507,18 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 padding-top: 6px;
+                spacing: 8px;
                 Button {
                     text: @tr("Open archive…");
                     primary: true;
                     clicked => {
                         root.open-archive();
+                    }
+                }
+                Button {
+                    text: @tr("Pack a folder…");
+                    clicked => {
+                        root.pack-folder();
                     }
                 }
             }
@@ -898,6 +930,35 @@ export component MainWindow inherits Window {
         }
     }
 
+    if root.screen == Screen.pack: PackScreen {
+        pack: root.pack;
+        remove <=> root.pack-remove;
+        change-output => {
+            root.pack-change-output();
+        }
+        remove-toggled => {
+            root.pack-remove-toggled();
+        }
+        begin => {
+            root.pack-start();
+        }
+        pause => {
+            root.pack-pause();
+        }
+        resume => {
+            root.pack-resume();
+        }
+        put-back => {
+            root.pack-put-back();
+        }
+        open-folder => {
+            root.pack-open-folder();
+        }
+        back => {
+            root.pack-back();
+        }
+    }
+
     if root.notice != "": Rectangle {
         // Fades in rather than popping up over the window.
         property <bool> shown;
@@ -945,6 +1006,16 @@ export component MainWindow inherits Window {
         }
         cancel => {
             root.password-cancel();
+        }
+    }
+
+    if root.pack-confirm-shown: PackConfirm {
+        pack: root.pack;
+        confirm(text) => {
+            root.pack-confirmed(text);
+        }
+        cancel => {
+            root.pack-confirm-cancel();
         }
     }
 

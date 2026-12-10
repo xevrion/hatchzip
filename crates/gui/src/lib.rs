@@ -8,6 +8,7 @@ mod drag;
 mod entries;
 pub mod locale;
 pub mod main_window;
+mod pack;
 mod password;
 mod platform;
 mod replace;
