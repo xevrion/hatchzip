@@ -28,8 +28,17 @@ import urllib.parse
 
 SITE = os.path.dirname(os.path.abspath(__file__))
 PAGES = {"en": "sponsor.html", "zh": "zh-sponsor.html"}
+# The home pages, where msstore_url adds a line under the download buttons.
+HOMES = {"en": "index.html", "zh": "zh.html"}
 VALUES = ("url", "upi_id", "qr")
-MARKER = re.compile(r"(<!--support:methods-->)(.*?)(<!--/support-->)", re.S)
+
+
+def marker(name):
+    return re.compile(rf"(<!--support:{name}-->)(.*?)(<!--/support-->)", re.S)
+
+
+MARKER = marker("methods")
+STORE = marker("store")
 
 TEXT = {
     "en": {
@@ -37,12 +46,16 @@ TEXT = {
         "upi_app": "Pay with a UPI app",
         "show": "Show the {name} code",
         "alt": "{name} QR code",
+        "store": "Get the signed version on the Microsoft Store",
+        "free": ". The download above stays free.",
     },
     "zh": {
         "upi_id": "UPI ID",
         "upi_app": "用 UPI 应用支付",
         "show": "显示{name}收款码",
         "alt": "{name}收款二维码",
+        "store": "在 Microsoft Store 获取已签名的版本",
+        "free": "。上面的下载仍然免费。",
     },
 }
 
@@ -130,6 +143,31 @@ def block(config, lang, qr_root):
     return '\n<ul class="pays">\n' + "\n".join(items) + "\n</ul>\n"
 
 
+def store_block(config, lang):
+    url = config.get("msstore_url", "")
+    if not isinstance(url, str):
+        fail("msstore_url is not a string")
+    url = url.strip()
+    if not url:
+        return "\n"
+    if not url.startswith("https://"):
+        fail("msstore_url must start with https://")
+    t, e = TEXT[lang], html.escape
+    track = f'data-umami-event="support-msstore" data-umami-event-page="{lang}"'
+    return (
+        f'\n<p class="note store"><a href="{e(url)}" {track}>{e(t["store"])}</a>'
+        f'{e(t["free"])}</p>\n'
+    )
+
+
+def fill(name, pattern, body, label):
+    with open(os.path.join(SITE, name), encoding="utf-8") as f:
+        text = f.read()
+    if len(pattern.findall(text)) != 1:
+        fail(f"{name} needs exactly one <!--support:{label}--> ... <!--/support--> block")
+    return text, pattern.sub(lambda m: m.group(1) + body + m.group(3), text)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true", help="exit 1 if a page would change")
@@ -149,12 +187,9 @@ def main():
     # Render everything first, so a bad entry leaves every page untouched.
     pages = {}
     for lang, name in PAGES.items():
-        with open(os.path.join(SITE, name), encoding="utf-8") as f:
-            text = f.read()
-        if len(MARKER.findall(text)) != 1:
-            fail(f"{name} needs exactly one <!--support:methods--> ... <!--/support--> block")
-        new = MARKER.sub(lambda m: m.group(1) + block(config, lang, qr_root) + m.group(3), text)
-        pages[name] = (text, new)
+        pages[name] = fill(name, MARKER, block(config, lang, qr_root), "methods")
+    for lang, name in HOMES.items():
+        pages[name] = fill(name, STORE, store_block(config, lang), "store")
 
     if args.check:
         stale = [name for name, (old, new) in pages.items() if old != new]

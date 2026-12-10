@@ -26,6 +26,8 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 
 After editing `support.json`, run `python3 site/support.py` and commit the rewritten sponsor pages with it. `python3 site/support.py --check` exits 1 when a page does not match `support.json`, for CI. A `qr` image must exist under `site/` (for example `img/support/upi.png`) or the script stops and changes nothing. To try values without touching the real files, run it on a copy: `python3 site/support.py --config /some/dir/support.json --out /some/dir`, with the copy's `qr` paths relative to its folder.
 
+`msstore_url`, once the Microsoft Store listing is live, adds a line under the download buttons of `index.html` and `zh.html` (between the `<!--support:store-->` markers) linking to it and saying the download stays free. Empty, it adds nothing. The same script writes it.
+
 ## Preview locally
 
 ```sh
