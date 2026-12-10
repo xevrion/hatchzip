@@ -76,7 +76,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 # Drags entries out of the contents tree into Explorer through OLE; already
 # in the tree through Slint's accessibility and font crates, at this version.
 [target."cfg(windows)".dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_Packaging_Appx",
