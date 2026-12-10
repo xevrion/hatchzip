@@ -121,13 +121,37 @@ struct Open {
 /// the decoder has read up to the point's byte and not past it.
 struct Tally<R> {
     inner: R,
-    /// Archive offset of the next byte.
+    /// Archive offset of the next byte read from `inner`.
     pos: u64,
     crc: crc32fast::Hasher,
+    /// A byte read from `inner` and counted, that the decoder has yet to be
+    /// given: see [`peek`](Self::peek).
+    peeked: Option<u8>,
+}
+
+impl<R: Read> Tally<R> {
+    /// The next byte, read once: the decoder is handed this same byte by
+    /// its next read, so what is checked here is what it decodes.
+    fn peek(&mut self) -> io::Result<u8> {
+        if let Some(b) = self.peeked {
+            return Ok(b);
+        }
+        let mut b = [0u8];
+        self.inner.read_exact(&mut b)?;
+        self.crc.update(&b);
+        self.pos += 1;
+        self.peeked = Some(b[0]);
+        Ok(b[0])
+    }
 }
 
 impl<R: Read> Read for Tally<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let (Some(b), Some(first)) = (self.peeked, buf.first_mut()) {
+            *first = b;
+            self.peeked = None;
+            return Ok(1);
+        }
         let n = self.inner.read(buf)?;
         self.crc.update(&buf[..n]);
         self.pos += n as u64;
@@ -170,8 +194,10 @@ pub(super) struct Walker<R: Read> {
     /// point it passed.
     sums: Sums,
     /// What the checking walk read: before each point is taken, the packed
-    /// bytes up to it must be the same.
+    /// bytes up to it must be the same. Both walks pass the same points in
+    /// the same order, so the next one to compare is at `expected`.
     expect: Option<Vec<(u64, u32)>>,
+    expected: usize,
     /// Where a walk that expects nothing leaves what it read once it ends.
     store: Option<Arc<Mutex<Option<Sums>>>>,
     block: Block,
@@ -240,6 +266,7 @@ impl<R: Read + Seek> Walker<R> {
             inner: reader,
             pos: began,
             crc: crc32fast::Hasher::new(),
+            peeked: None,
         };
         let decoder = Lzma2Reader::new(tally.take(block.len - packed), block.dict, None);
         Ok(Self {
@@ -249,6 +276,7 @@ impl<R: Read + Seek> Walker<R> {
                 ranges: Vec::new(),
             },
             expect: None,
+            expected: 0,
             store: None,
             block,
             starts,
@@ -301,11 +329,17 @@ impl<R: Read + Seek> Walker<R> {
             );
         }
         let sum = std::mem::take(&mut tally.crc).finalize();
-        if self
-            .expect
-            .as_ref()
-            .is_some_and(|ranges| !ranges.contains(&(at, sum)))
-        {
+        if let Some(ranges) = &self.expect {
+            if ranges.get(self.expected) != Some(&(at, sum)) {
+                return Err(anyhow::Error::new(ReadChanged));
+            }
+            self.expected += 1;
+        }
+        // The chunk map says a chunk that resets the dictionary starts
+        // here, but it read the archive separately. The decoder's own read
+        // has to agree, or a resume from here would not decode.
+        let control = tally.peek().context("reading the 7z block")?;
+        if !(control == 0x01 || control >= 0xE0) {
             return Err(anyhow::Error::new(ReadChanged));
         }
         self.sums.ranges.push((at, sum));
@@ -757,6 +791,33 @@ mod tests {
             }
         };
         assert!(err.is::<ReadChanged>(), "{err:#}");
+    }
+
+    /// A point the chunk map lists is refused when the control byte the
+    /// decoder itself reads there does not reset the dictionary: a resume
+    /// from it would not decode.
+    #[test]
+    fn a_point_is_refused_unless_the_decoder_reads_a_reset_there() {
+        let (file, data, block) = sample();
+        let first = block.points[0];
+        let mut changed = file.clone();
+        let at = (block.start + first.packed) as usize;
+        assert_eq!(changed[at], 0x01);
+        // A stored chunk that keeps the dictionary decodes to the same bytes.
+        changed[at] = 0x02;
+        let mut walker = Walker::new(Cursor::new(&changed), block, None).unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        let err = loop {
+            match walker.next(333) {
+                Ok(Event::Point) => panic!("the point was handed out"),
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(Event::Data(d)) => out.extend(d),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<ReadChanged>(), "{err:#}");
+        assert_eq!(out, data[..first.output as usize]);
     }
 
     /// Where a resumed walk begins: in the file the point lies inside, or

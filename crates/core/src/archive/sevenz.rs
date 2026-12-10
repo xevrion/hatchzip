@@ -829,6 +829,11 @@ impl Format for SevenZ {
             let at = self.resume_point(unit, &s).ok_or(Unmapped::Invalid)?;
             Ok((s, at))
         });
+        // What is reported is what was followed: from the point on.
+        let (packed, unpacked) = match &mapped {
+            Ok((s, Some(at))) => (s.len - at.packed, s.output - at.output),
+            _ => (packed, unit.size()),
+        };
         let restarts = match mapped {
             Err(why) => Restarts::Unmapped(why),
             // The packed data lies before the saved tail, so a reader
@@ -855,7 +860,7 @@ impl Format for SevenZ {
         };
         Some(BlockRestarts {
             packed,
-            unpacked: unit.size(),
+            unpacked,
             method: method_names(block),
             restarts,
         })
@@ -863,11 +868,6 @@ impl Format for SevenZ {
 }
 
 impl SevenZ {
-    /// The stream `unit`'s block is, if it can be one: see
-    /// [`Format::solid_unit`]. A resumed block is mapped from its resume
-    /// point, since the bytes before it may be gone; the point itself is
-    /// then where the map starts, and has to be a chunk that resets the
-    /// dictionary and from which the chunks reach exactly the block's end.
     /// Where in `s`, the LZMA2 data of `unit`'s block, a resumed run stopped
     /// (`Some(None)` if it did not stop in this block), or `None` if the
     /// journal's point does not lie in it.
@@ -882,6 +882,11 @@ impl SevenZ {
         (point.packed < s.len && point.output < s.output).then_some(Some(point))
     }
 
+    /// The stream `unit`'s block is, if it can be one: see
+    /// [`Format::solid_unit`]. A resumed block is mapped from its resume
+    /// point, since the bytes before it may be gone; the point itself is
+    /// then where the map starts, and has to be a chunk that resets the
+    /// dictionary and from which the chunks reach exactly the block's end.
     fn block_stream(&self, unit: &Unit) -> Option<BlockStream> {
         let resumed = self.resume.as_ref().filter(|r| r.unit == unit.start);
         if resumed.is_none() && unit.size() < crate::engine::stream_threshold() {

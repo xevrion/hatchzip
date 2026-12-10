@@ -1538,28 +1538,28 @@ impl Job {
         self.solid_of(i)
     }
 
-    /// How many volumes `units[i]`'s bytes lie in. A punch is made in each
-    /// volume on its own, and each rounds its range inwards, so a stream
-    /// that frees the unit's bytes keeps up to a margin at both ends of
-    /// every one of them.
-    fn volumes_spanned(&self, i: usize) -> u64 {
+    /// The most of `units[i]`'s punched bytes the filesystem may keep, if it
+    /// can punch at all: a margin at both ends of the punched range, and in
+    /// a split set, where every volume is punched on its own and rounds its
+    /// range inwards, also the part of the last punch unit that each volume
+    /// ending inside the range ends partway into. Each volume's range starts
+    /// at its own first byte, which is on a unit boundary and keeps nothing,
+    /// so volumes whose length is a whole number of units add nothing.
+    fn punch_kept(&self, i: usize, punch: Option<Punch>) -> Option<u64> {
+        let punch = punch?;
+        let unit = punch.margin.max(1);
         let (start, end) = (self.units[i].start, self.unit_end(i));
-        let parts = self.storage.parts();
-        (parts
+        let inside: u64 = self
+            .storage
+            .parts()
             .iter()
-            .filter(|p| p.start < end && p.start.saturating_add(p.len) > start)
-            .count() as u64)
-            .max(1)
-    }
-
-    /// A stream's punch support with its margin counted once for every
-    /// volume `units[i]` lies in: see [`volumes_spanned`](Self::volumes_spanned).
-    fn spanned(&self, i: usize, punch: Option<Punch>) -> Option<Punch> {
-        let volumes = self.volumes_spanned(i);
-        punch.map(|p| Punch {
-            margin: p.margin.saturating_mul(volumes),
-            ..p
-        })
+            .filter(|p| {
+                let ends = p.start.saturating_add(p.len);
+                p.start < end && ends > start && ends < end
+            })
+            .map(|p| p.len % unit)
+            .sum();
+        Some(punch.margin.saturating_mul(2).saturating_add(inside))
     }
 
     /// Where `units[i]`'s bytes end: the top of the archive for the first
@@ -1732,12 +1732,11 @@ impl Job {
         } else {
             out_left
         };
-        // A margin at each end of the punched range in every volume the
-        // unit lies in: volumes smaller than a punch unit give nothing back.
-        let rise = match self.spanned(i, self.punch_support()) {
-            Some(punch) if reclaims => {
-                let ahead = (stream_step() + p.gap + BUF_SIZE as u64)
-                    .saturating_add(punch.margin.saturating_mul(2));
+        // What the punched range keeps at its ends, and at the volume ends
+        // inside it: see `punch_kept`.
+        let rise = match self.punch_kept(i, self.punch_support()) {
+            Some(kept) if reclaims => {
+                let ahead = (stream_step() + p.gap + BUF_SIZE as u64).saturating_add(kept);
                 (p.lead.max(0) + ahead as i128).min(p.files as i128)
             }
             // Nothing is freed until the run commits, so every file is on
@@ -1867,12 +1866,17 @@ impl Job {
         // entry under its `.damaged` name; in any other, a file there is not
         // the run's.
         let damaged = self.skipped.then(|| damaged_path(&dest));
+        let kept = r.written.next_multiple_of(4096);
         [Some(part_path(&dest)), damaged, Some(dest)]
             .iter()
             .flatten()
-            .find_map(|p| fs::metadata(p).ok())
-            .map_or(0, |m| {
-                (m.len().next_multiple_of(4096)).saturating_sub(r.written.next_multiple_of(4096))
+            .find_map(|p| Some((p, fs::metadata(p).ok()?)))
+            .map_or(0, |(p, m)| {
+                let past = m.len().next_multiple_of(4096).saturating_sub(kept);
+                // Only what the file occupies is given back when it is cut:
+                // a tail with holes in it holds less than its length says.
+                let occupied = platform::allocated_bytes(p).map_or(0, |a| a.saturating_sub(kept));
+                past.min(occupied)
             })
     }
 
@@ -2443,6 +2447,15 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
             compared = Some(finished_here(dest, &meta, at)?);
             checked = true;
         } else if let Some(head) = at.head {
+            // A finished file already has its mode from the archive, which
+            // may not let its owner read it. The run gives the owner access
+            // back below anyway; reading the start comes first, so it is
+            // done here. Only a regular file is changed: a link is not
+            // followed.
+            if meta.is_file() {
+                platform::unlock_file(dest)
+                    .with_context(|| format!("reopening {}", dest.display()))?;
+            }
             check_head(
                 dest,
                 &mut platform::open_read_no_follow(dest)?,
@@ -2986,14 +2999,16 @@ impl Run<'_> {
                 // with this unit still whole from its point on.
                 if !solid.verified() {
                     let checked = solid.walk(from).and_then(|w| self.verify_stream(w));
-                    let checked = checked.map_err(|e| self.not_written(self.unskipped(e), &what));
+                    let checked =
+                        checked.map_err(|e| self.not_written(self.unskipped(next, e), &what));
                     if !checked? {
                         return Ok(Outcome::Paused);
                     }
                 }
                 let walk = solid.walk(from)?;
                 let extracted = self.stream_solid(next, walk, reclaims, &out);
-                let extracted = extracted.map_err(|e| self.not_written(self.unskipped(e), &what));
+                let extracted =
+                    extracted.map_err(|e| self.not_written(self.unskipped(next, e), &what));
                 let Some(extracted) = extracted? else {
                     return Ok(Outcome::Paused);
                 };
@@ -3319,10 +3334,22 @@ impl Run<'_> {
         }
     }
 
-    /// What stops a streamed unit in a run allowed to go past damage says
-    /// that it does not go past it there.
-    fn unskipped(&self, e: anyhow::Error) -> anyhow::Error {
-        if !self.job.skip || no_room(&e).is_some() || is_interrupt(&e) {
+    /// Damage that stops a streamed unit, `units[i]`, in a run allowed to go
+    /// past damage says that it does not go past it there. Only damage: a
+    /// checksum that fails, the decoder failing on data the format vouches
+    /// is damaged when it does ([`Format::damage_proof`]), or the archive
+    /// reading differently in the two passes. A full disk or a refused
+    /// file is no damage and is left as it is.
+    fn unskipped(&self, i: usize, e: anyhow::Error) -> anyhow::Error {
+        let proof = self.job.format.damage_proof(&self.job.units[i]);
+        let damage = e.chain().any(|c| {
+            c.is::<archive::WrongChecksum>()
+                || c.is::<archive::ReadChanged>()
+                || c.downcast_ref::<io::Error>()
+                    .zip(proof)
+                    .is_some_and(|(io, proof)| archive::read_fault(io, proof).is_some())
+        });
+        if !self.job.skip || !damage {
             return e;
         }
         e.context(
@@ -3517,7 +3544,7 @@ impl Run<'_> {
                 item.path.display()
             )
         })?;
-        self.ensure_room(out, &what, left, punching, 0)?;
+        self.ensure_room(out, &what, left, punching.map(|p| 2 * p.margin), 0)?;
 
         let mut buf = vec![0; BUF_SIZE];
         loop {
@@ -3568,7 +3595,13 @@ impl Run<'_> {
                             Err(e) => return Err(e),
                         };
                     since_point = 0;
-                    self.ensure_room(out, &what, item.size - written, punching, 0)?;
+                    self.ensure_room(
+                        out,
+                        &what,
+                        item.size - written,
+                        punching.map(|p| 2 * p.margin),
+                        0,
+                    )?;
                 }
                 // A deflate block runs as long as its encoder likes; zlib-ng
                 // and zlib-rs write level 1 as a single block. Until it ends
@@ -3735,7 +3768,7 @@ impl Run<'_> {
             out,
             "the archive",
             left,
-            self.job.spanned(i, punching),
+            self.job.punch_kept(i, punching),
             stale,
         )?;
 
@@ -3803,7 +3836,13 @@ impl Run<'_> {
                                 shared: self.job.shared,
                                 stop: self.stop,
                             };
-                            let file = open_part(&dest, &part, &taken).with_context(what)?;
+                            let file = match open_part(&dest, &part, &taken) {
+                                Ok(file) => file,
+                                // A stop request while the start of the
+                                // file was read: nothing was cut yet.
+                                Err(e) if is_interrupt(&e) => return Ok(None),
+                                Err(e) => return Err(e).with_context(what),
+                            };
                             open = Some(OpenFile {
                                 item,
                                 dest,
@@ -3916,7 +3955,13 @@ impl Run<'_> {
                     }
                     since_point = 0;
                     checked = 0;
-                    self.ensure_room(out, "the archive", left, self.job.spanned(i, punching), 0)?;
+                    self.ensure_room(
+                        out,
+                        "the archive",
+                        left,
+                        self.job.punch_kept(i, punching),
+                        0,
+                    )?;
                 }
                 Event::End => break,
             }
@@ -4019,16 +4064,18 @@ impl Run<'_> {
         out: &Path,
         what: &str,
         left: u64,
-        punching: Option<Punch>,
+        kept: Option<u64>,
         credit: u64,
     ) -> Result<()> {
         let avail = fsutil::available_space(out)?
             .saturating_add(credit)
             .saturating_sub(self.keep_free);
         let left = left.next_multiple_of(4096);
-        let need = match punching {
-            Some(punch) => (stream_step() + BUF_SIZE as u64)
-                .saturating_add(punch.margin.saturating_mul(2))
+        // `kept` is what a punch may leave allocated, `None` when nothing
+        // is punched.
+        let need = match kept {
+            Some(kept) => (stream_step() + BUF_SIZE as u64)
+                .saturating_add(kept)
                 .min(left),
             None => left,
         };
@@ -5776,11 +5823,20 @@ fn is_interrupt(e: &anyhow::Error) -> bool {
         .any(|io| io.kind() == io::ErrorKind::Interrupted)
 }
 
-/// The target of a symlink a stream hands over as its data.
+/// The target of a symlink a stream hands over as its data, refused here
+/// if making the link at the end would refuse it: by then the archive
+/// bytes it came from are gone. A symlink cannot point at an empty path or
+/// one with a NUL byte in it on any system that has them.
 fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
-    String::from_utf8(link.unwrap_or_default())
-        .map(PathBuf::from)
-        .map_err(|_| anyhow!("the link target is not valid UTF-8"))
+    let target = String::from_utf8(link.unwrap_or_default())
+        .map_err(|_| anyhow!("the link target is not valid UTF-8"))?;
+    if target.is_empty() {
+        bail!("the link has an empty target");
+    }
+    if target.contains('\0') {
+        bail!("the link target contains a NUL byte");
+    }
+    Ok(PathBuf::from(target))
 }
 
 /// A write error that means the volume ran out of room, however deep the

@@ -72,9 +72,17 @@ fn build(dir: &Path, files: &Files) -> PathBuf {
     build_blocks(dir, files, &["a/", "game/", "z/"], &[])
 }
 
-/// One solid block per prefix, in this order, with the files `links` names
-/// stored as symlinks whose target is their data.
-fn build_blocks(dir: &Path, files: &Files, blocks: &[&str], links: &[&str]) -> PathBuf {
+/// The usual three blocks, with the Unix modes `modes` gives some files.
+fn build_modes(dir: &Path, files: &Files, modes: &[(&str, u32)]) -> PathBuf {
+    build_blocks(dir, files, &["a/", "game/", "z/"], modes)
+}
+
+/// A symlink's mode: its target is its data.
+const LINK: u32 = 0o120_777;
+
+/// One solid block per prefix, in this order, with the Unix modes `modes`
+/// gives some files: [`LINK`] makes one a symlink.
+fn build_blocks(dir: &Path, files: &Files, blocks: &[&str], modes: &[(&str, u32)]) -> PathBuf {
     let path = dir.join("game.7z");
     let mut w = ArchiveWriter::create(&path).unwrap();
     // Two threads, not one: lzma-rust2 0.26's single-threaded writer given a
@@ -93,10 +101,10 @@ fn build_blocks(dir: &Path, files: &Files, blocks: &[&str], links: &[&str]) -> P
             .iter()
             .map(|(n, _)| {
                 let mut e = ArchiveEntry::new_file(n);
-                if links.contains(&n.as_str()) {
-                    // FILE_ATTRIBUTE_UNIX_EXTENSION with a symlink's mode.
+                if let Some((_, mode)) = modes.iter().find(|(m, _)| *m == n.as_str()) {
+                    // FILE_ATTRIBUTE_UNIX_EXTENSION with the mode above it.
                     e.has_windows_attributes = true;
-                    e.windows_attributes = 0x8000 | (0o120_777 << 16);
+                    e.windows_attributes = 0x8000 | (mode << 16);
                 }
                 e
             })
@@ -795,17 +803,36 @@ fn the_space_check_counts_a_punch_margin_in_every_volume() {
     };
     let tmp = TempDir::new().unwrap();
     let single = needed(&build(tmp.path(), &files));
-    let tmp = TempDir::new().unwrap();
-    let archive = build(tmp.path(), &files);
-    let volumes = (fs::metadata(&archive).unwrap().len() / (1024 * 1024)) as usize;
-    let first = split_up(&archive, volumes);
-    let split = needed(&first);
-    // The block lies in all volumes but perhaps the first and the last,
-    // each with a margin of at least 64 KiB at both ends.
-    let extra = (volumes as u64 - 3) * 2 * 65_536;
+    // Each volume is punched from its own first byte, on a unit boundary,
+    // so only where a volume ends partway into a punch unit does it keep
+    // anything more. 1 MiB is a whole number of units on APFS, ext4 and
+    // NTFS (64 KiB, the block size, 1 MiB).
+    let split_every = |size: usize| {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let bytes = fs::read(&archive).unwrap();
+        fs::remove_file(&archive).unwrap();
+        let mut first = None;
+        for (i, chunk) in bytes.chunks(size).enumerate() {
+            let mut name = archive.as_os_str().to_owned();
+            name.push(format!(".{:03}", i + 1));
+            fs::write(&name, chunk).unwrap();
+            first.get_or_insert(PathBuf::from(name));
+        }
+        (needed(&first.unwrap()), bytes.len() / size, tmp)
+    };
+    let (aligned, _, _tmp) = split_every(1024 * 1024);
     assert!(
-        split >= single + extra,
-        "{volumes} volumes need {split}, one file {single}: less than {extra} more"
+        aligned <= single + 4096,
+        "volumes of whole units need {aligned}, one file {single}"
+    );
+    // 4 KiB past a whole unit, every volume that ends inside the block
+    // keeps those 4 KiB, whatever the unit is.
+    let (unaligned, volumes, _tmp) = split_every(1024 * 1024 + 4096);
+    let extra = (volumes as u64 - 3) * 4096;
+    assert!(
+        unaligned >= single + extra,
+        "{volumes} volumes need {unaligned}, one file {single}: less than {extra} more"
     );
 }
 
@@ -859,30 +886,44 @@ fn a_resumed_stream_counts_the_bytes_it_cuts_back_as_free() {
 }
 
 /// A link target the extraction would refuse stops the run in the pass
-/// that checks the block, before any of it is freed.
+/// that checks the block, before any of it is freed. It is no damage, so a
+/// run allowed to go past damage does not call it that.
 #[test]
 fn a_bad_link_target_is_found_before_anything_is_freed() {
-    let mut files = Files::new();
-    files.insert("a/readme.txt".into(), b"first block\n".to_vec());
-    files.insert("game/0-text.bin".into(), text(3 * 1024 * 1024, 61));
-    files.insert("game/m-link".into(), b"\xff\xfenot utf-8".to_vec());
-    files.insert("game/z-noise.bin".into(), noise(3 * 1024 * 1024, 62));
-    files.insert("z/end.txt".into(), b"last block\n".to_vec());
-    let tmp = TempDir::new().unwrap();
-    let archive = build_blocks(tmp.path(), &files, &["a/", "game/", "z/"], &["game/m-link"]);
-    let before = fs::read(&archive).unwrap();
-    let out = tmp.path().join("out");
-    let run = extract(&archive, &out, &stream_env(&[]));
-    assert!(!run.status.success());
-    let said = String::from_utf8_lossy(&run.stderr);
-    assert!(said.contains("not valid UTF-8"), "{said}");
-    let j = journal(&archive);
-    assert!(j["resume"].is_null(), "a point was taken: {j}");
-    let len = j["committed_len"].as_u64().unwrap() as usize;
-    assert!(
-        fs::read(&archive).unwrap()[..] == before[..len],
-        "the block changed"
-    );
+    for (target, why) in [
+        (&b"\xff\xfenot utf-8"[..], "not valid UTF-8"),
+        (&b"to\0where"[..], "contains a NUL byte"),
+    ] {
+        for skip in [false, true] {
+            let mut files = Files::new();
+            files.insert("a/readme.txt".into(), b"first block\n".to_vec());
+            files.insert("game/0-text.bin".into(), text(3 * 1024 * 1024, 61));
+            files.insert("game/m-link".into(), target.to_vec());
+            files.insert("game/z-noise.bin".into(), noise(3 * 1024 * 1024, 62));
+            files.insert("z/end.txt".into(), b"last block\n".to_vec());
+            let tmp = TempDir::new().unwrap();
+            let archive = build_modes(tmp.path(), &files, &[("game/m-link", LINK)]);
+            let before = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+            if skip {
+                args.push("--skip-damaged");
+            }
+            let run = hatchzip(&args, &stream_env(&[]));
+            assert!(!run.status.success(), "{why}");
+            let said = String::from_utf8_lossy(&run.stderr);
+            assert!(said.contains(why), "{said}");
+            assert!(!said.contains("does not go past damage"), "{said}");
+            let j = journal(&archive);
+            assert!(j["resume"].is_null(), "{why}: a point was taken: {j}");
+            let len = j["committed_len"].as_u64().unwrap() as usize;
+            assert!(
+                fs::read(&archive).unwrap()[..] == before[..len],
+                "{why}: the block changed"
+            );
+        }
+    }
 }
 
 /// `check` on a half extracted archive maps the block from where the run
@@ -893,10 +934,96 @@ fn check_maps_a_half_extracted_block_from_its_point() {
     let tmp = TempDir::new().unwrap();
     let archive = build(tmp.path(), &files);
     let out = tmp.path().join("out");
-    crash_inside_a_file(&archive, &out);
+    let (j, _) = crash_inside_a_file(&archive, &out);
     let report = check_json(&archive, &stream_env(&[]));
     let block = &report["solid_blocks"][0];
     assert!(block["no_restart_points_reason"].is_null(), "{report}");
     assert!(block["restart_points"].as_u64().unwrap() >= 1, "{report}");
     assert_eq!(block["restart_points_complete"], true, "{report}");
+    // What it reports is what it followed: the block's output from the point.
+    let output: u64 = files
+        .iter()
+        .filter(|(n, _)| n.starts_with("game/"))
+        .map(|(_, d)| d.len() as u64)
+        .sum();
+    let rest = output - j["resume"]["stream"]["tar_pos"].as_u64().unwrap();
+    assert_eq!(block["uncompressed_size_bytes"], rest, "{report}");
+    assert_eq!(block["searched_uncompressed_size_bytes"], rest, "{report}");
+}
+
+/// The bytes past a resumed file's point count as free only as far as the
+/// file occupies them: a tail with holes in it gives nothing back when it
+/// is cut, and counting its length could spend the reserve.
+#[test]
+fn a_sparse_tail_past_the_point_counts_only_what_it_occupies() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let (j, part) = crash_inside_a_file(&archive, &out);
+    let file = fs::OpenOptions::new().write(true).open(&part).unwrap();
+    let len = file.metadata().unwrap().len();
+    // 256 MiB more length that holds nothing.
+    file.set_len(len + 256 * 1024 * 1024).unwrap();
+    drop(file);
+    let big = 1u64 << 40;
+    let big_s = big.to_string();
+    let plan = check_json(&archive, &stream_env(&[("HATCHZIP_FREE", &big_s)]));
+    let credited = plan["space_plan"]["available_bytes"].as_u64().unwrap() - big;
+    let written = j["resume"]["written"].as_u64().unwrap();
+    let occupied = allocated(&part).unwrap_or(len);
+    assert!(
+        credited <= occupied.saturating_sub(written.next_multiple_of(4096)),
+        "{credited} counted as free past the point; the file occupies {occupied}"
+    );
+    assert!(
+        credited < 256 * 1024 * 1024,
+        "the holes were counted: {credited}"
+    );
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A file the archive gives no permissions at all, finished and renamed
+/// before its block committed, is taken back on resume: its start is
+/// checked against the point first, which needs reading it.
+#[cfg(unix)]
+#[test]
+fn a_finished_file_without_permissions_is_taken_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut files = Files::new();
+    files.insert("a/readme.txt".into(), b"first block\n".to_vec());
+    files.insert("game/0-text.bin".into(), text(3 * 1024 * 1024, 71));
+    files.insert("game/z-locked.bin".into(), text(4 * 1024 * 1024 + 99, 72));
+    files.insert("z/end.txt".into(), b"last block\n".to_vec());
+    let tmp = TempDir::new().unwrap();
+    let path = build_modes(tmp.path(), &files, &[("game/z-locked.bin", 0o100_000)]);
+    let out = tmp.path().join("out");
+    // The streamed block's commit is the second: the first takes the last
+    // block and the entries without data.
+    let crash = stream_env(&[
+        ("HATCHZIP_CRASH_AT", "after-extract"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ]);
+    assert!(!extract(&path, &out, &crash).status.success());
+    let j = journal(&path);
+    assert_eq!(
+        j["resume"]["stream"]["at"]["file"]["path"], "game/z-locked.bin",
+        "{j}"
+    );
+    let locked = out.join("game/z-locked.bin");
+    assert_eq!(
+        fs::metadata(&locked).unwrap().permissions().mode() & 0o777,
+        0
+    );
+
+    assert_ok(&extract(&path, &out, &stream_env(&[])));
+    assert_eq!(
+        fs::metadata(&locked).unwrap().permissions().mode() & 0o777,
+        0
+    );
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_tree(&out, &files);
+    assert_consumed(&path);
 }

@@ -9,8 +9,6 @@ pub mod names;
 mod rar;
 pub mod resumable;
 mod sevenz;
-// The engine starts walking blocks with it in a later change.
-#[allow(dead_code)]
 mod sevenz_walk;
 pub mod storage;
 pub(crate) mod tar;
@@ -21,6 +19,7 @@ pub mod tarzst;
 mod xz;
 mod zip;
 
+pub use sevenz_walk::ReadChanged;
 pub(crate) use zip::read_back as read_back_zip;
 
 use std::fs;
