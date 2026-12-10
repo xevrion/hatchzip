@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Microsoft Store package. build-msix.ps1 copies this next to the
+  programs, sets Identity's Version from the release, and packs it.
+
+  Before the first Store upload, replace the three values marked
+  PARTNER CENTER with the ones on Partner Center's Product management,
+  Product identity page:
+    Package/Identity/Name                 -> Identity Name
+    Package/Identity/Publisher            -> Identity Publisher
+    Package/Properties/PublisherDisplayName -> Publisher display name
+  They aren't secret: anyone who installs the app can read them.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap2="http://schemas.microsoft.com/appx/manifest/uap/windows10/2"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap2 uap3 uap5 desktop4 rescap">
+
+  <!-- PARTNER CENTER: Name and Publisher. Version is set by build-msix.ps1. -->
+  <Identity
+    Name="HatchZip.Placeholder"
+    Publisher="CN=00000000-0000-0000-0000-000000000000"
+    Version="1.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>HatchZip</DisplayName>
+    <!-- PARTNER CENTER: Publisher display name. -->
+    <PublisherDisplayName>Yash Bavadiya</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Extract large archives in place, removing the archive as it goes.</Description>
+  </Properties>
+
+  <!-- 1809 is the oldest Windows 10 the Store still sells to that has every
+       extension below; the programs themselves run on any Windows 10. -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <!-- The desktop app: Start menu entry, Open with, and the Explorer
+         right-click entries, which run the same command lines as the ones
+         the free build's Settings window registers (crates/shell). -->
+    <Application Id="HatchZip" Executable="hatchzip-gui.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="HatchZip"
+        Description="Extract large archives in place, removing the archive as it goes."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <!-- Explorer starts one copy per selected archive, as it does for
+               the free build's registry entries. -->
+          <uap3:FileTypeAssociation Name="archives" MultiSelectModel="Document">
+            <uap:DisplayName>Archive</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.7z</uap:FileType>
+              <uap:FileType>.rar</uap:FileType>
+              <uap:FileType>.r00</uap:FileType>
+              <uap:FileType>.tar</uap:FileType>
+              <uap:FileType>.tgz</uap:FileType>
+              <uap:FileType>.gz</uap:FileType>
+              <uap:FileType>.tbz2</uap:FileType>
+              <uap:FileType>.tbz</uap:FileType>
+              <uap:FileType>.bz2</uap:FileType>
+              <uap:FileType>.txz</uap:FileType>
+              <uap:FileType>.xz</uap:FileType>
+              <uap:FileType>.zst</uap:FileType>
+              <uap:FileType>.tzst</uap:FileType>
+              <uap:FileType>.001</uap:FileType>
+            </uap:SupportedFileTypes>
+            <uap2:SupportedVerbs>
+              <uap3:Verb Id="ExtractFiles" Parameters="--extract-files &quot;%1&quot;">Extract files with HatchZip…</uap3:Verb>
+              <uap3:Verb Id="ExtractHere" Parameters="--extract-here &quot;%1&quot;">Extract here with HatchZip</uap3:Verb>
+              <uap3:Verb Id="ExtractHereKeep" Parameters="--keep-archive --extract-here &quot;%1&quot;">Extract here with HatchZip (keep archive)</uap3:Verb>
+              <uap3:Verb Id="ExtractTo" Parameters="--extract-to &quot;%1&quot;">Extract to a new folder with HatchZip</uap3:Verb>
+              <uap3:Verb Id="Test" Parameters="--test &quot;%1&quot;">Test archive with HatchZip</uap3:Verb>
+            </uap2:SupportedVerbs>
+          </uap3:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+
+    <!-- The command line, as `hatchzip` and `hz` in any terminal. Windows
+         puts the aliases in %LOCALAPPDATA%\Microsoft\WindowsApps, which is
+         on every user's PATH. No Start menu entry. -->
+    <Application Id="HatchZipCli" Executable="hatchzip.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
+      <uap:VisualElements
+        DisplayName="HatchZip command line"
+        Description="The hatchzip command."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        AppListEntry="none" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="hatchzip.exe" />
+            <uap5:ExecutionAlias Alias="hz.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- A full-trust desktop app: reads and writes wherever the user can,
+         through the ordinary Win32 file APIs, including the truncation
+         that frees the archive's space. broadFileSystemAccess only covers
+         the UWP Windows.Storage APIs, which HatchZip doesn't use. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

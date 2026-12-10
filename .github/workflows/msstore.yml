@@ -1,0 +1,73 @@
+name: msstore
+
+# Builds the Microsoft Store package (packaging/msstore) and checks that it
+# installs and runs. Nothing is published and no secret is used: the Store
+# signs the package itself, and the copy for test machines is signed with a
+# certificate made for the run and thrown away. The release workflow is
+# separate and doesn't depend on this one.
+#
+# The artifact holds HatchZip-x64.msixupload, the file to upload in Partner
+# Center, and HatchZip-x64-test.msix with its .cer for trying the package on
+# a Windows machine first (see packaging/msstore/README.md).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'packaging/msstore/**'
+      - '.github/workflows/msstore.yml'
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same build as the release's Windows job.
+      - name: build
+        run: cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+      - name: stage the payload
+        run: |
+          echo "HATCHZIP_VERSION=$(target/release/hatchzip.exe --version | awk '{print $2}')" >> "$GITHUB_ENV"
+          mkdir -p dist/payload
+          cp target/release/hatchzip.exe target/release/hatchzip-gui.exe README.md dist/payload/
+          cp LICENSE-MIT dist/payload/LICENSE-MIT.txt
+          cp LICENSE-APACHE dist/payload/LICENSE-APACHE.txt
+          cp LICENSE-UNRAR dist/payload/LICENSE-UNRAR.txt
+      - name: build the package
+        shell: pwsh
+        run: packaging/msstore/build-msix.ps1 dist/payload $env:HATCHZIP_VERSION -TestCertificate
+      - name: install, run and remove the package
+        shell: pwsh
+        run: packaging/msstore/test-msix.ps1 dist/HatchZip-x64-test.msix dist/HatchZip-x64-test.cer $env:HATCHZIP_VERSION
+      - name: checksum
+        run: |
+          cd dist
+          for f in HatchZip-x64.msixupload HatchZip-x64.msix HatchZip-x64-test.msix HatchZip-x64-test.cer; do
+            sha256sum "$f" > "$f.sha256"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msstore-${{ env.HATCHZIP_VERSION }}
+          path: |
+            dist/HatchZip-x64.msixupload*
+            dist/HatchZip-x64.msix*
+            dist/HatchZip-x64-test.msix*
+            dist/HatchZip-x64-test.cer*
+          if-no-files-found: error
