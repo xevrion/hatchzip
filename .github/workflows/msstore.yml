@@ -6,6 +6,11 @@ name: msstore
 # certificate made for the run and thrown away. The release workflow is
 # separate and doesn't depend on this one.
 #
+# The programs are built from a release tag's source: the pushed tag, or
+# the `release` input, or else the latest release. The packaging files come
+# from this run's own commit, so a package can be made for a release that
+# predates them.
+#
 # The artifact holds HatchZip-x64.msixupload, the file to upload in Partner
 # Center, and HatchZip-x64-test.msix with its .cer for trying the package on
 # a Windows machine first (see packaging/msstore/README.md).
@@ -13,6 +18,10 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag to package, like v0.1.14 (default the latest release)
+        required: false
   pull_request:
     paths:
       - 'packaging/msstore/**'
@@ -39,17 +48,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The same build as the release's Windows job.
+      - name: pick the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE: ${{ inputs.release }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_RELEASE" ]; then tag="$INPUT_RELEASE"
+          else tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          case "$tag" in v[0-9]*) ;; *) echo "not a release tag: $tag"; exit 1 ;; esac
+          echo "packaging $tag"
+          git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+          git worktree add release "$tag"
+      # The same build as the release's Windows job, from the tag's source.
       - name: build
+        working-directory: release
         run: cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
       - name: stage the payload
         run: |
-          echo "HATCHZIP_VERSION=$(target/release/hatchzip.exe --version | awk '{print $2}')" >> "$GITHUB_ENV"
+          echo "HATCHZIP_VERSION=$(release/target/release/hatchzip.exe --version | awk '{print $2}')" >> "$GITHUB_ENV"
           mkdir -p dist/payload
-          cp target/release/hatchzip.exe target/release/hatchzip-gui.exe README.md dist/payload/
-          cp LICENSE-MIT dist/payload/LICENSE-MIT.txt
-          cp LICENSE-APACHE dist/payload/LICENSE-APACHE.txt
-          cp LICENSE-UNRAR dist/payload/LICENSE-UNRAR.txt
+          cp release/target/release/hatchzip.exe release/target/release/hatchzip-gui.exe release/README.md dist/payload/
+          cp release/LICENSE-MIT dist/payload/LICENSE-MIT.txt
+          cp release/LICENSE-APACHE dist/payload/LICENSE-APACHE.txt
+          cp release/LICENSE-UNRAR dist/payload/LICENSE-UNRAR.txt
       - name: build the package
         shell: pwsh
         run: packaging/msstore/build-msix.ps1 dist/payload $env:HATCHZIP_VERSION -TestCertificate

@@ -4,9 +4,16 @@ Text to paste into Partner Center for the HatchZip submission. Everything in
 it is true of the app today; check it again against the README before each
 submission that changes the app's features.
 
-## Product name
+## Product
 
-HatchZip (reserve it under Apps and games, New product, MSIX or PWA app).
+- Name: HatchZip (reserved)
+- Store ID: 9N7B59N6WPKC
+- Store page: https://apps.microsoft.com/detail/9N7B59N6WPKC (live once the
+  first submission passes certification)
+- Package identity: `Xevrion.HatchZip`, publisher
+  `CN=90A90904-C059-4724-9BFA-A42633C34A4E`, display name `Xevrion`, family
+  name `Xevrion.HatchZip_9vj4cx5bt0vww`. Already in `AppxManifest.xml`.
+- Account: individual.
 
 ## Category
 

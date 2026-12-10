@@ -4,9 +4,21 @@ HatchZip as an MSIX package for the Microsoft Store: the same desktop app
 and command line as the free downloads, signed by Microsoft and updated by
 the Store. The GitHub downloads stay exactly as they are.
 
+| Partner Center | Value |
+|---|---|
+| Package/Identity/Name | `Xevrion.HatchZip` |
+| Package/Identity/Publisher | `CN=90A90904-C059-4724-9BFA-A42633C34A4E` |
+| Package/Properties/PublisherDisplayName | `Xevrion` |
+| Package family name | `Xevrion.HatchZip_9vj4cx5bt0vww` |
+| Store ID | `9N7B59N6WPKC` |
+| Store page | https://apps.microsoft.com/detail/9N7B59N6WPKC |
+
+The name "HatchZip" is reserved for this account, and the reservation
+lapses unless an app is submitted under it within three months.
+
 | File | What it is |
 |---|---|
-| `AppxManifest.xml` | The package manifest. Its identity is a placeholder until it's filled in from Partner Center |
+| `AppxManifest.xml` | The package manifest, with the identity Partner Center gave HatchZip |
 | `Assets/` | The logos, rendered from `assets/icon` by `make-assets.py` |
 | `make-assets.py` | Rewrites `Assets/` (needs `rsvg-convert`; uses `oxipng` if present) |
 | `build-msix.ps1` | Builds `dist\HatchZip-x64.msix` and `dist\HatchZip-x64.msixupload` |
@@ -17,7 +29,9 @@ the Store. The GitHub downloads stay exactly as they are.
 
 The `msstore` workflow (`.github/workflows/msstore.yml`) builds and tests the
 package on every `v*` tag, on pull requests that change this folder, and when
-run by hand. It needs no secrets. Its artifact, `msstore-<version>`, holds:
+run by hand. It needs no secrets. It builds the programs from a release
+tag's source (the pushed tag, the `release` input, or else the latest
+release), with this folder as it is on the run's own commit. Its artifact, `msstore-<version>`, holds:
 
 - `HatchZip-x64.msixupload`, the file to upload in Partner Center;
 - `HatchZip-x64.msix`, the same package unzipped;

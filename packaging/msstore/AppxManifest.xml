@@ -3,13 +3,11 @@
   The Microsoft Store package. build-msix.ps1 copies this next to the
   programs, sets Identity's Version from the release, and packs it.
 
-  Before the first Store upload, replace the three PARTNER-CENTER-...
-  values with the ones on Partner Center's Product management, Product
-  identity page (Publisher there already starts with CN=):
-    Package/Identity/Name                 -> Identity Name
-    Package/Identity/Publisher            -> Identity Publisher
-    Package/Properties/PublisherDisplayName -> Publisher display name
-  They aren't secret: anyone who installs the app can read them.
+  Identity Name, Publisher and PublisherDisplayName are the ones on Partner
+  Center's Product management, Product identity page for HatchZip (Store ID
+  9N7B59N6WPKC, package family name Xevrion.HatchZip_9vj4cx5bt0vww). The
+  Store refuses a package whose identity doesn't match them. They aren't
+  secret: anyone who installs the app can read them.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -21,18 +19,17 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap2 uap3 uap5 desktop4 rescap">
 
-  <!-- PARTNER CENTER: replace PARTNER-CENTER-IDENTITY-NAME and
-       CN=PARTNER-CENTER-PUBLISHER. Version is set by build-msix.ps1. -->
+  <!-- From Partner Center. Version is set by build-msix.ps1. -->
   <Identity
-    Name="PARTNER-CENTER-IDENTITY-NAME"
-    Publisher="CN=PARTNER-CENTER-PUBLISHER"
+    Name="Xevrion.HatchZip"
+    Publisher="CN=90A90904-C059-4724-9BFA-A42633C34A4E"
     Version="1.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>HatchZip</DisplayName>
-    <!-- PARTNER CENTER: replace PARTNER-CENTER-PUBLISHER-DISPLAY-NAME. -->
-    <PublisherDisplayName>PARTNER-CENTER-PUBLISHER-DISPLAY-NAME</PublisherDisplayName>
+    <!-- From Partner Center. -->
+    <PublisherDisplayName>Xevrion</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <Description>Extract large archives in place, removing the archive as it goes.</Description>
   </Properties>
