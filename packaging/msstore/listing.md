@@ -86,13 +86,35 @@ FAQ on the site if one is added:
 
 - **Base price: 9.99 USD tier.** In Partner Center, Pricing and
   availability, Base price, pick the 9.99 USD tier. After the 15% Store fee
-  that leaves about 8.49 USD per sale, before taxes. Check "Review price per
-  market" for India; the tier sets a matching local price there.
+  that leaves about 8.49 USD per sale, before taxes.
+- **Per-market prices**, set in the same section: select a market, Create,
+  then pick a tier or enter a free-form price in the local currency (a
+  free-form price is for one market at a time, not a market group).
+  [Set and schedule app pricing](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/schedule-pricing-changes)
+  - India: about ₹199. Pick the nearest tier the list offers, or enter 199
+    as a free-form INR price.
+  - China: about ¥39. Pick the nearest tier, or enter 39 as a free-form CNY
+    price.
+  - Then use "Review price per market" to check what every other market got
+    from the 9.99 USD tier.
 - **Free trial: 7 days, time-limited.** Free trial dropdown, 7 days.
   HatchZip has no trial code, so the trial is the whole app; when it ends
   Windows offers to buy it. That hasn't been tried with a real listing yet;
   see the README.
 - Don't put the app on sale at launch; keep that for later.
+
+### Check after launch
+
+Nobody has seen either of these yet, so don't claim them anywhere until
+someone has:
+
+- [ ] Open https://apps.microsoft.com/detail/9N7B59N6WPKC from a Microsoft
+  account set to India, and check that the price shows in rupees and that
+  the purchase dialog offers local payment methods (UPI, cards).
+- [ ] The same from an account set to China: price in yuan, and Alipay
+  offered.
+- [ ] Note what each one actually showed, with a screenshot, next to this
+  list.
 
 ## Screenshots
 
