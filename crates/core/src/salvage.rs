@@ -931,10 +931,15 @@ fn first_entry(src: &mut Source) -> Result<Option<u64>> {
 }
 
 /// Names are UTF-8 when the header says so, and IBM code page 437
-/// otherwise, as the ZIP format specifies.
+/// otherwise, as the ZIP format specifies. A name without the flag that is
+/// valid UTF-8 stays UTF-8, as the zip crate reads it for every other
+/// extraction, so a salvaged file gets the name it would have had.
 fn decode_name(raw: &[u8], flags: u16) -> String {
     if flags & 0x800 != 0 {
         return String::from_utf8_lossy(raw).into_owned();
+    }
+    if let Ok(name) = std::str::from_utf8(raw) {
+        return name.to_owned();
     }
     raw.iter()
         .map(|&b| match b {
