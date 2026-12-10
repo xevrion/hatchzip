@@ -8,7 +8,6 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use sevenz_rust2::{
@@ -21,6 +20,7 @@ use super::{
     BlockRestarts, Format, Item, Kind, Opened, PasswordNeeded, Proof, Restarts, Sink, Unit,
     Unmapped, Unsupported, Worker, WrongChecksum, WrongPassword, is_symlink_mode, safe_path,
 };
+use crate::fsutil;
 
 /// Files with no data (directories, empty files) live only in the header.
 /// They get a unit of their own that starts where the header does, so it's
@@ -658,9 +658,13 @@ fn item(f: &ArchiveEntry) -> Result<Item> {
     } else {
         Kind::File
     };
+    // A FILETIME, as in a ZIP's NTFS field. sevenz-rust2's own conversion
+    // panics on a time `SystemTime` can't hold, which on Windows is any
+    // from 2^63 on.
     let mtime = f
         .has_last_modified_date
-        .then(|| SystemTime::from(f.last_modified_date()));
+        .then(|| u64::from(f.last_modified_date()))
+        .and_then(fsutil::from_filetime);
     Ok(Item {
         path,
         size: f.size(),
@@ -1096,6 +1100,22 @@ mod tests {
         assert!(checks.crcs.iter().all(|c| c.is_none()));
         let has: Vec<bool> = archive.files.iter().map(|f| f.has_crc).collect();
         assert_eq!(has, had);
+    }
+
+    /// A 7z time is a FILETIME, which goes up to 2^64 - 1, while Windows'
+    /// `SystemTime` ends at 2^63. Such a time is left out, as the same
+    /// time in a ZIP's NTFS field is, rather than stopping the program.
+    #[test]
+    fn a_modification_time_the_system_cannot_hold_is_left_out() {
+        let mut f = ArchiveEntry::new_file("late.txt");
+        f.has_last_modified_date = true;
+        for ticks in [1 << 63, u64::MAX] {
+            f.last_modified_date = ticks.into();
+            assert_eq!(item(&f).unwrap().mtime, fsutil::from_filetime(ticks));
+        }
+        f.last_modified_date = 133_000_000_000_000_000.into();
+        let mtime = item(&f).unwrap().mtime.unwrap();
+        assert_eq!(fsutil::epoch_secs(mtime), Some(1_655_526_400));
     }
 
     /// Archives from the real 7-Zip; see fixtures/7z/.
