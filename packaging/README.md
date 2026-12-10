@@ -14,6 +14,7 @@ runs, so any step can be repeated by hand.
 | `hatchzip_amd64.deb`, `hatchzip_arm64.deb`, `hatchzip-x86_64.rpm` | App, CLI, `hz` link, man pages, completions, menu entry, icons | [nfpm](https://nfpm.goreleaser.com) | Ubuntu 22.04 (x86_64 and arm64) |
 | `HatchZip-x86_64.AppImage` | App | [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy), [appimagetool](https://github.com/AppImage/appimagetool) | Ubuntu 22.04 |
 | PyPI `hatchzip` wheels and sdist (not on the releases page) | The CLI | [maturin](https://www.maturin.rs); see [PyPI](#pypi) | Each OS |
+| `HatchZip-x64.msixupload` for the Microsoft Store (not on the releases page; built by the `msstore` workflow) | App, CLI (`hatchzip` and `hz` aliases) | MakeAppx, MakePri; see [msstore/README.md](msstore/README.md) | Windows |
 
 Every file gets a `.sha256` next to it. Every package is installed and run
 before anything is published: in clean Ubuntu 22.04, Debian 12 (Bookworm),

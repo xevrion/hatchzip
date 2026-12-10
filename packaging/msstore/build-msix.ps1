@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 # higher than the one before, as Store updates need.
 $plain = ($Version -split '[-+]')[0]
 if ($plain -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "$Version is not a version like 0.1.0" }
-$parts = [int]$Matches[1] + 1, [int]$Matches[2], [int]$Matches[3]
+$parts = @(([int]$Matches[1] + 1), [int]$Matches[2], [int]$Matches[3])
 if ($parts | Where-Object { $_ -gt 65535 }) { throw "$Version doesn't fit the Store's version numbers" }
 $storeVersion = ($parts + 0) -join '.'
 
