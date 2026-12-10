@@ -131,7 +131,7 @@ pub fn show_choices(w: &SettingsWindow, s: &Settings) {
 
 /// Fills a new window, or one whose settings were all reset.
 pub fn show_all(w: &SettingsWindow, s: &Settings) {
-    w.set_shell_menu_available(platform::SHELL_MENU);
+    w.set_shell_menu_available(platform::shell_menu());
     w.set_file_manager(match platform::SHELL_MENU_NAME {
         platform::ShellMenuName::Explorer => FileManager::Explorer,
         platform::ShellMenuName::Finder => FileManager::Finder,

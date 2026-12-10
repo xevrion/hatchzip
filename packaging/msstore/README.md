@@ -100,15 +100,25 @@ files.
   `broadFileSystemAccess` isn't needed: it only applies to the UWP
   `Windows.Storage` APIs.
 
+### How the app behaves in the package
+
+The GUI checks for a package identity (`GetCurrentPackageFullName`) when
+it starts, and when it has one:
+
+- **Settings, "Show in the Explorer context menu"** is hidden. It writes
+  `HKCU\Software\Classes`, which Windows redirects into a private copy for
+  packaged apps, so it would have no visible effect; the package's own
+  right-click entries take its place.
+- **Help, Check for updates** opens HatchZip's page in the Store app
+  (`ms-windows-store://pdp/?ProductId=9N7B59N6WPKC`) instead of a GitHub
+  download. The Store updates the app, and its policy doesn't allow
+  updates from anywhere else.
+
+These changes are in the programs, so a package shows them only once it
+is built from a release that has them.
+
 ### Known gaps in the Store build
 
-- **Settings, "Show in the Explorer context menu"** writes
-  `HKCU\Software\Classes`, which Windows redirects into a private copy for
-  packaged apps, so in the Store build it has no visible effect. The
-  package's own right-click entries take its place. The GUI should hide
-  that switch when it runs packaged; that's a GUI change, not made here.
-- **Help, Check for updates** opens the GitHub releases page; the Store
-  updates the app itself.
 - **AppData.** New files the app creates under `%APPDATA%` and
   `%LOCALAPPDATA%` go to a per-package folder that is deleted on uninstall;
   files the free build already wrote there are read and changed in place.
