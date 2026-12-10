@@ -961,6 +961,13 @@ fn check_maps_a_half_extracted_block_from_its_point() {
 /// The bytes past a resumed file's point count as free only as far as the
 /// file occupies them: a tail with holes in it gives nothing back when it
 /// is cut, and counting its length could spend the reserve.
+///
+/// Extending the part file by 256 MiB leaves a hole on APFS and ext4, which
+/// occupies nothing, while NTFS allocates the whole extension of a file
+/// that is not marked sparse, so cutting it gives the 256 MiB back there.
+/// What the extension occupies is measured here the one way every system
+/// allows, by the volume's free space before and after, and the credit may
+/// not exceed what the file occupies past the point.
 #[test]
 fn a_sparse_tail_past_the_point_counts_only_what_it_occupies() {
     let files = files();
@@ -970,22 +977,26 @@ fn a_sparse_tail_past_the_point_counts_only_what_it_occupies() {
     let (j, part) = crash_inside_a_file(&archive, &out);
     let file = fs::OpenOptions::new().write(true).open(&part).unwrap();
     let len = file.metadata().unwrap().len();
-    // 256 MiB more length that holds nothing.
+    file.sync_all().unwrap();
+    let free_before = fs4::available_space(tmp.path()).unwrap();
     file.set_len(len + 256 * 1024 * 1024).unwrap();
+    file.sync_all().unwrap();
     drop(file);
+    let free_after = fs4::available_space(tmp.path()).unwrap();
+    let extension = free_before.saturating_sub(free_after);
     let big = 1u64 << 40;
     let big_s = big.to_string();
     let plan = check_json(&archive, &stream_env(&[("HATCHZIP_FREE", &big_s)]));
     let credited = plan["space_plan"]["available_bytes"].as_u64().unwrap() - big;
     let written = j["resume"]["written"].as_u64().unwrap();
-    let occupied = allocated(&part).unwrap_or(len);
+    // Written past the point before the extension, and what the extension
+    // took from the volume, with room for the volume's other writers.
+    let past = len.next_multiple_of(4096) - written.next_multiple_of(4096);
+    let slack = 32 * 1024 * 1024;
     assert!(
-        credited <= occupied.saturating_sub(written.next_multiple_of(4096)),
-        "{credited} counted as free past the point; the file occupies {occupied}"
-    );
-    assert!(
-        credited < 256 * 1024 * 1024,
-        "the holes were counted: {credited}"
+        credited <= past + extension + slack,
+        "{credited} counted as free past the point; {past} written there before, and the \
+         256 MiB extension took {extension} from the volume"
     );
     assert_ok(&extract(&archive, &out, &stream_env(&[])));
     assert_tree(&out, &files);

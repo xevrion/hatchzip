@@ -79,6 +79,9 @@ crc32fast = "1.5.3"
 # Writes ZIP entry names in the code pages core reads them in.
 encoding_rs = "0.8.42"
 flate2 = "1.1.10"
+# Measures a volume's free space where a test cannot ask the system for a
+# file's allocation; already in the tree through core.
+fs4 = "1.1.0"
 # Writes the .tar.xz test archives, same crate the format decodes with.
 # The tests need the encoder and the xz container half; core does not.
 lzma-rust2 = { version = "0.26.0", default-features = false, features = [
