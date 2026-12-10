@@ -25,7 +25,8 @@ pub(crate) struct SfvEntry {
 pub(crate) fn parse_sfv(content: &str) -> Vec<SfvEntry> {
     let mut entries = Vec::new();
     for line in content.lines() {
-        let trimmed = line.trim();
+        // Notepad and PowerShell start a file with a byte order mark.
+        let trimmed = line.trim_start_matches('\u{feff}').trim();
         if trimmed.is_empty() || trimmed.starts_with(';') {
             continue;
         }
@@ -497,6 +498,39 @@ valid.zip 0A1B2C3D
                 file_name: "valid.zip".into(),
                 crc32: 0x0A1B2C3D,
             }]
+        );
+    }
+
+    /// Notepad and PowerShell start a file with a byte order mark. It is not
+    /// part of the first name, so that volume keeps its checksum.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.7z.001");
+        fs::write(&first, b"one").unwrap();
+        fs::write(first.with_extension("002"), b"two").unwrap();
+        let sfv = dir.path().join("game.7z.sfv");
+        fs::write(
+            &sfv,
+            format!(
+                "\u{feff}game.7z.001 {:08X}\r\ngame.7z.002 {:08X}\r\n",
+                crc32fast::hash(b"one"),
+                crc32fast::hash(b"two")
+            ),
+        )
+        .unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        assert_eq!(check_volumes(&storage).unwrap(), Some(sfv));
+
+        // A single archive whose one line has the mark is still checked.
+        let archive = dir.path().join("lone.zip");
+        fs::write(&archive, b"damaged").unwrap();
+        fs::write(dir.path().join("lone.sfv"), "\u{feff}lone.zip 00000000\r\n").unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        let error = check_volumes(&storage).unwrap_err().to_string();
+        assert!(
+            error.contains("lone.zip does not match its CRC-32"),
+            "{error}"
         );
     }
 
