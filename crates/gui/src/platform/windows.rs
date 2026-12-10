@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
-    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, GlobalFree, HGLOBAL, HWND,
-    S_OK,
+    APPMODEL_ERROR_NO_PACKAGE, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    GlobalFree, HGLOBAL, HWND, S_OK,
 };
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
@@ -27,8 +28,26 @@ use crate::drag::Drag;
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Explorer;
 
-/// Explorer, through the per-user registry hive.
-pub const SHELL_MENU: bool = true;
+/// Explorer, through the per-user registry hive. The Store package declares
+/// its own right-click entries, and Windows redirects a packaged app's
+/// writes to `HKCU\Software\Classes` into a private copy Explorer never
+/// reads, so the switch is left out there.
+pub fn shell_menu() -> bool {
+    !packaged()
+}
+
+/// The Microsoft Store's page for HatchZip, opened in the Store app.
+const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N7B59N6WPKC";
+
+/// Whether this process runs from an MSIX package, which only the Store
+/// build is. Without a package identity Windows answers
+/// APPMODEL_ERROR_NO_PACKAGE; with one, a zero-length buffer is too small.
+pub fn packaged() -> bool {
+    let mut len = 0u32;
+    // SAFETY: a zero length and no buffer only asks for the length.
+    let status = unsafe { GetCurrentPackageFullName(&mut len, None) };
+    status != APPMODEL_ERROR_NO_PACKAGE
+}
 
 /// The menu bar is a native Win32 menu, with its own edge.
 pub const IN_WINDOW_MENU: bool = false;
@@ -80,12 +99,14 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// Help > Check for updates opens the file that installs the newer build
 /// the same way as this one, or the release page when the folder cannot
-/// tell. The app itself never connects to the network.
+/// tell. The Store build opens its Store page instead: the Store updates
+/// it, and its policy forbids updates from anywhere else. The app itself
+/// never connects to the network.
 pub fn update_url() -> String {
     let exe = std::env::current_exe().ok();
     let dir = exe.as_deref().and_then(Path::parent);
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    update_url_for(dir, local.as_deref())
+    update_url_for(packaged(), dir, local.as_deref())
 }
 
 /// AppImages exist only on Linux.
@@ -93,7 +114,10 @@ pub fn appimage() -> Option<PathBuf> {
     None
 }
 
-fn update_url_for(exe_dir: Option<&Path>, local_appdata: Option<&Path>) -> String {
+fn update_url_for(packaged: bool, exe_dir: Option<&Path>, local_appdata: Option<&Path>) -> String {
+    if packaged {
+        return STORE_PAGE.to_owned();
+    }
     let Some(dir) = exe_dir else {
         return super::RELEASES.to_owned();
     };
@@ -373,7 +397,7 @@ mod tests {
         let app = setup_folder(tmp.path());
         let local = local_appdata(tmp.path());
         assert_eq!(
-            update_url_for(Some(app.as_path()), Some(local.as_path())),
+            update_url_for(false, Some(app.as_path()), Some(local.as_path())),
             "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe"
         );
     }
@@ -384,7 +408,7 @@ mod tests {
         let app = msi_folder(tmp.path());
         let local = local_appdata(tmp.path());
         assert_eq!(
-            update_url_for(Some(app.as_path()), Some(local.as_path())),
+            update_url_for(false, Some(app.as_path()), Some(local.as_path())),
             "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64.msi"
         );
     }
@@ -396,7 +420,7 @@ mod tests {
         fs::create_dir_all(&app).unwrap();
         let local = local_appdata(tmp.path());
         assert_eq!(
-            update_url_for(Some(app.as_path()), Some(local.as_path())),
+            update_url_for(false, Some(app.as_path()), Some(local.as_path())),
             "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-portable.zip"
         );
     }
@@ -407,7 +431,7 @@ mod tests {
         let app = msi_folder(tmp.path());
         let other_case = tmp.path().join("appdata").join("local");
         assert_eq!(
-            update_url_for(Some(app.as_path()), Some(other_case.as_path())),
+            update_url_for(false, Some(app.as_path()), Some(other_case.as_path())),
             "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64.msi"
         );
     }
@@ -417,8 +441,30 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let local = local_appdata(tmp.path());
         assert_eq!(
-            update_url_for(None, Some(local.as_path())),
+            update_url_for(false, None, Some(local.as_path())),
             "https://github.com/xevrion/hatchzip/releases/latest"
         );
+    }
+
+    #[test]
+    fn the_store_build_opens_its_store_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = setup_folder(tmp.path());
+        let local = local_appdata(tmp.path());
+        assert_eq!(
+            update_url_for(true, Some(app.as_path()), Some(local.as_path())),
+            "ms-windows-store://pdp/?ProductId=9N7B59N6WPKC"
+        );
+        assert_eq!(
+            update_url_for(true, None, None),
+            "ms-windows-store://pdp/?ProductId=9N7B59N6WPKC"
+        );
+    }
+
+    #[test]
+    fn an_unpackaged_process_keeps_the_explorer_switch() {
+        // The tests run from target\, outside any package.
+        assert!(!packaged());
+        assert!(shell_menu());
     }
 }

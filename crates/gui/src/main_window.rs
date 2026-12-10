@@ -398,7 +398,7 @@ pub fn build(
     ui.set_verify_first(settings.verify_first);
     ui.set_remove_archive(!settings.keep_archive);
     ui.set_supports_rar(hatchzip_core::archive::RAR_SUPPORTED);
-    ui.set_shell_menu_available(platform::SHELL_MENU);
+    ui.set_shell_menu_available(platform::shell_menu());
     ui.set_drag_out_available(platform::DRAG_OUT);
     show_shell_menu_label(&ui);
     // Left alone when it follows the system, so the style's own binding to
@@ -479,7 +479,7 @@ pub fn build(
     });
     crate::password::host_in!(ui);
     crate::replace::host_in!(ui);
-    if platform::SHELL_MENU {
+    if platform::shell_menu() {
         // Reading the registry or the menu folders is disk work; the box
         // fills in a moment later.
         std::thread::spawn(|| {

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Files;
 
 /// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo, Thunar).
-pub const SHELL_MENU: bool = true;
+pub fn shell_menu() -> bool {
+    true
+}
 
 /// The menu bar is drawn inside the window here, so the content gets an
 /// edge under it.
