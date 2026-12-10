@@ -1590,6 +1590,37 @@ mod tests {
                 measured,
                 "{name}: from the start"
             );
+
+            // A map that has a real reset chunk at the right archive byte
+            // but an output offset one byte off. One byte short, the
+            // decoder has already read the whole LZMA chunk before it, so
+            // the archive position alone looks right. The walk hands out
+            // every point before it and refuses this one.
+            use super::super::targz::Event;
+            for (k, at) in map.points.iter().enumerate() {
+                for shift in [-1i64, 1] {
+                    let mut wrong = block();
+                    wrong.points[k].output = at.output.checked_add_signed(shift).unwrap();
+                    let mut w =
+                        sevenz_walk::Walker::new(io::Cursor::new(bytes), wrong, None).unwrap();
+                    let mut handed = Vec::new();
+                    let refused = loop {
+                        match w.next(70_000) {
+                            Ok(Event::Point) => handed.push(w.point().unwrap().bit / 8),
+                            Ok(Event::End) => break false,
+                            Ok(_) => {}
+                            Err(_) => break true,
+                        }
+                    };
+                    let what = format!("{name}: point {k} moved by {shift}");
+                    assert!(refused, "{what}: the walk ended");
+                    assert!(
+                        !handed.contains(&(s.start + at.packed)),
+                        "{what}: the point was handed out"
+                    );
+                    assert_eq!(handed.len(), k, "{what}");
+                }
+            }
         }
     }
 

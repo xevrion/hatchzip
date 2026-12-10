@@ -138,6 +138,9 @@ struct Tally<R> {
 struct Chunks {
     /// Archive offset of the next chunk header.
     next: u64,
+    /// Offset in the block's output where that chunk's output begins: the
+    /// unpacked sizes of the chunks before it added up.
+    next_out: u64,
     /// The bytes of that header read so far.
     header: [u8; 6],
     have: usize,
@@ -155,31 +158,34 @@ impl Chunks {
             self.header[self.have] = bytes[i];
             self.have += 1;
             i += 1;
-            if let Some(data) = self.data_len() {
+            if let Some((data, output)) = self.sizes() {
                 self.next += self.have as u64 + data;
+                self.next_out += output;
                 self.have = 0;
             }
         }
     }
 
-    /// How long the chunk's data is, once its header is complete. A control
-    /// byte LZMA2 does not define ends the header there: the decoder fails
-    /// on it anyway.
-    fn data_len(&self) -> Option<u64> {
+    /// How long the chunk's data is in the archive, and how much output it
+    /// decodes to, once its header is complete. A control byte LZMA2 does
+    /// not define ends the header there: the decoder fails on it anyway.
+    fn sizes(&self) -> Option<(u64, u64)> {
         let h = &self.header;
         let size = |k: usize| ((u64::from(h[k]) << 8) | u64::from(h[k + 1])) + 1;
         match (h[0], self.have) {
-            (0x01 | 0x02, 3) => Some(size(1)),
-            (0x80..=0xBF, 5) | (0xC0..=0xFF, 6) => Some(size(3)),
+            (0x01 | 0x02, 3) => Some((size(1), size(1))),
+            (0x80..=0xBF, 5) | (0xC0..=0xFF, 6) => {
+                Some((size(3), (u64::from(h[0] & 0x1F) << 16) + size(1)))
+            }
             (0x01 | 0x02 | 0x80..=0xFF, _) => None,
-            _ => Some(0),
+            _ => Some((0, 0)),
         }
     }
 
     /// Whether the byte at `at`, just read, is the control byte of a chunk
-    /// header by this parse.
-    fn header_begins(&self, at: u64) -> bool {
-        self.have == 1 && self.next == at
+    /// header by this parse, and that chunk's output begins at `output`.
+    fn header_begins(&self, at: u64, output: u64) -> bool {
+        self.have == 1 && self.next == at && self.next_out == output
     }
 }
 
@@ -341,6 +347,7 @@ impl<R: Read + Seek> Walker<R> {
             // dictionary.
             chunks: Chunks {
                 next: began,
+                next_out: out,
                 header: [0; 6],
                 have: 0,
             },
@@ -416,9 +423,13 @@ impl<R: Read + Seek> Walker<R> {
         // here, but it read the archive separately. The decoder's own read
         // has to agree, or a resume from here would not decode.
         // It also has to be where a chunk starts by the walk's own parse of
-        // the headers: a byte inside a stored chunk's data can be 0x01.
+        // the headers, in the archive and in the output: a byte inside a
+        // stored chunk's data can be 0x01, and the decoder reads an LZMA
+        // chunk whole before it hands out any of its output, so a map one
+        // byte short in the output still finds the packed position right.
+        // The walk's own output is at the point already (`p.output == out`).
         let control = tally.peek().context("reading the 7z block")?;
-        if !tally.chunks.header_begins(at) || !(control == 0x01 || control >= 0xE0) {
+        if !tally.chunks.header_begins(at, p.output) || !(control == 0x01 || control >= 0xE0) {
             return Err(anyhow::Error::new(ReadChanged));
         }
         self.sums.ranges.push((at, sum));

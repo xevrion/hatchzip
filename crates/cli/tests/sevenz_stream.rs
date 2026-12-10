@@ -975,15 +975,20 @@ fn a_sparse_tail_past_the_point_counts_only_what_it_occupies() {
     let archive = build(tmp.path(), &files);
     let out = tmp.path().join("out");
     let (j, part) = crash_inside_a_file(&archive, &out);
-    let file = fs::OpenOptions::new().write(true).open(&part).unwrap();
-    let len = file.metadata().unwrap().len();
-    file.sync_all().unwrap();
-    let free_before = fs4::available_space(tmp.path()).unwrap();
-    file.set_len(len + 256 * 1024 * 1024).unwrap();
-    file.sync_all().unwrap();
-    drop(file);
-    let free_after = fs4::available_space(tmp.path()).unwrap();
-    let extension = free_before.saturating_sub(free_after);
+    let len = fs::metadata(&part).unwrap().len();
+    // Cuts the part file back to its length, extends it by 256 MiB, and
+    // returns what the extension took from the volume. It is left extended.
+    let extend = || {
+        let file = fs::OpenOptions::new().write(true).open(&part).unwrap();
+        file.set_len(len).unwrap();
+        file.sync_all().unwrap();
+        let before = fs4::available_space(tmp.path()).unwrap();
+        file.set_len(len + 256 * 1024 * 1024).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        before.saturating_sub(fs4::available_space(tmp.path()).unwrap())
+    };
+    let mut extension = extend();
     let big = 1u64 << 40;
     let big_s = big.to_string();
     let plan = check_json(&archive, &stream_env(&[("HATCHZIP_FREE", &big_s)]));
@@ -993,6 +998,15 @@ fn a_sparse_tail_past_the_point_counts_only_what_it_occupies() {
     // took from the volume, with room for the volume's other writers.
     let past = len.next_multiple_of(4096) - written.next_multiple_of(4096);
     let slack = 32 * 1024 * 1024;
+    // Another program freeing space between two samples makes the
+    // extension look smaller than it is. That would have to happen in
+    // every sample to fail the test: the largest of three is kept.
+    for _ in 0..2 {
+        if credited <= past + extension + slack {
+            break;
+        }
+        extension = extension.max(extend());
+    }
     assert!(
         credited <= past + extension + slack,
         "{credited} counted as free past the point; {past} written there before, and the \
