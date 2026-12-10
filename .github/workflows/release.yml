@@ -808,6 +808,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          # The ways to pay are listed in site/support.json, shown on these pages.
+          SUPPORT: "HatchZip is free. If it saves you space, [support it](https://hatchzip.dev/sponsor.html?utm_source=release) ([支持 HatchZip](https://hatchzip.dev/zh-sponsor.html?utm_source=release))."
         run: |
           # The provenance as a file next to the downloads too, for checking
           # offline: gh attestation verify <file> --bundle <it> --repo xevrion/hatchzip
@@ -823,7 +825,8 @@ jobs:
               fi
             done
           else
-            gh release create "$TAG" dist/* --generate-notes --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
+            # The support line goes first; gh puts the generated notes after it.
+            gh release create "$TAG" dist/* --generate-notes --notes "$SUPPORT" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
           fi
       # The AUR, winget, Homebrew, Scoop, Chocolatey and Snap manifests for
       # this release, rewritten from the .sha256 files above and uploaded as

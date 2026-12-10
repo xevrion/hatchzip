@@ -79,6 +79,7 @@ def collect():
         "downloads-macos": f"{counts['macos']:,}",
         "contributors": f"{len(contributors):,}",
         "date": f"{today.day} {today:%B %Y}",
+        "date-zh": f"{today.year}年{today.month}月{today.day}日",
     }
 
 

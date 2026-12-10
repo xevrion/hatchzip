@@ -1,6 +1,6 @@
 # Sponsoring HatchZip
 
-HatchZip is free and open source, and it stays that way. The app has no paywall, no ads and no reminders to pay. Sponsorship pays for the time to maintain it and for the parts that cost money.
+HatchZip is free and open source, and it stays that way. The app has no paywall and no ads. Its only request is one thank-you line after an extraction that frees 5 GB or more, at most once every 30 days, which can be turned off (Settings in the app, `HATCHZIP_NO_SUPPORT=1` on the command line) and makes no network call. Sponsorship pays for the time to maintain it and for the parts that cost money.
 
 ## How to sponsor
 

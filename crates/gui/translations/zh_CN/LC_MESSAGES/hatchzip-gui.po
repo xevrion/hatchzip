@@ -779,3 +779,18 @@ msgstr "显示计划之后文件夹发生了变化，因此没有打包任何内
 
 msgid "That pack is no longer there, so nothing was put back."
 msgstr "该打包已不存在，因此没有放回任何文件。"
+
+msgid "HatchZip saved you {}."
+msgstr "HatchZip 为你节省了 {}。"
+
+msgid "Support HatchZip"
+msgstr "支持 HatchZip"
+
+msgid "Hide"
+msgstr "隐藏"
+
+msgid "Ask for support after a large extraction"
+msgstr "大型解压后请求支持"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "解压释放 5 GB 或更多空间后，在结果下方显示一行，每 30 天最多一次。只有点击时才会打开赞助页面。"

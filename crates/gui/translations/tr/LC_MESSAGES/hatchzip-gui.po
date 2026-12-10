@@ -795,3 +795,18 @@ msgstr "Klasör, planı gösterildikten sonra değişti, bu yüzden hiçbir şey
 
 msgid "That pack is no longer there, so nothing was put back."
 msgstr "O paket artık yok, bu yüzden hiçbir şey geri konmadı."
+
+msgid "HatchZip saved you {}."
+msgstr "HatchZip size {} kazandırdı."
+
+msgid "Support HatchZip"
+msgstr "HatchZip'i destekle"
+
+msgid "Hide"
+msgstr "Gizle"
+
+msgid "Ask for support after a large extraction"
+msgstr "Büyük bir çıkarmadan sonra destek iste"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "Bir çıkarma 5 GB veya daha fazla yer açtığında sonucun altında tek bir satır, 30 günde en fazla bir kez. Destek sayfası yalnızca tıklandığında açılır."

@@ -47,6 +47,8 @@ No coding needed. **[Download for Windows](https://github.com/xevrion/hatchzip/r
 2. Right-click the archive, choose **HatchZip**, then **Extract here**. On Windows 11 the menu is under **Show more options**. On macOS the entries are under **Quick Actions**, once the menu is [turned on](#right-click-menu-on-macos) and the HatchZip actions are ticked once under **Quick Actions**, **Customize…** (macOS adds them turned off). To pick the destination folder first, choose **Extract files…** instead.
 3. Or open HatchZip from the Start menu, open the archive, and choose **Extract**.
 
+HatchZip is free. If it saves you space, you can [support it](https://hatchzip.dev/sponsor.html) ([中文](https://hatchzip.dev/zh-sponsor.html)).
+
 HatchZip shows whether the files will fit before it changes anything. The archive is used up as the files come out, so when it finishes, only the extracted files are left.
 
 **Extract here** puts an archive with one folder or one file at its top next to the archive. An archive with several files or folders at its top goes into a new folder named after it, so its files never mix with what is already there. The progress window closes when the extraction completes; to keep it open, clear **Close the progress window when extraction completes** in the app's [settings](#settings).
@@ -715,6 +717,10 @@ Each archive result has an `error` field containing an error message or `null`. 
 
 JSON output is written only to stdout. Progress messages and errors are written to stderr. Existing exit codes are preserved, including exit code `3` for insufficient disk space.
 
+### Support line
+
+After an extraction that frees 5 GB or more, the command line may print one line on standard error, such as `HatchZip saved you 38.2 GB. Support it: https://hatchzip.dev/sponsor.html`, at most once every 30 days (the desktop app shares the count). It is printed only when standard error is a terminal, and never with `--quiet`, when `CI` is set, or when `HATCHZIP_NO_SUPPORT=1` is set. Standard output and JSON output never contain it.
+
 ### Exit status
 
 | Code | Meaning |
@@ -825,7 +831,7 @@ Pull requests and bug reports from people are held to the same rules, and are ve
 
 ## Sponsor HatchZip
 
-HatchZip is free and open source, and it stays that way: no paywall, no ads and no sponsor logos in the app. Sponsorship pays for part-time maintenance (reviews, releases and support), an independent security review of the code that frees archive space, and new formats such as single-frame `.tar.zst`.
+HatchZip is free and open source, and it stays that way: no paywall, no ads and no sponsor logos in the app. The one request inside it is a single thank-you line after an extraction that frees 5 GB or more, shown at most once every 30 days, with a link to the sponsor page. It makes no network call, and it can be turned off in Settings or, on the command line, with `HATCHZIP_NO_SUPPORT=1`; the command line prints it only to a terminal, never with `--quiet`, in CI or into a pipe. Sponsorship pays for part-time maintenance (reviews, releases and support), an independent security review of the code that frees archive space, and new formats such as single-frame `.tar.zst`.
 
 Sponsor through [GitHub Sponsors](https://github.com/sponsors/xevrion), or see [hatchzip.dev/sponsor.html](https://hatchzip.dev/sponsor.html) for every option, including company sponsorship. [SPONSORS.md](SPONSORS.md) has the sponsor policy and the list of sponsors.
 

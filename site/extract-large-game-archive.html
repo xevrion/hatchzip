@@ -24,7 +24,7 @@
 {"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"Extract a 100 GB game archive on a nearly full disk","description":"Why WinRAR and 7-Zip need room for the archive and the game at once, and how to extract with room for the game only, step by step on Windows.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-08","dateModified":"2026-12-08","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/extract-large-game-archive.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Extract a large game archive","item":"https://hatchzip.dev/extract-large-game-archive.html"}]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How much free space do I need to extract a 100 GB game archive?","acceptedAnswer":{"@type":"Answer","text":"With WinRAR or 7-Zip, room for the extracted game on top of the archive, since the archive stays until they finish. Extracting in place with HatchZip needs room for the extracted files plus about the largest single piece it frees at once: one file for ZIP, one solid block for 7z, one file for RAR. HatchZip also keeps 2 GB free by default. It shows the exact figure before it changes anything."}},{"@type":"Question","name":"Can HatchZip free space while extracting a 7z made with 7-Zip's default settings?","acceptedAnswer":{"@type":"Answer","text":"Only between solid blocks. A solid block is freed once all of it is extracted, and 7-Zip's default settings can put a whole archive in one block. Then HatchZip needs about as much space as a normal extraction, and it says so before it changes anything."}},{"@type":"Question","name":"Does HatchZip work with multi-part RAR files?","acceptedAnswer":{"@type":"Answer","text":"Yes, for RAR 4 and RAR 5 volume sets named .part1.rar, .part2.rar or .rar, .r00. Each volume is deleted once every file that reaches into it is out. A solid RAR is the exception: it is extracted only while the archive is kept, which needs the full space."}},{"@type":"Question","name":"What happens if the PC crashes or loses power during extraction?","acceptedAnswer":{"@type":"Answer","text":"Each file is written, flushed to the disk and read back before the part of the archive holding it is cut off, so a crash leaves either the file or its bytes in the archive. Open the archive in HatchZip again and choose Resume extraction. Do not delete the .hatchzip files next to the archive while the extraction is unfinished."}}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <div class="page">
@@ -153,6 +153,7 @@
 <li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
 </ul>
 </section>
+<p class="note support">HatchZip is free. If this guide helped, <a href="sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">support it</a>.</p>
 </main>
 
 <footer>

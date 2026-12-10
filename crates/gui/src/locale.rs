@@ -116,6 +116,11 @@ pub fn select(saved: Option<&str>) {
 /// The language last selected, `""` for English.
 static CURRENT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// The language on screen, `""` for English, as a folder name (`zh_CN`).
+pub fn current() -> String {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Sets a window's font and script settings for the language on screen.
 /// Each window has its own `Theme`, so this runs for every window when it
 /// is built and again when the language changes.

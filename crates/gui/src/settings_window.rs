@@ -115,6 +115,7 @@ pub fn show_choices(w: &SettingsWindow, s: &Settings) {
     w.set_appearance_index(appearance_index(s.appearance));
     w.set_after_index(after_index(s.after_extracting));
     w.set_close_when_done(s.close_when_done);
+    w.set_support_line(s.support_line);
     w.set_remove_archive(!s.keep_archive);
     w.set_verify_first(s.verify_first);
     w.set_destination_index(destination_index(s.destination));

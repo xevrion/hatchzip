@@ -233,6 +233,11 @@ fn damaged_line(d: &DamagedEntry, messages: &Messages) -> String {
 /// text stays English; everything the app builds itself comes from `@tr`.
 pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     let mut view = task.view.clone();
+    view.saved = if task.thanks {
+        human(task.freed).into()
+    } else {
+        Default::default()
+    };
     view.inside = if task.nested.is_empty() {
         Default::default()
     } else if task.keeps_archive() {
@@ -616,6 +621,7 @@ mod tests {
             warning: None,
             nested: Vec::new(),
             nested_partial: false,
+            freed: 0,
             written: Written::default(),
             damaged,
             list: Some("/out/hatchzip-damaged-entries.txt".into()),
@@ -668,6 +674,7 @@ mod tests {
             warning: None,
             nested: Vec::new(),
             nested_partial: false,
+            freed: 0,
             written: Written::default(),
             damaged: Vec::new(),
             list: None,

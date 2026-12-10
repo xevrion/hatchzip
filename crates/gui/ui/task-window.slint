@@ -20,6 +20,8 @@ export component TaskWindow inherits Window {
     callback open-folder();
     callback extract-inside();
     callback dismiss();
+    callback support();
+    callback hide-support();
     callback give-back();
     callback lower-reserve();
     callback skip-damaged();
@@ -92,6 +94,12 @@ export component TaskWindow inherits Window {
         }
         if root.task.phase != Phase.no-space: Outcome {
             task: root.task;
+            support => {
+                root.support();
+            }
+            hide-support => {
+                root.hide-support();
+            }
         }
         if root.task.phase == Phase.no-space: SpaceNotes {
             plan: root.plan;

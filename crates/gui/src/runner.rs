@@ -38,7 +38,13 @@ pub struct Runner {
     place: Cell<(usize, usize)>,
     /// Called once every queued archive is extracted.
     when_extracted: RefCell<Option<Box<dyn Fn()>>>,
+    /// Asked, with the bytes the finished run freed, whether to show the
+    /// support line under its result.
+    thanks: RefCell<Option<Thanks>>,
 }
+
+/// Given the bytes a finished run freed, whether to show the support line.
+type Thanks = Box<dyn Fn(u64) -> bool>;
 
 impl Runner {
     pub fn install(show: impl Fn(&Task) + 'static) -> Rc<Self> {
@@ -52,6 +58,7 @@ impl Runner {
             queue: RefCell::default(),
             place: Cell::new((1, 1)),
             when_extracted: RefCell::new(None),
+            thanks: RefCell::new(None),
         });
         RUNNER.with(|r| *r.borrow_mut() = Some(runner.clone()));
         runner
@@ -61,6 +68,26 @@ impl Runner {
     /// a restore, a pause or a failure, whose outcome is still on screen.
     pub fn when_extracted(&self, f: impl Fn() + 'static) {
         *self.when_extracted.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Lets `f` decide, once a run is extracted, whether its result shows
+    /// the support line. Without it the line never shows.
+    pub fn offer_thanks(&self, f: impl Fn(u64) -> bool + 'static) {
+        *self.thanks.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Takes the support line away from the result on screen.
+    pub fn hide_thanks(&self) {
+        self.update(|t| t.thanks = false);
+    }
+
+    /// Asks the window whether the finished run earns the support line.
+    fn thank(&self) {
+        let freed = self.task.borrow().as_ref().map_or(0, |t| t.freed);
+        let show = self.thanks.borrow().as_ref().is_some_and(|f| f(freed));
+        if show {
+            self.update(|t| t.thanks = true);
+        }
     }
 
     /// The archive the last request works on, which a nested run's window
@@ -362,10 +389,11 @@ impl Runner {
                     // never started are named; closing again quits.
                     self.quit_when_stopped.set(false);
                 }
-            } else if self.task.borrow().as_ref().is_some_and(Task::extracted)
-                && let Some(f) = self.when_extracted.borrow().as_ref()
-            {
-                f();
+            } else if self.task.borrow().as_ref().is_some_and(Task::extracted) {
+                self.thank();
+                if let Some(f) = self.when_extracted.borrow().as_ref() {
+                    f();
+                }
             }
         }
     }

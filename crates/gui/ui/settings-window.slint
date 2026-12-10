@@ -232,6 +232,7 @@ export component SettingsWindow inherits Window {
     // Do nothing, Open the folder.
     in-out property <int> after-index;
     in-out property <bool> close-when-done: true;
+    in-out property <bool> support-line: true;
 
     in-out property <bool> remove-archive: true;
     in-out property <bool> verify-first;
@@ -265,6 +266,7 @@ export component SettingsWindow inherits Window {
     callback choose-appearance(int);
     callback choose-after(int);
     callback close-when-done-toggled();
+    callback support-line-toggled();
     callback remove-archive-toggled();
     callback verify-first-toggled();
     callback keep-free-edited(string);
@@ -453,6 +455,16 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.close-when-done;
                                 toggled => {
                                     root.close-when-done-toggled();
+                                }
+                            }
+                        }
+                        Field {
+                            note: @tr("One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked.");
+                            SwitchRow {
+                                text: @tr("Ask for support after a large extraction");
+                                checked <=> root.support-line;
+                                toggled => {
+                                    root.support-line-toggled();
                                 }
                             }
                         }

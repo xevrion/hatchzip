@@ -43,13 +43,16 @@ jobs:
           ref: ${{ steps.live.outputs.sha || github.sha }}
           persist-credentials: false
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      # The sponsor pages must list what support.json says; a page out of
+      # step stops the deploy instead of going live.
+      - run: if [ -f site/support.py ]; then python3 site/support.py --check; fi
       # Commits from before stats.py have nothing to fill in.
       - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f site/stats.py ]; then python3 site/stats.py site/*.html; fi
       # These are for people, Cloudflare Pages and releases, not for visitors.
-      - run: rm -f site/README.md site/_headers site/update-verify.py site/stats.py
+      - run: rm -f site/README.md site/_headers site/update-verify.py site/stats.py site/support.py
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site

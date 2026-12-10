@@ -73,6 +73,10 @@ pub struct Task {
     pub lower_reserve: Option<u64>,
     /// Where this one sits among several, for "Archive 2 of 3".
     pub queue: Queue,
+    /// Bytes of archive the finished run freed.
+    pub freed: u64,
+    /// The window chose to show the support line under the result.
+    pub thanks: bool,
     name: String,
     is_test: bool,
     restoring: bool,
@@ -163,6 +167,8 @@ impl Task {
             appeared: false,
             lower_reserve: None,
             queue: Queue::Single,
+            freed: 0,
+            thanks: false,
             name: name.to_string(),
             is_test,
             restoring: false,
@@ -341,8 +347,11 @@ impl Task {
                 written,
                 damaged,
                 list,
+                freed,
             } => {
                 self.keep = keep;
+                self.freed = freed;
+                self.thanks = false;
                 self.damaged = damaged;
                 self.damaged_list = list;
                 // A right-click resume of a selection learns it only here.
@@ -575,6 +584,7 @@ mod tests {
             warning: None,
             nested: Vec::new(),
             nested_partial: false,
+            freed: 0,
             written: Written::default(),
             damaged: Vec::new(),
             list: None,
@@ -619,6 +629,7 @@ mod tests {
             warning: None,
             nested: Vec::new(),
             nested_partial: false,
+            freed: 0,
             written: Written::default(),
             damaged: Vec::new(),
             list: None,
@@ -836,6 +847,7 @@ mod tests {
             warning: None,
             nested: Vec::new(),
             nested_partial: false,
+            freed: 0,
             written: Written::default(),
             damaged: Vec::new(),
             list: None,
@@ -903,6 +915,7 @@ mod tests {
                 warning: None,
                 nested: Vec::new(),
                 nested_partial: false,
+                freed: 0,
                 written: Written::default(),
                 damaged: Vec::new(),
                 list: None,
