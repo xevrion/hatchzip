@@ -131,8 +131,31 @@ PNG, 1366 x 768 or larger, at least one, up to 10. Take them on Windows 11 at
 6. Windows Terminal running `hatchzip check game.zip` and `hatchzip extract game.zip`.
 7. The main window in Simplified Chinese (for the zh-CN listing).
 
-The `screenshots` workflow draws every window of the app and keeps the PNGs
-as an artifact; those can stand in until real ones are taken.
+### Ready to upload
+
+`screenshots/` has seven, each 1366 x 768. They are the app's own windows
+as the `screenshots` workflow drew them on its Windows runner (run
+48389850649, the `screenshots-windows-2025` artifact), unedited, centred on
+a plain background with a 1 px border:
+
+| File | Shows | Listing |
+|---|---|---|
+| `01-main-opened-en-light.png` | Archive open, space check: sufficient | English |
+| `02-main-running-en-light.png` | Extraction in progress, archive remaining | English |
+| `03-main-done-en-light.png` | Extraction complete, archive removed | English |
+| `04-task-running-en-light.png` | The small progress window right-click entries open | English |
+| `05-settings-general-en-light.png` | Settings, General | English |
+| `06-main-opened-en-dark.png` | Archive open, dark theme | English |
+| `07-main-opened-zh_CN-light.png` | Archive open, Simplified Chinese | Chinese (Simplified) |
+
+What they don't show yet:
+- The example is the workflow's small test archive (`northwind.zip`, 1.9 MB),
+  not a large game download.
+- The "Extract to" field shows the runner's temporary folder.
+- Shots 4 (Explorer menu) and 6 (terminal) from the list above need a real
+  Windows desktop.
+
+Replace them with real ones when a Windows PC is at hand.
 
 ## Store logo
 
