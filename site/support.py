@@ -28,8 +28,20 @@ import urllib.parse
 
 SITE = os.path.dirname(os.path.abspath(__file__))
 PAGES = {"en": "sponsor.html", "zh": "zh-sponsor.html"}
-# The home pages, where msstore_url adds a line under the download buttons.
+# The home pages. With msstore_url set, the Store badge takes the Windows
+# button's place at the top of the downloads, and the GitHub build becomes a
+# smaller link under it; the other buttons stay as they are.
 HOMES = {"en": "index.html", "zh": "zh.html"}
+# Cloudflare Pages reads the same policy from here; GitHub Pages ignores it.
+HEADERS = "_headers"
+GITHUB_EXE = "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe"
+# Microsoft's documented badge for pages without scripts (its alt text
+# repeats what the image says) is an image from
+# its own host, so the policy allows that host only while the badge is shown.
+BADGE_HOST = "https://get.microsoft.com"
+BADGE_LOCALE = {"en": "en-us", "zh": "zh-cn"}
+CSP_PLAIN = "img-src 'self';"
+CSP_STORE = f"img-src 'self' {BADGE_HOST};"
 VALUES = ("url", "upi_id", "qr")
 
 
@@ -39,6 +51,7 @@ def marker(name):
 
 MARKER = marker("methods")
 STORE = marker("store")
+WINDOWS = marker("windows")
 
 TEXT = {
     "en": {
@@ -46,16 +59,20 @@ TEXT = {
         "upi_app": "Pay with a UPI app",
         "show": "Show the {name} code",
         "alt": "{name} QR code",
-        "store": "Get the signed version on the Microsoft Store",
-        "free": ". The download above stays free.",
+        "badge": "Download from the Microsoft Store",
+        "store_line": "Signed by Microsoft, updates itself, supports development. $9.99, with a 7-day free trial.",
+        "github": "Free download from GitHub",
     },
     "zh": {
         "upi_id": "UPI ID",
         "upi_app": "用 UPI 应用支付",
         "show": "显示{name}收款码",
         "alt": "{name}收款二维码",
-        "store": "在 Microsoft Store 获取已签名的版本",
-        "free": "。上面的下载仍然免费。",
+        "badge": "从 Microsoft Store 下载",
+        # No price: the Store charges in local currency, and the listing does
+        # not show a CNY price yet.
+        "store_line": "由 Microsoft 签名，自动更新，并支持开发。可免费试用 7 天。",
+        "github": "从 GitHub 免费下载",
     },
 }
 
@@ -143,29 +160,79 @@ def block(config, lang, qr_root):
     return '\n<ul class="pays">\n' + "\n".join(items) + "\n</ul>\n"
 
 
-def store_block(config, lang):
+def store_url(config):
     url = config.get("msstore_url", "")
     if not isinstance(url, str):
         fail("msstore_url is not a string")
     url = url.strip()
-    if not url:
-        return "\n"
-    if not url.startswith("https://"):
-        fail("msstore_url must start with https://")
-    t, e = TEXT[lang], html.escape
-    track = f'data-umami-event="support-msstore" data-umami-event-page="{lang}"'
+    if url and not url.startswith("https://apps.microsoft.com/"):
+        fail("msstore_url must be an https://apps.microsoft.com/ listing")
+    return url
+
+
+def github_track(lang):
+    # The same event in both layouts, so Store and GitHub clicks compare.
     return (
-        f'\n<p class="note store"><a href="{e(url)}" {track}>{e(t["store"])}</a>'
-        f'{e(t["free"])}</p>\n'
+        f'data-umami-event="download-github" data-umami-event-os="windows" '
+        f'data-umami-event-page="{lang}"'
     )
 
 
-def fill(name, pattern, body, label):
-    with open(os.path.join(SITE, name), encoding="utf-8") as f:
-        text = f.read()
+def windows_block(url, lang):
+    """The Windows button in the row, while there is no Store listing."""
+    if url:
+        return "\n"
+    return f'\n<a class="get" href="{GITHUB_EXE}" {github_track(lang)}>Windows</a>\n'
+
+
+def store_block(url, lang):
+    """The Store badge, its line and the free GitHub link, above the row."""
+    if not url:
+        return "\n"
+    t, e = TEXT[lang], html.escape
+    track = f'data-umami-event="download-msstore" data-umami-event-page="{lang}"'
+    # Microsoft's rule: the dark badge on a light page, the light one on a
+    # dark page. The stylesheet shows the one that fits the theme.
+    imgs = "".join(
+        f'<img class="badge-{theme}" src="{BADGE_HOST}/images/{BADGE_LOCALE[lang]}%20{theme}.svg" '
+        f'alt="{e(t["badge"])}" width="234" height="64">'
+        for theme in ("dark", "light")
+    )
+    return (
+        f'\n<div class="store">\n<a class="store-badge" href="{e(url)}" {track}>{imgs}</a>\n'
+        f'<p class="note">{e(t["store_line"])}</p>\n'
+        f'<p class="note"><a href="{GITHUB_EXE}" {github_track(lang)}>{e(t["github"])}</a></p>\n'
+        f"</div>\n"
+    )
+
+
+def fill(name, text, pattern, body, label):
     if len(pattern.findall(text)) != 1:
         fail(f"{name} needs exactly one <!--support:{label}--> ... <!--/support--> block")
-    return text, pattern.sub(lambda m: m.group(1) + body + m.group(3), text)
+    return pattern.sub(lambda m: m.group(1) + body + m.group(3), text)
+
+
+def read(name):
+    with open(os.path.join(SITE, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def policy(name, text, url, only=None):
+    """Allows the badge host in the CSP while the badge is shown. `only`
+    picks the lines to change, for a file with several policies."""
+    want, other = (CSP_STORE, CSP_PLAIN) if url else (CSP_PLAIN, CSP_STORE)
+    lines = text.split("\n")
+    hits = [
+        i
+        for i, line in enumerate(lines)
+        if "Content-Security-Policy" in line
+        and (want in line or other in line)
+        and (only is None or only in line)
+    ]
+    if len(hits) != 1:
+        fail(f"{name} needs exactly one Content-Security-Policy with {CSP_PLAIN!r}")
+    lines[hits[0]] = lines[hits[0]].replace(other, want)
+    return "\n".join(lines)
 
 
 def main():
@@ -187,9 +254,17 @@ def main():
     # Render everything first, so a bad entry leaves every page untouched.
     pages = {}
     for lang, name in PAGES.items():
-        pages[name] = fill(name, MARKER, block(config, lang, qr_root), "methods")
+        old = read(name)
+        pages[name] = (old, fill(name, old, MARKER, block(config, lang, qr_root), "methods"))
+    url = store_url(config)
     for lang, name in HOMES.items():
-        pages[name] = fill(name, STORE, store_block(config, lang), "store")
+        old = read(name)
+        new = fill(name, old, STORE, store_block(url, lang), "store")
+        new = fill(name, new, WINDOWS, windows_block(url, lang), "windows")
+        pages[name] = (old, policy(name, new, url))
+    old = read(HEADERS)
+    # The site-wide policy; the space calculator's own ones never show it.
+    pages[HEADERS] = (old, policy(HEADERS, old, url, only="cloud.umami.is"))
 
     if args.check:
         stale = [name for name, (old, new) in pages.items() if old != new]

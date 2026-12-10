@@ -1,6 +1,6 @@
 # Website
 
-The HatchZip website: static pages, no build step. The only scripts are Cloudflare Web Analytics and Umami, which count visits without cookies; the Content-Security-Policy on every page allows them and nothing else. The exception is the space calculator (`space.html`, `zh-space.html`), which runs `space.js` from this site and has no analytics; its CSP allows that script and sets `connect-src 'none'`. After changing `space.js` or `space.css`, bump the `?v=` number where those pages link them.
+The HatchZip website: static pages, no build step. The only scripts are Cloudflare Web Analytics and Umami, which count visits without cookies; the Content-Security-Policy on every page allows them and nothing else. Once `msstore_url` is set (see Ways to pay), the two home pages also allow images from `get.microsoft.com`, for the Store badge. The exception is the space calculator (`space.html`, `zh-space.html`), which runs `space.js` from this site and has no analytics; its CSP allows that script and sets `connect-src 'none'`. After changing `space.js` or `space.css`, bump the `?v=` number where those pages link them.
 
 | File | Purpose |
 |---|---|
@@ -26,7 +26,7 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 
 After editing `support.json`, run `python3 site/support.py` and commit the rewritten sponsor pages with it. `python3 site/support.py --check` exits 1 when a page does not match `support.json`, for CI. A `qr` image must exist under `site/` (for example `img/support/upi.png`) or the script stops and changes nothing. To try values without touching the real files, run it on a copy: `python3 site/support.py --config /some/dir/support.json --out /some/dir`, with the copy's `qr` paths relative to its folder.
 
-`msstore_url`, once the Microsoft Store listing is live, adds a line under the download buttons of `index.html` and `zh.html` (between the `<!--support:store-->` markers) linking to it and saying the download stays free. Empty, it adds nothing. The same script writes it.
+`msstore_url`, once the Microsoft Store listing is live, makes the Store the main Windows download on `index.html` and `zh.html`. Microsoft's badge (its documented script-free form, an image from `get.microsoft.com`) goes above the buttons, with a line on what the Store version gives and its price (English only; the Chinese page names no price, since the Store charges in local currency). Under that is a smaller "Free download from GitHub" link, which is never removed. The Windows button leaves the row; macOS and Linux are unchanged. The script also adds `https://get.microsoft.com` to `img-src` in those two pages' CSP and in `_headers`, and takes it out again when the field is empty. Empty, the pages are exactly as without it. Umami counts `download-msstore` for the badge and `download-github` (`os=windows`) for the GitHub build in both layouts, so the two can be compared.
 
 ## Preview locally
 

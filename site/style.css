@@ -8,6 +8,9 @@
   --line: #c8c8c8;
   --head: #f2f2f2;
   --code: #f4f4f4;
+  /* Microsoft's badge rule: the dark badge on a light page. */
+  --badge-dark: block;
+  --badge-light: none;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -20,6 +23,8 @@
     --line: #444444;
     --head: #1e1e1e;
     --code: #1e1e1e;
+    --badge-dark: none;
+    --badge-light: block;
   }
 }
 
@@ -34,6 +39,8 @@
     --line: #444444;
     --head: #1e1e1e;
     --code: #1e1e1e;
+    --badge-dark: none;
+    --badge-light: block;
   }
 }
 
@@ -48,6 +55,8 @@
     --line: #c8c8c8;
     --head: #f2f2f2;
     --code: #f4f4f4;
+    --badge-dark: block;
+    --badge-light: none;
   }
 }
 
@@ -247,6 +256,16 @@ a.get {
   text-decoration: none;
 }
 a.get:hover { text-decoration: underline; }
+
+/* The Microsoft Store badge, only while support.json has msstore_url: the
+   Windows download, larger than the buttons, with the free GitHub build as
+   a link under it. */
+.store { margin: 0 0 20px; }
+.store p.note { margin: 6px 0 0; }
+a.store-badge { display: inline-block; line-height: 0; }
+a.store-badge img { width: 234px; height: 64px; }
+img.badge-dark { display: var(--badge-dark); }
+img.badge-light { display: var(--badge-light); }
 
 .lead { font-size: 1.125rem; margin: 0 0 16px; }
 
