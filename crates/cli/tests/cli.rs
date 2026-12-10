@@ -927,8 +927,8 @@ fn check_sums_up_several_large_blocks() {
     );
 }
 
-/// The one line `check` adds says what the block is like and that it is
-/// still freed whole. It must not read as if space were freed inside it.
+/// The one line `check` adds says what the block is like, and that only a
+/// block with restart points can free space before it is fully extracted.
 #[test]
 fn check_notes_restart_points_without_promising_anything() {
     let tmp = TempDir::new().unwrap();

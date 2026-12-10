@@ -9,12 +9,13 @@
 //! all a fresh decoder needs at a reset chunk: nothing from before it.
 
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
 
 use super::lzma2;
-use super::targz::{BUF, CodecKind, Event, StreamPoint, TarAt};
+use super::targz::{BUF, CodecKind, Event, Profile, StreamPoint, TarAt};
 use super::{Item, Kind, SolidWalker, WrongChecksum};
 use crate::fsutil;
 use crate::journal::Resume;
@@ -24,6 +25,7 @@ use crate::journal::Resume;
 const LINK_MAX: u64 = 64 * 1024;
 
 /// A file of the block, in the order its data comes.
+#[derive(Clone)]
 pub(super) struct File {
     pub item: Item,
     /// The CRC-32 the header records, if it records one.
@@ -31,6 +33,7 @@ pub(super) struct File {
 }
 
 /// What the walk needs to know about a block.
+#[derive(Clone)]
 pub(super) struct Block {
     /// Where the LZMA2 stream begins in the archive, and its length.
     pub start: u64,
@@ -44,6 +47,67 @@ pub(super) struct Block {
     pub files: Vec<File>,
 }
 
+impl Block {
+    /// What a walk from `from` (the start when `None`) would measure, as
+    /// [`super::walk_scan`] measures a compressed tar, worked out from the
+    /// header's sizes and the restart points alone: the output a 7z block
+    /// decodes to is fixed by the header, and so is where every file of it
+    /// begins. Points inside a link's target are passed over, as the walk
+    /// reads a target whole. Packed bytes are counted from `from`, not from
+    /// the archive's start.
+    pub(super) fn profile(&self, from: Option<lzma2::Point>) -> Profile {
+        let from = from.unwrap_or(lzma2::Point {
+            packed: 0,
+            output: 0,
+        });
+        let pad = |n: u64| n.next_multiple_of(4096) - n;
+        let mut p = Profile::default();
+        let (mut disk, mut last) = (0u64, 0u64);
+        let mut take = |q: &lzma2::Point, disk: u64| {
+            p.lead = p.lead.max(disk as i128 - (q.packed - from.packed) as i128);
+            p.gap = p.gap.max(disk - last);
+            last = disk;
+        };
+        let mut points = self
+            .points
+            .iter()
+            .filter(|q| q.output > from.output)
+            .peekable();
+        let mut begins = 0u64;
+        let mut links = 0u64;
+        for f in &self.files {
+            let (b, e) = (begins, begins + f.item.size);
+            begins = e;
+            // Done before the point: a walk from it starts with the file
+            // the point is in, or with the first one that begins there.
+            if b < from.output && e <= from.output {
+                continue;
+            }
+            while points.next_if(|q| q.output < b).is_some() {}
+            while let Some(q) = points.next_if(|q| q.output == b) {
+                take(q, disk);
+            }
+            match f.item.kind {
+                Kind::File => {
+                    let mut at = b.max(from.output);
+                    while let Some(q) = points.next_if(|q| q.output < e) {
+                        disk += q.output - at;
+                        at = q.output;
+                        take(q, disk);
+                    }
+                    disk += e - at + pad(f.item.size);
+                }
+                // Made at the very end, at their target's size.
+                _ => links += f.item.size + pad(f.item.size),
+            }
+        }
+        p.gap = p.gap.max(disk - last);
+        p.files = disk;
+        p.links = links;
+        p
+    }
+}
+
 /// The file being handed out.
 struct Open {
     index: usize,
@@ -51,8 +115,166 @@ struct Open {
     crc: crc32fast::Hasher,
 }
 
+/// The packed bytes the decoder reads, with a CRC-32 of those read since
+/// the last restart point. lzma-rust2 reads each chunk's header and data
+/// exactly, with nothing read ahead, so when the output reaches a point
+/// the decoder has read up to the point's byte and not past it.
+struct Tally<R> {
+    inner: R,
+    /// Archive offset of the next byte read from `inner`.
+    pos: u64,
+    crc: crc32fast::Hasher,
+    /// A byte read from `inner` and counted, that the decoder has yet to be
+    /// given: see [`peek`](Self::peek).
+    peeked: Option<u8>,
+    /// The chunk headers in what was read.
+    chunks: Chunks,
+}
+
+/// The LZMA2 chunk headers among the bytes a walk reads, followed as they
+/// pass, so where each chunk starts is known from this read of the archive
+/// and not only from the chunk map, which read it separately. A chunk's
+/// data is passed over by the sizes in its header.
+struct Chunks {
+    /// Archive offset of the next chunk header.
+    next: u64,
+    /// Offset in the block's output where that chunk's output begins: the
+    /// unpacked sizes of the chunks before it added up.
+    next_out: u64,
+    /// The bytes of that header read so far.
+    header: [u8; 6],
+    have: usize,
+}
+
+impl Chunks {
+    fn feed(&mut self, at: u64, bytes: &[u8]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let pos = at + i as u64;
+            if self.have == 0 && pos < self.next {
+                i += (self.next - pos).min((bytes.len() - i) as u64) as usize;
+                continue;
+            }
+            self.header[self.have] = bytes[i];
+            self.have += 1;
+            i += 1;
+            if let Some((data, output)) = self.sizes() {
+                self.next += self.have as u64 + data;
+                self.next_out += output;
+                self.have = 0;
+            }
+        }
+    }
+
+    /// How long the chunk's data is in the archive, and how much output it
+    /// decodes to, once its header is complete. A control byte LZMA2 does
+    /// not define ends the header there: the decoder fails on it anyway.
+    fn sizes(&self) -> Option<(u64, u64)> {
+        let h = &self.header;
+        let size = |k: usize| ((u64::from(h[k]) << 8) | u64::from(h[k + 1])) + 1;
+        match (h[0], self.have) {
+            (0x01 | 0x02, 3) => Some((size(1), size(1))),
+            (0x80..=0xBF, 5) | (0xC0..=0xFF, 6) => {
+                Some((size(3), (u64::from(h[0] & 0x1F) << 16) + size(1)))
+            }
+            (0x01 | 0x02 | 0x80..=0xFF, _) => None,
+            _ => Some((0, 0)),
+        }
+    }
+
+    /// Whether the byte at `at`, just read, is the control byte of a chunk
+    /// header by this parse, and that chunk's output begins at `output`.
+    fn header_begins(&self, at: u64, output: u64) -> bool {
+        self.have == 1 && self.next == at && self.next_out == output
+    }
+}
+
+impl<R: Read> Tally<R> {
+    /// The next byte, read once: the decoder is handed this same byte by
+    /// its next read, so what is checked here is what it decodes.
+    fn peek(&mut self) -> io::Result<u8> {
+        if let Some(b) = self.peeked {
+            return Ok(b);
+        }
+        let mut b = [0u8];
+        self.inner.read_exact(&mut b)?;
+        self.crc.update(&b);
+        self.chunks.feed(self.pos, &b);
+        self.pos += 1;
+        self.peeked = Some(b[0]);
+        Ok(b[0])
+    }
+}
+
+impl<R: Read> Read for Tally<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let (Some(b), Some(first)) = (self.peeked, buf.first_mut()) {
+            *first = b;
+            self.peeked = None;
+            return Ok(1);
+        }
+        let n = self.inner.read(buf)?;
+        self.crc.update(&buf[..n]);
+        self.chunks.feed(self.pos, &buf[..n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+/// The packed bytes between a walk's restart points as one walk read them:
+/// for each point it passed, the point's archive byte and the CRC-32 of the
+/// packed bytes from the point before (or where the walk began) up to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Sums {
+    /// The archive byte the walk began at.
+    pub from: u64,
+    pub ranges: Vec<(u64, u32)>,
+}
+
+/// The extracting walk read other packed bytes before a restart point than
+/// the walk that checked the block did. What it decoded from them is in the
+/// files written since the last point, so the point is not taken and the
+/// archive is not freed up to it.
+#[derive(Debug)]
+pub struct ReadChanged;
+
+impl std::fmt::Display for ReadChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the archive read differently while it was extracted than when it was checked a \
+             moment before: the disk or the system's cache returned other bytes. Nothing more \
+             was released. Check the drive, then run the same command again",
+        )
+    }
+}
+
+impl std::error::Error for ReadChanged {}
+
+/// The block decodes to less or more than its files hold: its data is
+/// damaged, as a failed checksum says.
+#[derive(Debug)]
+pub struct WrongLength(&'static str);
+
+impl std::fmt::Display for WrongLength {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for WrongLength {}
+
 pub(super) struct Walker<R: Read> {
-    decoder: Lzma2Reader<io::Take<R>>,
+    decoder: Lzma2Reader<io::Take<Tally<R>>>,
+    /// Where the walk began in the archive, and what it read up to each
+    /// point it passed.
+    sums: Sums,
+    /// What the checking walk read: before each point is taken, the packed
+    /// bytes up to it must be the same. Both walks pass the same points in
+    /// the same order, so the next one to compare is at `expected`.
+    expect: Option<Vec<(u64, u32)>>,
+    expected: usize,
+    /// Where a walk that expects nothing leaves what it read once it ends.
+    store: Option<Arc<Mutex<Option<Sums>>>>,
     block: Block,
     /// Offset in the block's output where each file begins.
     starts: Vec<u64>,
@@ -90,69 +312,56 @@ impl<R: Read + Seek> Walker<R> {
         let (mut packed, mut out, mut next_file) = (0, 0, 0);
         let mut resumed = None;
         if let Some(r) = from {
-            let s = r
-                .stream
-                .as_ref()
-                .filter(|s| s.kind == CodecKind::SevenZ)
-                .ok_or_else(|| {
-                    anyhow!("the journal's resume point does not belong to a 7z block")
-                })?;
-            let invalid = || anyhow!("the journal's resume point does not match the 7z block");
-            packed = (r.bit / 8).checked_sub(block.start).ok_or_else(invalid)?;
+            let s = point_of(r)?;
+            packed = (r.bit / 8).checked_sub(block.start).ok_or_else(mismatch)?;
             if r.bit % 8 != 0
                 || !block
                     .points
                     .iter()
                     .any(|p| p.packed == packed && p.output == s.tar_pos)
             {
-                return Err(invalid());
+                return Err(mismatch());
             }
             out = s.tar_pos;
-            match &s.at {
-                TarAt::Boundary if r.written == 0 => {
-                    next_file = starts
-                        .iter()
-                        .position(|&st| st == out)
-                        .ok_or_else(invalid)?;
-                }
-                TarAt::File {
-                    path,
-                    size,
-                    data_start,
-                    ..
-                } => {
-                    next_file = block
-                        .files
-                        .iter()
-                        .zip(&starts)
-                        .position(|(f, st)| {
-                            st == data_start
-                                && f.item.path == *path
-                                && f.item.size == *size
-                                && f.item.kind == Kind::File
-                        })
-                        .ok_or_else(invalid)?;
-                    if out.checked_sub(*data_start) != Some(r.written) || r.written >= *size {
-                        return Err(invalid());
-                    }
-                    resumed = Some((r.written, r.crc));
-                }
-                _ => return Err(invalid()),
+            next_file = first_left(block.files.iter().map(|f| &f.item), r)?;
+            if matches!(s.at, TarAt::File { .. }) {
+                resumed = Some((r.written, r.crc));
             }
         }
         let next_point = block.points.partition_point(|p| p.output <= out);
 
+        let began = block
+            .start
+            .checked_add(packed)
+            .ok_or_else(|| anyhow!("this 7z archive's header is inconsistent"))?;
         reader
-            .seek(SeekFrom::Start(
-                block
-                    .start
-                    .checked_add(packed)
-                    .ok_or_else(|| anyhow!("this 7z archive's header is inconsistent"))?,
-            ))
+            .seek(SeekFrom::Start(began))
             .context("reading the 7z block")?;
-        let decoder = Lzma2Reader::new(reader.take(block.len - packed), block.dict, None);
+        let tally = Tally {
+            inner: reader,
+            pos: began,
+            crc: crc32fast::Hasher::new(),
+            peeked: None,
+            // A walk begins at a chunk header: the block's start, or a
+            // resume point, which the decoder then requires to reset the
+            // dictionary.
+            chunks: Chunks {
+                next: began,
+                next_out: out,
+                header: [0; 6],
+                have: 0,
+            },
+        };
+        let decoder = Lzma2Reader::new(tally.take(block.len - packed), block.dict, None);
         Ok(Self {
             decoder,
+            sums: Sums {
+                from: began,
+                ranges: Vec::new(),
+            },
+            expect: None,
+            expected: 0,
+            store: None,
             block,
             starts,
             buf: vec![0; BUF],
@@ -166,8 +375,22 @@ impl<R: Read + Seek> Walker<R> {
         })
     }
 
+    /// A walk that leaves what it read in `store` once it reaches the end,
+    /// for a later walk from the same place to be checked against.
+    pub(super) fn recording(mut self, store: Arc<Mutex<Option<Sums>>>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// A walk that refuses a restart point unless the packed bytes up to it
+    /// are the ones `ranges`, from an earlier walk, says.
+    pub(super) fn expecting(mut self, ranges: Vec<(u64, u32)>) -> Self {
+        self.expect = Some(ranges);
+        self
+    }
+
     /// Whether a restart point lies exactly here, and if so, takes it.
-    fn point_here(&mut self) -> bool {
+    fn point_here(&mut self) -> Result<bool> {
         while self
             .block
             .points
@@ -176,14 +399,43 @@ impl<R: Read + Seek> Walker<R> {
         {
             self.next_point += 1;
         }
-        match self.block.points.get(self.next_point) {
-            Some(p) if p.output == self.out => {
-                self.at = Some(*p);
-                self.next_point += 1;
-                true
-            }
-            _ => false,
+        let p = match self.block.points.get(self.next_point) {
+            Some(p) if p.output == self.out => *p,
+            _ => return Ok(false),
+        };
+        let at = self.block.start + p.packed;
+        let tally = self.decoder.inner_mut().get_mut();
+        if tally.pos != at {
+            bail!(
+                "the 7z block's decoder stopped at byte {} of the archive, not at the restart \
+                 point at byte {at}",
+                tally.pos
+            );
         }
+        let sum = std::mem::take(&mut tally.crc).finalize();
+        if let Some(ranges) = &self.expect {
+            if ranges.get(self.expected) != Some(&(at, sum)) {
+                return Err(anyhow::Error::new(ReadChanged));
+            }
+            self.expected += 1;
+        }
+        // The chunk map says a chunk that resets the dictionary starts
+        // here, but it read the archive separately. The decoder's own read
+        // has to agree, or a resume from here would not decode.
+        // It also has to be where a chunk starts by the walk's own parse of
+        // the headers, in the archive and in the output: a byte inside a
+        // stored chunk's data can be 0x01, and the decoder reads an LZMA
+        // chunk whole before it hands out any of its output, so a map one
+        // byte short in the output still finds the packed position right.
+        // The walk's own output is at the point already (`p.output == out`).
+        let control = tally.peek().context("reading the 7z block")?;
+        if !tally.chunks.header_begins(at, p.output) || !(control == 0x01 || control >= 0xE0) {
+            return Err(anyhow::Error::new(ReadChanged));
+        }
+        self.sums.ranges.push((at, sum));
+        self.at = Some(p);
+        self.next_point += 1;
+        Ok(true)
     }
 
     pub(super) fn next(&mut self, max: usize) -> Result<Event<'_>> {
@@ -197,7 +449,7 @@ impl<R: Read + Seek> Walker<R> {
                 }
                 return Ok(Event::FileEnd);
             }
-            if self.point_here() {
+            if self.point_here()? {
                 return Ok(Event::Point);
             }
             let open = self.open.as_mut().expect("checked above");
@@ -210,7 +462,7 @@ impl<R: Read + Seek> Walker<R> {
                 .read(&mut self.buf[..n.max(1)])
                 .context("decoding a 7z block")?;
             if n == 0 {
-                bail!("the 7z block ends before its files do");
+                return Err(WrongLength("the 7z block ends before its files do").into());
             }
             open.crc.update(&self.buf[..n]);
             open.left -= n as u64;
@@ -227,13 +479,16 @@ impl<R: Read + Seek> Walker<R> {
                     .context("decoding a 7z block")?
                     != 0
                 {
-                    bail!("the 7z block holds more than its files");
+                    return Err(WrongLength("the 7z block holds more than its files").into());
                 }
                 self.ended = true;
+                if let Some(store) = &self.store {
+                    *store.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.sums.clone());
+                }
             }
             return Ok(Event::End);
         }
-        if self.point_here() {
+        if self.point_here()? {
             return Ok(Event::Point);
         }
         let index = self.next_file;
@@ -342,6 +597,88 @@ impl<R: Read + Seek> Walker<R> {
 
     pub(super) fn point_byte(&self) -> Option<u64> {
         self.at.map(|p| self.block.start + p.packed)
+    }
+}
+
+/// The 7z part of a resume point, refused if the point is any other
+/// codec's.
+pub(super) fn point_of(r: &Resume) -> Result<&StreamPoint> {
+    r.stream
+        .as_deref()
+        .filter(|s| s.kind == CodecKind::SevenZ)
+        .ok_or_else(|| anyhow!("the journal's resume point does not belong to a 7z block"))
+}
+
+fn mismatch() -> anyhow::Error {
+    anyhow!("the journal's resume point does not match the 7z block")
+}
+
+/// Which of a block's files, `items` in the order their data comes, a walk
+/// from `r` hands out first: the file the point lies inside, or the first
+/// one that begins exactly at it. The files before it are done, and the
+/// point claims them. Anything else about the point that does not agree
+/// with these files refuses it.
+pub(super) fn first_left<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    r: &Resume,
+) -> Result<usize> {
+    let s = point_of(r)?;
+    let out = s.tar_pos;
+    let mut begins = 0u64;
+    for (i, item) in items.into_iter().enumerate() {
+        match &s.at {
+            TarAt::Boundary if r.written == 0 && begins == out => return Ok(i),
+            TarAt::File {
+                path,
+                size,
+                data_start,
+                ..
+            } if begins == *data_start
+                && item.path == *path
+                && item.size == *size
+                && item.kind == Kind::File =>
+            {
+                if out.checked_sub(*data_start) != Some(r.written) || r.written >= *size {
+                    return Err(mismatch());
+                }
+                return Ok(i);
+            }
+            _ => {}
+        }
+        begins = begins.checked_add(item.size).ok_or_else(mismatch)?;
+    }
+    Err(mismatch())
+}
+
+/// What a walk measures, as `walk_scan` counts it for a compressed tar but
+/// with packed bytes counted from `began`, where the walk started: for
+/// tests to check [`Block::profile`] against the walk's own events.
+#[cfg(test)]
+pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u64, i128, u64) {
+    let mut p = Profile::default();
+    let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
+    loop {
+        match w.next(70_000).unwrap() {
+            Event::Entry { item, .. } if item.kind == Kind::File => size = item.size,
+            Event::Entry { item, .. } => p.links += item.size.next_multiple_of(4096),
+            Event::Data(d) => out += d.len() as u64,
+            Event::FileEnd => out += size.next_multiple_of(4096) - size,
+            Event::Point => {
+                let consumed = w.point_byte().unwrap() - began;
+                p.lead = p.lead.max(out as i128 - consumed as i128);
+                p.gap = p.gap.max(out - last);
+                last = out;
+            }
+            Event::End => break,
+        }
+    }
+    (out, p.links, p.lead, p.gap.max(out - last))
+}
+
+#[cfg(test)]
+impl Profile {
+    pub(super) fn key(&self) -> (u64, u64, i128, u64) {
+        (self.files, self.links, self.lead, self.gap)
     }
 }
 
@@ -464,6 +801,211 @@ mod tests {
             let (rest, _) = run(&mut walker).unwrap();
             assert_eq!(rest, data[from..]);
         }
+    }
+
+    /// The profile worked out from the header and the points is what the
+    /// walk itself measures, from the start and from every point, with the
+    /// point inside the link's target passed over as the walk passes it.
+    #[test]
+    fn the_profile_is_what_the_walk_measures() {
+        let (file, _, block) = sample();
+        let mut walker = Walker::new(Cursor::new(&file), block.clone(), None).unwrap();
+        let measured = measure(&mut walker, block.start);
+        assert_eq!(block.profile(None).key(), measured);
+        // Two files, each padded to 4 KiB, and the link at its target's size.
+        assert_eq!(measured.0, 2 * 4096);
+        assert_eq!(measured.1, 4096);
+
+        let (_, points) =
+            run(&mut Walker::new(Cursor::new(&file), block.clone(), None).unwrap()).unwrap();
+        for p in &points {
+            let at = block
+                .points
+                .iter()
+                .find(|q| block.start + q.packed == p.bit / 8)
+                .copied();
+            let mut walker = Walker::new(Cursor::new(&file), block.clone(), Some(p)).unwrap();
+            assert_eq!(
+                block.profile(at).key(),
+                measure(&mut walker, p.bit / 8),
+                "from {:?}",
+                at
+            );
+        }
+    }
+
+    /// A walk held to an earlier one refuses a restart point when the packed
+    /// bytes before it read differently, even inside a file whose CRC-32
+    /// would only fail at its end, after the point.
+    #[test]
+    fn a_point_is_refused_when_the_bytes_before_it_read_differently() {
+        let (file, _, block) = sample();
+        let store = Arc::default();
+        let mut walker = Walker::new(Cursor::new(&file), block.clone(), None)
+            .unwrap()
+            .recording(Arc::clone(&store));
+        let (_, points) = run(&mut walker).unwrap();
+        let sums = store.lock().unwrap().take().unwrap();
+        assert_eq!(sums.from, block.start);
+        assert_eq!(sums.ranges.len(), points.len());
+
+        // The same bytes pass, point after point.
+        let mut same = Walker::new(Cursor::new(&file), block.clone(), None)
+            .unwrap()
+            .expecting(sums.ranges.clone());
+        assert_eq!(run(&mut same).unwrap().1.len(), points.len());
+
+        // One byte of "a" changed before its first point, at 400. Data in a
+        // stored chunk decodes without a fault, so only the hash says so.
+        let mut changed = file.clone();
+        changed[block.start as usize + 3 + 50] ^= 0x01;
+        let mut unchecked = Walker::new(Cursor::new(&changed), block.clone(), None).unwrap();
+        let first = loop {
+            match unchecked.next(333).unwrap() {
+                Event::Point => break true,
+                Event::FileEnd | Event::End => break false,
+                _ => {}
+            }
+        };
+        assert!(first, "without the earlier walk the point is handed out");
+
+        let mut held = Walker::new(Cursor::new(&changed), block, None)
+            .unwrap()
+            .expecting(sums.ranges);
+        let err = loop {
+            match held.next(333) {
+                Ok(Event::Point) => panic!("the point was handed out"),
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<ReadChanged>(), "{err:#}");
+    }
+
+    /// A point the chunk map lists is refused when the control byte the
+    /// decoder itself reads there does not reset the dictionary: a resume
+    /// from it would not decode.
+    #[test]
+    fn a_point_is_refused_unless_the_decoder_reads_a_reset_there() {
+        let (file, data, block) = sample();
+        let first = block.points[0];
+        let mut changed = file.clone();
+        let at = (block.start + first.packed) as usize;
+        assert_eq!(changed[at], 0x01);
+        // A stored chunk that keeps the dictionary decodes to the same bytes.
+        changed[at] = 0x02;
+        let mut walker = Walker::new(Cursor::new(&changed), block, None).unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        let err = loop {
+            match walker.next(333) {
+                Ok(Event::Point) => panic!("the point was handed out"),
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(Event::Data(d)) => out.extend(d),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<ReadChanged>(), "{err:#}");
+        assert_eq!(out, data[..first.output as usize]);
+    }
+
+    /// A point a stale or misread map puts inside a stored chunk's data,
+    /// on a byte that happens to be 0x01, with packed and output offsets
+    /// that agree with each other, is no chunk boundary by the walk's own
+    /// parse of the headers, and is refused. The points before it are
+    /// handed out as usual.
+    #[test]
+    fn a_point_inside_a_chunk_is_refused() {
+        let (file, data, mut block) = sample();
+        let starts: Vec<lzma2::Point> = std::iter::once(lzma2::Point {
+            packed: 0,
+            output: 0,
+        })
+        .chain(block.points.iter().copied())
+        .collect();
+        // Inside a file's data (the link is 1000..1010), not at a boundary,
+        // and a 0x01 byte.
+        let o = (1..data.len())
+            .find(|&o| {
+                data[o] == 0x01
+                    && !(1000..=1010).contains(&o)
+                    && starts.iter().all(|s| s.output != o as u64)
+            })
+            .expect("the sample holds a 0x01 byte");
+        let chunk = starts
+            .iter()
+            .rev()
+            .find(|s| s.output < o as u64)
+            .copied()
+            .unwrap();
+        // A stored chunk's header is 3 bytes.
+        let bogus = lzma2::Point {
+            packed: chunk.packed + 3 + (o as u64 - chunk.output),
+            output: o as u64,
+        };
+        assert_eq!(file[(block.start + bogus.packed) as usize], 0x01);
+        block.points.push(bogus);
+        block.points.sort_by_key(|p| p.output);
+        let before = block
+            .points
+            .iter()
+            .filter(|p| p.output < bogus.output)
+            .count();
+
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let mut handed = 0;
+        let err = loop {
+            match walker.next(333) {
+                Ok(Event::Point) => handed += 1,
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<ReadChanged>(), "{err:#}");
+        // The link's 1005 is passed over, as always.
+        let skipped = usize::from(bogus.output > 1005);
+        assert_eq!(handed, before - skipped);
+    }
+
+    /// A block that decodes to less than its files hold is damaged, and
+    /// says so with a type a run can tell from other failures.
+    #[test]
+    fn a_short_block_is_damage() {
+        let (file, _, mut block) = sample();
+        block.files[2].item.size += 10;
+        block.files[2].crc = None;
+        block.output += 10;
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let err = loop {
+            match walker.next(333) {
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<WrongLength>(), "{err:#}");
+    }
+
+    /// Where a resumed walk begins: in the file the point lies inside, or
+    /// at the first file that begins where the point is.
+    #[test]
+    fn a_point_continues_the_file_it_lies_in() {
+        let (file, _, block) = sample();
+        let (_, points) =
+            run(&mut Walker::new(Cursor::new(&file), block.clone(), None).unwrap()).unwrap();
+        let items: Vec<&Item> = block.files.iter().map(|f| &f.item).collect();
+        let firsts: Vec<usize> = points
+            .iter()
+            .map(|p| first_left(items.iter().copied(), p).unwrap())
+            .collect();
+        // At 400 inside "a", at 1100 and 1900 inside "b".
+        assert_eq!(firsts, [0, 2, 2]);
+
+        let mut wrong = points[0].clone();
+        wrong.written += 1;
+        assert!(first_left(items.iter().copied(), &wrong).is_err());
     }
 
     #[test]

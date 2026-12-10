@@ -131,8 +131,8 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         if r.stream.is_some() {
             bail!(
                 "{} cannot be restored: part of its compressed data may already be released, \
-                 and a compressed tar cannot be rebuilt from what remains. Run extract to \
-                 complete the extraction instead",
+                 and a compressed tar or a 7z solid block cannot be rebuilt from what remains. \
+                 Run extract to complete the extraction instead",
                 primary.display()
             );
         }

@@ -3,11 +3,15 @@
 //! the whole block, and it is freed once all its files are out.
 //!
 //! An LZMA2 block may hold chunks that reset the dictionary, where decoding
-//! could start afresh. Nothing uses them yet: [`lzma2_stream`] and
-//! `Format::restarts` only find them, for `check` to report.
+//! can start afresh. A large block that is LZMA2 and nothing else and has
+//! such chunks can be extracted as a stream ([`Format::solid_unit`]): front
+//! to back, by our own decoder in `sevenz_walk`, while the engine frees its
+//! bytes behind the last chunk a crash could restart at. Every other block
+//! is decoded whole by sevenz-rust2, and freed once all its files are out.
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use sevenz_rust2::{
@@ -15,12 +19,16 @@ use sevenz_rust2::{
 };
 
 use super::lzma2;
+use super::sevenz_walk;
 use super::storage::{Reader, Storage, Tail};
+use super::targz::Profile;
 use super::{
-    BlockRestarts, Format, Item, Kind, Opened, PasswordNeeded, Proof, Restarts, Sink, Unit,
-    Unmapped, Unsupported, Worker, WrongChecksum, WrongPassword, is_symlink_mode, safe_path,
+    BlockRestarts, Format, Item, Kind, Opened, PasswordNeeded, Proof, Restarts, Sink, SolidStream,
+    SolidWalker, Unit, Unmapped, Unsupported, Worker, WrongChecksum, WrongPassword,
+    is_symlink_mode, safe_path,
 };
 use crate::fsutil;
+use crate::journal::Resume;
 
 /// Files with no data (directories, empty files) live only in the header.
 /// They get a unit of their own that starts where the header does, so it's
@@ -35,6 +43,57 @@ struct SevenZ {
     archive: Archive,
     password: Password,
     checks: Checks,
+    /// By block: its files, as the header numbers them.
+    spans: Vec<Range<usize>>,
+    /// The point a resumed run continues the block it names from.
+    resume: Option<Resume>,
+    /// By block: the stream it can be extracted as, worked out the first
+    /// time the engine asks, since that reads the block's packed data.
+    streams: Vec<OnceLock<Option<BlockStream>>>,
+}
+
+/// A block that is LZMA2 and nothing else, with restart points, extracted
+/// front to back: see [`Format::solid_unit`].
+struct BlockStream {
+    storage: Arc<Storage>,
+    block: sevenz_walk::Block,
+    profile: Profile,
+    /// What the last walk that reached the end read between restart
+    /// points: the engine's checking walk, which the extracting walk from
+    /// the same place is then held to.
+    sums: Arc<Mutex<Option<sevenz_walk::Sums>>>,
+}
+
+impl SolidStream for BlockStream {
+    fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    fn walk(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>> {
+        // The packed data lies before the saved tail, as for the workers.
+        let reader = self.storage.reader(None);
+        let began = from.map_or(self.block.start, |r| r.bit / 8);
+        // The engine walks the block once to check it, then again to
+        // extract it. The first leaves what it read; the second, from the
+        // same place, takes that and must read the same.
+        let checked = self
+            .sums
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .filter(|s| s.from == began);
+        let walker = sevenz_walk::Walker::new(reader, self.block.clone(), from)?;
+        Ok(Box::new(match checked {
+            Some(sums) => walker.expecting(sums.ranges),
+            None => walker.recording(self.sums.clone()),
+        }))
+    }
+
+    /// Nothing decoded the block when it was opened: the profile is worked
+    /// out from its header and chunk map.
+    fn verified(&self) -> bool {
+        false
+    }
 }
 
 /// The CRC-32 checks HatchZip makes itself, taken out of `archive` so that
@@ -46,10 +105,15 @@ struct Checks {
     proofs: Vec<Option<Proof>>,
 }
 
+/// Parses the archive. `point` is where a resumed run left a block it was
+/// extracting as a stream; it is checked against the header before anything
+/// is touched, and the files of that block before it are left out of the
+/// block's unit, since the point claims them.
 pub fn open(
     storage: &Arc<Storage>,
     tail: Option<Arc<Tail>>,
     password: Option<&str>,
+    point: Option<&Resume>,
 ) -> Result<Opened> {
     use sevenz_rust2::Error;
 
@@ -144,8 +208,13 @@ pub fn open(
         });
     }
 
+    if let Some(r) = point {
+        trim_resumed(&archive, &mut reader, &mut units, r)?;
+    }
+
     let mut archive = archive;
     let checks = take_over_checks(&mut archive, &spans);
+    let streams = archive.blocks.iter().map(|_| OnceLock::new()).collect();
     Ok(Opened {
         name: "7z",
         format: Box::new(SevenZ {
@@ -153,10 +222,50 @@ pub fn open(
             archive,
             password,
             checks,
+            spans,
+            resume: point.cloned(),
+            streams,
         }),
         units,
         tail_start,
     })
+}
+
+/// Checks a resume point against the block it names, before anything is
+/// touched, and leaves the files it claims out of that block's unit. Only
+/// what the header and one archive byte can tell is checked here: the block
+/// is LZMA2 alone, the point lies in its packed data on a chunk that resets
+/// the dictionary, and it falls in or between its files as the header lays
+/// them out. That the chunks from there reach the block's end is checked
+/// when the block's stream is made, which a resumed run asks for first.
+fn trim_resumed(
+    archive: &Archive,
+    reader: &mut Reader,
+    units: &mut [Unit],
+    r: &Resume,
+) -> Result<()> {
+    let refuse = || anyhow!("the journal's resume point does not match the 7z archive");
+    sevenz_walk::point_of(r)?;
+    let unit = units
+        .iter_mut()
+        .find(|u| u.start == r.unit && u.key != NO_DATA)
+        .ok_or_else(refuse)?;
+    let s = lzma2_stream(archive, unit.key).map_err(|_| refuse())?;
+    let byte = r.bit / 8;
+    if !r.bit.is_multiple_of(8) || byte < s.start || byte - s.start >= s.len {
+        return Err(refuse());
+    }
+    let mut control = [0u8];
+    reader
+        .seek(SeekFrom::Start(byte))
+        .and_then(|_| reader.read_exact(&mut control))
+        .context("reading the 7z archive")?;
+    if !(control[0] == 0x01 || control[0] >= 0xE0) {
+        return Err(refuse());
+    }
+    let done = sevenz_walk::first_left(&unit.items, r)?;
+    unit.items.drain(..done);
+    Ok(())
 }
 
 /// Whether a block in these methods fails to decode, once its decoder is
@@ -687,6 +796,18 @@ impl Format for SevenZ {
         *self.checks.proofs.get(unit.key)?
     }
 
+    /// A block that is LZMA2 and nothing else, whose chunks reset the
+    /// dictionary somewhere after its start, and that is large enough for
+    /// the engine to stream at all. Which of those blocks a run streams is
+    /// the engine's choice. The archive as a whole is not a stream
+    /// ([`Format::solid`] stays `None`).
+    fn solid_unit(&self, unit: &Unit) -> Option<&dyn SolidStream> {
+        let cell = self.streams.get(unit.key)?;
+        cell.get_or_init(|| self.block_stream(unit))
+            .as_ref()
+            .map(|s| s as &dyn SolidStream)
+    }
+
     fn restarts(&self, unit: &Unit, budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
         let block = self.archive.blocks.get(unit.key)?;
         let index = *self
@@ -701,23 +822,35 @@ impl Format for SevenZ {
             .skip(index)
             .take(packed_streams(block))
             .fold(0u64, |sum, &size| sum.saturating_add(size));
-        let restarts = match lzma2_stream(&self.archive, unit.key) {
+        // A block a run is half way through may have lost its start, so it
+        // is followed from where the run stopped, and that point counts as
+        // one of its restart points.
+        let mapped = lzma2_stream(&self.archive, unit.key).and_then(|s| {
+            let at = self.resume_point(unit, &s).ok_or(Unmapped::Invalid)?;
+            Ok((s, at))
+        });
+        // What is reported is what was followed: from the point on.
+        let (packed, unpacked) = match &mapped {
+            Ok((s, Some(at))) => (s.len - at.packed, s.output - at.output),
+            _ => (packed, unit.size()),
+        };
+        let restarts = match mapped {
             Err(why) => Restarts::Unmapped(why),
             // The packed data lies before the saved tail, so a reader
             // without one reads it, as the workers do.
-            Ok(s) => match lzma2::map(
+            Ok((s, at)) => match lzma2::map(
                 &mut self.storage.reader(None),
-                s.start,
-                s.len,
-                s.output,
+                s.start + at.map_or(0, |p| p.packed),
+                s.len - at.map_or(0, |p| p.packed),
+                s.output - at.map_or(0, |p| p.output),
                 budget,
             ) {
                 Ok(map) if map.complete => Restarts::Mapped {
-                    points: map.points.len() as u64,
+                    points: map.points.len() as u64 + u64::from(at.is_some()),
                     widest: map.widest(),
                 },
                 Ok(map) => Restarts::Partial {
-                    points: map.points.len() as u64,
+                    points: map.points.len() as u64 + u64::from(at.is_some()),
                     output: map.output_seen,
                 },
                 Err(lzma2::Error::TooLong) => Restarts::Unmapped(Unmapped::TooLong),
@@ -727,9 +860,107 @@ impl Format for SevenZ {
         };
         Some(BlockRestarts {
             packed,
-            unpacked: unit.size(),
+            unpacked,
             method: method_names(block),
             restarts,
+        })
+    }
+}
+
+impl SevenZ {
+    /// Where in `s`, the LZMA2 data of `unit`'s block, a resumed run stopped
+    /// (`Some(None)` if it did not stop in this block), or `None` if the
+    /// journal's point does not lie in it.
+    fn resume_point(&self, unit: &Unit, s: &Lzma2Stream) -> Option<Option<lzma2::Point>> {
+        let Some(r) = self.resume.as_ref().filter(|r| r.unit == unit.start) else {
+            return Some(None);
+        };
+        let point = lzma2::Point {
+            packed: (r.bit / 8).checked_sub(s.start)?,
+            output: sevenz_walk::point_of(r).ok()?.tar_pos,
+        };
+        (point.packed < s.len && point.output < s.output).then_some(Some(point))
+    }
+
+    /// The stream `unit`'s block is, if it can be one: see
+    /// [`Format::solid_unit`]. A resumed block is mapped from its resume
+    /// point, since the bytes before it may be gone; the point itself is
+    /// then where the map starts, and has to be a chunk that resets the
+    /// dictionary and from which the chunks reach exactly the block's end.
+    fn block_stream(&self, unit: &Unit) -> Option<BlockStream> {
+        let resumed = self.resume.as_ref().filter(|r| r.unit == unit.start);
+        if resumed.is_none() && unit.size() < crate::engine::stream_threshold() {
+            return None;
+        }
+        let s = lzma2_stream(&self.archive, unit.key).ok()?;
+        let dict = lzma2::dict_size(
+            *self.archive.blocks[unit.key].coders[0]
+                .properties()
+                .first()?,
+        )?;
+        let from = self.resume_point(unit, &s)?;
+        let at = from.unwrap_or(lzma2::Point {
+            packed: 0,
+            output: 0,
+        });
+        let map = lzma2::map(
+            &mut self.storage.reader(None),
+            s.start.checked_add(at.packed)?,
+            s.len.checked_sub(at.packed)?,
+            s.output.checked_sub(at.output)?,
+            &mut lzma2::Budget::default(),
+        )
+        .ok()
+        .filter(|m| m.complete)?;
+        let mut points: Vec<lzma2::Point> = from.into_iter().collect();
+        points.extend(map.points.iter().map(|p| lzma2::Point {
+            packed: p.packed + at.packed,
+            output: p.output + at.output,
+        }));
+        // Nothing to restart at: freeing it waits for its end either way.
+        if points.is_empty() {
+            return None;
+        }
+        let span = self.spans.get(unit.key)?.clone();
+        let entries = self.archive.files.get(span.clone())?;
+        // A block of one file records its checksum as the block's, and one
+        // of several files that `take_over_checks` left alone keeps them on
+        // its files. Either way, each file's is the walk's to check.
+        let block = &self.archive.blocks[unit.key];
+        let alone = entries.iter().filter(|f| f.has_stream).count() == 1;
+        let files = entries
+            .iter()
+            .zip(span)
+            .map(|(f, i)| {
+                let crc = (*self.checks.crcs.get(i)?)
+                    .or_else(|| f.has_crc.then_some(f.crc))
+                    .or_else(|| (alone && f.has_stream && block.has_crc).then_some(block.crc));
+                Some(sevenz_walk::File {
+                    item: item(f).ok()?,
+                    crc: crc.map(|c| c as u32),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // LZMA2 has no checksum of its own, so a byte the walk hands out
+        // unchecked could be freed wrong. Such a block is decoded whole, as
+        // before, by sevenz-rust2.
+        if files.iter().any(|f| f.item.size > 0 && f.crc.is_none()) {
+            return None;
+        }
+        let block = sevenz_walk::Block {
+            start: s.start,
+            len: s.len,
+            output: s.output,
+            dict,
+            points,
+            files,
+        };
+        let profile = block.profile(from);
+        Some(BlockStream {
+            storage: self.storage.clone(),
+            block,
+            profile,
+            sums: Arc::default(),
         })
     }
 }
@@ -1141,7 +1372,7 @@ mod tests {
         let path = dir.path().join("a.7z");
         fs::write(&path, bytes).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        let opened = open(&storage, None, None).unwrap();
+        let opened = open(&storage, None, None, None).unwrap();
         (dir, storage, opened)
     }
 
@@ -1339,6 +1570,56 @@ mod tests {
                 let mut w = sevenz_walk::Walker::new(reader, block(), Some(point)).unwrap();
                 let (rest, _) = walked(&mut w);
                 assert!(rest == whole[tar_pos as usize..], "{name}: at {tar_pos}");
+
+                // What the space check is told about the rest of the block
+                // from here, worked out without decoding, is what the walk
+                // measures.
+                let mut w =
+                    sevenz_walk::Walker::new(io::Cursor::new(bytes), block(), Some(point)).unwrap();
+                let measured = sevenz_walk::measure(&mut w, point.bit / 8);
+                assert_eq!(
+                    block().profile(Some(*at)).key(),
+                    measured,
+                    "{name}: at {tar_pos}"
+                );
+            }
+            let mut w = sevenz_walk::Walker::new(io::Cursor::new(bytes), block(), None).unwrap();
+            let measured = sevenz_walk::measure(&mut w, s.start);
+            assert_eq!(
+                block().profile(None).key(),
+                measured,
+                "{name}: from the start"
+            );
+
+            // A map that has a real reset chunk at the right archive byte
+            // but an output offset one byte off. One byte short, the
+            // decoder has already read the whole LZMA chunk before it, so
+            // the archive position alone looks right. The walk hands out
+            // every point before it and refuses this one.
+            use super::super::targz::Event;
+            for (k, at) in map.points.iter().enumerate() {
+                for shift in [-1i64, 1] {
+                    let mut wrong = block();
+                    wrong.points[k].output = at.output.checked_add_signed(shift).unwrap();
+                    let mut w =
+                        sevenz_walk::Walker::new(io::Cursor::new(bytes), wrong, None).unwrap();
+                    let mut handed = Vec::new();
+                    let refused = loop {
+                        match w.next(70_000) {
+                            Ok(Event::Point) => handed.push(w.point().unwrap().bit / 8),
+                            Ok(Event::End) => break false,
+                            Ok(_) => {}
+                            Err(_) => break true,
+                        }
+                    };
+                    let what = format!("{name}: point {k} moved by {shift}");
+                    assert!(refused, "{what}: the walk ended");
+                    assert!(
+                        !handed.contains(&(s.start + at.packed)),
+                        "{what}: the point was handed out"
+                    );
+                    assert_eq!(handed.len(), k, "{what}");
+                }
             }
         }
     }

@@ -15,8 +15,8 @@ pub use super::unix::{
     name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
     open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
     read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
-    same_filesystem, set_len_now, symlink_is_ours, sync_dir, unlock_file, unlock_folder,
-    unread_cause, write_all_at, zip_link_target, zip_mode,
+    same_filesystem, set_len_now, set_mode_no_follow, symlink_is_ours, sync_dir, unlock_file,
+    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -245,6 +245,10 @@ pub fn sync_root(path: &Path) -> Option<String> {
 /// `PATH_MAX` is 1024 bytes on macOS, including the terminating NUL;
 /// `.hatchzip-part` is added to a file's path while it is written.
 pub const MAX_PATH_LEN: usize = 1023 - ".hatchzip-part".len();
+
+/// The longest symlink target, by the same `PATH_MAX`: APFS took 1,023
+/// bytes and refused 1,024 with `ENAMETOOLONG` (macOS 27.0).
+pub const MAX_LINK_TARGET: usize = 1023;
 
 /// macOS has no `syncfs`, so every file and folder of a batch is handed to
 /// the drive on its own ([`stage_file`], [`stage_dir`]) before

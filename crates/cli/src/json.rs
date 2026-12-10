@@ -142,8 +142,8 @@ impl From<&DamagedEntry> for DamagedJson {
 }
 
 /// What a solid block's data says about decoding it from the middle. It
-/// describes the archive only: a block is freed once it is fully extracted
-/// whatever this says.
+/// describes the archive only: whether a block is streamed is decided by
+/// the extraction, from a search of the whole block, whatever this says.
 #[derive(Serialize)]
 pub struct CheckSolidBlock {
     pub packed_size_bytes: u64,
