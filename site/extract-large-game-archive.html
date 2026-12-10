@@ -27,6 +27,7 @@
 <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -63,7 +64,7 @@
 </nav>
 <h1>Extract a 100 GB game archive on a nearly full disk</h1>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="answer">WinRAR and 7-Zip keep the archive until they finish, so a 100 GB game archive that unpacks to 110 GB needs 210 GB on the drive. HatchZip extracts the archive from its end and cuts each extracted part off the archive file, so the drive needs room for the game plus a margin, and when it finishes, only the game is left.</p>
 <p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-08">2026-12-08</time>.</p>
 

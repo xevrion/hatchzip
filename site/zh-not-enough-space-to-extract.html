@@ -30,6 +30,7 @@
 <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
+<a class="skip-link" href="#main">跳至主要内容</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -68,7 +69,7 @@
 </nav>
 <h1>磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决办法</h1>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="answer">WinRAR、7-Zip 和 unzip 在解压完成之前都会把压缩包留在磁盘上，所以磁盘必须同时容纳压缩包和所有解压出的文件：一个 180 GB、解压后为 200 GB 的压缩包，总共要占用 380 GB。要在空间不够时照样解压，可以解压到其他磁盘、释放空间、在分卷解压完后逐个删除，或者就地解压，这样只需为解压出的文件预留空间。</p>
 <p class="note">作者 <a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 的开发者。更新于 <time class="nw" datetime="2026-12-08">2026-12-08</time>。</p>
 

@@ -30,6 +30,7 @@
 <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
+<a class="skip-link" href="#main">跳至主要内容</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -68,7 +69,7 @@
 </nav>
 <h1>7-Zip 提示磁盘空间不足的原因</h1>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="answer">如果 7-Zip 提示“There is not enough space on the disk”（中文版 Windows 显示为“磁盘空间不足”），或者以这个原因提示“Cannot set length for output file”，而你选的驱动器明明还有空间，请检查三点：从 7-Zip 文件管理器把文件拖到文件资源管理器时，文件会先解压到 Windows 临时文件夹，通常位于 C: 盘；FAT32 驱动器无法存放 4 GiB 及以上的文件；压缩包和解压出的文件可能无法同时放下。</p>
 <p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-12-08">2026-12-08</time>。</p>
 

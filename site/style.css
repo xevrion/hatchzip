@@ -81,6 +81,36 @@ body {
   line-height: 1.6;
 }
 
+.skip-link {
+  position: fixed;
+  top: -100%;
+  left: 8px;
+  z-index: 1000;
+  padding: 8px 14px;
+  border-radius: 4px;
+  background: var(--link);
+  color: var(--bg);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 8px;
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+main#main:focus {
+  outline: none;
+}
+
+main#main:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
 /* A fixed menu on the left and the text beside it, the way 7-Zip's own site
    is laid out, across the full width of the window. Running text stays at a
    comfortable line length; tables use the whole width. */
@@ -240,6 +270,98 @@ img.shot {
   margin: 16px 0 24px;
   border: 1px solid var(--line);
   border-radius: 4px;
+}
+
+.anim-demo {
+  position: relative;
+  margin: 16px 0 24px;
+  max-width: 960px;
+}
+
+.anim-demo img.shot {
+  margin: 0;
+  width: 100%;
+  height: auto;
+}
+
+.anim-switch {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.anim-toggle {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--side);
+  color: var(--fg);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.anim-toggle::before {
+  content: "";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--muted);
+  border-radius: 2px;
+  background: var(--bg);
+  color: var(--bg);
+  font-size: 0.75rem;
+  line-height: 1;
+}
+
+.anim-toggle:hover {
+  background: var(--head);
+}
+
+#pause-how:checked + .anim-toggle::before {
+  content: "\2713";
+  border-color: var(--link);
+  background: var(--link);
+}
+
+#pause-how:focus-visible + .anim-toggle {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.anim-demo img.anim-still {
+  display: none;
+}
+
+#pause-how:checked ~ .anim-live {
+  display: none;
+}
+
+#pause-how:checked ~ img.anim-still {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-switch,
+  .anim-toggle {
+    display: none;
+  }
 }
 
 /* The download most visitors need, one per system. */
@@ -432,6 +554,17 @@ footer p { margin: 4px 0; }
 /* Small phones: each table row becomes a small card, so nothing has to
    scroll sideways. */
 @media (max-width: 560px) {
+  .anim-demo {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .anim-toggle {
+    position: static;
+    align-self: flex-end;
+    margin-bottom: 8px;
+  }
+
   .gets a.get { flex: 1 1 0; min-width: 0; padding: 10px 8px; }
 
   table.stack thead { display: none; }

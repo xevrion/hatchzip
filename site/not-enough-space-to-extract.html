@@ -30,6 +30,7 @@
 <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -69,7 +70,7 @@
 </nav>
 <h1>How to extract a ZIP, RAR or 7z without enough disk space</h1>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="answer">When there is not enough space to extract, the usual reason is that WinRAR, 7-Zip and unzip leave the archive on the disk until they finish, so the drive has to hold the archive and every extracted file at the same time: a 180 GB archive that unpacks to 200 GB takes 380 GB. To extract it anyway, extract to another drive, free up space, delete the parts of a split archive as they finish, or extract in place, which needs room for the extracted files only.</p>
 <p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-08">2026-12-08</time>.</p>
 
