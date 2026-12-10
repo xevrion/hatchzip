@@ -75,17 +75,16 @@ FAQ on the site if one is added:
 - **Supports the developer.** Every feature is in both; nothing is held back
   from the free build, and nothing will be.
 
-## Price and trial (suggestion)
+## Price and trial (decided)
 
-- **Base price: 4.99 USD tier.** It's the price of a coffee for a tool people
-  reach for when a download won't fit, and it's clearly a "support" price for
-  something that is also free. After the 15% Store fee, about 4.24 USD per
-  sale before taxes. Check "Review price per market" for India and lower the
-  tier there if the local price looks high next to similar utilities.
-- **Free trial: 7 days, time-limited.** HatchZip has no trial code, so the
-  trial is the whole app; when it ends Windows offers to buy it. That lets
-  people check it works on their disk before paying. Not tried yet with a
-  real listing; see the README.
+- **Base price: 9.99 USD tier.** In Partner Center, Pricing and
+  availability, Base price, pick the 9.99 USD tier. After the 15% Store fee
+  that leaves about 8.49 USD per sale, before taxes. Check "Review price per
+  market" for India; the tier sets a matching local price there.
+- **Free trial: 7 days, time-limited.** Free trial dropdown, 7 days.
+  HatchZip has no trial code, so the trial is the whole app; when it ends
+  Windows offers to buy it. That hasn't been tried with a real listing yet;
+  see the README.
 - Don't put the app on sale at launch; keep that for later.
 
 ## Screenshots

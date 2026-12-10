@@ -63,8 +63,8 @@ $manifest = [xml](Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'Appx
 $manifest.Package.Identity.Version = $storeVersion
 $manifest.Save((Join-Path $layout 'AppxManifest.xml'))
 $identity = $manifest.Package.Identity
-if ($identity.Name -like '*Placeholder*') {
-    Write-Warning "AppxManifest.xml still has the placeholder identity. Partner Center will refuse this upload until Name, Publisher and PublisherDisplayName are the ones on its Product identity page."
+if ($manifest.OuterXml -like '*PARTNER-CENTER-*') {
+    Write-Warning "AppxManifest.xml still has the PARTNER-CENTER-... placeholders. Partner Center will refuse this upload until Name, Publisher and PublisherDisplayName are the ones on its Product identity page."
 }
 
 # resources.pri maps Assets\StoreLogo.png and the rest to the scale and
