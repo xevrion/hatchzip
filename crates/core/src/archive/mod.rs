@@ -19,7 +19,7 @@ pub mod tarzst;
 mod xz;
 mod zip;
 
-pub use sevenz_walk::ReadChanged;
+pub use sevenz_walk::{ReadChanged, WrongLength};
 pub(crate) use zip::read_back as read_back_zip;
 
 use std::fs;

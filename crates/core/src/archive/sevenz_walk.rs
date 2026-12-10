@@ -127,6 +127,60 @@ struct Tally<R> {
     /// A byte read from `inner` and counted, that the decoder has yet to be
     /// given: see [`peek`](Self::peek).
     peeked: Option<u8>,
+    /// The chunk headers in what was read.
+    chunks: Chunks,
+}
+
+/// The LZMA2 chunk headers among the bytes a walk reads, followed as they
+/// pass, so where each chunk starts is known from this read of the archive
+/// and not only from the chunk map, which read it separately. A chunk's
+/// data is passed over by the sizes in its header.
+struct Chunks {
+    /// Archive offset of the next chunk header.
+    next: u64,
+    /// The bytes of that header read so far.
+    header: [u8; 6],
+    have: usize,
+}
+
+impl Chunks {
+    fn feed(&mut self, at: u64, bytes: &[u8]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let pos = at + i as u64;
+            if self.have == 0 && pos < self.next {
+                i += (self.next - pos).min((bytes.len() - i) as u64) as usize;
+                continue;
+            }
+            self.header[self.have] = bytes[i];
+            self.have += 1;
+            i += 1;
+            if let Some(data) = self.data_len() {
+                self.next += self.have as u64 + data;
+                self.have = 0;
+            }
+        }
+    }
+
+    /// How long the chunk's data is, once its header is complete. A control
+    /// byte LZMA2 does not define ends the header there: the decoder fails
+    /// on it anyway.
+    fn data_len(&self) -> Option<u64> {
+        let h = &self.header;
+        let size = |k: usize| ((u64::from(h[k]) << 8) | u64::from(h[k + 1])) + 1;
+        match (h[0], self.have) {
+            (0x01 | 0x02, 3) => Some(size(1)),
+            (0x80..=0xBF, 5) | (0xC0..=0xFF, 6) => Some(size(3)),
+            (0x01 | 0x02 | 0x80..=0xFF, _) => None,
+            _ => Some(0),
+        }
+    }
+
+    /// Whether the byte at `at`, just read, is the control byte of a chunk
+    /// header by this parse.
+    fn header_begins(&self, at: u64) -> bool {
+        self.have == 1 && self.next == at
+    }
 }
 
 impl<R: Read> Tally<R> {
@@ -139,6 +193,7 @@ impl<R: Read> Tally<R> {
         let mut b = [0u8];
         self.inner.read_exact(&mut b)?;
         self.crc.update(&b);
+        self.chunks.feed(self.pos, &b);
         self.pos += 1;
         self.peeked = Some(b[0]);
         Ok(b[0])
@@ -154,6 +209,7 @@ impl<R: Read> Read for Tally<R> {
         }
         let n = self.inner.read(buf)?;
         self.crc.update(&buf[..n]);
+        self.chunks.feed(self.pos, &buf[..n]);
         self.pos += n as u64;
         Ok(n)
     }
@@ -187,6 +243,19 @@ impl std::fmt::Display for ReadChanged {
 }
 
 impl std::error::Error for ReadChanged {}
+
+/// The block decodes to less or more than its files hold: its data is
+/// damaged, as a failed checksum says.
+#[derive(Debug)]
+pub struct WrongLength(&'static str);
+
+impl std::fmt::Display for WrongLength {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for WrongLength {}
 
 pub(super) struct Walker<R: Read> {
     decoder: Lzma2Reader<io::Take<Tally<R>>>,
@@ -267,6 +336,14 @@ impl<R: Read + Seek> Walker<R> {
             pos: began,
             crc: crc32fast::Hasher::new(),
             peeked: None,
+            // A walk begins at a chunk header: the block's start, or a
+            // resume point, which the decoder then requires to reset the
+            // dictionary.
+            chunks: Chunks {
+                next: began,
+                header: [0; 6],
+                have: 0,
+            },
         };
         let decoder = Lzma2Reader::new(tally.take(block.len - packed), block.dict, None);
         Ok(Self {
@@ -338,8 +415,10 @@ impl<R: Read + Seek> Walker<R> {
         // The chunk map says a chunk that resets the dictionary starts
         // here, but it read the archive separately. The decoder's own read
         // has to agree, or a resume from here would not decode.
+        // It also has to be where a chunk starts by the walk's own parse of
+        // the headers: a byte inside a stored chunk's data can be 0x01.
         let control = tally.peek().context("reading the 7z block")?;
-        if !(control == 0x01 || control >= 0xE0) {
+        if !tally.chunks.header_begins(at) || !(control == 0x01 || control >= 0xE0) {
             return Err(anyhow::Error::new(ReadChanged));
         }
         self.sums.ranges.push((at, sum));
@@ -372,7 +451,7 @@ impl<R: Read + Seek> Walker<R> {
                 .read(&mut self.buf[..n.max(1)])
                 .context("decoding a 7z block")?;
             if n == 0 {
-                bail!("the 7z block ends before its files do");
+                return Err(WrongLength("the 7z block ends before its files do").into());
             }
             open.crc.update(&self.buf[..n]);
             open.left -= n as u64;
@@ -389,7 +468,7 @@ impl<R: Read + Seek> Walker<R> {
                     .context("decoding a 7z block")?
                     != 0
                 {
-                    bail!("the 7z block holds more than its files");
+                    return Err(WrongLength("the 7z block holds more than its files").into());
                 }
                 self.ended = true;
                 if let Some(store) = &self.store {
@@ -818,6 +897,84 @@ mod tests {
         };
         assert!(err.is::<ReadChanged>(), "{err:#}");
         assert_eq!(out, data[..first.output as usize]);
+    }
+
+    /// A point a stale or misread map puts inside a stored chunk's data,
+    /// on a byte that happens to be 0x01, with packed and output offsets
+    /// that agree with each other, is no chunk boundary by the walk's own
+    /// parse of the headers, and is refused. The points before it are
+    /// handed out as usual.
+    #[test]
+    fn a_point_inside_a_chunk_is_refused() {
+        let (file, data, mut block) = sample();
+        let starts: Vec<lzma2::Point> = std::iter::once(lzma2::Point {
+            packed: 0,
+            output: 0,
+        })
+        .chain(block.points.iter().copied())
+        .collect();
+        // Inside a file's data (the link is 1000..1010), not at a boundary,
+        // and a 0x01 byte.
+        let o = (1..data.len())
+            .find(|&o| {
+                data[o] == 0x01
+                    && !(1000..=1010).contains(&o)
+                    && starts.iter().all(|s| s.output != o as u64)
+            })
+            .expect("the sample holds a 0x01 byte");
+        let chunk = starts
+            .iter()
+            .rev()
+            .find(|s| s.output < o as u64)
+            .copied()
+            .unwrap();
+        // A stored chunk's header is 3 bytes.
+        let bogus = lzma2::Point {
+            packed: chunk.packed + 3 + (o as u64 - chunk.output),
+            output: o as u64,
+        };
+        assert_eq!(file[(block.start + bogus.packed) as usize], 0x01);
+        block.points.push(bogus);
+        block.points.sort_by_key(|p| p.output);
+        let before = block
+            .points
+            .iter()
+            .filter(|p| p.output < bogus.output)
+            .count();
+
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let mut handed = 0;
+        let err = loop {
+            match walker.next(333) {
+                Ok(Event::Point) => handed += 1,
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<ReadChanged>(), "{err:#}");
+        // The link's 1005 is passed over, as always.
+        let skipped = usize::from(bogus.output > 1005);
+        assert_eq!(handed, before - skipped);
+    }
+
+    /// A block that decodes to less than its files hold is damaged, and
+    /// says so with a type a run can tell from other failures.
+    #[test]
+    fn a_short_block_is_damage() {
+        let (file, _, mut block) = sample();
+        block.files[2].item.size += 10;
+        block.files[2].crc = None;
+        block.output += 10;
+        let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
+        let err = loop {
+            match walker.next(333) {
+                Ok(Event::End) => panic!("the walk ended"),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(err.is::<WrongLength>(), "{err:#}");
     }
 
     /// Where a resumed walk begins: in the file the point lies inside, or

@@ -23,8 +23,8 @@ pub use super::unix::{
     names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
     others_can_read, path_identity, path_len, read_at, read_back_open, read_back_read,
     read_exact_at, remove_same, rename_flushed, same_file, same_filesystem, set_len_now,
-    symlink_is_ours, sync_dir, unlock_file, unlock_folder, unread_cause, write_all_at,
-    zip_link_target, zip_mode,
+    set_mode_no_follow, symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow,
+    unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -214,6 +214,9 @@ pub fn sync_root(_path: &Path) -> Option<String> {
 /// `PATH_MAX` is 4096 bytes including the terminating NUL; `.hatchzip-part`
 /// is added to a file's path while it is written.
 pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
+
+/// The longest symlink target, by the same `PATH_MAX`.
+pub const MAX_LINK_TARGET: usize = 4095;
 
 /// One `syncfs` per batch replaces an fsync per file, which matters when a
 /// batch holds thousands of small files.

@@ -2443,6 +2443,8 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         // before committing. The point it journaled still holds, if what is
         // there now is that file.
         let mut compared = None;
+        // The mode to put back if the file is not taken back after all.
+        let mut had = None;
         if at.shared {
             compared = Some(finished_here(dest, &meta, at)?);
             checked = true;
@@ -2450,23 +2452,24 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
             // A finished file already has its mode from the archive, which
             // may not let its owner read it. The run gives the owner access
             // back below anyway; reading the start comes first, so it is
-            // done here. Only a regular file is changed: a link is not
-            // followed.
+            // done here, without following a link.
             if meta.is_file() {
-                platform::unlock_file(dest)
+                had = platform::unlock_file_no_follow(dest)
                     .with_context(|| format!("reopening {}", dest.display()))?;
             }
-            check_head(
-                dest,
-                &mut platform::open_read_no_follow(dest)?,
-                head,
-                at,
-                false,
-            )?;
             checked = true;
+            let read = platform::open_read_no_follow(dest)
+                .map_err(anyhow::Error::from)
+                .and_then(|mut file| check_head(dest, &mut file, head, at, false));
+            if let Err(e) = read {
+                return Err(relock(dest, had, e));
+            }
         }
         swap_before_take(dest);
-        fs::rename(dest, part).with_context(|| format!("reopening {}", dest.display()))?;
+        if let Err(e) = fs::rename(dest, part) {
+            let e = anyhow::Error::from(e).context(format!("reopening {}", dest.display()));
+            return Err(relock(dest, had, e));
+        }
         if let Some(compared) = compared {
             taken_as_compared(dest, part, &compared)?;
         }
@@ -2500,6 +2503,19 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     file.set_len(written)?;
     file.seek(SeekFrom::Start(written))?;
     Ok(file)
+}
+
+/// Gives a finished file the mode `had` back, the one it had before it was
+/// opened up to be read, when it is not taken back after all: a run that
+/// stops or refuses here leaves it as the last run finished it.
+fn relock(dest: &Path, had: Option<u32>, e: anyhow::Error) -> anyhow::Error {
+    match had.map(|mode| platform::set_mode_no_follow(dest, mode)) {
+        Some(Err(undo)) => e.context(format!(
+            "and {} could not be given its mode back: {undo}",
+            dest.display()
+        )),
+        _ => e,
+    }
 }
 
 /// Whether the `at.written` bytes `file` starts with are the ones the point's
@@ -3345,6 +3361,7 @@ impl Run<'_> {
         let damage = e.chain().any(|c| {
             c.is::<archive::WrongChecksum>()
                 || c.is::<archive::ReadChanged>()
+                || c.is::<archive::WrongLength>()
                 || c.downcast_ref::<io::Error>()
                     .zip(proof)
                     .is_some_and(|(io, proof)| archive::read_fault(io, proof).is_some())
@@ -5826,7 +5843,8 @@ fn is_interrupt(e: &anyhow::Error) -> bool {
 /// The target of a symlink a stream hands over as its data, refused here
 /// if making the link at the end would refuse it: by then the archive
 /// bytes it came from are gone. A symlink cannot point at an empty path or
-/// one with a NUL byte in it on any system that has them.
+/// one with a NUL byte in it on any system that has them, nor at one longer
+/// than the system's own limit ([`platform::MAX_LINK_TARGET`]).
 fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
     let target = String::from_utf8(link.unwrap_or_default())
         .map_err(|_| anyhow!("the link target is not valid UTF-8"))?;
@@ -5835,6 +5853,13 @@ fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
     }
     if target.contains('\0') {
         bail!("the link target contains a NUL byte");
+    }
+    if target.len() > platform::MAX_LINK_TARGET {
+        bail!(
+            "the link target is {} bytes long, and links on this system take at most {}",
+            target.len(),
+            platform::MAX_LINK_TARGET
+        );
     }
     Ok(PathBuf::from(target))
 }

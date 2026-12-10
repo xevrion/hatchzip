@@ -104,6 +104,19 @@ pub fn unlock_file(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// No archive mode is applied here: nothing changes, nothing to put back.
+pub fn unlock_file_no_follow(_path: &Path) -> io::Result<Option<u32>> {
+    Ok(None)
+}
+
+pub fn set_mode_no_follow(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// A link is a small text file holding its target here ([`create_symlink`]),
+/// so the target is as long as the stream allows.
+pub const MAX_LINK_TARGET: usize = 64 * 1024;
+
 /// Opens the archive for writing so that nobody else can write to it. A
 /// byte-range lock would be mandatory here and block our own readers, so the
 /// share mode does the job instead: other handles may read, never write.

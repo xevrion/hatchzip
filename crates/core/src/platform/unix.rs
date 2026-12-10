@@ -247,6 +247,56 @@ pub fn unlock_file(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777 | 0o600))
 }
 
+/// Gives the owner read and write access to the regular file at `path`
+/// without following a link there, and returns the mode it had, for
+/// [`set_mode_no_follow`] to put back, or `None` if nothing changed. A file
+/// whose mode lets its owner do nothing cannot be opened to change it
+/// through a handle, so the change goes by name, with `AT_SYMLINK_NOFOLLOW`.
+pub fn unlock_file_no_follow(path: &Path) -> io::Result<Option<u32>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o7777;
+    if mode & 0o600 == 0o600 {
+        return Ok(None);
+    }
+    set_mode_no_follow(path, mode & 0o777 | 0o600)?;
+    Ok(Some(mode))
+}
+
+/// Sets the mode of `path` itself, never of what a link there points at.
+pub fn set_mode_no_follow(path: &Path, mode: u32) -> io::Result<()> {
+    let c = c_path(path)?;
+    // SAFETY: `c` is a NUL-terminated path that outlives the call.
+    let done = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            mode as libc::mode_t,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if done == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    // A C library before glibc 2.32 cannot set a mode without following a
+    // link at all. Only a regular file is ever passed here, so it is set
+    // after checking the name is still no link. The two codes are one on
+    // Linux and two on macOS.
+    let unsupported = e
+        .raw_os_error()
+        .is_some_and(|code| code == libc::ENOTSUP || code == libc::EOPNOTSUPP);
+    if unsupported && fs::symlink_metadata(path)?.is_file() {
+        return fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    Err(e)
+}
+
 /// Gives the owner full access to a folder that an earlier, interrupted run
 /// already set, so it can be opened and looked into to be set again. The
 /// caller has just checked that `path` is no link.

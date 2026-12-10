@@ -890,10 +890,17 @@ fn a_resumed_stream_counts_the_bytes_it_cuts_back_as_free() {
 /// run allowed to go past damage does not call it that.
 #[test]
 fn a_bad_link_target_is_found_before_anything_is_freed() {
-    for (target, why) in [
+    let long = vec![b'a'; 4096];
+    let mut cases = vec![
         (&b"\xff\xfenot utf-8"[..], "not valid UTF-8"),
         (&b"to\0where"[..], "contains a NUL byte"),
-    ] {
+    ];
+    // Longer than a symlink may point on macOS (1,023 bytes) and Linux
+    // (4,095). Windows stores a link as a text file and takes it.
+    if cfg!(unix) {
+        cases.push((&long[..], "links on this system take at most"));
+    }
+    for (target, why) in cases {
         for skip in [false, true] {
             let mut files = Files::new();
             files.insert("a/readme.txt".into(), b"first block\n".to_vec());
@@ -1013,17 +1020,30 @@ fn a_finished_file_without_permissions_is_taken_back() {
         "{j}"
     );
     let locked = out.join("game/z-locked.bin");
-    assert_eq!(
-        fs::metadata(&locked).unwrap().permissions().mode() & 0o777,
-        0
-    );
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&locked), 0);
+
+    // Changed since: the resume refuses it, and leaves it as it was, with
+    // no permissions.
+    let open = |m| fs::set_permissions(&locked, fs::Permissions::from_mode(m)).unwrap();
+    open(0o600);
+    let mut bytes = fs::read(&locked).unwrap();
+    bytes[0] ^= 0x01;
+    fs::write(&locked, &bytes).unwrap();
+    open(0o000);
+    let run = extract(&path, &out, &stream_env(&[]));
+    assert!(!run.status.success(), "a changed file was taken back");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("not as this extraction left them"), "{said}");
+    assert_eq!(mode(&locked), 0, "its mode was left opened up");
+    open(0o600);
+    bytes[0] ^= 0x01;
+    fs::write(&locked, &bytes).unwrap();
+    open(0o000);
 
     assert_ok(&extract(&path, &out, &stream_env(&[])));
-    assert_eq!(
-        fs::metadata(&locked).unwrap().permissions().mode() & 0o777,
-        0
-    );
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(mode(&locked), 0);
+    open(0o600);
     assert_tree(&out, &files);
     assert_consumed(&path);
 }
