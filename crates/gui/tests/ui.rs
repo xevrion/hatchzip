@@ -2789,4 +2789,77 @@ fn windows_end_to_end() {
     keep_setting_flow();
     nested_flow();
     nested_task_window_flow();
+    support_line_flow();
+}
+
+/// Opens the sample in a new main window with `settings` and extracts it.
+fn extract_in_main_window(settings: Settings) -> MainWindow {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let drops = Drops::default();
+    let file = dir.path().join("config/settings.json");
+    let ui = main_window::build(None, &drops, settings, Some(file)).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert!(!archive.exists(), "the archive is gone once extracted");
+    // The smallest size the done screen is checked at.
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    // The folder goes with `dir`; the window keeps showing the result.
+    std::mem::forget(dir);
+    ui
+}
+
+/// The support line under a finished extraction: never with the setting
+/// off, shown once it is on, gone with Hide, and not shown again within 30
+/// days. The sample frees far less than 5 GB, so the threshold is lowered
+/// with the debug-only switch.
+fn support_line_flow() {
+    // The flow before it leaves the windows in Spanish.
+    slint::select_bundled_translation("en").unwrap();
+    // SAFETY: no run is going, so no other thread reads the environment.
+    unsafe { std::env::set_var("HATCHZIP_SUPPORT_MIN", "1") };
+    let state = PathBuf::from(std::env::var_os("HATCHZIP_STATE_DIR").unwrap());
+    let record = state.join("support-shown");
+    let _ = std::fs::remove_file(&record);
+    let base = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+
+    let ui = extract_in_main_window(Settings {
+        support_line: false,
+        ..base.clone()
+    });
+    assert_eq!(ui.get_task().saved, "");
+    assert!(!record.exists(), "a line that was off used up the 30 days");
+    ui.hide().unwrap();
+
+    let ui = extract_in_main_window(base.clone());
+    assert_ne!(ui.get_task().saved, "", "the line is shown");
+    assert!(record.exists());
+    inside_window(&ui, "Support HatchZip");
+    inside_window(&ui, "Open folder");
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        ui.global::<Palette>().set_color_scheme(scheme);
+        shot(ui.window(), &format!("support-line-{scheme:?}"));
+    }
+    click_control(&ui, "Hide");
+    assert_eq!(ui.get_task().saved, "", "Hide takes the line away");
+    ui.hide().unwrap();
+
+    let ui = extract_in_main_window(base);
+    assert_eq!(ui.get_task().saved, "", "shown again within 30 days");
+    ui.hide().unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("HATCHZIP_SUPPORT_MIN") };
 }

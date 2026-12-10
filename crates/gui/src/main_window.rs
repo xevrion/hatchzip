@@ -470,6 +470,13 @@ pub fn build(
             }
         });
     });
+    // Read when it happens, so turning the line off in Settings counts for a
+    // run already going.
+    app.runner.offer_thanks(|freed| {
+        let mut on = false;
+        with_app(|app| on = app.settings.borrow().support_line);
+        on && hatchzip_core::support::claim(freed)
+    });
     crate::password::host_in!(ui);
     crate::replace::host_in!(ui);
     if platform::SHELL_MENU {
@@ -595,6 +602,9 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_skip_damaged(move || a.runner.skip_damaged());
     let a = app.clone();
     ui.on_open_folder(move || a.open_folder());
+    ui.on_support(open_sponsor_page);
+    let a = app.clone();
+    ui.on_hide_support(move || a.runner.hide_thanks());
     let a = app.clone();
     ui.on_back(move || a.back());
     let a = app.clone();
@@ -2307,6 +2317,14 @@ fn wire_settings(w: &SettingsWindow) {
         });
     });
     let weak = w.as_weak();
+    w.on_support_line_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_support_line());
+        with_app(|app| {
+            app.change_settings(|s| s.support_line = on);
+            app.show_choices();
+        });
+    });
+    let weak = w.as_weak();
     w.on_remove_archive_toggled(move || {
         let keep = !weak.upgrade().is_some_and(|w| w.get_remove_archive());
         with_app(|app| app.set_keep_archive(keep));
@@ -2338,6 +2356,13 @@ fn wire_settings(w: &SettingsWindow) {
             let _ = w.hide();
         }
     });
+}
+
+/// The sponsor page in the language on screen. Only a click opens it; the
+/// line itself never touches the network.
+pub fn open_sponsor_page() {
+    let page = hatchzip_core::support::page(&crate::locale::current(), "app");
+    let _ = open::that_detached(page);
 }
 
 /// Shows `view` in the main window. File > Open has a property of its own:

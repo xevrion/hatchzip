@@ -795,3 +795,18 @@ msgstr "योजना दिखाए जाने के बाद फ़ो�
 
 msgid "That pack is no longer there, so nothing was put back."
 msgstr "वह पैक अब मौजूद नहीं है, इसलिए कुछ भी वापस नहीं रखा गया।"
+
+msgid "HatchZip saved you {}."
+msgstr "HatchZip ने आपकी {} जगह बचाई।"
+
+msgid "Support HatchZip"
+msgstr "HatchZip का समर्थन करें"
+
+msgid "Hide"
+msgstr "छिपाएँ"
+
+msgid "Ask for support after a large extraction"
+msgstr "बड़े एक्सट्रैक्शन के बाद समर्थन माँगें"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "जब कोई एक्सट्रैक्शन 5 GB या उससे ज़्यादा जगह खाली करता है, तो परिणाम के नीचे एक पंक्ति, 30 दिनों में ज़्यादा से ज़्यादा एक बार। क्लिक करने पर ही यह प्रायोजन पेज खोलती है।"

@@ -116,6 +116,10 @@ pub struct Settings {
     /// other extractors do. A test, a pause or a failure keeps it open.
     #[serde(deserialize_with = "true_or_default")]
     pub close_when_done: bool,
+    /// One line asking for support after an extraction that frees 5 GB or
+    /// more, at most once every 30 days.
+    #[serde(deserialize_with = "true_or_default")]
+    pub support_line: bool,
     /// The language picked in Settings: `en` or a folder name in
     /// `translations/`. `None` follows the system.
     #[serde(
@@ -171,6 +175,7 @@ impl Default for Settings {
             verify_first: false,
             keep_archive: false,
             close_when_done: true,
+            support_line: true,
             language: None,
             appearance: Appearance::System,
             after_extracting: AfterExtracting::Nothing,
@@ -340,6 +345,7 @@ mod tests {
             verify_first: true,
             keep_archive: true,
             close_when_done: false,
+            support_line: false,
             language: Some("zh_CN".into()),
             appearance: Appearance::Dark,
             after_extracting: AfterExtracting::OpenFolder,
@@ -595,6 +601,8 @@ mod tests {
         );
         assert_eq!(old.appearance, Appearance::System);
         assert_eq!(old.after_extracting, AfterExtracting::Nothing);
+        // Settings saved before the switch existed keep the line on.
+        assert!(old.support_line);
         assert_eq!(old.destination, Destination::NextToArchive);
         assert_eq!(old.existing_files, Existing::Ask);
     }

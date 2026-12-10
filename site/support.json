@@ -1,0 +1,109 @@
+{
+  "about": "Ways to pay HatchZip, read by site/support.py (sponsor pages) and mirrored in crates/core/src/support.rs (app and command line). A method with every value field empty (url, upi_id, qr) is hidden everywhere. A new method is one entry in methods. msstore_url, once set, adds a Microsoft Store link under the download buttons of index.html and zh.html. qr is a path under site/, such as img/support/upi.png.",
+  "pages": {
+    "en": {
+      "url": "https://hatchzip.dev/sponsor.html",
+      "first": [
+        "in"
+      ]
+    },
+    "zh": {
+      "url": "https://hatchzip.dev/zh-sponsor.html",
+      "first": [
+        "cn"
+      ]
+    }
+  },
+  "app": {
+    "min_freed_bytes": 5000000000,
+    "every_days": 30
+  },
+  "msstore_url": "",
+  "methods": [
+    {
+      "id": "upi",
+      "regions": [
+        "in"
+      ],
+      "upi_id": "",
+      "qr": "",
+      "name": {
+        "en": "UPI",
+        "zh": "UPI（印度）"
+      },
+      "note": {
+        "en": "From any UPI app in India: Google Pay, PhonePe, Paytm or your bank's app. Scan the code or send to the UPI ID.",
+        "zh": "适用于印度的任何 UPI 应用。"
+      }
+    },
+    {
+      "id": "alipay",
+      "regions": [
+        "cn"
+      ],
+      "qr": "",
+      "name": {
+        "en": "Alipay",
+        "zh": "支付宝"
+      },
+      "note": {
+        "en": "Scan the code with the Alipay app.",
+        "zh": "用支付宝扫码。"
+      }
+    },
+    {
+      "id": "wechat-pay",
+      "regions": [
+        "cn"
+      ],
+      "qr": "",
+      "name": {
+        "en": "WeChat Pay",
+        "zh": "微信支付"
+      },
+      "note": {
+        "en": "Scan the code with WeChat.",
+        "zh": "用微信扫码。"
+      }
+    },
+    {
+      "id": "dodo",
+      "regions": [],
+      "url": "",
+      "name": {
+        "en": "Card, UPI or WeChat Pay",
+        "zh": "银行卡、UPI 或微信支付"
+      },
+      "note": {
+        "en": "Pay once through Dodo Payments, from any country.",
+        "zh": "通过 Dodo Payments 支付一次，任何国家都可以。"
+      }
+    },
+    {
+      "id": "github-sponsors",
+      "regions": [],
+      "url": "https://github.com/sponsors/xevrion",
+      "name": {
+        "en": "GitHub Sponsors",
+        "zh": "GitHub Sponsors"
+      },
+      "note": {
+        "en": "Monthly or once, with a GitHub account.",
+        "zh": "每月或一次，需要 GitHub 账号。"
+      }
+    },
+    {
+      "id": "buymeacoffee",
+      "regions": [],
+      "url": "https://buymeacoffee.com/xevrion",
+      "name": {
+        "en": "Buy Me a Coffee",
+        "zh": "Buy Me a Coffee"
+      },
+      "note": {
+        "en": "Once, from any country.",
+        "zh": "一次，任何国家都可以。"
+      }
+    }
+  ]
+}

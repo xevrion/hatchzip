@@ -5,7 +5,9 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 | File | Purpose |
 |---|---|
 | `index.html` | The main page |
-| `sponsor.html` | Sponsoring HatchZip, for individuals and companies |
+| `sponsor.html`, `zh-sponsor.html` | Sponsoring HatchZip, for individuals and companies, in English and Simplified Chinese |
+| `support.json` | The ways to pay, the one list for the sponsor pages and the app's support line. A method is shown only when its `url`, `upi_id` or `qr` is filled in |
+| `support.py` | Writes the ways to pay from `support.json` between the `<!--support:methods-->` markers of both sponsor pages |
 | `funding.json` | Funding manifest ([fundingjson.org](https://fundingjson.org/)) for FLOSS/fund and FOSS United; `/.well-known/funding-manifest-urls` in the repo vouches for it |
 | `stats.py` | Fills in the live numbers between `<!--stat:NAME-->` markers; the pages workflow runs it every hour |
 | `verify.html` | Verify your download: what HatchZip does, checksums, provenance, and the release file table |
@@ -19,6 +21,12 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 | `favicon.svg` | Browser tab icon |
 | `robots.txt`, `sitemap.xml` | For search engines. `DOMAIN` is a placeholder. |
 | `_headers` | Security and cache headers for Cloudflare Pages and Netlify |
+
+## Ways to pay
+
+After editing `support.json`, run `python3 site/support.py` and commit the rewritten sponsor pages with it. `python3 site/support.py --check` exits 1 when a page does not match `support.json`, for CI. A `qr` image must exist under `site/` (for example `img/support/upi.png`) or the script stops and changes nothing. To try values without touching the real files, run it on a copy: `python3 site/support.py --config /some/dir/support.json --out /some/dir`, with the copy's `qr` paths relative to its folder.
+
+`msstore_url`, once the Microsoft Store listing is live, adds a line under the download buttons of `index.html` and `zh.html` (between the `<!--support:store-->` markers) linking to it and saying the download stays free. Empty, it adds nothing. The same script writes it.
 
 ## Preview locally
 

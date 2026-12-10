@@ -377,6 +377,8 @@ export component MainWindow inherits Window {
     callback pause();
     callback resume();
     callback open-folder();
+    callback support();
+    callback hide-support();
     callback extract-inside();
     callback back();
     callback about();
@@ -883,6 +885,12 @@ export component MainWindow inherits Window {
                 Outcome {
                     task: root.task;
                     horizontal-stretch: 1;
+                    support => {
+                        root.support();
+                    }
+                    hide-support => {
+                        root.hide-support();
+                    }
                 }
                 // The archive is gone after a successful run, so Back has
                 // nothing to reopen; offer the same way out as the error

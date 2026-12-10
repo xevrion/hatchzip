@@ -30,5 +30,6 @@ pub mod session;
 mod sfv;
 pub mod sha256;
 pub mod stream;
+pub mod support;
 
 pub use engine::human;

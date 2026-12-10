@@ -93,6 +93,9 @@ export struct TaskView {
     damaged-summary: string,
     damaged-list: string,
     damaged-where: string,
+    // "38.2 GB" when the finished run earns the one support line, at most
+    // once in 30 days. Empty hides it.
+    saved: string,
 }
 
 component Row inherits HorizontalLayout {
@@ -301,6 +304,8 @@ export component Progress inherits VerticalLayout {
 // language first, and the engine's English reason under it as a detail.
 export component Outcome inherits VerticalLayout {
     in property <TaskView> task;
+    callback support();
+    callback hide-support();
     alignment: center;
     spacing: 4px;
     Text {
@@ -346,6 +351,54 @@ export component Outcome inherits VerticalLayout {
         height: self.preferred-height;
         color: Theme.muted;
         font-size: Theme.small-size;
+    }
+    // One quiet line, never a dialog: it opens the sponsor page only when
+    // clicked, and Hide takes it away.
+    if root.task.phase == Phase.done && root.task.saved != "": HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: @tr("HatchZip saved you {}.", root.task.saved);
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            vertical-alignment: center;
+        }
+        Text {
+            // A link that opens the sponsor page in the browser.
+            text: @tr("Support HatchZip");
+            color: Palette.accent-background;
+            font-size: Theme.small-size;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: self.text;
+            accessible-action-default => {
+                root.support();
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.support();
+                }
+            }
+        }
+        Text {
+            // Hides the support line.
+            text: @tr("Hide");
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: self.text;
+            accessible-action-default => {
+                root.hide-support();
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.hide-support();
+                }
+            }
+        }
     }
 }
 

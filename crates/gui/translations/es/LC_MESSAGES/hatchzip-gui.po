@@ -795,3 +795,18 @@ msgstr "La carpeta cambió después de mostrarse su plan, así que no se comprim
 
 msgid "That pack is no longer there, so nothing was put back."
 msgstr "Esa compresión ya no existe, así que no se devolvió nada."
+
+msgid "HatchZip saved you {}."
+msgstr "HatchZip te ahorró {}."
+
+msgid "Support HatchZip"
+msgstr "Apoyar HatchZip"
+
+msgid "Hide"
+msgstr "Ocultar"
+
+msgid "Ask for support after a large extraction"
+msgstr "Pedir apoyo después de una extracción grande"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "Una línea bajo el resultado cuando una extracción libera 5 GB o más, como mucho una vez cada 30 días. Solo abre la página de patrocinio al hacer clic."

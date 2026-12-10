@@ -207,6 +207,8 @@ pub enum Update {
         /// decoded, and the list of them left in the output folder.
         damaged: Vec<DamagedEntry>,
         list: Option<PathBuf>,
+        /// Bytes of archive the run freed: its size, unless it was kept.
+        freed: u64,
     },
     Tested(usize),
     /// The archive is whole again, holding this many entries; the ones
@@ -488,6 +490,7 @@ fn extract(
                 written: Arc::default(),
                 damaged: done.damaged,
                 list: done.list,
+                freed: 0,
             });
             return Ok(());
         }
@@ -615,6 +618,7 @@ fn extract(
     };
     let output = journal.output.clone();
     let keep = journal.keep;
+    let freed = if keep { 0 } else { job.storage.original_len() };
     let selected = journal.only.is_some();
     counters.total.store(journal.total_size, Ordering::Relaxed);
     counters.done.store(
@@ -683,6 +687,7 @@ fn extract(
                 written: Arc::new(written),
                 damaged: done.damaged.clone(),
                 list: done.list.clone(),
+                freed,
             });
         }
         Outcome::Paused => send(Update::Paused),

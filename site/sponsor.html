@@ -9,6 +9,9 @@
 <title>Sponsor HatchZip</title>
 <meta name="description" content="HatchZip is free and open source. Sponsorship pays for its maintenance, new formats and a security review. Options for individuals and companies.">
 <link rel="canonical" href="https://hatchzip.dev/sponsor.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/sponsor.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-sponsor.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/sponsor.html">
 <meta property="og:url" content="https://hatchzip.dev/sponsor.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="HatchZip">
@@ -23,7 +26,7 @@
 {"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Sponsor HatchZip","item":"https://hatchzip.dev/sponsor.html"}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <div class="page">
@@ -32,12 +35,17 @@
 <nav aria-label="On this page">
 <ul>
 <li><a href="./">Home</a></li>
+<li><a href="#support">Support HatchZip</a></li>
+<li><a href="#about">About HatchZip</a></li>
 <li><a href="#numbers">HatchZip in numbers</a></li>
 <li><a href="#funds">What it pays for</a></li>
 <li><a href="#policy">Sponsor policy</a></li>
-<li><a href="#individuals">For individuals</a></li>
 <li><a href="#companies">For companies</a></li>
 <li><a href="#contact">Contact</a></li>
+</ul>
+<p class="label">Language</p>
+<ul>
+<li><a href="zh-sponsor.html" lang="zh-Hans" hreflang="zh-Hans">中文</a></li>
 </ul>
 </nav>
 </aside>
@@ -56,6 +64,23 @@
 </header>
 <main>
 
+<h2 id="support">Support HatchZip</h2>
+<p>A payment of any size, once or monthly, goes to the time spent maintaining HatchZip. Pick whichever works where you are:</p>
+<!--support:methods-->
+<ul class="pays">
+<li class="pay" id="pay-github-sponsors">
+<a class="pay-name" href="https://github.com/sponsors/xevrion" data-umami-event="support-github-sponsors" data-umami-event-page="en">GitHub Sponsors</a>
+<span>Monthly or once, with a GitHub account.</span>
+</li>
+<li class="pay" id="pay-buymeacoffee">
+<a class="pay-name" href="https://buymeacoffee.com/xevrion" data-umami-event="support-buymeacoffee" data-umami-event-page="en">Buy Me a Coffee</a>
+<span>Once, from any country.</span>
+</li>
+</ul>
+<!--/support-->
+<p>Starring the <a href="https://github.com/xevrion/hatchzip">repository</a>, reporting bugs and telling people about HatchZip help too.</p>
+
+<h2 id="about">About HatchZip</h2>
 <p>HatchZip extracts ZIP, 7z, RAR and tar archives in place: it frees the archive's space as the files come out, so a 100 GB archive needs room for about 100 GB of files, not 200 GB. It checks that the extraction fits before it changes anything, and resumes after a crash. It is built by Yash Bavadiya, a computer science student at IIT Jodhpur, with contributions from the community.</p>
 
 <h2 id="numbers">HatchZip in numbers</h2>
@@ -84,14 +109,7 @@
 <p>The same goals are published in machine-readable form in <a href="funding.json">funding.json</a>.</p>
 
 <h2 id="policy">Sponsor policy</h2>
-<p>HatchZip has no paywall, no ads and no reminders to pay, and sponsor logos never appear inside the app or the installer: only in the README and on this page. Sponsorship buys no say over the roadmap, priority support or the security process. HatchZip does not accept sponsors that sell VPNs, debrid services, adware, gambling, cryptocurrency or "PC cleaner" products, and the maintainer can decline or remove any sponsor. The full <a href="https://github.com/xevrion/hatchzip/blob/main/SPONSORS.md">sponsor policy</a> and the project's <a href="https://github.com/xevrion/hatchzip/blob/main/GOVERNANCE.md">governance</a> are on GitHub.</p>
-
-<h2 id="individuals">For individuals</h2>
-<ul>
-<li><a href="https://github.com/sponsors/xevrion">GitHub Sponsors</a>, monthly or once.</li>
-<li><a href="https://buymeacoffee.com/xevrion">Buy Me a Coffee</a>, once.</li>
-</ul>
-<p>Starring the <a href="https://github.com/xevrion/hatchzip">repository</a>, reporting bugs and telling people about HatchZip help too.</p>
+<p>HatchZip has no paywall and no ads, and sponsor logos never appear inside the app or the installer: only in the README and on this page. After an extraction that frees 5 GB or more, the app and the command line show one line asking for support, at most once every 30 days. It can be turned off with "Ask for support after a large extraction" in the app's Settings, or with the environment variable <code>HATCHZIP_NO_SUPPORT=1</code> for the command line, and showing it makes no network call. Sponsorship buys no say over the roadmap, priority support or the security process. HatchZip does not accept sponsors that sell VPNs, debrid services, adware, gambling, cryptocurrency or "PC cleaner" products, and the maintainer can decline or remove any sponsor. The full <a href="https://github.com/xevrion/hatchzip/blob/main/SPONSORS.md">sponsor policy</a> and the project's <a href="https://github.com/xevrion/hatchzip/blob/main/GOVERNANCE.md">governance</a> are on GitHub.</p>
 
 <h2 id="companies">For companies</h2>
 <p>HatchZip's engine is a Rust library, <a href="https://crates.io/crates/hatchzip-core"><code>hatchzip-core</code></a>, so in-place extraction can go into a game launcher, mod manager, installer, updater, NAS app or data pipeline: anywhere people unpack large archives on disks that are nearly full.</p>

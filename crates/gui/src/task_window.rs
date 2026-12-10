@@ -240,6 +240,14 @@ fn build_in(
     ui.on_pause(move || r.pause());
     let r = runner.clone();
     ui.on_resume(move || r.retry());
+    // A window that closes itself when done would show the line to nobody
+    // and still use up the 30 days.
+    if !settings.close_when_done && settings.support_line {
+        runner.offer_thanks(hatchzip_core::support::claim);
+    }
+    ui.on_support(crate::main_window::open_sponsor_page);
+    let r = runner.clone();
+    ui.on_hide_support(move || r.hide_thanks());
     let r = runner.clone();
     ui.on_open_folder(move || {
         let task = r.task.borrow();

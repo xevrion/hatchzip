@@ -2086,6 +2086,8 @@ enum Ended {
         /// The extraction went past damaged entries (`--skip-damaged`), so
         /// it is complete without being everything the archive listed.
         damaged: bool,
+        /// Bytes of archive the run freed: its size, unless it was kept.
+        freed: u64,
     },
     /// Stopped with the given status; `saved` if a journal holds progress.
     Stopped { code: u8, saved: bool },
@@ -2255,6 +2257,7 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     .context("installing Ctrl+C handler")?;
 
     let mut done = 0;
+    let mut freed = 0;
     // Completed, but not with everything: the status says so at the end.
     let mut any_damaged = false;
     let mut outputs: Vec<PathBuf> = Vec::new();
@@ -2284,8 +2287,10 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 output,
                 written,
                 damaged,
+                freed: f,
             } => {
                 done += 1;
+                freed += f;
                 any_damaged |= damaged;
                 if !outputs.contains(&output) {
                     outputs.push(output);
@@ -2374,7 +2379,10 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                         },
                     };
                 match ended {
-                    Ended::Extracted { .. } => nested_done += 1,
+                    Ended::Extracted { freed: f, .. } => {
+                        nested_done += 1;
+                        freed += f;
+                    }
                     Ended::Stopped { code, saved } => {
                         nested_summary(&nested, nested_done, code, saved);
                         return Ok(code);
@@ -2406,7 +2414,37 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             say!("{GOOD}All {} archives extracted.{GOOD:#}", archives.len());
         }
     }
+    thank(freed);
     Ok(if any_damaged { EXIT_SKIPPED } else { 0 })
+}
+
+/// One line on standard error after a run that freed a lot of space, at most
+/// once every 30 days (shared with the app). Only for a person at a terminal:
+/// never with `--quiet`, in CI, with `HATCHZIP_NO_SUPPORT=1`, or when
+/// standard error goes to a file or a pipe, so scripts never see it.
+fn thank(freed: u64) {
+    let off = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
+    // Debug builds let the tests stand in for a terminal; release builds
+    // always ask the real one.
+    let terminal = io::stderr().is_terminal()
+        || (cfg!(debug_assertions) && off("HATCHZIP_TEST_STDERR_IS_TERMINAL"));
+    if QUIET.load(Ordering::Relaxed)
+        || !terminal
+        || off("CI")
+        || off("HATCHZIP_NO_SUPPORT")
+        || !hatchzip_core::support::claim(freed)
+    {
+        return;
+    }
+    let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+    eprintln!(
+        "{DIM}HatchZip saved you {}. Support it: {}{DIM:#}",
+        human(freed),
+        hatchzip_core::support::page(&language, "cli")
+    );
 }
 
 /// What the nested phase did when one archive stopped it. The command that
@@ -2555,6 +2593,7 @@ fn extract(
                 output: journal.output,
                 written: Vec::new(),
                 damaged: !done.damaged.is_empty(),
+                freed: 0,
             });
         }
         State::Resume(mut job, mut journal) => {
@@ -2718,6 +2757,9 @@ fn extract(
     };
 
     let keep = journal.keep;
+    // What the run frees by the end, for the thank-you line. A kept
+    // archive frees nothing.
+    let freed = if keep { 0 } else { job.storage.original_len() };
     let bar = progress_bar(journal.total_size, "Extracting");
     bar.set_position(journal.total_size.saturating_sub(job.remaining_size()));
     if !keep {
@@ -2789,6 +2831,7 @@ fn extract(
                 output,
                 written,
                 damaged: !done.damaged.is_empty(),
+                freed,
             })
         }
         Ok(Outcome::Paused) => {
