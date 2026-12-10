@@ -5,11 +5,12 @@ on:
   # listening to all pushes would run dependabot's branches twice.
   push:
     branches: [main]
-    # Pushes that only touch docs don't start a runner at all. Pull requests
-    # still always run, since `ci result` is a required check there and a
-    # skipped workflow would leave it waiting.
+    # Pushes that only touch docs or the website don't start a runner at all.
+    # Pull requests still always run, since `ci result` is a required check
+    # there and a skipped workflow would leave it waiting.
     paths-ignore:
       - 'docs/**'
+      - 'site/**'
       - '**/*.md'
   pull_request:
   workflow_dispatch:
