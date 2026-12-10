@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::archive::{Damaged, Kind, Unit, tar::describe};
+use crate::archive::{Damaged, Item, Kind, tar::describe};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
 use crate::{folders, fsutil, platform, session};
@@ -234,7 +234,7 @@ fn read_entries(
 ) -> Result<(Vec<Link>, Vec<folders::Folder>)> {
     let mut archive = ::tar::Archive::new(input);
     let mut links = Vec::new();
-    let mut made = Vec::new();
+    let mut made = HashMap::new();
     let mut seen = Seen::default();
     let entries = archive.entries().context("reading the tar")?;
     for (n, entry) in entries.enumerate() {
@@ -257,25 +257,26 @@ fn read_entries(
         let dest = out.join(path);
         let taken = fs::symlink_metadata(&dest);
         match &item.kind {
-            Kind::Dir => match taken {
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => bail!(
-                    "{} is not a folder, where the archive has one; extraction stopped",
-                    dest.display()
-                ),
-                Err(_) => {
-                    let unit = Unit {
-                        start: 0,
-                        key: 0,
-                        items: vec![item.clone()],
-                        encrypted: false,
-                    };
-                    made.extend(folders::of(std::slice::from_ref(&unit), out));
-                    fs::create_dir_all(&dest)
-                        .with_context(|| format!("creating {}", dest.display()))?;
-                    done.folders += 1;
+            Kind::Dir => {
+                match taken {
+                    Ok(m) if m.is_dir() => {}
+                    Ok(_) => bail!(
+                        "{} is not a folder, where the archive has one; extraction stopped",
+                        dest.display()
+                    ),
+                    Err(_) => {
+                        create_folders(out, path, &mut made)?;
+                        if made.contains_key(path) {
+                            done.folders += 1;
+                        }
+                    }
                 }
-            },
+                if let Some(pending) = made.get_mut(path)
+                    && let Some(folder) = folders::Folder::from_item(&item)
+                {
+                    *pending = Some(folder);
+                }
+            }
             _ if taken.is_ok() => {
                 io::copy(&mut e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
                 done.kept.push(path.clone());
@@ -316,13 +317,13 @@ fn read_entries(
                     ))
                     .into());
                 }
-                write_file(&mut e, &item, &dest)?;
+                write_file(&mut e, &item, out, &mut made)?;
                 done.files += 1;
                 done.bytes += item.size;
             }
         }
     }
-    Ok((links, made))
+    Ok((links, made.into_values().flatten().collect()))
 }
 
 /// Every path the stream has written or will make a link at, and every
@@ -435,13 +436,50 @@ fn pipe_part(dest: &Path) -> PathBuf {
     PathBuf::from(part)
 }
 
+/// Records each folder created here so a later header can supply its metadata.
+fn create_folders(
+    out: &Path,
+    path: &Path,
+    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for rel in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+        let dest = out.join(rel);
+        match fs::symlink_metadata(&dest) {
+            Ok(m) if m.is_dir() => break,
+            Ok(_) => bail!("{} is in the way and is not a folder", dest.display()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(rel),
+            Err(e) => return Err(e).with_context(|| format!("checking {}", dest.display())),
+        }
+    }
+    for rel in missing.into_iter().rev() {
+        let dest = out.join(rel);
+        match fs::create_dir(&dest) {
+            Ok(()) => {
+                made.insert(rel.to_path_buf(), None);
+            }
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir()) => {}
+            Err(e) => return Err(e).with_context(|| format!("creating {}", dest.display())),
+        }
+    }
+    Ok(())
+}
+
 /// Writes one file under its part name, flushes it, and gives it its name
 /// without replacing anything. Whatever fails leaves no part file behind.
-fn write_file(data: &mut impl Read, item: &crate::archive::Item, dest: &Path) -> Result<()> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+fn write_file(
+    data: &mut impl Read,
+    item: &Item,
+    out: &Path,
+    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+) -> Result<()> {
+    if let Some(parent) = item.path.parent() {
+        create_folders(out, parent, made)?;
     }
-    let part = pipe_part(dest);
+    let dest = out.join(&item.path);
+    let part = pipe_part(&dest);
     // Only a stream run writes this name, and the stream gives its bytes
     // again. A link or folder there is someone else's.
     match fs::symlink_metadata(&part) {
@@ -460,7 +498,7 @@ fn write_file(data: &mut impl Read, item: &crate::archive::Item, dest: &Path) ->
         let _ = fs::remove_file(&part);
         return Err(e);
     }
-    match platform::rename_no_replace(&part, dest) {
+    match platform::rename_no_replace(&part, &dest) {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = fs::remove_file(&part);
