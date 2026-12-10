@@ -48,7 +48,10 @@
     <!-- The desktop app: Start menu entry, Open with, and the Explorer
          right-click entries, which run the same command lines as the ones
          the free build's Settings window registers (crates/shell). -->
-    <Application Id="HatchZip" Executable="hatchzip-gui.exe" EntryPoint="Windows.FullTrustApplication">
+    <!-- SupportsMultipleInstances: MakeAppx requires it for the console
+         alias below, and it's how the app runs outside the package anyway,
+         one copy per archive. -->
+    <Application Id="HatchZip" Executable="hatchzip-gui.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="HatchZip"
         Description="Extract large archives in place, removing the archive as it goes."
