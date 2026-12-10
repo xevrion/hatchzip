@@ -75,12 +75,21 @@ files.
 
 ## What the package declares
 
-- **Two applications.** `hatchzip-gui.exe` has the Start menu entry.
-  `hatchzip.exe` has none and is reached through the app execution aliases
-  `hatchzip` and `hz`, which Windows puts in
-  `%LOCALAPPDATA%\Microsoft\WindowsApps`, already on every user's PATH. The
-  alias is declared with `desktop4:Subsystem="console"`, so it runs in the
-  terminal it's typed in.
+- **One application**, `hatchzip-gui.exe`, with the Start menu entry.
+- **The command line** through the app execution aliases `hatchzip` and
+  `hz`, which Windows puts in `%LOCALAPPDATA%\Microsoft\WindowsApps`, already
+  on every user's PATH. The alias extension sits on the app's Application
+  but names `hatchzip.exe` as its `Executable`, the way Windows Terminal's
+  `wt.exe` alias does, and declares `desktop4:Subsystem="console"` so it runs
+  in the terminal it's typed in.
+  [uap5:Extension](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap5-extension),
+  [uap5:AppExecutionAlias](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap5-appexecutionalias)
+- **No second application.** The first version gave `hatchzip.exe` its own
+  Application with `AppListEntry="none"`. Partner Center refused that upload
+  on 2026-12-10: "The package file HatchZip-x64.msix specifies a headless
+  app. You don't have permission to create a headless app." Allowing it
+  takes a `HeadlessAppBypass` waiver from Microsoft. `build-msix.ps1` now
+  refuses a manifest with `AppListEntry="none"`.
 - **A file type association** for every type in `crates/shell`'s list, with
   the five right-click entries the free build's Settings window adds. They
   run the same command lines. On Windows 11 they appear under "Show more

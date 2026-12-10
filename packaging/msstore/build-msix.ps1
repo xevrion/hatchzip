@@ -63,6 +63,11 @@ $manifest = [xml](Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'Appx
 $manifest.Package.Identity.Version = $storeVersion
 $manifest.Save((Join-Path $layout 'AppxManifest.xml'))
 $identity = $manifest.Package.Identity
+# Partner Center refuses an application with no Start menu entry (a
+# "headless app") unless Microsoft grants a waiver; see the README.
+if ($manifest.OuterXml -match 'AppListEntry="none"') {
+    throw 'AppxManifest.xml has an Application with AppListEntry="none", which Partner Center refuses as a headless app'
+}
 if ($manifest.OuterXml -like '*PARTNER-CENTER-*') {
     Write-Warning "AppxManifest.xml still has the PARTNER-CENTER-... placeholders. Partner Center will refuse this upload until Name, Publisher and PublisherDisplayName are the ones on its Product identity page."
 }

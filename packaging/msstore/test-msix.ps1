@@ -27,6 +27,9 @@ try {
     $package = Get-AppxPackage -Name $name
     if (-not $package) { throw "$name is not installed" }
     Write-Host "installed $($package.PackageFullName) in $($package.InstallLocation)"
+    $apps = @((Get-AppxPackageManifest $package).Package.Applications.Application)
+    Write-Host "applications: $($apps.Id -join ', ')"
+    Check ($apps.Count -eq 1) "expected one application, found $($apps.Count)"
 
     foreach ($exe in 'hatchzip.exe', 'hz.exe') {
         $alias = Join-Path $aliases $exe

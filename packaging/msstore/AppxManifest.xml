@@ -89,22 +89,13 @@
             </uap2:SupportedVerbs>
           </uap3:FileTypeAssociation>
         </uap:Extension>
-      </Extensions>
-    </Application>
-
-    <!-- The command line, as `hatchzip` and `hz` in any terminal. Windows
-         puts the aliases in %LOCALAPPDATA%\Microsoft\WindowsApps, which is
-         on every user's PATH. No Start menu entry. -->
-    <Application Id="HatchZipCli" Executable="hatchzip.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
-      <uap:VisualElements
-        DisplayName="HatchZip command line"
-        Description="The hatchzip command."
-        BackgroundColor="transparent"
-        Square150x150Logo="Assets\Square150x150Logo.png"
-        Square44x44Logo="Assets\Square44x44Logo.png"
-        AppListEntry="none" />
-      <Extensions>
-        <uap5:Extension Category="windows.appExecutionAlias">
+        <!-- The command line, as `hatchzip` and `hz` in any terminal. Windows
+             puts the aliases in %LOCALAPPDATA%\Microsoft\WindowsApps, which
+             is on every user's PATH. They hang off this application but run
+             hatchzip.exe, as Windows Terminal's wt.exe alias does: a second
+             application without a Start menu entry is a "headless app",
+             which Partner Center refuses without a waiver. -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="hatchzip.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias desktop4:Subsystem="console">
             <uap5:ExecutionAlias Alias="hatchzip.exe" />
             <uap5:ExecutionAlias Alias="hz.exe" />
