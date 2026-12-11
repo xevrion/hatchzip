@@ -931,8 +931,23 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
 /// and keeps its sharing. Such reads must start and end on a sector boundary
 /// and land in a buffer aligned to one; 4096 bytes is a multiple of every
 /// sector size Windows supports on a fixed disk, so the read covers whole
-/// 4096-byte blocks, into a buffer of its own.
+/// 4096-byte blocks, into a buffer of its own. Where that handle can't be
+/// made or read (a share that refuses unbuffered reads, say), the read is
+/// made through the cache, as it was before, as on the other systems:
+/// failing it would stop every run that goes past damage there.
 pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    unbuffered_read_at(file, buf, offset).or_else(|e| {
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "hatchzip: read {} bytes at {offset} through the cache: {e}",
+                buf.len()
+            );
+        }
+        read_at(file, buf, offset)
+    })
+}
+
+fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     use std::os::windows::fs::FileExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
@@ -1728,6 +1743,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn shown_path_drops_the_verbatim_prefix() {
         use std::path::Path;
