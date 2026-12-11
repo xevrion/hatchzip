@@ -473,7 +473,7 @@ curl -L https://example.com/src.tar.gz | hatchzip extract - -o src
 
 HatchZip does not open the URL: the pipe brings the bytes. The format is told from the first bytes, and without `-o` the files go into the current folder. A ZIP or 7z keeps its index at its end, which a pipe delivers last, so it is refused with nothing written; save it to a file and extract that.
 
-A pipe cannot be resumed. Each file is written under its name plus `.hatchzip-pipe`, flushed, and only then renamed, so a file under its own name is always whole. Anything already at an entry's path is kept as it is and listed at the end. If a run stops (`Ctrl+C`, a dropped connection, a full disk), the same command downloads the stream again and adds only what is missing, without touching the files already there.
+A pipe cannot be resumed. Each file is written under its name plus `.hatchzip-pipe-` and the run's id, flushed, and only then renamed, so a file under its own name is always whole. Anything already at an entry's path is kept as it is and listed at the end. If a run stops (`Ctrl+C`, a dropped connection, a full disk), the same command downloads the stream again and adds only what is missing, without touching the files already there.
 
 The size of a stream is not known before it ends, so there is no space plan. Before each file, its size from the tar header plus `--keep-free` is checked against the free space. The run stops with status 3 at the first file that does not fit, or when the disk fills while a file is being written, and keeps the files before it. A stream that ends before the tar's end marker, or whose compression does not decode to its end, exits with status 4.
 
