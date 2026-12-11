@@ -23,8 +23,8 @@ pub use super::unix::{
     names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
     others_can_read, path_identity, path_len, read_at, read_back_open, read_back_read,
     read_exact_at, remove_same, rename_flushed, same_file, same_filesystem, set_len_now,
-    set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow,
-    unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
+    set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, try_lock_file, unlock_file,
+    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of

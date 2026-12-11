@@ -32,7 +32,7 @@ use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind, tar::describe};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
-use crate::{folders, fsutil, platform, session};
+use crate::{chosen, folders, fsutil, platform, session};
 
 /// How the tar in the stream is compressed, from its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +97,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     let packing = sniff(&head)?;
     session::check_destination(out, false)?;
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    let _lock = OutputLock::take(out)?;
+    let _lock = lock_output(out)?;
 
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
@@ -144,66 +144,46 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         Ok(v) => v,
         Err(e) => return Err(stopped(e, &done)),
     };
-    engine::make_links(&links, out).map_err(|e| stopped(e, &done))?;
+    engine::make_links_unflushed(&links, out).map_err(|e| stopped(e, &done))?;
     done.links = links.len() as u64;
     folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
 }
 
-/// The output folder held by one `extract -` run. A second run into the
+/// Holds the output folder for one `extract -` run. A second run into the
 /// same folder would remove this one's part files as leftovers, or this
-/// run's batch would give the second one's half-written file its name. The
-/// lock is a file named just [`PIPE_PART_SUFFIX`] in the folder, a name no
-/// archive entry can have ([`check_name`]); it is removed at the end, and
-/// one a killed run left is taken over.
-struct OutputLock {
-    path: PathBuf,
-    _file: File,
-}
-
-impl OutputLock {
-    fn take(out: &Path) -> Result<Self> {
-        let path = out.join(PIPE_PART_SUFFIX);
-        let what = |verb: &str| format!("{verb} {}", path.display());
-        // A run that finishes removes the file while it holds the lock, so a
-        // lock taken on a file that is no longer at the path holds nothing.
-        for _ in 0..16 {
-            let file = match platform::create_new_no_follow(&path) {
-                Ok(f) => f,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    match platform::open_existing_no_follow(&path) {
-                        Ok(f) => f,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                        Err(e) => return Err(e).with_context(|| what("opening")),
-                    }
-                }
-                Err(e) => return Err(e).with_context(|| what("creating")),
-            };
-            match file.try_lock() {
-                Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => bail!(
-                    "another `hatchzip extract -` is extracting into {}. Wait for it to finish \
-                     or stop it, then run this again. Nothing was extracted",
-                    platform::shown_path(out)
-                ),
-                Err(fs::TryLockError::Error(e)) => return Err(e).with_context(|| what("locking")),
-            }
-            let same = |i: platform::Identity| (i.file, i.volume);
-            let held = platform::file_identity(&file).with_context(|| what("reading"))?;
-            if platform::path_identity(&path).is_ok_and(|i| same(i) == same(held)) {
-                return Ok(Self { path, _file: file });
-            }
-        }
-        bail!(
-            "{} keeps being replaced; extraction stopped",
-            path.display()
+/// run's batch would give the second one's half-written file its name, so
+/// it is refused. The lock is on `locks/pipe-<volume>-<file>` in the state
+/// folder, named after the output folder itself, so two paths to one folder
+/// share it and nothing is created in the output. The file is never
+/// removed: one left behind is harmless, and removing it would let a run
+/// lock a file another run can no longer find.
+fn lock_output(out: &Path) -> Result<File> {
+    let shown = platform::shown_path(out);
+    let real = fs::canonicalize(out).with_context(|| format!("resolving {shown}"))?;
+    let id = platform::path_identity(&real).with_context(|| format!("reading {shown}"))?;
+    let dir = chosen::locks_dir().ok_or_else(|| {
+        anyhow!(
+            "there is no state folder to lock {shown} in, which keeps a second `extract -` out \
+             of it; extraction refused"
         )
-    }
-}
-
-impl Drop for OutputLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+    })?;
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(format!("pipe-{:x}-{:x}", id.volume, id.file));
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    match platform::try_lock_file(&file) {
+        Ok(()) => Ok(file),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => bail!(
+            "another `hatchzip extract -` is extracting into {shown}. Wait for it to finish or \
+             stop it, then run this again. Nothing was extracted"
+        ),
+        Err(e) => Err(e).with_context(|| format!("locking {}", path.display())),
     }
 }
 
@@ -322,7 +302,7 @@ fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Res
         let grouped = group(headers).map_err(|e| {
             if e.is::<HeaderTooLarge>() {
                 e
-            } else if first {
+            } else if first && !valid_header(headers) {
                 not_a_tar(format!("{e:#}"))
             } else {
                 Damaged(e).into()
@@ -352,6 +332,24 @@ fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Res
             }
         }
     }
+}
+
+/// Whether `held` starts with a tar header block whose checksum adds up,
+/// which tells a tar with a broken record from input that is no tar.
+fn valid_header(held: &[u8]) -> bool {
+    let Some(block) = held.get(..512) else {
+        return false;
+    };
+    let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
+        return false;
+    };
+    // The checksum counts its own 8 bytes as spaces.
+    let sum: u32 = block
+        .iter()
+        .enumerate()
+        .map(|(i, b)| u32::from(if (148..156).contains(&i) { b' ' } else { *b }))
+        .sum();
+    sum == stored
 }
 
 /// Reads past what is left of the entry `size` bytes long whose header

@@ -63,6 +63,22 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
     NAMED.get().cloned().or_else(platform::state_dir)
 }
 
+/// Where runs keep lock files that are not next to what they lock, such as
+/// the one `extract -` holds for its output folder. The files stay; only
+/// the locks on them go. Debug builds follow `HATCHZIP_STATE_DIR`, so the
+/// tests keep theirs away from the person running them.
+pub(crate) fn locks_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join("hatchzip-test-locks"));
+    }
+    if cfg!(debug_assertions)
+        && let Some(d) = std::env::var_os("HATCHZIP_STATE_DIR")
+    {
+        return Some(PathBuf::from(d).join("locks"));
+    }
+    Some(state_dir()?.join("locks"))
+}
+
 /// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
 /// `$XDG_STATE_HOME/hatchzip`, which defaults to `~/.local/state/hatchzip`,
 /// unless a front end named another folder.

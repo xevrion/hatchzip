@@ -32,6 +32,14 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
     }
 }
 
+/// Locks `file` for this run without waiting, as `linux.rs` does with
+/// `File::try_lock`, which is unsupported here. `WouldBlock` when another
+/// run holds it. For files in the state folder, which is app storage and
+/// has `flock`.
+pub fn try_lock_file(file: &File) -> io::Result<()> {
+    lock(file)
+}
+
 /// `flock` without waiting; `WouldBlock` when another run holds it.
 fn lock(file: &File) -> io::Result<()> {
     loop {

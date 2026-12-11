@@ -30,6 +30,16 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
     }
 }
 
+/// Locks `file` for this run without waiting: `WouldBlock` when another
+/// run holds it. The lock goes when the file is closed.
+pub fn try_lock_file(file: &File) -> io::Result<()> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(fs::TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Creates `path` for reading and writing, failing if anything is already
 /// there. `O_EXCL` alone refuses a link at `path`; `O_NOFOLLOW` says so
 /// twice, so no change elsewhere can make this write through one.

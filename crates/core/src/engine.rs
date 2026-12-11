@@ -5008,7 +5008,7 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// links so a resumed run can finish them.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
     let made = if shared {
-        make_each(links, out, &|link| make_new_link(link, out))
+        make_each(links, out, &|link| make_new_link(link, out), true)
     } else {
         make_links(links, out)
     };
@@ -5025,7 +5025,14 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, out, &|link| make_link(link, out))
+    make_each(links, out, &|link| make_link(link, out), true)
+}
+
+/// [`make_links`] without flushing them, for `extract -`, which keeps no
+/// journal: a link a power cut takes away is made again by a rerun, and
+/// the flush would open folders that may be writable but not readable.
+pub(crate) fn make_links_unflushed(links: &[Link], out: &Path) -> Result<()> {
+    make_each(links, out, &|link| make_link(link, out), false)
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -5083,18 +5090,29 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     Ok(todo)
 }
 
-fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
+fn make_each(
+    links: &[Link],
+    out: &Path,
+    make: &dyn Fn(&Link) -> Result<()>,
+    flush: bool,
+) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
             make(link)
-                .and_then(|()| flush_link(&out.join(&link.path)))
+                .and_then(|()| match flush {
+                    true => flush_link(&out.join(&link.path)),
+                    false => Ok(()),
+                })
                 .err()
                 .map(|e| (link, e))
         })
         .collect();
     if failed.is_empty() {
-        return flush_link_folders(links, out);
+        return match flush {
+            true => flush_link_folders(links, out),
+            false => Ok(()),
+        };
     }
     let mut msg = match failed.len() {
         1 => "1 link could not be created or flushed:".to_string(),

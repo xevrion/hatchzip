@@ -591,3 +591,171 @@ fn a_long_name_record_before_the_end_marker_is_damage() {
     assert_eq!(fs::read(out.join("f.txt")).unwrap(), b"hello");
     assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
 }
+
+/// The run's lock lives in the state folder, so a file of the person's at
+/// `<out>/.hatchzip-pipe` is neither taken for a stale lock nor removed.
+#[test]
+fn a_file_at_the_old_lock_name_in_the_output_is_kept() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join(".hatchzip-pipe"), b"mine").unwrap();
+    assert_ok(&pipe(&compressed("tar", &files), &out, &[], &[]));
+    for (name, data) in &files {
+        assert_eq!(fs::read(out.join(name)).unwrap(), *data, "{name}");
+    }
+    assert_eq!(fs::read(out.join(".hatchzip-pipe")).unwrap(), b"mine");
+}
+
+/// A hard link to `.hatchzip-pipe` with no such entry before it points at
+/// nothing, and is reported as such rather than made to a lock file.
+#[test]
+fn a_hard_link_to_the_pipe_name_is_not_made() {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_mode(0o644);
+    h.set_size(0);
+    b.append_link(&mut h, "alias", ".hatchzip-pipe").unwrap();
+    let tar = b.into_inner().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let run = pipe(&tar, &out, &[], &[]);
+    assert_ne!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(fs::symlink_metadata(out.join("alias")).is_err());
+    assert!(fs::symlink_metadata(out.join(".hatchzip-pipe")).is_err());
+}
+
+/// A tar whose first header is a valid long-name record followed by the end
+/// marker is a damaged tar (status 4), not input that is no tar at all.
+#[test]
+fn a_long_name_record_then_the_end_marker_at_the_start_is_damage() {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::GNULongName);
+    h.set_path("././@LongLink").unwrap();
+    h.set_mode(0o644);
+    h.set_size(6);
+    h.set_cksum();
+    b.append(&h, &b"name\0\0"[..]).unwrap();
+    let tar = b.into_inner().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let run = pipe(&tar, &tmp.path().join("out"), &[], &[]);
+    assert_eq!(run.status.code(), Some(4), "{}", stderr(&run));
+    assert!(!stderr(&run).contains("not a tar"), "{}", stderr(&run));
+    // Input that is no tar still gets the hint.
+    let junk = vec![b'L'; 2048];
+    let run = pipe(&junk, &tmp.path().join("junk"), &[], &[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(stderr(&run).contains("not a tar"), "{}", stderr(&run));
+}
+
+/// A run that started through a link to a folder keeps that folder, and
+/// only that one, locked: once the link points elsewhere and a second run
+/// holds the new folder, the first one ending frees nothing of it.
+#[cfg(unix)]
+#[test]
+fn a_run_through_a_retargeted_link_keeps_the_other_folder_locked() {
+    let files = sample_files();
+    let tar = tar_bytes_of(&files);
+    let tmp = TempDir::new().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let link = tmp.path().join("out");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let start = |into: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+            .args([
+                "extract",
+                "-",
+                "-o",
+                link.to_str().unwrap(),
+                "--keep-free",
+                "0",
+            ])
+            .env("HATCHZIP_STATE_DIR", state_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&tar[..400_000]).unwrap();
+        let part = into.join("game/data/big.pak.hatchzip-pipe");
+        let started = std::time::Instant::now();
+        while !part.exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "no part file");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (child, stdin)
+    };
+    let (first, first_in) = start(&a);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    let (second, second_in) = start(&b);
+    drop(first_in);
+    let first = first.wait_with_output().unwrap();
+    assert_eq!(first.status.code(), Some(4), "{}", stderr(&first));
+
+    let third = pipe(&tar, &link, &[], &[]);
+    assert_eq!(third.status.code(), Some(1), "{}", stderr(&third));
+    assert!(
+        stderr(&third).contains("another `hatchzip extract -` is extracting into"),
+        "{}",
+        stderr(&third)
+    );
+    drop(second_in);
+    let second = second.wait_with_output().unwrap();
+    assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+}
+
+/// A writable folder inside a read-only output folder (0555) takes a stream
+/// whose entries are all inside it; nothing is created in the output itself.
+#[cfg(unix)]
+#[test]
+fn a_writable_folder_in_a_read_only_output_takes_a_stream() {
+    use std::os::unix::fs::PermissionsExt;
+    let tar = tar_with(&[
+        ("sub/a.txt", tar::EntryType::Regular, b"alpha"),
+        ("sub/deep/b.txt", tar::EntryType::Regular, b"beta"),
+    ]);
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir_all(out.join("sub")).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+    let run = pipe(&tar, &out, &[], &[]);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ok(&run);
+    assert_eq!(fs::read(out.join("sub/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(out.join("sub/deep/b.txt")).unwrap(), b"beta");
+}
+
+/// A hard link in a folder that can be written but not listed (0300) is
+/// made without opening the folder to flush it.
+#[cfg(unix)]
+#[test]
+fn a_hard_link_in_a_folder_that_cannot_be_listed_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut b = tar::Builder::new(Vec::new());
+    let mut f = tar::Header::new_gnu();
+    f.set_entry_type(tar::EntryType::Regular);
+    f.set_mode(0o644);
+    f.set_size(5);
+    b.append_data(&mut f, "a.txt", &b"hello"[..]).unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_mode(0o644);
+    h.set_size(0);
+    b.append_link(&mut h, "b.txt", "a.txt").unwrap();
+    let tar = b.into_inner().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o300)).unwrap();
+    let run = pipe(&tar, &out, &[], &[]);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ok(&run);
+    assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"hello");
+}
