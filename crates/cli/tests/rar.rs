@@ -839,6 +839,60 @@ fn a_damaged_file_in_a_rar_set_is_saved_and_the_rest_come_out() {
     }
 }
 
+/// The archive offset of the byte `after` bytes past the first time `name`
+/// appears in the volume `vol` of the set in `dir`, whose volumes follow
+/// one another in name order.
+fn offset_after_name(dir: &Path, vol: &str, name: &[u8], after: usize) -> u64 {
+    let before: u64 = volumes(dir)
+        .iter()
+        .take_while(|v| *v != vol)
+        .map(|v| fs::metadata(dir.join(v)).unwrap().len())
+        .sum();
+    let bytes = fs::read(dir.join(vol)).unwrap();
+    let at = bytes
+        .windows(name.len())
+        .position(|w| w == name)
+        .unwrap_or_else(|| panic!("{vol} does not name the file"));
+    before + (at + name.len() + after) as u64
+}
+
+/// The system's cache holding a wrong byte of a compressed file, which
+/// UnRAR reads the volumes through: the file fails to decode the same way
+/// twice, but read past the cache its data differs from what the cache
+/// holds, so the second decoding proves nothing. The run stops with
+/// nothing saved as damaged, and the next one, reading the byte as it is,
+/// extracts every file.
+#[test]
+fn a_misread_the_cache_keeps_in_a_compressed_file_is_not_taken_for_damage() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5", tmp.path());
+    let name = "game/c.pak";
+    let misread = offset_after_name(tmp.path(), "set.part3.rar", name.as_bytes(), 500);
+    let misread = misread.to_string();
+    let out = tmp.path().join("out");
+
+    let run = skip_with(
+        &archive,
+        &out,
+        &[],
+        &[("HATCHZIP_MISREAD_CACHED", &misread)],
+    );
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("could not be read past the system's cache") && said.contains(name),
+        "{said}"
+    );
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(!out.join(name).exists());
+
+    let run = skip_with(&archive, &out, &[], &[]);
+    assert_ok(&run);
+    assert_tree(&out, &sample());
+    assert_consumed(&archive);
+    assert!(volumes(tmp.path()).is_empty(), "no volume should be left");
+}
+
 /// Stored files in one volume and in a set written here, RAR 4 and RAR 5:
 /// the `.damaged` file holds every byte, the one that was flipped included,
 /// since UnRAR hands out the whole file before its checksum fails.
@@ -1151,6 +1205,29 @@ fn a_first_volume_renamed_over_during_the_run_is_never_damage() {
     let run = skip_with(&archive, &out, &["--password", PW], &flip);
     assert_stopped_not_damaged(&run, &archive, &out);
     assert_ne!(fs::read(&archive).unwrap(), vol, "the knob changed nothing");
+}
+
+/// A volume replaced by a copy with the same bytes after the set's headers
+/// were read and before UnRAR checks the set. The headers were read from
+/// the file that was there, so the open is refused with nothing changed.
+#[test]
+fn a_volume_replaced_while_the_set_is_opened_is_refused_untouched() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5", tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let args = ["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+    let run = hatchzip(&args, &[("HATCHZIP_RAR_SWAP", "set.part2.rar")]);
+    let said = text(&run);
+    assert!(!run.status.success(), "{said}");
+    assert!(
+        said.contains("was replaced while it was being read")
+            && said.contains("Nothing was modified"),
+        "{said}"
+    );
+    refused_untouched(tmp.path(), &run);
+    assert_eq!(snapshot_dir(tmp.path()), before);
 }
 
 /// The test knob that changes a volume after it was checked never touches

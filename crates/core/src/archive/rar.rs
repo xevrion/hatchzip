@@ -314,6 +314,56 @@ fn file_at(path: &Path) -> Option<(u64, u64)> {
         .map(|i| (i.file, i.volume))
 }
 
+/// [`file_at`] for every volume of the set. The first volume's name must
+/// name the file the run holds open, whose identity it takes.
+fn volume_ids(storage: &Storage) -> Result<Vec<Option<(u64, u64)>>> {
+    let mut ids: Vec<_> = storage.parts().iter().map(|p| file_at(&p.path)).collect();
+    let held = storage.first_identity().ok().map(|i| (i.file, i.volume));
+    if held.is_none() || ids.first() != Some(&held) {
+        bail!(replaced(storage.primary()));
+    }
+    ids[0] = held;
+    Ok(ids)
+}
+
+fn replaced(path: &Path) -> String {
+    format!(
+        "a volume of {} was replaced while it was being read. Nothing was modified. Run the \
+         command again once no other program changes the volumes",
+        path.display()
+    )
+}
+
+/// Lets the test suite replace a volume after the set's headers were
+/// parsed and before UnRAR checks it, with a copy that holds the same
+/// bytes: `HATCHZIP_RAR_SWAP=<volume file name>`. Only in a debug build,
+/// never in an extraction that keeps the archive, and only to a volume in
+/// the system's temporary folder, as [`flip_after_open`].
+fn swap_after_parse(storage: &Storage) {
+    if !cfg!(debug_assertions) || storage.protected() {
+        return;
+    }
+    let Some(name) = std::env::var_os("HATCHZIP_RAR_SWAP") else {
+        return;
+    };
+    let Some(part) = storage
+        .parts()
+        .iter()
+        .find(|p| p.path.file_name() == Some(&name))
+    else {
+        return;
+    };
+    let temp = std::env::temp_dir().canonicalize();
+    let at_path = part.path.canonicalize();
+    if !matches!((&temp, &at_path), (Ok(t), Ok(p)) if p.starts_with(t)) {
+        return;
+    }
+    let mut copy = part.path.clone().into_os_string();
+    copy.push(".swap");
+    let copy = PathBuf::from(copy);
+    let _ = std::fs::copy(&part.path, &copy).and_then(|_| std::fs::rename(&copy, &part.path));
+}
+
 pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> Result<Opened> {
     let end = storage.current_len().context("reading the volumes")?;
     let volumes: Vec<_> = storage
@@ -344,6 +394,9 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         bail!("{} is empty", storage.primary().display());
     }
 
+    // Which file each name names, before anything of the set is read, so a
+    // volume replaced while it is read is not taken for the one that was.
+    let ids = volume_ids(storage)?;
     let mut reader = storage.reader(None);
     let mut parsed = Parsed::default();
     for (v, part) in volumes.iter().enumerate() {
@@ -391,7 +444,13 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         .then(|| SelectedVolumes::new(storage.parts()))
         .transpose()?
         .map(Arc::new);
+    swap_after_parse(storage);
     check_with_unrar(&volumes[0].path, &files, password, selected.as_ref())?;
+    // UnRAR opened the volumes by their names; they must still name the
+    // files whose headers were parsed.
+    if volume_ids(storage)? != ids {
+        bail!(replaced(storage.primary()));
+    }
 
     let mut units = Vec::with_capacity(files.len());
     if solid {
@@ -425,7 +484,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             solid,
             rar4: parsed.rar4,
             headers: parsed.headers,
-            ids: storage.parts().iter().map(|p| file_at(&p.path)).collect(),
+            ids,
         }),
         units,
         // There is no central index, and every volume carries its own
@@ -1577,6 +1636,16 @@ impl Rar {
         same && volumes_hold(f, parts) && self.headers_hold(f)
     }
 
+    /// Whether every piece of `files[index]` reads the same through the
+    /// system's cache as past it ([`Storage::cache_agrees`]). Its headers
+    /// are read past the cache by [`Self::headers_hold`].
+    fn cache_agrees(&self, index: usize) -> bool {
+        let f = &self.files[index];
+        f.pieces
+            .iter()
+            .all(|&(at, len)| self.storage.cache_agrees(at, len))
+    }
+
     fn headers_hold(&self, f: &File) -> bool {
         let Ok(end) = self.storage.current_len() else {
             return false;
@@ -1650,6 +1719,23 @@ impl RarWorker<'_> {
             // Nothing to decode; the walk steps over its header later.
             return sink.item(item, &mut io::empty());
         }
+        // The second decoding of a file that failed is meant to read past
+        // the system's cache (`Reads::from_disk`), but UnRAR opens the
+        // volumes itself and reads through it. So the file's data is read
+        // here through the cache and past it first: where the two agree,
+        // UnRAR reads what the disk holds. Where they don't, or a read
+        // can't go past the cache, the decoding proves nothing.
+        let reads = fmt.storage.reads();
+        if reads.to_disk() && !fmt.cache_agrees(index) {
+            reads.count_cache_answered();
+        }
+        let misread = misread_by_unrar(&fmt.storage, &fmt.files[index]);
+        if misread.is_some() {
+            // Opened again after the byte changed, and closed before it is
+            // changed back: UnRAR may hold a volume open in a way that
+            // keeps others from writing to it.
+            self.session = None;
+        }
         if self.session.as_ref().is_none_or(|s| s.next > index) {
             // Dropped first: only one handle may be open at a time.
             self.session = None;
@@ -1675,7 +1761,7 @@ impl RarWorker<'_> {
         }
         let session = self.session.as_mut().expect("opened above");
         let (tx, rx) = sync_channel::<Msg>(4);
-        thread::scope(|s| {
+        let decoded = thread::scope(|s| {
             let decoder = s.spawn(move || session.decode(index, fmt, tx));
             let mut data = Chunks {
                 rx,
@@ -1711,7 +1797,63 @@ impl RarWorker<'_> {
                 }
                 (Err(e), _) => Err(e),
             }
-        })
+        });
+        if misread.is_some() {
+            self.session = None;
+        }
+        drop(misread);
+        decoded
+    }
+}
+
+/// Lets the test suite have UnRAR read the wrong byte that
+/// `HATCHZIP_MISREAD_CACHED` has the system's cache hold for every read
+/// that does not go past it (see `storage::misread_cached`). UnRAR never
+/// reads past the cache, so the byte is changed in its volume while UnRAR
+/// decodes the file it is in, and changed back after. Only in a debug
+/// build, never in an extraction that keeps the archive, and only to a
+/// volume in the system's temporary folder, as [`flip_after_open`].
+fn misread_by_unrar(storage: &Storage, f: &File) -> Option<Misread> {
+    let at = super::storage::misread_cached_at()?;
+    if storage.protected() || !f.pieces.iter().any(|&(d, n)| (d..d + n).contains(&at)) {
+        return None;
+    }
+    let part = storage
+        .parts()
+        .iter()
+        .find(|p| (p.start..p.start + p.len).contains(&at))?;
+    let temp = std::env::temp_dir().canonicalize().ok()?;
+    if !part.path.canonicalize().ok()?.starts_with(temp) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&part.path)
+        .ok()?;
+    let mut byte = [0];
+    let at = at - part.start;
+    platform::read_exact_at(&file, &mut byte, at).ok()?;
+    platform::write_all_at(&file, &[byte[0] ^ 0x55], at).ok()?;
+    Some(Misread {
+        path: part.path.clone(),
+        at,
+        byte: byte[0],
+    })
+}
+
+struct Misread {
+    path: PathBuf,
+    at: u64,
+    byte: u8,
+}
+
+impl Drop for Misread {
+    fn drop(&mut self) {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|f| platform::write_all_at(&f, &[self.byte], self.at));
     }
 }
 
