@@ -1,8 +1,9 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
@@ -224,17 +225,20 @@ fn drag_files(drag: Drag) -> Result<()> {
     result
 }
 
-/// What the drag shares with the drop source's callbacks.
+/// What the drag shares with the drop source's callbacks. `implement`
+/// wants the source to be Send and Sync, hence the atomic and the lock, but
+/// OLE only calls it on the UI thread inside DoDragDrop, so nothing ever
+/// waits on them.
 struct State {
     drag: Drag,
     work: PathBuf,
     /// What the window under the pointer said it would do with the files.
-    effect: Cell<DROPEFFECT>,
-    error: RefCell<Option<anyhow::Error>>,
+    effect: AtomicU32,
+    error: Mutex<Option<anyhow::Error>>,
 }
 
 #[implement(IDropSource)]
-struct DropSource(Rc<State>);
+struct DropSource(Arc<State>);
 
 impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
@@ -246,20 +250,20 @@ impl IDropSource_Impl for DropSource_Impl {
         }
         // Released. Over somewhere that refuses the files, nothing is
         // extracted; otherwise they are, before the target hears of the drop.
-        if self.0.effect.get() == DROPEFFECT_NONE {
+        if DROPEFFECT(self.0.effect.load(Ordering::Relaxed)) == DROPEFFECT_NONE {
             return DRAGDROP_S_CANCEL;
         }
         match crate::drag::extract_all(&self.0.drag, &self.0.work) {
             Ok(()) => DRAGDROP_S_DROP,
             Err(e) => {
-                *self.0.error.borrow_mut() = Some(e);
+                *self.0.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
                 DRAGDROP_S_CANCEL
             }
         }
     }
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
-        self.0.effect.set(effect);
+        self.0.effect.store(effect.0, Ordering::Relaxed);
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -290,11 +294,11 @@ fn drag_with_ole(drag: Drag, work: PathBuf, files: &[PathBuf]) -> Result<()> {
         let _ = unsafe { GlobalFree(Some(names)) };
         return Err(e).context("setting the files to drag");
     }
-    let state = Rc::new(State {
+    let state = Arc::new(State {
         drag,
         work,
-        effect: Cell::new(DROPEFFECT_NONE),
-        error: RefCell::new(None),
+        effect: AtomicU32::new(DROPEFFECT_NONE.0),
+        error: Mutex::new(None),
     });
     let source: IDropSource = DropSource(state.clone()).into();
     let mut effect = DROPEFFECT_NONE;
@@ -304,7 +308,7 @@ fn drag_with_ole(drag: Drag, work: PathBuf, files: &[PathBuf]) -> Result<()> {
     // SAFETY: both objects outlive the call, which runs on this thread,
     // where OLE is initialized.
     let hr = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
-    if let Some(e) = state.error.borrow_mut().take() {
+    if let Some(e) = state.error.lock().unwrap_or_else(|p| p.into_inner()).take() {
         return Err(e);
     }
     hr.ok().context("dragging the entries")?;

@@ -24,6 +24,13 @@ updates:
       prefix: build
       include: scope
     groups:
+      # windows and windows-core must move in the same commit: the
+      # `implement` macro from one only accepts interfaces from the same
+      # version of the other, so a bump of either alone fails to build.
+      windows:
+        patterns:
+          - windows
+          - windows-*
       minor-and-patch:
         update-types:
           - minor
