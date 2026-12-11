@@ -1,5 +1,6 @@
 package dev.hatchzip.app
 
+import android.app.NotificationManager
 import android.os.Build
 import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -208,6 +209,16 @@ class ServiceTest {
         }
         Device.dumpScreen("service-shade")
         ui.pressBack()
+        // The API 36 image opens the shade (see service-shade-open) but its
+        // window is missing from what UiAutomator sees. The notification's
+        // own Pause action is sent instead: it proves the action is there
+        // and pauses the run, though not the tap in SystemUI.
+        val posted = Device.app.getSystemService(NotificationManager::class.java).activeNotifications
+        val sent = posted.flatMap { it.notification.actions.orEmpty().toList() }.firstOrNull { it.title == "Pause" }
+        if (sent != null) {
+            sent.actionIntent.send()
+            return "notification-action"
+        }
         // Android 13 and later show the notification once the permission is
         // granted, which the tests do: no Pause there is a failure.
         assertTrue("No Pause action in the notification", Build.VERSION.SDK_INT < 33)
