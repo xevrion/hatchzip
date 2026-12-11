@@ -1738,8 +1738,16 @@ fn flip_after_open(storage: &Storage) {
         let crc = crc32fast::hash(sized).to_le_bytes();
         bytes[h..h + 4].copy_from_slice(&crc);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&part.path) {
-        let _ = io::Write::write_all(&mut f, &bytes);
+    // The tests check that the volume changed; this says why it did not.
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&part.path)
+        .and_then(|mut f| io::Write::write_all(&mut f, &bytes));
+    if let Err(e) = written {
+        eprintln!(
+            "HATCHZIP_RAR_FLIP could not change {}: {e}",
+            part.path.display()
+        );
     }
 }
 
