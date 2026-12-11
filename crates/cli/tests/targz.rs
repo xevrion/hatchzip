@@ -1397,3 +1397,79 @@ fn a_writer_failing_past_a_point_keeps_the_part_file() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// What a point claims of the file a writer has open is on disk before the
+/// point is journaled, also when the writer is chunks behind its decoder
+/// (`HATCHZIP_WRITER_DRAG`) and nothing reads the file back
+/// (`HATCHZIP_NO_READ_BACK`): killed right after such a point, a resumed
+/// run finds the file as long as the point says, and finishes.
+#[test]
+fn a_point_inside_a_dragged_writers_file_claims_only_what_is_written() {
+    let files = files();
+    let mut inside = 0;
+    for after in 2.. {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let after_s = after.to_string();
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_WRITERS_AUTO", "4"),
+                ("HATCHZIP_WRITER_DRAG", "huge.txt"),
+                ("HATCHZIP_NO_READ_BACK", "1"),
+                ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ]),
+        );
+        // Past the last point the run finishes.
+        if !aborted(&crashed) {
+            assert_ok(&crashed);
+            assert_tree(&out, &files);
+            break;
+        }
+        let journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+        let at = journal["resume"]["stream"]["at"]["file"]["path"].as_str();
+        if at.map(|p| p.replace('\\', "/")).as_deref() == Some(HUGE) {
+            inside += 1;
+        }
+        let resumed = extract(&archive, &out, &stream_env(&[]));
+        assert_ok(&resumed);
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+    assert!(inside >= 3, "only {inside} points fell inside {HUGE}");
+}
+
+/// A point claims the files finished before it, so it waits for their
+/// writers to name them. With the archive kept nothing is read back, so a
+/// point that did not wait would claim a file still under its part name:
+/// killed right after each point, with the writer of big.pak held back
+/// before it names it, a resumed run still gives every file.
+#[test]
+fn a_kept_archive_point_waits_for_a_slow_writer() {
+    let files = files();
+    for after in 0..=5 {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let args = ["extract", a, "-o", o, "--keep-archive", "--yes"];
+        let after_s = after.to_string();
+        let crashed = hatchzip(
+            &args,
+            &stream_env(&[
+                ("HATCHZIP_WRITERS_AUTO", "4"),
+                ("HATCHZIP_WRITER_SLOW", "big.pak"),
+                ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ]),
+        );
+        assert!(aborted(&crashed), "#{after} should have crashed");
+        assert_ok(&hatchzip(&args, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert!(archive.exists());
+    }
+}

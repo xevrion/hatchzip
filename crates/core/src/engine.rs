@@ -4150,7 +4150,12 @@ impl Run<'_> {
                         && since_point - checked >= BUF_SIZE as u64
                     {
                         checked = since_point;
-                        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+                        // Bytes still with the writers are not on disk yet,
+                        // so the space they will take still shows as free.
+                        let queued = pool.map_or(0, Pool::in_flight);
+                        let avail = fsutil::available_space(out)?
+                            .saturating_sub(self.keep_free)
+                            .saturating_sub(queued);
                         if avail < 2 * BUF_SIZE as u64 {
                             return Err(NoRoom {
                                 message: format!(
