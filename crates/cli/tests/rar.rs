@@ -942,6 +942,102 @@ fn skip_damaged_is_refused_for_encrypted_rar4() {
     assert_tree(&out, &small());
 }
 
+/// The run stopped with nothing taken for damage: no `.damaged` file, no
+/// list, and the archive still there with its progress saved.
+fn assert_stopped_not_damaged(run: &Output, archive: &Path, out: &Path) {
+    let said = text(run);
+    assert!(
+        !run.status.success() && run.status.code() != Some(SKIPPED),
+        "{said}"
+    );
+    assert!(!said.contains("damaged in the archive and was"), "{said}");
+    if out.exists() {
+        let files = files_under(out, out);
+        assert!(
+            !files.iter().any(|n| n.ends_with(".damaged") || n == LIST),
+            "{files:?}"
+        );
+    }
+    assert!(archive.exists(), "the archive was removed");
+}
+
+/// A RAR 5 file without a CRC-32 whose data ends before its recorded size,
+/// as a volume cut short during the run leaves it: UnRAR has no checksum to
+/// fail and hands out the short data without an error. That is never taken
+/// for damage, with or without the flag.
+#[test]
+fn a_file_without_a_checksum_that_ends_early_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let data = noise(2_000, 3);
+    // A file header as `file_piece` writes it, without the CRC-32 and with
+    // a recorded size larger than the data stored.
+    let mut body = Vec::new();
+    vint(2, &mut body); // file header
+    vint(0x02, &mut body); // with data
+    vint(data.len() as u64, &mut body);
+    vint(0, &mut body); // no CRC-32
+    vint(data.len() as u64 + 1_000, &mut body);
+    vint(0x20, &mut body);
+    vint(0, &mut body); // stored
+    vint(0, &mut body); // Windows
+    vint(5, &mut body);
+    body.extend(b"b.bin");
+    let mut file = b"Rar!\x1A\x07\x01\x00".to_vec();
+    file.extend(block5(&[1, 0, 0]));
+    file.extend(file_piece(
+        Version::Five,
+        &entry("a.bin", noise(3_000, 1)),
+        &noise(3_000, 1),
+        false,
+        false,
+    ));
+    file.extend(block5(&body));
+    file.extend(&data);
+    file.extend(block5(&[5, 0, 0]));
+    let archive = tmp.path().join("set.rar");
+    fs::write(&archive, &file).unwrap();
+    let out = tmp.path().join("out");
+    let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(text(&run).contains("b.bin"), "{}", text(&run));
+}
+
+/// A continuation header that no longer reads once the run is under way:
+/// UnRAR goes on without it, and the file that spans into that volume fails
+/// its checksum with every byte of its data still readable. That is never
+/// taken for damage.
+#[test]
+fn an_unreadable_continuation_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(
+        tmp.path(),
+        Version::Five,
+        &entries,
+        Some(16_384),
+        Naming::Part,
+    );
+    // Only `b.bin`'s end is in the second volume, its header right after
+    // the signature and the main header.
+    assert_eq!(volumes(tmp.path()).len(), 2);
+    let second = fs::read(tmp.path().join("set.part2.rar")).unwrap();
+    let out = tmp.path().join("out");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", "set.part2.rar:23"),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(
+        fs::read(tmp.path().join("set.part2.rar")).unwrap(),
+        second,
+        "the knob changed nothing"
+    );
+}
+
 /// An undamaged set extracts with the flag as it does without it, exit 0
 /// and no list.
 #[test]

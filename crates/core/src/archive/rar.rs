@@ -1454,17 +1454,22 @@ impl Format for Rar {
         })
     }
 
-    /// UnRAR checks each file itself and says apart data that fails its
-    /// checksum or does not decode (`ERAR_BAD_DATA`) from a volume it could
-    /// not open or read, so that code is damage, and only that one. Not in
-    /// a solid archive, where every file after a damaged one is lost too,
-    /// and not in an encrypted file without a check value for the password,
-    /// where a wrong password fails the same way.
+    /// UnRAR checks each file itself and reports data that fails its
+    /// checksum or does not decode as `ERAR_BAD_DATA`, which is damage once
+    /// HatchZip has read the file's headers and data itself
+    /// ([`Rar::file_holds`]). Not in a solid archive, where every file
+    /// after a damaged one is lost too; not in an encrypted file without a
+    /// check value for the password, where a wrong password fails the same
+    /// way; and not in a file without a CRC-32, such as a RAR 5 file with a
+    /// BLAKE2 hash or none: UnRAR checks no checksum it does not have, so
+    /// such a file whose data ended early, a volume cut short while the run
+    /// was under way, comes out short with no error at all, and nothing
+    /// tells that from damage.
     fn damage_proof(&self, unit: &Unit) -> Option<Proof> {
         let f = self.files.get(unit.key)?;
         let proven = !f.encrypted || self.proves_password(f);
         // UnRAR reports data that ends early the same way as any other.
-        (!self.solid && proven).then_some(Proof { end: false })
+        (!self.solid && proven && f.crc.is_some()).then_some(Proof { end: false })
     }
 
     fn skip_refusal(&self) -> Option<&'static str> {
@@ -1517,6 +1522,43 @@ impl Rar {
     fn proves_password(&self, f: &File) -> bool {
         !self.rar4 && f.check.is_some()
     }
+
+    /// Whether `files[index]`'s failure can only be in its data: every
+    /// volume it spans is still in place with all of its data readable
+    /// ([`volumes_hold`]), and the headers UnRAR reads to find the file
+    /// and its continuations still parse, to the same pieces of the same
+    /// file. UnRAR goes on past a continuation header it could not find,
+    /// and the file then fails its checksum as damage does.
+    fn file_holds(&self, index: usize) -> bool {
+        let f = &self.files[index];
+        volumes_hold(f, self.storage.parts()) && self.headers_hold(f)
+    }
+
+    fn headers_hold(&self, f: &File) -> bool {
+        let Ok(end) = self.storage.current_len() else {
+            return false;
+        };
+        let parts = self.storage.parts();
+        let mut reader = self.storage.reader(None);
+        let mut parsed = Parsed::default();
+        for v in f.first..=f.last {
+            let Some(part) = parts.get(v) else {
+                return false;
+            };
+            let live = end.saturating_sub(part.start).min(part.len);
+            let password = self.password.as_deref();
+            if parse_volume(&mut reader, v, part, live, password, &mut parsed).is_err() {
+                return false;
+            }
+        }
+        let pieces: Vec<(u64, u64)> = parsed
+            .headers
+            .iter()
+            .filter(|h| h.name == f.name)
+            .map(|h| (h.data, h.packed))
+            .collect();
+        pieces == f.pieces
+    }
 }
 
 struct RarWorker<'a> {
@@ -1548,6 +1590,7 @@ impl Worker for RarWorker<'_> {
 impl RarWorker<'_> {
     fn extract_one(&mut self, index: usize, item: &Item, sink: &mut dyn Sink) -> Result<()> {
         let fmt = self.fmt;
+        flip_after_open(fmt.storage.parts());
         if item.kind == Kind::Dir {
             // Nothing to decode; the walk steps over its header later.
             return sink.item(item, &mut io::empty());
@@ -1578,8 +1621,7 @@ impl RarWorker<'_> {
         let session = self.session.as_mut().expect("opened above");
         let (tx, rx) = sync_channel::<Msg>(4);
         thread::scope(|s| {
-            let parts = fmt.storage.parts();
-            let decoder = s.spawn(move || session.decode(index, &fmt.files, parts, fmt.rar4, tx));
+            let decoder = s.spawn(move || session.decode(index, fmt, tx));
             let mut data = Chunks {
                 rx,
                 buf: Vec::new(),
@@ -1613,6 +1655,48 @@ impl RarWorker<'_> {
                 (Err(e), _) => Err(e),
             }
         })
+    }
+}
+
+/// Lets the test suite change one byte of a volume once the archive was
+/// opened and checked, as a failing disk might, in a debug build:
+/// `HATCHZIP_RAR_FLIP=<volume file name>:<offset>`, once per process.
+fn flip_after_open(parts: &[Part]) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(knob) = std::env::var("HATCHZIP_RAR_FLIP").ok() else {
+        return;
+    };
+    let Some((name, at)) = knob.rsplit_once(':') else {
+        return;
+    };
+    let (Ok(at), false) = (
+        at.parse::<u64>(),
+        DONE.swap(true, std::sync::atomic::Ordering::Relaxed),
+    ) else {
+        return;
+    };
+    let Some(part) = parts
+        .iter()
+        .find(|p| p.path.file_name().is_some_and(|n| n == name))
+    else {
+        return;
+    };
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&part.path)
+    else {
+        return;
+    };
+    let mut byte = [0];
+    if f.seek(SeekFrom::Start(at)).is_ok() && f.read_exact(&mut byte).is_ok() {
+        byte[0] ^= 0x55;
+        let _ = f
+            .seek(SeekFrom::Start(at))
+            .and_then(|_| io::Write::write_all(&mut f, &byte));
     }
 }
 
@@ -1904,14 +1988,8 @@ impl Session {
     }
 
     /// Decodes `files[index]` and sends its data, then the outcome.
-    fn decode(
-        &mut self,
-        index: usize,
-        files: &[File],
-        parts: &[Part],
-        rar4: bool,
-        tx: SyncSender<Msg>,
-    ) -> Result<()> {
+    fn decode(&mut self, index: usize, fmt: &Rar, tx: SyncSender<Msg>) -> Result<()> {
+        let (files, rar4) = (&fmt.files, fmt.rar4);
         let result = self.seek(index, files).and_then(|()| {
             *self.shared.data.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
             let status = self.process(native::RAR_TEST);
@@ -1927,12 +2005,12 @@ impl Session {
                 native::ERAR_BAD_DATA
                     if !(files[index].encrypted && files[index].check.is_none()) =>
                 {
-                    match volumes_hold(&files[index], parts) {
+                    match fmt.file_holds(index) {
                         true => Err(BadData.into()),
                         false => Err(anyhow!(
                             "{} (UnRAR error {}), and part of the file could not be read from \
-                             its volumes: one is no longer where it was, is shorter, or failed \
-                             a read. So this says nothing about the file, and nothing was \
+                             its volumes: one is no longer where it was, is shorter, failed a \
+                             read, or no longer holds the file's headers. So this says nothing about the file, and nothing was \
                              saved as damaged. Check that every volume is there and can be \
                              read, then run the command again",
                             describe(native::ERAR_BAD_DATA),
