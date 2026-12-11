@@ -918,6 +918,138 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
+/// Reads at `offset` from the disk, past the system's cache, and says
+/// whether it did. A decoding that fails is done a second time before
+/// HatchZip calls the entry damaged, and a second read answered from the
+/// cache would return whatever wrong bytes a bad read left there.
+///
+/// Windows has no call that drops one file's cached pages. Opening it with
+/// `FILE_FLAG_NO_BUFFERING` purges them only when no other handle reads it
+/// through the cache, and the run's own handle on the archive always does.
+/// So the read is made on a second handle that bypasses the cache, made with
+/// `ReOpenFile` from the one held, which works for an archive with no path
+/// and keeps its sharing. Such reads must start and end on a sector boundary
+/// and land in a buffer aligned to one; 4096 bytes is a multiple of every
+/// sector size Windows supports on a fixed disk, so the read covers whole
+/// 4096-byte blocks, into a buffer of its own.
+///
+/// The read is made through the cache instead, and returns `false`, for a
+/// file not on a disk of this computer ([`on_local_disk`]): a network share,
+/// whose server keeps a cache of its own that no flag here reaches, `\\wsl$`
+/// or a virtual machine's shared folder. Also where the file system refuses
+/// unbuffered reads. The
+/// engine then takes nothing that read for proof of damage. Any other
+/// error, a bad sector among them, is returned as `read_at` would return it.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    if !on_local_disk(file) {
+        return Ok((read_at(file, buf, offset)?, false));
+    }
+    match unbuffered_read_at(file, buf, offset) {
+        Ok(n) => Ok((n, true)),
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(|c| c as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+            ) =>
+        {
+            Ok((read_at(file, buf, offset)?, false))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `file` is on a disk of this computer, fixed or removable, where
+/// an unbuffered read goes to the drive. Fails closed: anything that cannot
+/// be shown to be one counts as not. A network share, `\\wsl$` or a virtual
+/// machine's shared folder has no volume GUID, and a redirector that does not
+/// answer for its protocol is still caught by that; a file that reports a
+/// remote protocol is not one either way.
+fn on_local_disk(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_REMOTE_PROTOCOL_INFO, FileRemoteProtocolInfo, GetDriveTypeW,
+        GetFileInformationByHandleEx, VOLUME_NAME_GUID,
+    };
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: all zeros is a valid value of the structure, which the call
+    // fills, and its size is passed along.
+    let mut info: FILE_REMOTE_PROTOCOL_INFO = unsafe { std::mem::zeroed() };
+    let remote = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileRemoteProtocolInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        ) != 0
+    };
+    if remote {
+        return false;
+    }
+    // `\\?\Volume{GUID}\path`: the root is the part before the path.
+    let Some(path) = final_path_with(file, VOLUME_NAME_GUID) else {
+        return false;
+    };
+    let Some(volume) = path
+        .strip_prefix(r"\\?\")
+        .and_then(|p| p.split('\\').next())
+    else {
+        return false;
+    };
+    if !volume.starts_with("Volume{") {
+        return false;
+    }
+    let root: Vec<u16> = format!(r"\\?\{volume}\")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a terminated wide string that outlives the call.
+    matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_FIXED | DRIVE_REMOVABLE
+    )
+}
+
+fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_NO_BUFFERING, FILE_SHARE_WRITE, ReOpenFile,
+    };
+    const ALIGN: usize = 4096;
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    // SAFETY: `file` is an open handle for the whole call; the new one is
+    // owned by the `File` made from it and closed when that drops.
+    let direct = unsafe {
+        let h = ReOpenFile(
+            file.as_raw_handle(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_NO_BUFFERING,
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_handle(h)
+    };
+    let skip = (offset % ALIGN as u64) as usize;
+    let len = (skip + buf.len()).next_multiple_of(ALIGN);
+    let mut bounce = vec![0u8; len + ALIGN];
+    let at = bounce.as_ptr().align_offset(ALIGN);
+    let window = &mut bounce[at..at + len];
+    // At the end of the file the read stops there, wherever that is.
+    let got = direct.seek_read(window, offset - skip as u64)?;
+    let n = got.saturating_sub(skip).min(buf.len());
+    buf[..n].copy_from_slice(&window[skip..skip + n]);
+    Ok(n)
+}
+
 pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
     while !buf.is_empty() {
         match read_at(file, buf, offset) {
@@ -1641,6 +1773,46 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 mod tests {
     use std::fs::{self, File};
     use std::io::Write;
+
+    /// The second decoding of a damaged entry reads through a handle that
+    /// bypasses the cache, in whole aligned blocks. Whatever the offset and
+    /// length asked, the unbuffered read itself (no fallback) returns the
+    /// bytes `read_at` does, on the archive's own handle, written or kept,
+    /// and `read_at_uncached` says it went to the disk. Windows offers no way
+    /// to ask which pages of a file are cached, so this cannot show the read
+    /// missed the cache; `FILE_FLAG_NO_BUFFERING` is what makes it.
+    #[test]
+    fn an_uncached_read_returns_what_a_cached_one_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("archive");
+        let bytes: Vec<u8> = (0..(1u32 << 20) + 1234)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        let held = super::open_exclusive(&path).unwrap();
+        let kept = File::open(&path).unwrap();
+        for file in [&*held, &kept] {
+            for (from, len) in [
+                (0, 1),
+                (0, 4096),
+                (7, 4096),
+                (4095, 2),
+                (12_345, 300_000),
+                (bytes.len() - 10, 4096),
+                (bytes.len(), 10),
+            ] {
+                let mut buf = vec![0xaa; len];
+                let n = super::unbuffered_read_at(file, &mut buf, from as u64).unwrap();
+                let mut want = vec![0xaa; len];
+                let m = super::read_at(file, &mut want, from as u64).unwrap();
+                assert_eq!((n, &buf[..n]), (m, &want[..m]), "{from} {len}");
+                assert_eq!(buf[..n], bytes[from..from + n]);
+                let mut again = vec![0xaa; len];
+                let read = super::read_at_uncached(file, &mut again, from as u64).unwrap();
+                assert_eq!((read, again), ((n, true), buf));
+            }
+        }
+    }
 
     #[test]
     fn shown_path_drops_the_verbatim_prefix() {
