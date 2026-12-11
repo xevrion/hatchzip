@@ -312,6 +312,11 @@ pub struct Journal {
     /// [`NAMES_VERSION`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<NameEncoding>,
+    /// For an archive handed over open, the file a resume, restore or
+    /// finish works on, once [`HeldIdentity::check`] said it is the one
+    /// this journal was written for. Nothing is then opened by name.
+    #[serde(skip)]
+    pub(crate) held: Option<fs::File>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -357,6 +362,10 @@ pub struct Paths {
     /// For a native split ZIP, where its stub journal goes, next to its
     /// `.zip`; see [`STUB_VERSION`].
     pub stub: Option<PathBuf>,
+    /// For an archive handed over open, what tells it from another file
+    /// when the run is taken up again; see [`HeldIdentity`] and
+    /// [`Self::held`]. `None` for an archive opened by path.
+    pub identity: Option<PathBuf>,
 }
 
 impl Paths {
@@ -377,6 +386,23 @@ impl Paths {
             tail: with(".hatchzip-tail"),
             folders: with(".hatchzip-folders"),
             stub,
+            identity: None,
+        }
+    }
+
+    /// The progress files of an archive handed over open, called `name`,
+    /// in `dir`: a folder of the front end's own that holds nothing else,
+    /// such as `runs/<run-id>` in the app's state folder. Only the front
+    /// end writes there, so a journal found in it is the front end's, and
+    /// no extraction by path ever looks there.
+    pub fn held(name: &Path, dir: &Path) -> Self {
+        Self {
+            archive: name.to_path_buf(),
+            journal: dir.join("journal"),
+            tail: dir.join("tail"),
+            folders: dir.join("folders"),
+            stub: None,
+            identity: Some(dir.join("identity")),
         }
     }
 
@@ -470,6 +496,7 @@ impl Paths {
         [&self.journal, &self.tail, &self.folders]
             .into_iter()
             .chain(&self.stub)
+            .chain(&self.identity)
             .any(|p| fs::symlink_metadata(p).is_ok())
     }
 
@@ -492,8 +519,139 @@ impl Paths {
         for p in [&self.tail, &self.folders] {
             remove_one(p)?;
         }
+        // Last: a fresh run writes it again before its journal.
+        if let Some(identity) = &self.identity {
+            remove_one(identity)?;
+        }
         self.remove_stub()
     }
+}
+
+/// What a run on an archive handed over open records about the file before
+/// it changes it, so that a later run handed a file can tell whether it is
+/// the same one. The front end reopens the document it recorded; this
+/// checks what it got, in the order `docs/android.md` gives, and refuses on
+/// the first field that does not match. The device number is not compared:
+/// Android's shared storage gives the same file another one after a
+/// restart.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HeldIdentity {
+    /// The inode number, or the file ID on Windows.
+    file: u64,
+    /// The archive's first bytes as they were, which survive the cuts from
+    /// the end; see [`VolumeBinding`].
+    binding: VolumeBinding,
+}
+
+impl HeldIdentity {
+    pub(crate) fn capture(storage: &Storage) -> Result<Self> {
+        let (file, binding) = storage.held_identity()?;
+        Ok(Self { file, binding })
+    }
+
+    pub(crate) fn save(&self, paths: &Paths) -> Result<()> {
+        let at = paths
+            .identity
+            .as_ref()
+            .context("an archive handed over open needs Paths::held")?;
+        fsutil::write_atomic(at, &serde_json::to_vec(self)?)
+            .with_context(|| format!("writing {}", at.display()))
+    }
+
+    pub(crate) fn load(paths: &Paths) -> Result<Self> {
+        let at = paths
+            .identity
+            .as_ref()
+            .context("an archive handed over open needs Paths::held")?;
+        let bytes = fs::read(at).with_context(|| format!("reading {}", at.display()))?;
+        serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", at.display()))
+    }
+
+    /// Whether `file` is the archive `journal` was written for, as far as
+    /// what is left of it can tell.
+    pub(crate) fn check(&self, file: &fs::File, journal: &Journal) -> Result<()> {
+        let name = paths_name(journal);
+        let not_it = |why: String| {
+            anyhow!(
+                "{name} is not the file this extraction began on: {why}. Open the archive the                  extraction began on to continue it, or discard the extraction. Nothing was                  modified"
+            )
+        };
+        let id = crate::platform::file_identity(file).with_context(|| format!("reading {name}"))?;
+        if id.file != self.file {
+            return Err(not_it(format!(
+                "its file number is {}, not {}",
+                id.file, self.file
+            )));
+        }
+        let original = journal.parts[0].1;
+        let len = file
+            .metadata()
+            .with_context(|| format!("reading {name}"))?
+            .len();
+        // A crash between a journal save and the cut that follows leaves
+        // the archive longer than the journal's length, never shorter. An
+        // interrupted restore may have appended past it.
+        let (low, high) = if journal.done {
+            (0, original)
+        } else if journal.keep {
+            (original, original)
+        } else if journal.restoring.is_some() {
+            (journal.committed_len, u64::MAX)
+        } else {
+            (journal.committed_len, original)
+        };
+        if !(low..=high).contains(&len) {
+            let expected = match (low, high) {
+                (l, h) if l == h => format!("{l} bytes"),
+                (l, u64::MAX) => format!("at least {l} bytes"),
+                (l, h) => format!("between {l} and {h} bytes"),
+            };
+            return Err(not_it(format!("its length is {len} bytes, not {expected}")));
+        }
+        // The bytes nothing has changed yet: below the cut, and below the
+        // unit whose archive bytes are freed as it streams. Neither is
+        // there once every unit is out, or while a compressed stream that
+        // starts the archive is half extracted; the other fields have to do.
+        let unchanged = if journal.done {
+            0
+        } else if journal.keep {
+            original
+        } else {
+            let mut n = journal.committed_len;
+            if let Some(r) = &journal.resume {
+                n = n.min(r.unit);
+            }
+            n
+        };
+        let n = unchanged.min(len).min(VolumeBinding::SAMPLED as u64) as usize;
+        if n == 0 {
+            return Ok(());
+        }
+        let mut start = vec![0; n];
+        crate::platform::read_exact_at(file, &mut start, 0)
+            .with_context(|| format!("reading {name}"))?;
+        // An interrupted restore wrote over these; they come back first.
+        for (at, bytes) in journal.restoring.iter().flatten() {
+            let at = *at as usize;
+            if at < n {
+                let end = (at + bytes.len()).min(n);
+                start[at..end].copy_from_slice(&bytes[..end - at]);
+            }
+        }
+        if !self.binding.matches_start(&start) {
+            return Err(not_it(
+                "its first bytes are not the ones the extraction began with".to_string(),
+            ));
+        }
+        if crate::platform::file_link_count(file).with_context(|| format!("reading {name}"))? != 1 {
+            return Err(not_it("it has another hard link".to_string()));
+        }
+        Ok(())
+    }
+}
+
+fn paths_name(journal: &Journal) -> String {
+    journal.parts[0].0.display().to_string()
 }
 
 /// Removes one progress file, taking its absence as already done.
@@ -581,6 +739,12 @@ impl Journal {
         crate::chosen::volume_bindings(&self.active_parts()[0].0, &self.output, &self.parts)
             .map(Some)
             .context("HatchZip could not confirm the original selected volumes")
+    }
+
+    /// Whether the archive is still there to work on. One handed over open
+    /// is, through its handle.
+    pub(crate) fn archive_present(&self) -> bool {
+        self.held.is_some() || self.active_parts()[0].0.exists()
     }
 
     pub(crate) fn active_parts(&self) -> &[(PathBuf, u64)] {
@@ -734,6 +898,7 @@ impl Journal {
             skip_damaged: false,
             damaged: Vec::new(),
             names,
+            held: None,
         };
         journal.save(paths)?;
         Ok(journal)

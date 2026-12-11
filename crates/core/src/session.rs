@@ -13,7 +13,7 @@ use crate::archive::names::NameEncoding;
 use crate::archive::storage::{self, Reads, Storage};
 use crate::engine::Job;
 use crate::fsutil;
-use crate::journal::{Journal, Paths, Plan};
+use crate::journal::{HeldIdentity, Journal, Paths, Plan};
 
 /// Names the folder where extraction and pack records are kept, for a
 /// system with no such folder of its own: Android has none until the app
@@ -369,21 +369,22 @@ pub fn open(
 /// or have no path at all. `file` stays the caller's; the run uses a copy of
 /// the descriptor, which a writable open locks until the run lets go.
 ///
-/// Until the journal can tell that a file handed over is the one a run
-/// began on, a held archive is only opened fresh, and only extracted while
-/// it is kept, from a writable open ([`begin`] refuses anything else; a
-/// read-only open is for listing and checking). So it is refused here,
-/// before anything is read:
+/// A run's progress files go in a folder of the front end's own
+/// ([`Paths::held`]). When they hold an extraction under way, `file` must be
+/// the archive it began on: same file number, a length the run could have
+/// left, and the same first bytes (see [`crate::journal::HeldIdentity`]).
+/// Then this is a resume, or a finish for a run that got past its last
+/// commit, and the extraction goes on in place or keeping the archive, as
+/// it began. Anything else is refused, before anything is read:
 ///
 /// - without a folder to extract to: the folder next to `name`
 ///   ([`Output::Default`]) means nothing for a file with no path;
 /// - when `name` names a volume of a split set, which is only opened by path;
-/// - for a writable open, when `paths` already holds progress, which can't
-///   be continued yet (a read-only open ignores it);
-/// - for a writable open, when any of `paths` is where a run by path would
-///   look for progress: next to `name`, or named like those files
-///   (`.hatchzip`, `.hatchzip-tail`, `.hatchzip-folders`), so no extraction
-///   by path ever takes up a held run's progress.
+/// - for a writable open, when `paths` is not a [`Paths::held`], or when any
+///   of its files is where a run by path would look for progress: next to
+///   `name`, or named like those files (`.hatchzip`, `.hatchzip-tail`,
+///   `.hatchzip-folders`), so no extraction by path ever takes up a held
+///   run's progress.
 #[allow(clippy::too_many_arguments)]
 pub fn open_held(
     file: &fs::File,
@@ -409,21 +410,26 @@ pub fn open_held(
         );
     }
     if writable {
-        if paths.any_exist() {
-            bail!(
-                "{} has an extraction under way, and HatchZip cannot yet continue one of an \
-                 archive it was handed open. Nothing was modified",
-                name.display()
-            );
-        }
         if held_paths_look_like_a_path_run(name, paths) {
             bail!(
                 "the progress files of an archive handed over open must be kept apart from \
                  those of an extraction by path. Nothing was modified"
             );
         }
+        if paths.identity.is_none() {
+            bail!(
+                "the progress files of an archive handed over open go in a folder of their own \
+                 (Paths::held). Nothing was modified"
+            );
+        }
     }
-    let job = Job::open_held(file, name, writable, password, None, reads.clone())?;
+    if paths.identity.is_some() && paths.exists() {
+        return open_held_progress(file, name, paths, &output, only, writable, password, reads);
+    }
+    let mut job = Job::open_held(file, name, writable, password, None, reads.clone())?;
+    if let Some(out) = output.path() {
+        job.punch_beside(&std::path::absolute(out)?);
+    }
     let state = open_fresh(job, paths, output, only, writable)?;
     if writable && let State::Fresh(job, out) = &state {
         check_held_own_files(job, paths, out)?;
@@ -448,6 +454,7 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
     let progress: Vec<_> = [&paths.journal, &paths.tail, &paths.folders]
         .into_iter()
         .chain(&paths.stub)
+        .chain(&paths.identity)
         .map(|p| folded(p))
         .collect();
     for item in job.units.iter().flat_map(|u| &u.items) {
@@ -468,6 +475,110 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
         }
     }
     Ok(())
+}
+
+/// The half-done extraction in a held run's progress files, taken up for
+/// `file` once [`load_held`] says it is the archive the run began on.
+#[allow(clippy::too_many_arguments)]
+fn open_held_progress(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    output: &Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    let (mut journal, tail) = load_held(file, name, paths)?;
+    // The folder is the journal's; one named now must be the same. No
+    // record vouches for it: only the front end writes in `paths`.
+    if let Some(o) = output.path()
+        && !fsutil::same_path(&std::path::absolute(o)?, &journal.output)
+    {
+        bail!(
+            "{} is already partially extracted to {}. Complete or restore that extraction \
+             first. Nothing was modified",
+            name.display(),
+            journal.output.display()
+        );
+    }
+    if writable && !journal.done {
+        journal.check_folders(paths)?;
+    }
+    if writable {
+        check_recorded_case(&journal)?;
+    }
+    if journal.restoring.is_some() {
+        if !writable {
+            bail!(
+                "a restore of {} was interrupted. Restore it again to complete it, or extract it \
+                 to resume the extraction",
+                name.display()
+            );
+        }
+        crate::restore::recover(&mut journal, paths)?;
+    }
+    // Every unit is out: only the emptying, the links and the folders are
+    // left, and nothing is read from the archive again.
+    if journal.done {
+        return Ok(State::Orphan(journal));
+    }
+    if let Some(given) = only {
+        check_same_selection(&journal, given)?;
+    }
+    let mut job = Job::resume(&journal, tail, writable, password, reads.clone())?;
+    // Asked again now that the run holds the file locked: until then
+    // another one may have been cutting it.
+    if writable {
+        HeldIdentity::load(paths)?.check(file, &journal)?;
+    }
+    job.punch_beside(&journal.output);
+    check_no_links_on_the_way(&job, &journal.output)?;
+    if writable {
+        check_held_own_files(&job, paths, &journal.output)?;
+    }
+    Ok(State::Resume(job, journal))
+}
+
+/// Loads a held run's journal and checks that `file` is the archive it was
+/// written for ([`crate::journal::HeldIdentity::check`]), which from then
+/// on is what the run works on.
+pub(crate) fn load_held(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+) -> Result<(Journal, Arc<storage::Tail>)> {
+    let (mut journal, tail) = Journal::load(paths)?;
+    let identity = HeldIdentity::load(paths)?;
+    if journal.shared || journal.selected_volumes() || journal.parts.len() != 1 {
+        bail!(
+            "{} is not the journal of an archive handed over open. Nothing was modified",
+            paths.journal.display()
+        );
+    }
+    identity.check(file, &journal)?;
+    journal.held = Some(
+        file.try_clone()
+            .with_context(|| format!("opening {}", name.display()))?,
+    );
+    Ok((journal, tail))
+}
+
+/// Drops the progress of an extraction of an archive handed over open
+/// that can't be handed over again: its document was deleted, or the grant
+/// to it is gone. The files already extracted stay. A batch the run never
+/// committed may have left files half written, which nothing can tell
+/// without the archive; with the archive, [`crate::restore::restore_held`]
+/// clears them and gives back what is left of it.
+pub fn discard_held(paths: &Paths) -> Result<()> {
+    if paths.identity.is_none() {
+        bail!(
+            "only the progress of an archive handed over open is discarded this way. Nothing \
+             was modified"
+        );
+    }
+    paths.remove()
 }
 
 /// Whether a run by path could take any of `paths` for its own progress
@@ -1773,16 +1884,8 @@ fn begin_with(
     replace: Option<&crate::replace::Choices>,
     shared: bool,
 ) -> Result<Journal> {
-    // Nothing could continue it after a crash yet: see [`open_held`].
-    if job.storage.is_held() && !keep_archive {
-        bail!(
-            "{} was handed over open, and HatchZip can only extract such an archive while \
-             keeping it for now. Nothing was modified",
-            job.storage.primary().display()
-        );
-    }
     // Only a writable open was checked for where its progress files go.
-    if job.storage.is_held() && !job.storage.held_for_a_run() {
+    if job.storage.is_held() && (!job.storage.held_for_a_run() || paths.identity.is_none()) {
         bail!(
             "{} was opened only to look at it; open it for reading and writing to extract it. \
              Nothing was modified",
@@ -1883,6 +1986,14 @@ fn begin_with(
         shared,
         names: job.name_encoding(),
     };
+    // Before the journal, while the archive is whole: a resume is handed
+    // a file, and this is what tells it whether that is the archive.
+    if job.storage.is_held() {
+        HeldIdentity::capture(&job.storage)?.save(paths)?;
+        if !keep_archive {
+            job.storage.release_held();
+        }
+    }
     Journal::create(paths, &job.storage, plan)
 }
 

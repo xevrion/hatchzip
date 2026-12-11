@@ -156,10 +156,12 @@ A run is matched to its archive by, in order:
 
 1. The document URI in `run.json`, reopened through the persisted grant.
 2. `st_ino`, which stayed the same across a reboot on both phones.
-3. The length, which must equal the journal's committed length.
-4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here.
+3. The length, which must lie between the journal's committed length and the archive's original length: a crash between a journal save and the cut that follows leaves it longer than the committed length, never shorter. A run that keeps the archive needs the original length exactly.
+4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here. Only bytes nothing has changed are compared: below the committed length, and below the unit being streamed. A compressed tar half streamed from its first byte, and a run past its last commit, have none left, and fields 1 to 3 have to do.
 
 `st_dev` is not compared. A mismatch in any of the four refuses to continue and says which, as on the desktop.
+
+In the core, `journal::Paths::held(name, runs/<run-id>)` names the progress files, with the identity record of fields 2 and 4 in `runs/<run-id>/identity`, written before the journal. `session::open_held` checks fields 2 to 4 and resumes or finishes the run; `restore::restore_held` gives back a half-extracted archive through the same checks; `session::discard_held` drops the progress of a run whose document is gone. Field 1 is the app's.
 
 ### Lock
 

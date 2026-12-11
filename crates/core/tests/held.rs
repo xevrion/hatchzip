@@ -4,10 +4,12 @@
 //! different file is put at the old name where it matters, so a single
 //! access by name shows up as a wrong read or a lost decoy.
 //!
-//! Until the journal can tell that a file handed over is the one a run began
-//! on, a held archive is only opened fresh and only extracted while it is
-//! kept, with its progress files away from its name. The tests below check
-//! that it works within those limits and is refused, untouched, outside them.
+//! A held run keeps its progress files in a folder of its own
+//! (`Paths::held`), with a record of the file it began on. A later run is
+//! handed a file and goes on only when that record says it is the same one:
+//! file number, a length the run could have left, and the first bytes. The
+//! device number is not compared, since Android's shared storage gives the
+//! same file another one after a restart.
 //!
 //! The crash points abort the process, so those runs happen in a child: this
 //! test binary run again with `HELD_CHILD` set, which only the `child` test
@@ -22,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use hatchzip_core::archive::storage::Reads;
-use hatchzip_core::engine::{Outcome, Progress, Run};
+use hatchzip_core::engine::{self, Outcome, Progress, Run};
 use hatchzip_core::journal::Paths;
 use hatchzip_core::session::{self, Output, State};
 
@@ -44,7 +46,9 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 
 fn files() -> Files {
     let mut files = Files::new();
-    files.insert("data/big.bin".into(), noise(600_000, 1));
+    // Past one read of the streaming loop (1 MiB), so a streamed entry
+    // reaches resume points.
+    files.insert("data/big.bin".into(), noise(2_600_000, 1));
     files.insert("data/small.bin".into(), noise(40_000, 2));
     files.insert("notes/empty.txt".into(), Vec::new());
     for i in 0..12 {
@@ -111,13 +115,7 @@ impl Layout {
     /// Progress files in a folder of their own, as the app keeps them, where
     /// no extraction by path looks.
     fn paths(&self) -> Paths {
-        Paths {
-            archive: self.name.clone(),
-            journal: self.run.join("journal"),
-            tail: self.run.join("tail"),
-            folders: self.run.join("folders"),
-            stub: None,
-        }
+        Paths::held(&self.name, &self.run)
     }
 
     fn put_archive(&self, bytes: &[u8]) {
@@ -127,8 +125,16 @@ impl Layout {
 
 /// Opens the archive for reading and writing. The first time it is still
 /// at its name, and is renamed away as soon as it is open; after that it is
-/// only found where it was moved to.
+/// only found where it was moved to, unless `HELD_FILE` hands over another
+/// file in its place.
 fn open_and_move(l: &Layout) -> File {
+    if let Some(other) = std::env::var_os("HELD_FILE") {
+        return OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(other)
+            .unwrap();
+    }
     if l.away.exists() {
         return OpenOptions::new()
             .read(true)
@@ -157,18 +163,31 @@ fn open_held(
 }
 
 /// Extracts the held archive, keeping it, or in place when `HELD_IN_PLACE`
-/// is set.
+/// is set; or goes on with the extraction its progress files hold, as it
+/// began.
 fn run_held(l: &Layout) -> anyhow::Result<()> {
     let keep = std::env::var_os("HELD_IN_PLACE").is_none();
     let file = open_and_move(l);
     let paths = l.paths();
     let state = open_held(&file, l, &paths, Output::Named(l.out.clone()), true)?;
-    let State::Fresh(job, out) = state else {
-        anyhow::bail!("a held open was not fresh");
+    let (job, journal) = match state {
+        State::Fresh(job, out) => {
+            let plan = session::plan(&job, &out, false, 0, keep)?;
+            anyhow::ensure!(plan.fits, "the test archive does not fit");
+            let journal = session::begin(&job, &paths, out, keep, None)?;
+            (job, journal)
+        }
+        State::Resume(job, journal) => {
+            println!("resumed");
+            session::clear_uncommitted(&job, &journal.output)?;
+            (job, journal)
+        }
+        State::Orphan(mut journal) => {
+            engine::finish_orphaned(&mut journal, &paths)?;
+            println!("finished after the last commit");
+            return Ok(());
+        }
     };
-    let plan = session::plan(&job, &out, false, 0, keep)?;
-    anyhow::ensure!(plan.fits, "the test archive does not fit");
-    let journal = session::begin(&job, &paths, out, keep, None)?;
     let stop = AtomicBool::new(false);
     let run = Run {
         job,
@@ -185,6 +204,14 @@ fn run_held(l: &Layout) -> anyhow::Result<()> {
         Outcome::Finished(_) => Ok(()),
         Outcome::Paused => anyhow::bail!("paused"),
     }
+}
+
+/// Gives back what is left of the held archive.
+fn restore_held(l: &Layout) -> anyhow::Result<()> {
+    let file = open_and_move(l);
+    let restored = hatchzip_core::restore::restore_held(&file, &l.name, &l.paths())?;
+    println!("restored {} entries", restored.entries);
+    Ok(())
 }
 
 /// Opens the held archive only to look, with its progress files where a
@@ -209,6 +236,7 @@ fn child() {
     let l = Layout::from_env(Path::new(&root));
     let ran = match std::env::var("HELD_MODE").as_deref() {
         Ok("begin-from-a-look") => begin_from_a_look(&l),
+        Ok("restore") => restore_held(&l),
         _ => run_held(&l),
     };
     if let Err(e) = ran {
@@ -226,6 +254,8 @@ fn spawn(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
         .env_remove("HATCHZIP_CRASH_AT")
         .env_remove("HATCHZIP_CRASH_AFTER")
         .env_remove("HELD_IN_PLACE")
+        .env_remove("HELD_FILE")
+        .env_remove("HATCHZIP_STREAM_STEP")
         .env_remove("HELD_MODE");
     for (k, v) in env {
         cmd.env(k, v);
@@ -306,90 +336,370 @@ fn a_held_zip_renamed_away_is_extracted_and_kept() {
     assert!(!l.paths().exists(), "progress files were left behind");
 }
 
-/// A held run killed mid-way leaves the archive as it was and its progress
-/// where only it looks. Opening it again is refused with nothing touched,
-/// since nothing can tell yet that the file handed over is the same one; and
-/// an extraction by path of the file now at the old name never takes up the
-/// held run's journal.
-#[test]
-fn a_crashed_held_run_is_refused_not_resumed() {
-    let files = files();
-    for point in ["after-extract", "after-journal", "mid-flush"] {
-        let tmp = tempfile::tempdir().unwrap();
-        let l = Layout::new(tmp.path(), "a.zip");
-        let bytes = zip_bytes(&files);
-        l.put_archive(&bytes);
-        let crashed = spawn(
-            tmp.path(),
-            &l,
-            &[
-                ("HATCHZIP_BATCH_ENTRIES", "1"),
-                ("HATCHZIP_CRASH_AT", point),
-                ("HATCHZIP_CRASH_AFTER", "3"),
-            ],
-        );
-        assert!(!crashed.status.success(), "{point} should have crashed");
-        assert!(l.paths().exists(), "{point}: the journal is missing");
-        assert_eq!(
-            fs::read(&l.away).unwrap(),
-            bytes,
-            "{point}: archive changed"
-        );
-
-        fs::write(&l.name, DECOY).unwrap();
-        let before = snapshot(tmp.path());
-        let again = spawn(tmp.path(), &l, &[]);
-        assert!(!again.status.success(), "{point}: a held run was resumed");
+/// Runs the held extraction in children that crash at `point` each time,
+/// until one gets to the end, and returns what each said. A decoy at the
+/// archive's old name must come through untouched.
+fn crash_until_done(root: &Path, l: &Layout, env: &[(&str, &str)], point: &str) -> Vec<String> {
+    let mut said_all = Vec::new();
+    for _ in 0..200 {
+        let mut with = env.to_vec();
+        with.push(("HATCHZIP_CRASH_AT", point));
+        let out = spawn(root, l, &with);
+        if !l.name.exists() {
+            fs::write(&l.name, DECOY).unwrap();
+        }
+        said_all.push(said(&out));
+        if out.status.success() {
+            return said_all;
+        }
         assert!(
-            said(&again).contains("cannot yet continue"),
-            "{point}: unexpected refusal: {}",
-            said(&again)
-        );
-        assert_eq!(
-            snapshot(tmp.path()),
-            before,
-            "{point}: the refusal changed files"
+            !said(&out).contains("held run failed"),
+            "{point}: a run failed instead of crashing:\n{}",
+            said(&out)
         );
         assert!(path_side_files(&l.name).is_empty(), "{point}");
+    }
+    panic!("{point}: the extraction never finished");
+}
 
-        // Only looking at it still works, and leaves the progress alone.
-        let file = open_and_move(&l);
-        let looked = open_held(&file, &l, &l.paths(), Output::Named(l.out.clone()), false);
-        assert!(
-            matches!(looked, Ok(State::Fresh(..))),
-            "{point}: a look was refused"
-        );
-        drop((looked, file));
-        assert_eq!(
-            snapshot(tmp.path()),
-            before,
-            "{point}: the look changed files"
-        );
+/// Hands the archive over the first time, renamed away at once. The name
+/// gets a decoy, which no later run may touch.
+fn first_run(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
+    let out = spawn(root, l, env);
+    fs::write(&l.name, DECOY).unwrap();
+    out
+}
+
+fn assert_emptied(l: &Layout, point: &str) {
+    assert_eq!(
+        fs::metadata(&l.away).unwrap().len(),
+        0,
+        "{point}: the held archive was not emptied"
+    );
+    assert!(!l.paths().any_exist(), "{point}: progress files were left");
+    assert_eq!(
+        fs::read(&l.name).unwrap(),
+        DECOY,
+        "{point}: the decoy changed"
+    );
+    assert!(path_side_files(&l.name).is_empty(), "{point}");
+}
+
+/// A held archive is extracted in place: truncated and punched through the
+/// open file, then emptied through it, never deleted by name.
+#[test]
+fn a_held_archive_is_extracted_in_place() {
+    let files = files();
+    for (name, bytes) in [("a.zip", zip_bytes(&files)), ("a.tar", tar_bytes(&files))] {
+        for stream in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let l = Layout::new(tmp.path(), name);
+            l.put_archive(&bytes);
+            let mut env = vec![("HATCHZIP_BATCH_ENTRIES", "2"), ("HELD_IN_PLACE", "1")];
+            if stream {
+                env.push(("HATCHZIP_STREAM_STEP", "65536"));
+            }
+            assert_ok(&first_run(tmp.path(), &l, &env));
+            assert_tree(&l.out, &files);
+            assert_emptied(&l, name);
+        }
     }
 }
 
-/// Extracting a held archive in place is refused before anything is written:
-/// a crash would leave it cut with nothing able to continue it.
+/// A held run killed again and again, at every commit step, is taken up by
+/// the next run handed the same file, in place, until it is done: the
+/// output is whole and the archive emptied. Crashing right after each
+/// journal save also leaves a run whose last commit is journaled and whose
+/// archive is not yet emptied, which the next run finishes.
 #[test]
-fn a_held_archive_is_not_extracted_in_place() {
+fn a_crashed_held_run_resumes_in_place() {
+    let files = files();
+    let points = [
+        ("after-extract", "2", false),
+        ("after-journal", "0", false),
+        ("mid-flush", "2", false),
+        ("before-flush", "2", false),
+        ("stream-after-journal", "1", true),
+        ("stream-after-punch", "1", true),
+    ];
+    for (name, bytes) in [("a.zip", zip_bytes(&files)), ("a.tar", tar_bytes(&files))] {
+        for (point, after, stream) in points {
+            let tmp = tempfile::tempdir().unwrap();
+            let l = Layout::new(tmp.path(), name);
+            l.put_archive(&bytes);
+            let mut env = vec![
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AFTER", after),
+                ("HELD_IN_PLACE", "1"),
+            ];
+            if stream {
+                env.push(("HATCHZIP_STREAM_STEP", "65536"));
+            }
+            let said_all = crash_until_done(tmp.path(), &l, &env, point);
+            assert!(said_all.len() > 1, "{name} {point}: the run never crashed");
+            assert!(
+                said_all.iter().any(|s| s.contains("resumed")),
+                "{name} {point}: no run was resumed"
+            );
+            if point == "after-journal" {
+                assert!(
+                    said_all
+                        .iter()
+                        .any(|s| s.contains("finished after the last commit")),
+                    "{name} {point}: no run finished after the last commit"
+                );
+            }
+            assert_tree(&l.out, &files);
+            assert_emptied(&l, point);
+        }
+    }
+}
+
+/// A held run that keeps the archive is taken up the same way, and the
+/// archive comes through byte for byte.
+#[test]
+fn a_crashed_kept_held_run_resumes() {
     let files = files();
     let tmp = tempfile::tempdir().unwrap();
     let l = Layout::new(tmp.path(), "a.zip");
     let bytes = zip_bytes(&files);
     l.put_archive(&bytes);
-    let refused = spawn(tmp.path(), &l, &[("HELD_IN_PLACE", "1")]);
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AFTER", "2"),
+    ];
+    let said_all = crash_until_done(tmp.path(), &l, &env, "after-journal");
+    assert!(said_all.iter().any(|s| s.contains("resumed")));
+    assert_tree(&l.out, &files);
+    assert_eq!(
+        fs::read(&l.away).unwrap(),
+        bytes,
+        "the kept archive changed"
+    );
+    assert!(!l.paths().any_exist());
+    assert_eq!(fs::read(&l.name).unwrap(), DECOY);
+}
+
+/// Crashes a held in-place run of a ZIP after its third commit, leaving
+/// part of the archive cut away and a journal to take up.
+fn crashed_in_place(root: &Path, l: &Layout, bytes: &[u8]) {
+    l.put_archive(bytes);
+    let crashed = first_run(
+        root,
+        l,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+            ("HELD_IN_PLACE", "1"),
+        ],
+    );
+    assert!(!crashed.status.success(), "the run did not crash");
+    assert!(l.paths().exists(), "the journal is missing");
+    let left = fs::metadata(&l.away).unwrap().len();
+    assert!(
+        0 < left && left < bytes.len() as u64,
+        "the crashed run cut nothing, or everything"
+    );
+}
+
+/// Hands `file` over to take up the crashed run, and checks it is refused
+/// for `why` with nothing on disk changed.
+fn assert_refused(root: &Path, l: &Layout, file: &Path, why: &str) {
+    let before = snapshot(root);
+    let refused = spawn(root, l, &[("HELD_FILE", file.to_str().unwrap())]);
     assert!(
         !refused.status.success(),
-        "a held archive was extracted in place"
-    );
-    assert!(
-        said(&refused).contains("only extract such an archive while keeping it"),
-        "unexpected refusal: {}",
+        "{why}: the run was taken up:\n{}",
         said(&refused)
     );
-    assert_eq!(fs::read(&l.away).unwrap(), bytes);
-    assert!(!l.paths().exists());
-    assert!(!l.out.exists() || fs::read_dir(&l.out).unwrap().next().is_none());
+    assert!(
+        said(&refused).contains("is not the file this extraction began on")
+            && said(&refused).contains(why),
+        "unexpected refusal for {why}: {}",
+        said(&refused)
+    );
+    assert_eq!(snapshot(root), before, "{why}: the refusal changed files");
+}
+
+/// The run then goes on with the file it began on.
+fn assert_resumes(root: &Path, l: &Layout, files: &Files) {
+    let done = spawn(root, l, &[]);
+    assert_ok(&done);
+    assert!(said(&done).contains("resumed"), "{}", said(&done));
+    assert_tree(&l.out, files);
+    assert_emptied(l, "resume");
+}
+
+/// Another file with the same bytes is not the archive: it has another file
+/// number, and a run taken up on it would cut a file that may be someone's
+/// copy.
+#[test]
+fn a_held_run_handed_another_file_number_is_refused() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let copy = tmp.path().join("elsewhere").join("copy.bin");
+    fs::copy(&l.away, &copy).unwrap();
+    assert_refused(tmp.path(), &l, &copy, "its file number is");
+    fs::remove_file(&copy).unwrap();
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// The archive is never longer than it began, nor shorter than the journal
+/// left it: anything else was changed by another program since.
+#[test]
+fn a_held_run_handed_a_file_of_another_length_is_refused() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    for grow in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.zip");
+        crashed_in_place(tmp.path(), &l, &bytes);
+        let left = fs::metadata(&l.away).unwrap().len();
+        let f = OpenOptions::new().write(true).open(&l.away).unwrap();
+        if grow {
+            f.set_len(bytes.len() as u64 + 1).unwrap();
+        } else {
+            f.set_len(1).unwrap();
+        }
+        drop(f);
+        assert_refused(tmp.path(), &l, &l.away.clone(), "its length is");
+        if grow {
+            // Cut back to what the crash left, it is the archive again.
+            OpenOptions::new()
+                .write(true)
+                .open(&l.away)
+                .unwrap()
+                .set_len(left)
+                .unwrap();
+            assert_resumes(tmp.path(), &l, &files);
+        }
+    }
+}
+
+/// The same file with other bytes at its start, written over by another
+/// program since, is not the archive either: the bytes left are not what
+/// the run would extract.
+#[test]
+fn a_held_run_handed_a_file_with_other_first_bytes_is_refused() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    // In the prefix kept whole, and past it, where only a fingerprint says.
+    for at in [0u64, 200] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.zip");
+        crashed_in_place(tmp.path(), &l, &bytes);
+        let flip = |l: &Layout| {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&l.away)
+                .unwrap();
+            let mut b = [0u8; 1];
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.read_exact(&mut b).unwrap();
+            b[0] ^= 0xff;
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.write_all(&b).unwrap();
+        };
+        flip(&l);
+        assert_refused(tmp.path(), &l, &l.away.clone(), "its first bytes");
+        flip(&l);
+        assert_resumes(tmp.path(), &l, &files);
+    }
+}
+
+/// A file whose device number is not the one recorded is still the
+/// archive, when everything else matches: Android's shared storage gives a
+/// file another one after a restart. The record of the device is changed
+/// here, which is the same as the device changing.
+#[test]
+fn a_held_run_resumes_when_only_the_device_number_changed() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let at = l.paths().identity.unwrap();
+    let mut identity: serde_json::Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+    let dev = &mut identity["binding"]["id"][0];
+    let other = dev.as_u64().expect("the device number is recorded") + 1;
+    *dev = other.into();
+    fs::write(&at, serde_json::to_vec(&identity).unwrap()).unwrap();
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// A crashed held run gives back what is left of the archive through the
+/// file it began on: a ZIP of the entries still to do, which any tool
+/// opens, and nothing left of the run.
+#[test]
+fn a_held_run_is_restored() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    let bytes = zip_bytes(&files);
+    crashed_in_place(tmp.path(), &l, &bytes);
+    let copy = tmp.path().join("elsewhere").join("copy.bin");
+    fs::copy(&l.away, &copy).unwrap();
+    let before = snapshot(tmp.path());
+    let refused = spawn(
+        tmp.path(),
+        &l,
+        &[
+            ("HELD_MODE", "restore"),
+            ("HELD_FILE", copy.to_str().unwrap()),
+        ],
+    );
+    assert!(!refused.status.success(), "another file was restored");
+    assert!(
+        said(&refused).contains("its file number is"),
+        "{}",
+        said(&refused)
+    );
+    assert_eq!(snapshot(tmp.path()), before);
+    fs::remove_file(&copy).unwrap();
+
+    assert_ok(&spawn(tmp.path(), &l, &[("HELD_MODE", "restore")]));
+    assert!(!l.paths().any_exist(), "progress files were left");
+    assert_eq!(fs::read(&l.name).unwrap(), DECOY);
+    let mut zip = zip::ZipArchive::new(File::open(&l.away).unwrap()).unwrap();
+    let mut back = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+        assert_eq!(files[&name], data, "{name} came back wrong");
+        assert!(!l.out.join(&name).exists(), "{name} is in both");
+        back += 1;
+    }
+    assert!(back > 0 && back < files.len(), "{back} entries came back");
+    for name in files.keys() {
+        if !l.out.join(name).exists() {
+            assert!(zip.by_name(name).is_ok(), "{name} is lost");
+        }
+    }
+}
+
+/// A held run whose archive can't be handed over again has its progress
+/// dropped. The files already out stay, and nothing else is touched.
+#[test]
+fn a_leftover_held_journal_is_discarded() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let archive = fs::read(&l.away).unwrap();
+    let out = snapshot(&l.out);
+    assert!(!out.is_empty());
+    assert!(session::discard_held(&Paths::for_archive(&l.name)).is_err());
+    session::discard_held(&l.paths()).unwrap();
+    assert!(!l.paths().any_exist());
+    assert_eq!(fs::read(&l.away).unwrap(), archive);
+    assert_eq!(snapshot(&l.out), out);
+    assert_eq!(fs::read(&l.name).unwrap(), DECOY);
 }
 
 /// A held run's progress files must not be where a run by path looks, or

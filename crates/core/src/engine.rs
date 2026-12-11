@@ -126,6 +126,9 @@ pub struct Job {
     /// Whether the archive's filesystem can free bytes inside a file, and
     /// what punching costs around a range there. Probed once, on first use.
     punch: OnceLock<Option<Punch>>,
+    /// For an archive handed over open, the folder to try punching in: see
+    /// [`Self::punch_beside`].
+    punch_probe: Option<PathBuf>,
     /// The streamed unit a previous run left half done, if any.
     resume: Option<Resume>,
     /// Whether a run may have extracted anything yet. Until it has, what
@@ -785,6 +788,12 @@ impl Job {
         Self::open_storage(Storage::open(path, writable)?, password, None, reads)
     }
 
+    /// [`Self::open_as_is`] for an archive handed over open, read only.
+    pub(crate) fn open_held_as_is(file: &fs::File, name: &Path) -> Result<Self> {
+        let storage = Storage::open_held(file, name, false)?;
+        Self::open_storage(storage, None, None, Arc::default())
+    }
+
     pub(crate) fn open_selected_volumes(
         primary: &Path,
         selected: &[PathBuf],
@@ -914,7 +923,16 @@ impl Job {
                 }
             }
         }
-        let mut storage = Storage::from_parts(journal.active_parts(), writable)?;
+        let mut storage = match &journal.held {
+            Some(file) => {
+                let (name, len) = &journal.parts[0];
+                // `journal.held` is only set once the file was checked.
+                let storage = Storage::reopen_held(file, name, writable, *len)?;
+                storage.release_held();
+                storage
+            }
+            None => Storage::from_parts(journal.active_parts(), writable)?,
+        };
         if journal.selected_volumes() {
             storage = storage.with_volume_selection();
         }
@@ -1028,6 +1046,7 @@ impl Job {
             tail_start: opened.tail_start,
             top,
             punch: OnceLock::new(),
+            punch_probe: None,
             resume: None,
             started: false,
             case_clashes: Box::default(),
@@ -1374,21 +1393,33 @@ impl Job {
             if test_knob("HATCHZIP_NO_PUNCH").is_some() {
                 return None;
             }
-            // An archive handed over open is only ever kept for now, so it
-            // is never punched; and its name's folder may not be its own,
-            // so a probe there would say nothing about it.
-            if self.storage.is_held() {
-                return None;
-            }
-            let dir = match self.storage.primary().parent() {
-                Some(d) if !d.as_os_str().is_empty() => d,
-                _ => Path::new("."),
+            // An archive handed over open has a name, not a folder: the
+            // probe goes in the output folder, on the archive's file system
+            // or nowhere. One elsewhere frees no space by punching anyway.
+            let dir = if self.storage.is_held() {
+                let dir = self.punch_probe.as_deref()?;
+                if !self.storage.on_filesystem_of(dir) {
+                    return None;
+                }
+                fsutil::existing_ancestor(dir)
+            } else {
+                match self.storage.primary().parent() {
+                    Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+                    _ => PathBuf::from("."),
+                }
             };
+            let dir = dir.as_path();
             fsutil::can_punch(dir).then(|| Punch {
                 margin: platform::punch_margin(dir),
                 overlap: platform::punch_overlap(dir),
             })
         })
+    }
+
+    /// Where [`Self::punch_support`] tries punching for an archive handed
+    /// over open: `out`, the folder it extracts to. Before anything asks.
+    pub(crate) fn punch_beside(&mut self, out: &Path) {
+        self.punch_probe = Some(out.to_path_buf());
     }
 
     pub fn encrypted(&self) -> bool {
@@ -5064,7 +5095,14 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep {
-        if let Some(ids) = volume_bindings {
+        if let Some(file) = &journal.held {
+            // Locked, then emptied through the handle, as a run that gets
+            // to the end does: whoever handed it over deletes it.
+            let (name, len) = &journal.parts[0];
+            let storage = Storage::reopen_held(file, name, true, *len)?;
+            storage.release_held();
+            storage.remove()?;
+        } else if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
             for (part, _) in &journal.parts {
