@@ -60,7 +60,7 @@ fn main() -> ExitCode {
     let asked = Rc::new(RefCell::new(Vec::<String>::new()));
     let seen = asked.clone();
     main_window::answer_part_picker(move |expected| {
-        let name = expected.file_name().unwrap_or_default();
+        let name = expected.file_name()?;
         seen.borrow_mut().push(name.to_string_lossy().into_owned());
         folder
             .as_ref()
@@ -182,9 +182,9 @@ fn wait_until(limit: Duration, done: impl Fn() -> bool + 'static) -> bool {
     timer.start(TimerMode::Repeated, Duration::from_millis(5), move || {
         if done() {
             o.set(true);
-            let _ = slint::quit_event_loop();
+            slint::quit_event_loop().expect("quitting the event loop");
         } else if start.elapsed() > limit {
-            let _ = slint::quit_event_loop();
+            slint::quit_event_loop().expect("quitting the event loop");
         }
     });
     while !ok.get() && start.elapsed() <= limit {
@@ -195,7 +195,7 @@ fn wait_until(limit: Duration, done: impl Fn() -> bool + 'static) -> bool {
 
 /// Clicks the middle of the control with this accessible label.
 fn click(ui: &MainWindow, label: &str) {
-    let _ = ui.window().take_snapshot();
+    ui.window().take_snapshot().expect("rendering the window");
     let Some(element) = ElementHandle::find_by_accessible_label(ui, label).next() else {
         panic!("no control labelled {label:?}");
     };
@@ -212,5 +212,5 @@ fn click(ui: &MainWindow, label: &str) {
         position,
         button: PointerEventButton::Left,
     });
-    let _ = ui.window().take_snapshot();
+    ui.window().take_snapshot().expect("rendering the window");
 }

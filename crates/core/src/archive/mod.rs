@@ -187,7 +187,10 @@ impl std::fmt::Display for PartsEndEarly {
             f,
             "{} was not found next to the first part or next to a part given. If the archive \
              has more parts, give the path of the next one too. Nothing was modified",
-            self.next.file_name().unwrap_or_default().to_string_lossy()
+            match self.next.file_name() {
+                Some(name) => name.to_string_lossy(),
+                None => self.next.to_string_lossy(),
+            }
         )
     }
 }

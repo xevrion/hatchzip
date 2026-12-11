@@ -191,9 +191,9 @@ fn wait_until(what: &str, done: impl Fn() -> bool + 'static) {
     timer.start(TimerMode::Repeated, Duration::from_millis(5), move || {
         if done() {
             o.set(true);
-            let _ = slint::quit_event_loop();
+            slint::quit_event_loop().expect("quitting the event loop");
         } else if start.elapsed() > Duration::from_secs(60) {
-            let _ = slint::quit_event_loop();
+            slint::quit_event_loop().expect("quitting the event loop");
         }
     });
     while !ok.get() && start.elapsed() <= Duration::from_secs(60) {
@@ -203,7 +203,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool + 'static) {
 }
 
 fn click(ui: &MainWindow, label: &str) {
-    let _ = ui.window().take_snapshot();
+    ui.window().take_snapshot().expect("rendering the window");
     let element = ElementHandle::find_by_accessible_label(ui, label)
         .next()
         .unwrap_or_else(|| panic!("no control labelled {label:?}"));
