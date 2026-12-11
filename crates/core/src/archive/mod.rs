@@ -156,14 +156,20 @@ impl std::error::Error for MissingVolume {}
 pub struct StrayVolume {
     pub path: PathBuf,
     pub first: PathBuf,
+    /// Found holding something other than zeros after a tar's end.
+    pub data_after_end: bool,
 }
 
 impl std::fmt::Display for StrayVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match self.data_after_end {
+            true => "it holds data after the tar's end",
+            false => "the archive ends before it",
+        };
         write!(
             f,
-            "{} is named as a part of {}, but the archive ends before it, so it belongs to \
-             something else. Move it away and try again. Nothing was modified",
+            "{} is named as a part of {}, but {why}, so it belongs to something else. Move it \
+             away and try again. Nothing was modified",
             self.path.display(),
             self.first.display()
         )
