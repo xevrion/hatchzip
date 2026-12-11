@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::engine::Job;
 use hatchzip_core::human;
@@ -70,6 +71,9 @@ struct Loaded {
     output: PathBuf,
     job: Option<Job>,
     password: Option<String>,
+    /// What a ZIP's names without the UTF-8 flag were read as, if it has
+    /// any.
+    names: Option<NameEncoding>,
 }
 
 #[cfg(feature = "rar")]
@@ -98,7 +102,7 @@ impl RarSelection {
             )? {
                 return Ok(loaded_state(state, name, self.password.clone()));
             }
-            return load(&self.archive, &mut self.password, reads);
+            return load(&self.archive, &mut self.password, None, reads);
         }
         let state = session::open_selected_volumes_encrypted(
             &paths,
@@ -115,27 +119,36 @@ impl RarSelection {
 }
 
 /// Runs on a worker thread; an encrypted archive asks for its password
-/// through the window.
-fn load(archive: &Path, password: &mut Option<String>, reads: &Arc<Reads>) -> Result<Loaded> {
+/// through the window. `names` is the encoding picked for a ZIP's names,
+/// detected when `None`.
+fn load(
+    archive: &Path,
+    password: &mut Option<String>,
+    names: Option<NameEncoding>,
+    reads: &Arc<Reads>,
+) -> Result<Loaded> {
     let (primary, paths) = session::locate(archive)?;
     let file_name = primary
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let (state, used_password) = session::open_encrypted(
+    let (state, used_password) = session::open_encrypted_noting(
         &primary,
         &paths,
         Output::Default,
         None,
         false,
         password.clone(),
+        names,
+        session::Volumes::default(),
         reads,
         |wrong| {
             let entered = crate::password::ask(&file_name, wrong);
             *password = entered.clone();
             entered
         },
+        |_, _| {},
     )?;
     Ok(loaded_state(state, file_name, used_password))
 }
@@ -175,6 +188,7 @@ fn loaded_state(state: State, file_name: String, password: Option<String>) -> Lo
         kept,
         selected,
         output,
+        names: job.as_ref().and_then(Job::name_encoding),
         job,
         password,
     }
@@ -231,6 +245,9 @@ struct App {
     settings_window: RefCell<Option<SettingsWindow>>,
     /// The password that opened the current archive, for this process only.
     password: RefCell<Option<String>>,
+    /// The encoding the person picked for the current archive's names, which
+    /// a fresh extraction and a drag read them as; `None` while detected.
+    names: Cell<Option<NameEncoding>>,
     #[cfg(feature = "rar")]
     rar_volumes: RefCell<Vec<PathBuf>>,
     settings: RefCell<Settings>,
@@ -441,6 +458,7 @@ pub fn build(
         about: RefCell::new(None),
         settings_window: RefCell::new(None),
         password: RefCell::new(None),
+        names: Cell::new(None),
         #[cfg(feature = "rar")]
         rar_volumes: RefCell::default(),
         settings: RefCell::new(settings),
@@ -583,6 +601,8 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_extract_selected(move || a.extract_selected());
     let a = app.clone();
+    ui.on_names_chosen(move |index| a.choose_names(index));
+    let a = app.clone();
     ui.on_open_archive(move || a.pick_archive());
     let a = app.clone();
     ui.on_change_output(move || a.pick_output());
@@ -688,6 +708,13 @@ impl App {
     }
 
     fn open(&self, path: PathBuf) {
+        self.open_with(path, None);
+    }
+
+    /// Opens `path`, reading a ZIP's names that are not UTF-8 as `names`,
+    /// or as detected when `None`. A pick is a second look at the archive
+    /// already open, so the folder chosen for it stays.
+    fn open_with(&self, path: PathBuf, names: Option<NameEncoding>) {
         if self.runner.running() || self.packing.running() {
             return;
         }
@@ -747,7 +774,11 @@ impl App {
         };
         *self.archive.borrow_mut() = Some(path.clone());
         *self.job.borrow_mut() = SharedJob::default();
-        self.output_chosen.set(false);
+        if names.is_none() {
+            self.output_chosen.set(false);
+        }
+        self.names.set(names);
+        ui.set_names_index(-1);
 
         #[cfg(feature = "rar")]
         let selected = {
@@ -758,7 +789,7 @@ impl App {
             #[cfg(not(feature = "rar"))]
             let mut password = password;
             #[cfg(not(feature = "rar"))]
-            let result = load(&path, &mut password, &reads);
+            let result = load(&path, &mut password, names, &reads);
             #[cfg(feature = "rar")]
             let mut selection = RarSelection {
                 archive: path,
@@ -767,7 +798,7 @@ impl App {
             };
             #[cfg(feature = "rar")]
             let result = if selection.selected.is_empty() {
-                load(&selection.archive, &mut selection.password, &reads)
+                load(&selection.archive, &mut selection.password, names, &reads)
             } else {
                 selection.load(&reads)
             };
@@ -895,6 +926,19 @@ impl App {
         ui.set_loading_detail("".into());
         let loaded = match result {
             Ok(l) => l,
+            // Names read another way can be ones no file can have; the
+            // archive is fine as detected, so it opens that way again and
+            // the notice says why the pick was not kept.
+            Err(e) if self.names.get().is_some() => {
+                let path = self.archive.borrow().clone();
+                if let Some(path) = path {
+                    let chosen = self.output_chosen.get();
+                    self.open_with(path, None);
+                    self.output_chosen.set(chosen);
+                }
+                self.notify(&sentence(&format!("{e:#}")), true);
+                return;
+            }
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
                 ui.set_screen(Screen::Error);
@@ -929,9 +973,18 @@ impl App {
         );
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
+        ui.set_names_index(
+            loaded
+                .names
+                .and_then(|n| NameEncoding::ALL.iter().position(|&e| e == n))
+                .map_or(-1, |i| i as i32),
+        );
+        ui.set_names_locked(loaded.mode != Mode::Fresh);
         self.selected_run.set(loaded.selected);
-        // A half-extracted archive goes on where it started.
+        // A half-extracted archive goes on where it started, and a fresh
+        // one where the person sent it before its names were read again.
         let output = match loaded.mode {
+            Mode::Fresh if self.output_chosen.get() => self.output.borrow().clone(),
             Mode::Fresh => self.settings.borrow().output_for(&loaded.output),
             _ => loaded.output.clone(),
         };
@@ -945,6 +998,25 @@ impl App {
         *self.output.borrow_mut() = output;
         *self.job.borrow_mut() = Arc::new(Mutex::new(loaded.job));
         self.refresh_plan();
+    }
+
+    /// The encoding picked in the list, by its place in
+    /// [`NameEncoding::ALL`]: the archive is read again with it, so the
+    /// tree shows the names as they will be extracted.
+    fn choose_names(&self, index: i32) {
+        let Some(&names) = usize::try_from(index)
+            .ok()
+            .and_then(|i| NameEncoding::ALL.get(i))
+        else {
+            return;
+        };
+        if self.mode.get() != Mode::Fresh || self.runner.task.borrow().is_some() {
+            return;
+        }
+        let Some(path) = self.archive.borrow().clone() else {
+            return;
+        };
+        self.open_with(path, Some(names));
     }
 
     fn show_summary(&self) {
@@ -1934,6 +2006,11 @@ impl App {
             nested: None,
             selected_rar: self.selected_rar(),
             skip_damaged: false,
+            // A resume reads the names as its journal says.
+            names: match self.mode.get() {
+                Mode::Fresh => self.names.get(),
+                _ => None,
+            },
         };
         let mut task = Task::extract(&self.name.borrow(), Some(&output), keep);
         if self.mode.get() == Mode::Resume && self.selected_run.get() {
@@ -2029,6 +2106,8 @@ impl App {
             nested: None,
             selected_rar: self.selected_rar(),
             skip_damaged: false,
+            // The chosen paths are the names as the tree shows them.
+            names: self.names.get(),
         };
         let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
         self.start_extraction(task, request);
@@ -2097,6 +2176,7 @@ impl App {
                 archive,
                 password: self.password.borrow().clone(),
                 keep_free: self.keep_free.get(),
+                names: self.names.get(),
             },
             entries: paths
                 .into_iter()

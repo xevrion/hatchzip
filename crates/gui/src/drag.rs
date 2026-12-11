@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::engine::{Outcome, Progress, Run};
 use hatchzip_core::journal::Paths;
@@ -38,6 +39,9 @@ pub struct Source {
     pub password: Option<String>,
     /// Free space the extraction leaves alone, as for any other.
     pub keep_free: u64,
+    /// What the window read the ZIP's names as, which the dragged paths
+    /// are in; `None` detects it, as the window did.
+    pub names: Option<NameEncoding>,
 }
 
 /// One row being dragged: its path inside the archive.
@@ -162,21 +166,26 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     // out, so it vouches for no journal; with this run's journal kept in
     // `work`, away from the archive, none is recorded as chosen either, and
     // one left in `work` by a crash is refused rather than resumed.
-    let state = session::open(
+    // A missing or wrong password is never asked for here: the window
+    // already opened the archive with the one given.
+    let (state, _) = session::open_encrypted_noting(
         &primary,
         &paths,
         Output::Computed(output(work)),
         Some(entries),
         false,
-        source.password.as_deref(),
+        source.password.clone(),
+        source.names,
+        session::Volumes::default(),
         &reads,
+        |_| None,
+        |_, _| {},
     )?;
     let State::Fresh(job, out) = state else {
         bail!(
             "this archive is partially extracted. Resume or restore it first. Nothing was modified"
         );
     };
-    job.check_password()?;
     let plan = session::plan(&job, &out, false, source.keep_free, true)?;
     if !plan.fits {
         return Err(NoSpace.into());
@@ -333,6 +342,7 @@ mod tests {
             archive: archive.to_path_buf(),
             password: None,
             keep_free: 0,
+            names: None,
         }
     }
 

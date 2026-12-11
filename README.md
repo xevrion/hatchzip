@@ -529,7 +529,9 @@ hatchzip list old.zip --name-encoding cp932
 hatchzip extract old.zip --name-encoding gbk
 ```
 
-`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251` and `utf-8`. An interrupted extraction resumes with the encoding it started with, and refuses a different one. The desktop app detects the encoding the same way, but cannot change it yet.
+`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251` and `utf-8`. An interrupted extraction resumes with the encoding it started with, and refuses a different one.
+
+The desktop app detects the encoding the same way. For a ZIP with such names, the contents view shows **File name encoding** under the archive's name, set to the encoding the names were read in, such as "Japanese (Shift JIS / CP932)". Choosing another one reads the names again, so the list shows them as they will be extracted, and the extraction, **Extract selected…** and dragging rows out use that choice. A partially extracted archive keeps the encoding its extraction began with, and the list cannot be changed. Archives whose names are marked as UTF-8 show no list.
 
 ### Pack a folder into a ZIP
 

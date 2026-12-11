@@ -76,6 +76,36 @@ msgstr "सभी प्रविष्टियाँ एक्सट्रै�
 msgid "This archive is empty."
 msgstr "यह आर्काइव खाली है।"
 
+msgid "File name encoding"
+msgstr "फ़ाइल नामों की एन्कोडिंग"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "यह आर्काइव आंशिक रूप से एक्सट्रैक्ट हुआ है, इसलिए इसके नाम उसी एन्कोडिंग में रहते हैं जिससे एक्सट्रैक्शन शुरू हुआ था।"
+
+msgid "Western, DOS (CP437)"
+msgstr "पश्चिमी, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "जापानी (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "सरलीकृत चीनी (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "पारंपरिक चीनी (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "कोरियाई (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "सिरिलिक, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "सिरिलिक, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "यूनिकोड (UTF-8)"
+
 msgid "Extract to"
 msgstr "एक्सट्रैक्ट करने का स्थान"
 

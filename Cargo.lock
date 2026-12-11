@@ -2056,6 +2056,8 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "clap",
+ "crc32fast",
+ "encoding_rs",
  "hatchzip-core",
  "hatchzip-shell",
  "i-slint-backend-testing",

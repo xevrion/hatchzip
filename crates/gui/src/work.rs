@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
+use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::archive::{DamagedData, Kind, PasswordNeeded, WrongPassword};
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
@@ -78,6 +79,10 @@ pub enum Request {
         /// has stopped at a damaged entry, and only after the person has
         /// confirmed.
         skip_damaged: bool,
+        /// What a ZIP's names without the UTF-8 flag are read as, picked in
+        /// the window; `None` detects it. A resume reads them as its
+        /// journal says, so only a fresh run passes one.
+        names: Option<NameEncoding>,
     },
     Test {
         archive: PathBuf,
@@ -263,6 +268,7 @@ pub fn run(
             nested,
             selected_rar,
             skip_damaged,
+            names,
         } => extract(
             archive,
             output.clone(),
@@ -277,6 +283,7 @@ pub fn run(
                 nested: nested.clone(),
                 selected_rar,
                 skip_damaged: *skip_damaged,
+                names: *names,
             },
             Secret {
                 password: password.clone(),
@@ -333,8 +340,8 @@ struct Secret<'a> {
     ask: Ask<'a>,
 }
 
-/// `session::open_encrypted`, reporting a password the person typed so a
-/// rerun can use it.
+/// `session::open_encrypted_noting`, reporting a password the person typed
+/// so a rerun can use it.
 #[allow(clippy::too_many_arguments)]
 fn open(
     primary: &Path,
@@ -342,20 +349,24 @@ fn open(
     output: Output,
     only: Option<&[PathBuf]>,
     writable: bool,
+    names: Option<NameEncoding>,
     secret: Secret,
     counters: &Counters,
     send: &dyn Fn(Update),
 ) -> Result<State> {
     let given = secret.password.clone();
-    let opened = session::open_encrypted(
+    let opened = session::open_encrypted_noting(
         primary,
         paths,
         output,
         only,
         writable,
         secret.password,
+        names,
+        session::Volumes::default(),
         &counters.reading,
         secret.ask,
+        |_, _| {},
     );
     // Extraction reads through the same counter; what follows the open is
     // not part of it.
@@ -380,6 +391,7 @@ struct Choices<'a> {
     nested: Option<Written>,
     selected_rar: &'a [PathBuf],
     skip_damaged: bool,
+    names: Option<NameEncoding>,
 }
 
 fn extract(
@@ -401,6 +413,7 @@ fn extract(
         nested: nested_run,
         selected_rar,
         skip_damaged,
+        names,
     } = choices;
     // The file was an archive the run wrote whole when the offer was made.
     // It may have been replaced since, or a part the person had may have
@@ -441,6 +454,7 @@ fn extract(
             output,
             only.as_deref(),
             true,
+            names,
             secret,
             counters,
             send,
@@ -709,6 +723,7 @@ fn test(
         Output::Default,
         None,
         false,
+        None,
         secret,
         counters,
         send,
@@ -846,6 +861,7 @@ mod tests {
             nested: None,
             selected_rar: Vec::new(),
             skip_damaged: false,
+            names: None,
         };
         assert!(extract.set_keep_free(500_000_000));
         match extract {
@@ -1584,6 +1600,7 @@ mod tests {
             nested: None,
             selected_rar: Vec::new(),
             skip_damaged: false,
+            names: None,
         }
     }
 
@@ -1601,6 +1618,7 @@ mod tests {
             nested: None,
             selected_rar: Vec::new(),
             skip_damaged: false,
+            names: None,
         }
     }
 
@@ -2056,6 +2074,7 @@ mod tests {
             nested: None,
             selected_rar: Vec::new(),
             skip_damaged: false,
+            names: None,
         };
         assert_eq!(collect(&request, &counters), ["checking", "no space"]);
         assert!(!session::locate(&archive).unwrap().1.exists());

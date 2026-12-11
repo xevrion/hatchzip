@@ -76,6 +76,36 @@ msgstr "Todas las entradas se han extraído."
 msgid "This archive is empty."
 msgstr "Este archivo está vacío."
 
+msgid "File name encoding"
+msgstr "Codificación de los nombres de archivo"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Este archivo se ha extraído parcialmente, así que sus nombres conservan la codificación con la que empezó la extracción."
+
+msgid "Western, DOS (CP437)"
+msgstr "Occidental, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japonés (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Chino simplificado (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Chino tradicional (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Coreano (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Cirílico, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Cirílico, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
 msgid "Extract to"
 msgstr "Extraer en"
 

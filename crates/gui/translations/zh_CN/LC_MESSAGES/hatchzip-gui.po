@@ -76,6 +76,36 @@ msgstr "所有条目均已解压。"
 msgid "This archive is empty."
 msgstr "此压缩包为空。"
 
+msgid "File name encoding"
+msgstr "文件名编码"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "此压缩包已部分解压，因此文件名保持解压开始时使用的编码。"
+
+msgid "Western, DOS (CP437)"
+msgstr "西欧，DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "日文 (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "简体中文 (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "繁体中文 (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "韩文 (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "西里尔文，DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "西里尔文，Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
 msgid "Extract to"
 msgstr "解压到"
 

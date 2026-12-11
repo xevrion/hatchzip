@@ -1,4 +1,4 @@
-import { Button, CheckBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon, DropIcon } from "theme.slint";
 import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt } from "parts.slint";
@@ -323,6 +323,24 @@ export component MainWindow inherits Window {
     in property <bool> kept-run;
     in property <bool> kept-only;
     in property <bool> relocated-rar;
+    // What a ZIP's names without the UTF-8 flag were read as, as an index
+    // into `name-encodings`, which follows `NameEncoding::ALL`; -1 when the
+    // archive has no such names. Locked while resuming, which reads them as
+    // the run began.
+    in-out property <int> names-index: -1;
+    in property <bool> names-locked;
+    // The descriptive part is translated; the code page names are what
+    // people search for, so they stay as they are.
+    out property <[string]> name-encodings: [
+        @tr("Western, DOS (CP437)"),
+        @tr("Japanese (Shift JIS / CP932)"),
+        @tr("Chinese Simplified (GBK)"),
+        @tr("Chinese Traditional (Big5)"),
+        @tr("Korean (EUC-KR / CP949)"),
+        @tr("Cyrillic, DOS (CP866)"),
+        @tr("Cyrillic, Windows (CP1251)"),
+        @tr("Unicode (UTF-8)"),
+    ];
     in property <TaskView> task;
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
@@ -360,6 +378,7 @@ export component MainWindow inherits Window {
     // The press on this row became a drag out of the window.
     callback drag-entries(int);
     callback extract-selected();
+    callback names-chosen(int);
     callback password-ok(string);
     callback password-cancel();
     callback replace-answer(int, bool);
@@ -641,6 +660,37 @@ export component MainWindow inherits Window {
                     text: root.summary;
                     color: Theme.muted;
                     overflow: elide;
+                }
+                // Only for a ZIP whose names don't say their encoding: what
+                // they were read as, and another to read them as.
+                if root.names-index >= 0: HorizontalLayout {
+                    padding-top: 4px;
+                    spacing: 8px;
+                    // The list carries the same label, read once.
+                    Text {
+                        text: @tr("File name encoding");
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    ComboBox {
+                        min-width: 240px;
+                        accessible-label: @tr("File name encoding");
+                        model: root.name-encodings;
+                        current-index <=> root.names-index;
+                        enabled: !root.names-locked && root.task.phase == Phase.idle;
+                        selected => {
+                            root.names-chosen(self.current-index);
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                if root.names-index >= 0 && root.names-locked: Text {
+                    text: @tr("This archive is partially extracted, so its names keep the encoding the extraction began with.");
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    wrap: word-wrap;
                 }
             }
             VerticalLayout {

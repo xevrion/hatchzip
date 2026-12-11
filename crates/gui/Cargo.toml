@@ -106,5 +106,8 @@ winresource = { version = "0.1.34", default-features = false }
 # Drives the real windows headlessly, drawn by the software renderer. Must
 # match the version `slint` pins its internals to.
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
+# A ZIP whose names are written in a code page, without the UTF-8 flag.
+crc32fast = "1.5.3"
+encoding_rs = "0.8.42"
 tempfile.workspace = true
 zip.workspace = true

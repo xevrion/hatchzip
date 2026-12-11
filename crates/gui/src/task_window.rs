@@ -101,6 +101,7 @@ pub(crate) fn job_for(
                 nested: None,
                 selected_rar: Vec::new(),
                 skip_damaged: false,
+                names: None,
             },
         ),
         None => (
@@ -146,6 +147,7 @@ pub(crate) fn nested_job(
             nested: Some(written),
             selected_rar: Vec::new(),
             skip_damaged: false,
+            names: None,
         },
     )
 }

@@ -2764,6 +2764,7 @@ fn windows_end_to_end() {
     for (scheme, tag) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
         minimum_layout_flow(scheme, tag);
         main_window_flow(scheme, tag);
+        names_flow(scheme, tag);
         tree_accessibility_edges(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
@@ -2862,4 +2863,263 @@ fn support_line_flow() {
     ui.hide().unwrap();
     // SAFETY: as above.
     unsafe { std::env::remove_var("HATCHZIP_SUPPORT_MIN") };
+}
+
+/// A ZIP written byte by byte, so each name goes in exactly as given and
+/// without the UTF-8 flag, as Windows Explorer writes names in the system's
+/// code page. Every entry is a stored file holding its own name.
+fn legacy_zip(path: &Path, names: &[Vec<u8>]) {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for name in names {
+        let offset = out.len() as u32;
+        let mut fixed = Vec::new();
+        fixed.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // no UTF-8 flag
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // stored
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // time
+        fixed.extend_from_slice(&0x21u16.to_le_bytes()); // 1980-01-01
+        fixed.extend_from_slice(&crc32fast::hash(name).to_le_bytes());
+        fixed.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&fixed);
+        out.extend_from_slice(name);
+        out.extend_from_slice(name);
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&20u16.to_le_bytes()); // made by DOS
+        central.extend_from_slice(&fixed);
+        central.extend_from_slice(&[0; 6]); // comment, disk, internal
+        central.extend_from_slice(&0x20u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let start = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    std::fs::write(path, out).unwrap();
+}
+
+fn shift_jis(name: &str) -> Vec<u8> {
+    encoding_rs::SHIFT_JIS.encode(name).0.into_owned()
+}
+
+fn row_names(ui: &MainWindow) -> Vec<String> {
+    ui.get_entries()
+        .iter()
+        .map(|r| r.path.to_string())
+        .collect()
+}
+
+/// Drops `archive` on a new window and waits for its contents and plan.
+fn open_in_window(archive: &Path) -> MainWindow {
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.to_path_buf());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    ui
+}
+
+/// Opens the encoding list and clicks `label` in it, as a person would.
+fn pick_encoding(ui: &MainWindow, label: &str) {
+    click_control(ui, "File name encoding");
+    let start = Instant::now();
+    wait_until("the list to open", move || {
+        start.elapsed() > Duration::from_millis(100)
+    });
+    // The list is a popup drawn at its own place, so the click goes to the
+    // entry where the popup puts it, not to its position in the layout.
+    let _ = ui.window().take_snapshot();
+    let entry = ElementHandle::find_by_accessible_label(ui, label)
+        .next()
+        .unwrap_or_else(|| panic!("no entry {label} in the list"));
+    let clicked = Rc::new(Cell::new(false));
+    let c = clicked.clone();
+    slint::spawn_local(async move {
+        entry.single_click(PointerEventButton::Left).await;
+        c.set(true);
+    })
+    .unwrap();
+    wait_until("the click", move || clicked.get());
+}
+
+/// The encoding a ZIP's names were read in, in the contents view: shown for
+/// names without the UTF-8 flag only, changed to read the names again
+/// before anything is extracted, used by the extraction, and fixed for an
+/// extraction already under way.
+fn names_flow(scheme: ColorScheme, tag: &str) {
+    slint::select_bundled_translation("en").unwrap();
+    assert_eq!(
+        MainWindow::new().unwrap().get_name_encodings().row_count(),
+        hatchzip_core::archive::names::NameEncoding::ALL.len(),
+        "one label per encoding, in the same order"
+    );
+    let dir = tempfile::tempdir().unwrap();
+
+    // Detected as Japanese, and another encoding reads the names again.
+    let japanese = dir.path().join("japanese.zip");
+    legacy_zip(
+        &japanese,
+        &[shift_jis("日本語ファイル.txt"), shift_jis("説明書.txt")],
+    );
+    let ui = open_in_window(&japanese);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    assert_eq!(ui.get_names_index(), 1);
+    assert!(!ui.get_names_locked());
+    let list = inside_window(&ui, "File name encoding");
+    assert_eq!(
+        list.accessible_value().as_deref(),
+        Some("Japanese (Shift JIS / CP932)")
+    );
+    assert_eq!(list.accessible_enabled(), Some(true));
+    assert!(row_names(&ui).contains(&"日本語ファイル.txt".to_string()));
+    shot(ui.window(), &format!("{tag}-names-1-japanese"));
+    pick_encoding(&ui, "Chinese Simplified (GBK)");
+    let w = ui.as_weak();
+    wait_until("the names read as GBK", move || {
+        let ui = w.unwrap();
+        !ui.get_notice().is_empty()
+            || (ui.get_screen() == Screen::Opened && ui.get_names_index() == 2)
+    });
+    assert_eq!(ui.get_notice(), "", "the names could not be read as GBK");
+    let gbk = encoding_rs::GBK
+        .decode_without_bom_handling(&shift_jis("日本語ファイル.txt"))
+        .0
+        .into_owned();
+    assert!(row_names(&ui).contains(&gbk), "{:?}", row_names(&ui));
+    shot(ui.window(), &format!("{tag}-names-2-gbk"));
+    ui.hide().unwrap();
+
+    // Too little to go on stays CP437; read as Japanese, the extraction
+    // writes the names the tree shows.
+    let one = dir.path().join("one.zip");
+    legacy_zip(&one, &[b"\x82\xa0.txt".to_vec()]);
+    let ui = open_in_window(&one);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    assert_eq!(ui.get_names_index(), 0);
+    assert_eq!(
+        inside_window(&ui, "File name encoding")
+            .accessible_value()
+            .as_deref(),
+        Some("Western, DOS (CP437)")
+    );
+    assert_eq!(row_names(&ui), ["éá.txt"]);
+    shot(ui.window(), &format!("{tag}-names-3-cp437"));
+    pick_encoding(&ui, "Japanese (Shift JIS / CP932)");
+    let w = ui.as_weak();
+    wait_until("the names read as Japanese", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_names_index() == 1 && ui.get_plan().ready
+    });
+    assert_eq!(row_names(&ui), ["あ.txt"]);
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    let out = dir.path().join("one");
+    let written: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(written, ["あ.txt"]);
+    assert_eq!(std::fs::read(out.join("あ.txt")).unwrap(), b"\x82\xa0.txt");
+    assert!(!one.exists());
+    ui.hide().unwrap();
+
+    // Names marked as UTF-8 say their encoding; there is nothing to pick.
+    let flagged = make_zip(dir.path());
+    let ui = open_in_window(&flagged);
+    assert_eq!(ui.get_names_index(), -1);
+    let _ = ui.window().take_snapshot().unwrap();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "File name encoding")
+            .next()
+            .is_none()
+    );
+    ui.hide().unwrap();
+
+    // An extraction begun as GBK goes on as GBK, though the names detect
+    // as Japanese, and the list says why it can't change.
+    let begun = dir.path().join("begun.zip");
+    let raw = [shift_jis("日本語ファイル.txt"), shift_jis("説明書.txt")];
+    legacy_zip(&begun, &raw);
+    let mut as_gbk: Vec<String> = raw
+        .iter()
+        .map(|r| {
+            encoding_rs::GBK
+                .decode_without_bom_handling(r)
+                .0
+                .into_owned()
+        })
+        .collect();
+    as_gbk.sort();
+    let (primary, paths) = session::locate(&begun).unwrap();
+    let reads = Default::default();
+    let (State::Fresh(job, out), _) = session::open_encrypted_noting(
+        &primary,
+        &paths,
+        session::Output::Default,
+        None,
+        true,
+        None,
+        Some(hatchzip_core::archive::names::NameEncoding::Gbk),
+        session::Volumes::default(),
+        &reads,
+        |_| None,
+        |_, _| {},
+    )
+    .unwrap() else {
+        panic!("a new archive opens fresh");
+    };
+    session::begin(&job, &paths, out, false, None).unwrap();
+    drop(job);
+    let ui = open_in_window(&begun);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    assert_eq!(ui.get_mode(), hatchzip_gui::Mode::Resume);
+    assert_eq!(ui.get_names_index(), 2);
+    assert!(ui.get_names_locked());
+    assert_eq!(
+        inside_window(&ui, "File name encoding").accessible_enabled(),
+        Some(false)
+    );
+    inside_window(
+        &ui,
+        "This archive is partially extracted, so its names keep the encoding the extraction began with.",
+    );
+    let mut rows = row_names(&ui);
+    rows.sort();
+    assert_eq!(rows, as_gbk);
+    shot(ui.window(), &format!("{tag}-names-4-resume"));
+    ui.invoke_extract();
+    let w = ui.as_weak();
+    wait_until("the resumed extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    let mut written: Vec<String> = std::fs::read_dir(dir.path().join("begun"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    written.sort();
+    assert_eq!(written, as_gbk);
+    ui.hide().unwrap();
 }

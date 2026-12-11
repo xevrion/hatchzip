@@ -25,7 +25,7 @@ export CARGO_TARGET_DIR=<scratch dir outside the repo>/hz-target   # keeps targe
 - Build only once per change. Rerun `launch` after you edit `crates/core/src` or `crates/cli/src`; `doctor` tells you when the binary is stale.
 - The machine is often heavily loaded. `-j2` is the default and stays. Do not build the GUI crate just to verify engine work.
 - Teardown: see Cleanup. `launch --dry-run` shows the command and paths without building.
-- The desktop app: `launch --gui` builds `crates/gui/examples/pack_drive.rs` instead, which runs the real main window on Slint's testing backend, so no window opens. The `gui-*` features drive it; the CLI binary is not needed for them.
+- The desktop app: `launch --gui` builds `crates/gui/examples/pack_drive.rs` and `names_drive.rs` instead, which runs the real main window on Slint's testing backend, so no window opens. The `gui-*` features drive it; the CLI binary is not needed for them.
 
 ## Doctor
 
@@ -55,6 +55,7 @@ Features (recipes in `features/`, index in `features/README.md`):
 | `split-across-dirs` | `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive (a disk image on macOS) are extracted, every part freed on its own drive, the space check counts only the destination's drive; a crash resumes; a missing part leaves every part untouched |
 | `tar-stdin` | `cat a.tar.gz \| hatchzip extract -` (and .tar, .tar.bz2, .tar.xz, .tar.zst) output identical; a run killed mid-file is rerun and touches no file that was there; a piped ZIP is refused with nothing written |
 | `gui-pack-resume` | The desktop app's Pack screen, removing files: killed after a batch is journaled, opened again, continued into a ZIP that `unzip -t` reads with every byte matching. Needs `launch --gui` |
+| `gui-name-encoding` | The desktop app's contents view shows the encoding a ZIP's unflagged names were read in (CP932, CP437), a pick reads them again, the extraction writes those names byte for byte, and UTF-8 names show no list. Needs `launch --gui` |
 | `7z-solid-single-block` | A default `7zz -mmt4` archive of one LZMA2 block is streamed: killed after the first punched point, the journal, the freed space and the untouched rest are checked, then the same command resumes and every byte is compared |
 
 What every drive does: creates `<scratch>/runs/<feature>-<stamp>-<pid>/` (marker file inside), generates a deterministic source tree (text, random bytes, zeros, an empty file, nested folders, 16 files, about 3.5 MB) and an archive from it, runs the real binary on that archive, compares every output file with its source using `filecmp` (not hashes alone), and checks the archive and its `.hatchzip*` progress files are gone. Runs set `HATCHZIP_STATE_DIR` into the run dir so your real profile record is never touched.

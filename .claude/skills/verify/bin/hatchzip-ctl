@@ -38,10 +38,11 @@ FEATURES = [
     "split-across-dirs",
     "tar-stdin",
     "gui-pack-resume",
+    "gui-name-encoding",
     "7z-solid-single-block",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
-GUI_FEATURES = {"gui-pack-resume"}
+GUI_FEATURES = {"gui-pack-resume", "gui-name-encoding"}
 
 
 def scratch_root() -> Path:
@@ -60,10 +61,14 @@ def binary() -> Path:
     return target_dir() / "debug" / "hatchzip"
 
 
-def gui_driver() -> Path:
-    """crates/gui/examples/pack_drive.rs: the main window on Slint's testing backend."""
-    name = "pack_drive.exe" if os.name == "nt" else "pack_drive"
+def gui_driver(example: str = "pack_drive") -> Path:
+    """crates/gui/examples/<example>.rs: the main window on Slint's testing backend."""
+    name = f"{example}.exe" if os.name == "nt" else example
     return target_dir() / "debug" / "examples" / name
+
+
+# Every headless driver `launch --gui` builds, by the feature it serves.
+GUI_DRIVERS = {"gui-pack-resume": "pack_drive", "gui-name-encoding": "names_drive"}
 
 
 def emit(obj: dict, code: int = 0) -> None:
@@ -135,7 +140,9 @@ def tool_version(argv: list) -> str | None:
 
 def cmd_launch(args) -> None:
     if args.gui:
-        cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", f"-j{args.jobs}"]
+        cmd = ["cargo", "build", "-p", "hatchzip-gui", f"-j{args.jobs}"]
+        for example in GUI_DRIVERS.values():
+            cmd += ["--example", example]
         built = gui_driver()
     else:
         cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
@@ -416,8 +423,8 @@ def require_binary() -> None:
         fail(f"{b} is older than the sources", "run: hatchzip-ctl launch (or doctor to see why)")
 
 
-def require_gui_driver() -> None:
-    d = gui_driver()
+def require_gui_driver(feature: str) -> None:
+    d = gui_driver(GUI_DRIVERS[feature])
     if not d.exists():
         fail(f"no GUI driver at {d}", "run: hatchzip-ctl launch --gui")
     if d.stat().st_mtime < newest_source_mtime():
@@ -1073,9 +1080,98 @@ def drive_gui_pack(r: Run) -> dict:
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
 
+def raw_name_zip(path: Path, entries: list) -> None:
+    """A stored ZIP written byte by byte from (raw name, data) pairs, without
+    the UTF-8 flag, as Windows Explorer writes names in the system code page.
+    Python's zipfile would set the flag for any name that isn't ASCII."""
+    import struct
+    import zlib
+
+    out = bytearray()
+    central = bytearray()
+    for name, data in entries:
+        offset = len(out)
+        fixed = struct.pack("<HHHHHIIIHH", 20, 0, 0, 0, 0x21, zlib.crc32(data), len(data), len(data), len(name), 0)
+        out += b"PK\x03\x04" + fixed + name + data
+        central += b"PK\x01\x02" + struct.pack("<H", 20) + fixed + struct.pack("<HHHII", 0, 0, 0, 0x20, offset) + name
+    start = len(out)
+    out += central + b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, len(entries), len(entries), len(central), start, 0)
+    path.write_bytes(bytes(out))
+
+
+def files_under(root: Path) -> dict:
+    """Every file under `root` by its relative path with `/`, and its bytes."""
+    if not root.exists():
+        return {}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def drive_gui_names(r: Run) -> dict:
+    """The app's contents view for ZIP names without the UTF-8 flag: the
+    encoding they were read as is shown, a pick reads them again, and the
+    extraction writes the names the tree showed."""
+    drv = str(gui_driver("names_drive"))
+    shots = r.evidence / "screens"
+    shots.mkdir()
+    japanese = ["日本語ファイル.txt", "資料/説明書.txt", "表示.txt", "写真.txt"]
+    western = ["café.txt", "Größe.txt", "résumé français.doc"]
+    cases = [
+        # (archive, raw entries, name in the list on open, pick, names written)
+        ("japanese.zip", [(n.encode("cp932"), f"jp {i}\n".encode() * 500) for i, n in enumerate(japanese)],
+         "Japanese (Shift JIS / CP932)", None, japanese),
+        ("western.zip", [(n.encode("cp437"), f"w {i}\n".encode() * 500) for i, n in enumerate(western)],
+         "Western, DOS (CP437)", None, western),
+        # One hiragana: too little to go on, so read as CP437 until the
+        # person says it's Japanese.
+        ("hint.zip", [("あ.txt".encode("cp932"), b"hint\n" * 500)],
+         "Western, DOS (CP437)", "Japanese (Shift JIS / CP932)", ["あ.txt"]),
+    ]
+    summary = {}
+    for archive_name, entries, shown, pick, written in cases:
+        archive = r.work / archive_name
+        raw_name_zip(archive, entries)
+        expected = {w: data for w, (_, data) in zip(written, entries)}
+        argv = [drv, archive, shots] + ([pick] if pick else [])
+        what = f"app: open {archive_name}" + (f", pick {pick}" if pick else "") + ", Extract"
+        proc = r.run(what, argv)
+        try:
+            screen = json.loads(proc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            screen = {}
+        r.check(f"{archive_name}: the contents view shows {shown}", screen.get("detected") == shown, screen.get("detected"))
+        if pick:
+            r.check(f"{archive_name}: after the pick the list shows {pick}", screen.get("picked") == pick, screen.get("picked"))
+            r.check(f"{archive_name}: the tree's names were read again", screen.get("before") != screen.get("after") and screen.get("after") == written,
+                    {"before": screen.get("before"), "after": screen.get("after")})
+        r.check(f"{archive_name}: the extraction finished", screen.get("phase") == "Done", screen.get("message"))
+        out = files_under(r.work / archive_name.removesuffix(".zip"))
+        r.check(f"{archive_name}: extracted names are {written}", sorted(out) == sorted(expected), sorted(out))
+        r.check(f"{archive_name}: every file equals its entry byte for byte", out == expected)
+        r.check(f"{archive_name}: the archive is gone", not archive.exists())
+        summary[archive_name] = screen
+
+    # Names flagged as UTF-8 say their encoding: no list to show.
+    flagged = r.work / "flagged.zip"
+    with zipfile.ZipFile(flagged, "w") as z:  # sets the UTF-8 flag for these names
+        z.writestr("日本語ファイル.txt", b"flagged\n" * 500)
+    proc = r.run("app: open flagged.zip, Extract", [drv, flagged, shots])
+    try:
+        screen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    r.check("flagged.zip: no encoding list in the contents view", "detected" in screen and screen["detected"] is None, screen.get("detected"))
+    out = files_under(r.work / "flagged")
+    r.check("flagged.zip: extracted as named", out == {"日本語ファイル.txt": b"flagged\n" * 500}, sorted(out))
+    summary["flagged.zip"] = screen
+    r.notes.append(f"screenshots of the contents view: {shots}")
+    r.save("screens.json", json.dumps(summary, indent=2, ensure_ascii=False))
+    return {"screens": sorted(p.name for p in shots.iterdir())}
+
+
 DRIVERS = {
     "split-across-dirs": drive_split_across_dirs,
     "gui-pack-resume": drive_gui_pack,
+    "gui-name-encoding": drive_gui_names,
     "zip-extract": drive_zip,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,
@@ -1102,7 +1198,7 @@ def cmd_drive(args) -> None:
             }
         )
     if args.feature in GUI_FEATURES:
-        require_gui_driver()
+        require_gui_driver(args.feature)
     else:
         require_binary()
     log(f"driving {args.feature}")
