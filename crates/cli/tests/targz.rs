@@ -1314,10 +1314,7 @@ fn writers_survive_a_crash_at_every_step_of_a_resume_point() {
                     ("HATCHZIP_CRASH_AFTER", &after_s),
                 ]),
             );
-            assert!(
-                crashed.status.code().is_none(),
-                "{what} should have crashed"
-            );
+            assert!(aborted(&crashed), "{what} should have crashed");
             check_crashed(
                 &archive,
                 &original,
@@ -1391,7 +1388,8 @@ fn a_writer_failing_past_a_point_keeps_the_part_file() {
         serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
     let claimed = journal["resume"]["written"].as_u64().unwrap_or(0);
     assert!(claimed > 0, "no point inside the file: {journal}");
-    assert_eq!(journal["resume"]["stream"]["at"]["file"]["path"], HUGE);
+    let at = journal["resume"]["stream"]["at"]["file"]["path"].as_str();
+    assert_eq!(at.map(|p| p.replace('\\', "/")).as_deref(), Some(HUGE));
     let kept = fs::read(&part).unwrap();
     assert!(kept.len() as u64 >= claimed);
     assert!(kept[..claimed as usize] == files[HUGE][..claimed as usize]);

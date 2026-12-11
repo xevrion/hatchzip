@@ -1103,10 +1103,7 @@ fn writers_survive_a_crash_at_every_step_of_a_resume_point() {
                     ("HATCHZIP_CRASH_AFTER", after),
                 ]),
             );
-            assert!(
-                crashed.status.code().is_none(),
-                "{what} should have crashed"
-            );
+            assert!(aborted(&crashed), "{what} should have crashed");
             check_crashed(&archive, &original, point == "stream-after-punch", &what);
             let resume = match n % 2 {
                 0 => stream_env(&[writers]),
