@@ -423,12 +423,24 @@ pub fn open_held(
             );
         }
     }
+    // Held for the whole run, so no other run and no discard works on
+    // these progress files meanwhile.
+    let run_lock = if writable {
+        Some(paths.lock_run()?)
+    } else {
+        None
+    };
     if paths.identity.is_some() && paths.exists() {
-        return open_held_progress(file, name, paths, &output, only, writable, password, reads);
+        return open_held_progress(
+            file, name, paths, &output, only, writable, password, reads, run_lock,
+        );
     }
     let mut job = Job::open_held(file, name, writable, password, None, reads.clone())?;
     if let Some(out) = output.path() {
         job.punch_beside(&std::path::absolute(out)?);
+    }
+    if let Some(lock) = run_lock {
+        job.storage.keep_run_lock(lock);
     }
     let state = open_fresh(job, paths, output, only, writable)?;
     if writable && let State::Fresh(job, out) = &state {
@@ -451,10 +463,12 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
             .map(|n| fsutil::fold_name(&n.to_string_lossy()));
         (dir, name)
     };
+    let lock = paths.identity.as_ref().map(|i| i.with_file_name("lock"));
     let progress: Vec<_> = [&paths.journal, &paths.tail, &paths.folders]
         .into_iter()
         .chain(&paths.stub)
         .chain(&paths.identity)
+        .chain(&lock)
         .map(|p| folded(p))
         .collect();
     for item in job.units.iter().flat_map(|u| &u.items) {
@@ -463,7 +477,7 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
             crate::platform::path_identity(&dest)
                 .is_ok_and(|d| (d.file, d.volume) == (a.file, a.volume))
         });
-        // By prefix: each progress file is written through `<name>.tmp`.
+        // Each progress file is written through `<name>.tmp` first.
         let at = folded(&dest);
         let is_progress = at.0.is_some()
             && progress.iter().any(|(dir, name)| {
@@ -471,7 +485,7 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
                     && name
                         .as_ref()
                         .zip(at.1.as_ref())
-                        .is_some_and(|(p, d)| d.starts_with(p.as_str()))
+                        .is_some_and(|(p, d)| *d == *p || *d == format!("{p}.tmp"))
             });
         if is_archive || is_progress {
             bail!(
@@ -497,8 +511,9 @@ fn open_held_progress(
     writable: bool,
     password: Option<&str>,
     reads: &Arc<Reads>,
+    run_lock: Option<crate::platform::Exclusive>,
 ) -> Result<State> {
-    let (mut journal, tail) = load_held(file, name, paths)?;
+    let (mut journal, tail) = load_held(file, name, paths, run_lock)?;
     // The folder is the journal's; one named now must be the same. No
     // record vouches for it: only the front end writes in `paths`.
     if let Some(o) = output.path()
@@ -553,6 +568,7 @@ pub(crate) fn load_held(
     file: &fs::File,
     name: &Path,
     paths: &Paths,
+    run_lock: Option<crate::platform::Exclusive>,
 ) -> Result<(Journal, Arc<storage::Tail>)> {
     let (mut journal, tail) = Journal::load(paths)?;
     let identity = HeldIdentity::load(paths)?;
@@ -566,22 +582,47 @@ pub(crate) fn load_held(
     let file = file
         .try_clone()
         .with_context(|| format!("opening {}", name.display()))?;
-    held_test_change(&file);
-    journal.held = Some(crate::journal::Held { file, identity });
+    held_test_change(&file, paths);
+    let identity_at = paths
+        .identity
+        .clone()
+        .context("an archive handed over open needs Paths::held")?;
+    journal.held = Some(crate::journal::Held {
+        file,
+        identity,
+        journal_at: paths.journal.clone(),
+        identity_at,
+        _run_lock: run_lock,
+    });
     Ok((journal, tail))
 }
 
-/// Lets the test suite change the held archive between the check made
-/// before the run takes its lock and the one made after:
-/// `HATCHZIP_HELD_CHANGE_AFTER_CHECK=<offset>` turns over the byte there.
-fn held_test_change(file: &fs::File) {
+/// Lets the test suite change the held archive or its journal between the
+/// check made before the run takes its lock and the one made after:
+/// `HATCHZIP_HELD_CHANGE_AFTER_CHECK=<offset>` turns over the byte there,
+/// `=journal` moves the journal's cut on by one byte, as another run would.
+fn held_test_change(file: &fs::File, paths: &Paths) {
     if !cfg!(debug_assertions) {
         return;
     }
-    let Some(at) = std::env::var("HATCHZIP_HELD_CHANGE_AFTER_CHECK")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    else {
+    let Ok(what) = std::env::var("HATCHZIP_HELD_CHANGE_AFTER_CHECK") else {
+        return;
+    };
+    if what == "journal" {
+        let moved = fs::read(&paths.journal)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|mut j| {
+                let at = j["committed_len"].as_u64()?;
+                j["committed_len"] = at.saturating_sub(1).into();
+                serde_json::to_vec(&j).ok()
+            });
+        if let Some(bytes) = moved {
+            let _ = fs::write(&paths.journal, bytes);
+        }
+        return;
+    }
+    let Ok(at) = what.parse::<u64>() else {
         return;
     };
     let mut b = [0u8; 1];
@@ -597,14 +638,26 @@ fn held_test_change(file: &fs::File) {
 /// committed may have left files half written, which nothing can tell
 /// without the archive; with the archive, [`crate::restore::restore_held`]
 /// clears them and gives back what is left of it.
-pub fn discard_held(paths: &Paths) -> Result<()> {
+pub fn discard_held(paths: &Paths) -> Result<Discarded> {
     if paths.identity.is_none() {
         bail!(
             "only the progress of an archive handed over open is discarded this way. Nothing \
              was modified"
         );
     }
+    let _run = paths.lock_run()?;
     crate::restore::discard_held(paths)
+}
+
+/// What [`discard_held`] left behind.
+#[derive(Debug, Default)]
+pub struct Discarded {
+    /// Files the extraction replaced that stay in the replaced files
+    /// folder, since a file extracted holds their path.
+    pub set_aside: usize,
+    /// Where the list of damaged entries was left in the output folder, if
+    /// there were any and it could be written.
+    pub damaged_list: Option<PathBuf>,
 }
 
 /// Whether a run by path could take any of `paths` for its own progress
@@ -668,6 +721,15 @@ fn open_any(
     reads: &Arc<Reads>,
     shared: bool,
 ) -> Result<State> {
+    // A held run's progress goes on only with the file it is handed:
+    // nothing here would check that file, or know not to open it by name.
+    if paths.identity.is_some() {
+        bail!(
+            "{} has the progress of an archive handed over open, which only goes on with the \
+             file it is handed again. Nothing was modified",
+            paths.journal.display()
+        );
+    }
     if paths.exists() {
         let (mut journal, tail) = Journal::load(paths)?;
         // Its rules are pack's: an extraction resumed by anything else

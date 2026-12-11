@@ -29,6 +29,6 @@ Preconditions:
 
 ## Gotchas
 
-- `cargo test -p hatchzip-core -j2 --test held` covers the rest: crash and resume at every commit and streaming step for ZIP and tar, kept runs, a finish after the last commit, a refusal per identity field (file number, length both ways, first bytes in and past the prefix), a changed device number accepted, `restore_held`, `discard_held`, split-set names, checksum files by name, the lock, read-only and appending handles, RAR.
+- `cargo test -p hatchzip-core -j2 --test held` covers the rest: crash and resume at every commit and streaming step for ZIP, tar and `.tar.gz`, kept runs, a finish past the last commit (never cut), a refusal per identity field (file number, link count, length both ways, first bytes, the sample near the cut), the checks under the lock, FAT, unknown and vouched storage (`HATCHZIP_HELD_FILE_NUMBERS`), a handle that can't cut (`HATCHZIP_HELD_CUT_FAILS`), a changed device number accepted, `restore_held` (also of a 7z killed mid-restore), `discard_held` and its lock, split-set names, checksum files by name, the archive lock, read-only and appending handles, RAR.
 - The punch probe for a held archive runs in the output folder, and only when that is on the archive's file system.
 - On Windows the lock is a byte-range lock at the top of the offset range; a macOS or Linux run says nothing about it. On Android shared storage it is the stand-in lock in the state folder, which only the app's tests reach.

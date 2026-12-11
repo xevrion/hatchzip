@@ -1518,10 +1518,15 @@ impl Job {
             return None;
         }
         match self.storage.keeps_file_numbers() {
-            Ok(true) => None,
-            Ok(false) => Some(format!(
+            Ok(Some(true)) => None,
+            Ok(Some(false)) => Some(format!(
                 "{} is on a FAT or exFAT file system, which may give it another file number \
                  after a restart, and a stopped extraction in place could then not be continued",
+                self.storage.primary().display()
+            )),
+            Ok(None) => Some(format!(
+                "{} is on storage that does not say whether it keeps a file's number after a \
+                 restart, and a stopped extraction in place could then not be continued",
                 self.storage.primary().display()
             )),
             Err(e) => Some(format!("{e:#}")),

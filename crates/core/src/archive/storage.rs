@@ -58,6 +58,13 @@ pub struct Storage {
     held: bool,
     /// For an archive handed over open for writing: see [`HeldClaim`].
     _claim: Option<HeldClaim>,
+    /// The front end says the archive handed over open is on storage whose
+    /// file numbers last, where the file system can't tell: see
+    /// [`Self::vouch_file_numbers`].
+    numbers_vouched: AtomicBool,
+    /// For a fresh run on an archive handed over open, the lock on its
+    /// progress folder (`Paths::lock_run`), held for as long as the run.
+    run_lock: Mutex<Option<platform::Exclusive>>,
 }
 
 /// The files this process holds open for writing as handed-over archives,
@@ -257,10 +264,40 @@ impl Storage {
 
     /// Whether the file system holding the first volume keeps its file
     /// number for as long as the file lives (see
-    /// `platform::keeps_file_numbers`).
-    pub(crate) fn keeps_file_numbers(&self) -> Result<bool> {
-        platform::keeps_file_numbers(&self.first())
-            .with_context(|| format!("reading {}", self.primary().display()))
+    /// `platform::keeps_file_numbers`), `None` where it can't tell and the
+    /// front end did not vouch for it ([`Self::vouch_file_numbers`]).
+    pub(crate) fn keeps_file_numbers(&self) -> Result<Option<bool>> {
+        // The test suite stands in for the file systems it has no disk of:
+        // `HATCHZIP_HELD_FILE_NUMBERS=lost|unknown`.
+        let knob = cfg!(debug_assertions)
+            .then(|| std::env::var("HATCHZIP_HELD_FILE_NUMBERS").ok())
+            .flatten();
+        let found = match knob.as_deref() {
+            Some("lost") => Some(false),
+            Some("unknown") => None,
+            _ => platform::keeps_file_numbers(&self.first())
+                .with_context(|| format!("reading {}", self.primary().display()))?,
+        };
+        Ok(match found {
+            None if self.numbers_vouched.load(Ordering::Relaxed) => Some(true),
+            found => found,
+        })
+    }
+
+    /// Says that this archive, handed over open, is on storage that keeps a
+    /// file's number for as long as the file lives, where the file system
+    /// can't tell: Android's own shared storage, which is served through
+    /// FUSE as SD cards are. Only the front end knows which a document is
+    /// on (`StorageVolume.isPrimary`). Without it an extraction in place is
+    /// refused there.
+    pub fn vouch_file_numbers(&self) {
+        self.numbers_vouched.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps the lock on a held run's progress folder for as long as this
+    /// storage lives.
+    pub(crate) fn keep_run_lock(&self, lock: platform::Exclusive) {
+        *self.run_lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(lock);
     }
 
     /// Truncates the first volume to the length it has, which changes no
@@ -269,9 +306,16 @@ impl Storage {
     /// it, and this finds out before anything is recorded or written.
     pub(crate) fn check_cuttable(&self) -> Result<()> {
         let first = self.first_alone();
+        // The test suite stands in for a provider that refuses the cut:
+        // `HATCHZIP_HELD_CUT_FAILS`.
+        let refused =
+            cfg!(debug_assertions) && std::env::var_os("HATCHZIP_HELD_CUT_FAILS").is_some();
         first
             .metadata()
-            .and_then(|m| platform::set_len_now(&first, m.len()))
+            .and_then(|m| match refused {
+                true => Err(io::ErrorKind::PermissionDenied.into()),
+                false => platform::set_len_now(&first, m.len()),
+            })
             .with_context(|| {
                 format!(
                     "{} cannot be shortened through the file it was handed over as. Extract it \
@@ -656,6 +700,8 @@ impl Storage {
             identity,
             held,
             _claim: None,
+            numbers_vouched: AtomicBool::new(false),
+            run_lock: Mutex::new(None),
         }
     }
 

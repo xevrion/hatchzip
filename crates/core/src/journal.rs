@@ -539,7 +539,7 @@ impl Paths {
 /// the first field that does not match. The device number is recorded but
 /// not compared: Android's shared storage gives the same file another one
 /// after a restart.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct HeldIdentity {
     /// The inode number, or the file ID on Windows.
     file: u64,
@@ -571,20 +571,26 @@ const NEAR: u64 = 16 * 1024;
 
 /// Where [`HeldIdentity::near`] samples for a journal in this state. Below
 /// the cut nothing is changed, except the bytes a streamed unit frees, which
-/// all lie below its resume point. `None` where nothing unchanged is left.
+/// all lie below its resume point and at or above the unit's start. `None`
+/// where nothing unchanged is left near: past the last commit when the first
+/// unit starts the archive.
 fn near_range(
     keep: bool,
     original: u64,
     committed: u64,
     resume: Option<&Resume>,
 ) -> Option<(u64, u64)> {
+    let below = |at: u64| (at.saturating_sub(NEAR), at);
     let (start, end) = if keep {
-        (original.saturating_sub(NEAR), original)
+        below(original)
     } else if let Some(r) = resume {
         let start = r.bit / 8;
-        (start, committed.min(start.saturating_add(NEAR)))
+        let past = (start, committed.min(start.saturating_add(NEAR)));
+        // A point at the end of its unit leaves nothing past it below the
+        // cut; what lies below the unit is untouched.
+        if past.0 < past.1 { past } else { below(r.unit) }
     } else {
-        (committed.saturating_sub(NEAR), committed)
+        below(committed)
     };
     (start < end).then_some((start, end))
 }
@@ -595,6 +601,14 @@ fn near_range(
 pub(crate) struct Held {
     pub(crate) file: fs::File,
     pub(crate) identity: HeldIdentity,
+    /// Where the journal and the identity record were read from, to read
+    /// again under the lock.
+    pub(crate) journal_at: PathBuf,
+    pub(crate) identity_at: PathBuf,
+    /// The run folder's lock ([`Paths::lock_run`]), for a writable open:
+    /// no other run, and no discard, works on these progress files while
+    /// this journal does.
+    pub(crate) _run_lock: Option<crate::platform::Exclusive>,
 }
 
 impl HeldIdentity {
@@ -636,8 +650,16 @@ impl HeldIdentity {
             journal.committed_len,
             journal.resume.as_ref(),
         );
-        identity.near = identity.sample(storage, range)?;
-        identity.save(paths)
+        // Nothing near is left only past the last commit, where the sample
+        // before still guards the archive until that journal lands, and
+        // after it is either still there or cut away with the rest.
+        if let Some(near) = identity.sample(storage, range)? {
+            identity.near = Some(near);
+            identity.save(paths)?;
+        }
+        // Between the record and the journal save it goes before.
+        crate::engine::crash_point("held-noted");
+        Ok(())
     }
 
     pub(crate) fn save(&self, paths: &Paths) -> Result<()> {
@@ -773,6 +795,37 @@ fn paths_name(journal: &Journal) -> String {
     journal.parts[0].0.display().to_string()
 }
 
+impl Paths {
+    /// Locks the folder of a held run's progress files ([`Paths::held`]),
+    /// through a `lock` file in it, for as long as what this returns lives.
+    /// A run on them and a discard of them each take it, so neither works
+    /// on progress files the other is using.
+    pub(crate) fn lock_run(&self) -> Result<crate::platform::Exclusive> {
+        let identity = self
+            .identity
+            .as_ref()
+            .context("an archive handed over open needs Paths::held")?;
+        let at = identity.with_file_name("lock");
+        if let Some(dir) = at.parent() {
+            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&at)
+            .with_context(|| format!("opening {}", at.display()))?;
+        crate::platform::hold_exclusive(file).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => anyhow!(
+                "the progress in {} is in use by another HatchZip run",
+                at.parent().unwrap_or(Path::new(".")).display()
+            ),
+            _ => anyhow::Error::from(e).context(format!("locking {}", at.display())),
+        })
+    }
+}
+
 /// Removes one progress file, taking its absence as already done.
 fn remove_one(p: &Path) -> Result<()> {
     match fs::remove_file(p) {
@@ -860,19 +913,19 @@ impl Journal {
             .context("HatchZip could not confirm the original selected volumes")
     }
 
-    /// Whether the archive is still there to work on. One handed over open
-    /// is, through its handle.
     /// The archive's storage for a run that goes on with this journal:
     /// opened by its recorded paths, or for an archive handed over open
     /// through [`Self::held`]. A held one opened for writing is checked
     /// again once the run holds it locked, and only then may it be changed:
-    /// until the lock, another run may have been cutting it.
+    /// until the lock, another run may have been cutting it, and may have
+    /// moved its journal on.
     pub(crate) fn reopen_storage(&self, writable: bool) -> Result<Storage> {
         match &self.held {
             Some(held) => {
                 let (name, len) = &self.parts[0];
                 let storage = Storage::reopen_held(&held.file, name, writable, *len)?;
                 if writable {
+                    self.check_unchanged(held)?;
                     held.identity.check(&held.file, self)?;
                     storage.release_held();
                 }
@@ -887,6 +940,39 @@ impl Journal {
         }
     }
 
+    /// Reads the journal and the identity record again and refuses if
+    /// either says something else than what this run loaded.
+    fn check_unchanged(&self, held: &Held) -> Result<()> {
+        let changed = || {
+            anyhow!(
+                "the progress of {} changed while it was being opened, so another run may be \
+                 working on it. Nothing was modified",
+                self.parts[0].0.display()
+            )
+        };
+        let on_disk: Self = fs::read(&held.journal_at)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| Ok(serde_json::from_slice(&b)?))
+            .map_err(|_| changed())?;
+        let same = on_disk.committed_len == self.committed_len
+            && on_disk.done == self.done
+            && on_disk.resume == self.resume
+            && on_disk.restoring == self.restoring
+            && on_disk.keep == self.keep
+            && on_disk.parts == self.parts
+            && on_disk.tail_start == self.tail_start
+            && on_disk.tail_crc == self.tail_crc;
+        let identity: Option<HeldIdentity> = fs::read(&held.identity_at)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if !same || identity.as_ref() != Some(&held.identity) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    /// Whether the archive is still there to work on. One handed over open
+    /// is, through its handle.
     pub(crate) fn archive_present(&self) -> bool {
         self.held.is_some() || self.active_parts()[0].0.exists()
     }

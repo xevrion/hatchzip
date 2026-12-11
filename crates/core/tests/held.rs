@@ -174,7 +174,12 @@ fn run_held(l: &Layout) -> anyhow::Result<()> {
         State::Fresh(job, out) => {
             let plan = session::plan(&job, &out, false, 0, keep)?;
             anyhow::ensure!(plan.fits, "the test archive does not fit");
-            let journal = session::begin(&job, &paths, out, keep, None)?;
+            if std::env::var_os("HELD_VOUCH").is_some() {
+                job.storage.vouch_file_numbers();
+            }
+            let replace = hatchzip_core::replace::Choices::default();
+            let replace = std::env::var_os("HELD_REPLACE").map(|_| &replace);
+            let journal = session::begin(&job, &paths, out, keep, replace)?;
             (job, journal)
         }
         State::Resume(job, journal) => {
@@ -255,6 +260,11 @@ fn spawn(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
         .env_remove("HATCHZIP_CRASH_AFTER")
         .env_remove("HELD_IN_PLACE")
         .env_remove("HELD_FILE")
+        .env_remove("HELD_VOUCH")
+        .env_remove("HELD_REPLACE")
+        .env_remove("HATCHZIP_HELD_FILE_NUMBERS")
+        .env_remove("HATCHZIP_HELD_CUT_FAILS")
+        .env_remove("HATCHZIP_HELD_CHANGE_AFTER_CHECK")
         .env_remove("HATCHZIP_STREAM_STEP")
         .env_remove("HELD_MODE");
     for (k, v) in env {
@@ -779,6 +789,35 @@ fn a_held_file_changed_before_the_lock_is_refused_under_it() {
     }
 }
 
+/// The journal and the identity record are read again under the lock too:
+/// another run may have moved the journal on since they were loaded, and
+/// the file is then cut to what that journal says, not this one.
+#[test]
+fn a_held_journal_moved_on_before_the_lock_is_refused_under_it() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let len = fs::metadata(&l.away).unwrap().len();
+    let committed = journal_json(&l)["committed_len"].as_u64().unwrap();
+    let refused = spawn(
+        tmp.path(),
+        &l,
+        &[("HATCHZIP_HELD_CHANGE_AFTER_CHECK", "journal")],
+    );
+    assert!(!refused.status.success(), "went on:\n{}", said(&refused));
+    assert!(
+        said(&refused).contains("changed while it was being opened"),
+        "{}",
+        said(&refused)
+    );
+    assert_eq!(fs::metadata(&l.away).unwrap().len(), len, "cut");
+    let mut journal = journal_json(&l);
+    journal["committed_len"] = committed.into();
+    fs::write(l.paths().journal, serde_json::to_vec(&journal).unwrap()).unwrap();
+    assert_resumes(tmp.path(), &l, &files);
+}
+
 /// Crashes a held in-place ZIP run right after each journal save until the
 /// journal says every unit is out, which leaves the archive not yet emptied.
 fn crashed_after_the_last_commit(root: &Path, l: &Layout, bytes: &[u8]) {
@@ -1246,5 +1285,370 @@ fn a_held_archive_is_not_extracted_onto_itself_or_its_progress() {
         "unexpected refusal: {refused:#}"
     );
     assert_eq!(fs::read(&l.away).unwrap(), bytes);
-    assert!(fs::read_dir(&l.run).unwrap().next().is_none());
+    // Only the run folder's lock, which a writable open takes first.
+    let left: Vec<_> = fs::read_dir(&l.run)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lock"], "progress files were written");
+
+    // Nor onto the names they are written through, and only those.
+    for (entry, refused) in [
+        ("tail.tmp", true),
+        ("identity.tmp", true),
+        ("journalist.txt", false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.zip");
+        let mut onto = Files::new();
+        onto.insert(entry.into(), noise(1_000, 9));
+        l.put_archive(&zip_bytes(&onto));
+        let file = open_and_move(&l);
+        let opened = open_held(&file, &l, &l.paths(), Output::Named(l.run.clone()), true);
+        match refused {
+            true => assert!(
+                opened
+                    .err()
+                    .is_some_and(|e| format!("{e:#}").contains("the archive's own files")),
+                "{entry} was opened"
+            ),
+            false => assert!(opened.is_ok(), "{entry} was refused"),
+        }
+    }
+}
+
+/// The offsets the units of a ZIP start at, lowest first.
+fn zip_starts(bytes: &[u8]) -> Vec<u64> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut starts: Vec<u64> = (0..z.len())
+        .map(|i| z.by_index_raw(i).unwrap().header_start())
+        .collect();
+    starts.sort_unstable();
+    starts
+}
+
+/// The last commit has nothing near the cut left to sample, as with a ZIP
+/// whose first entry starts it. Killed between the record and the journal
+/// save it goes before, the run left the journal before it, which still
+/// needs the sample it had: a file changed just below that cut is refused.
+#[test]
+fn the_sample_before_the_last_commit_stands_until_it_lands() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    let starts = zip_starts(&bytes);
+    assert_eq!(starts[0], 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&bytes);
+    // One commit a run, until only the first entry is left.
+    let one = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "held-noted"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+        ("HELD_IN_PLACE", "1"),
+    ];
+    for _ in 0..100 {
+        let out = spawn(tmp.path(), &l, &one);
+        if !l.name.exists() {
+            fs::write(&l.name, DECOY).unwrap();
+        }
+        assert!(!out.status.success(), "the run finished:\n{}", said(&out));
+        if journal_json(&l)["committed_len"].as_u64() == Some(starts[1]) {
+            break;
+        }
+    }
+    assert_eq!(journal_json(&l)["committed_len"].as_u64(), Some(starts[1]));
+    let last = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "held-noted"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+    ];
+    assert!(!spawn(tmp.path(), &l, &last).status.success());
+    assert_eq!(journal_json(&l)["done"], serde_json::Value::Null);
+    let below = starts[1] - 1;
+    assert!(below > 70_000, "past the prefix's fingerprints");
+    flip(&l.away, below);
+    assert_refused(tmp.path(), &l, &l.away.clone(), "its bytes at");
+    flip(&l.away, below);
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// A second name for the archive would be cut with it: a run taken up is
+/// refused while the archive has one, and goes on once it is gone.
+#[test]
+fn a_held_run_handed_a_hard_linked_archive_is_refused() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let link = tmp.path().join("elsewhere").join("second-name.bin");
+    fs::hard_link(&l.away, &link).unwrap();
+    assert_refused(tmp.path(), &l, &l.away.clone(), "another hard link");
+    fs::remove_file(&link).unwrap();
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// Where file numbers may change after a remount, a run taken up could
+/// never tell its archive again, so nothing is extracted in place there,
+/// nor where the file system can't say, unless the front end vouches for
+/// the storage. Keeping the archive is always allowed.
+#[test]
+fn a_held_archive_is_extracted_in_place_only_where_file_numbers_last() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    for (numbers, vouch, in_place, expected) in [
+        ("lost", false, true, Some("FAT or exFAT")),
+        ("lost", true, true, Some("FAT or exFAT")),
+        ("unknown", false, true, Some("does not say")),
+        ("unknown", true, true, None),
+        ("lost", false, false, None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.zip");
+        l.put_archive(&bytes);
+        let mut env = vec![("HATCHZIP_HELD_FILE_NUMBERS", numbers)];
+        if vouch {
+            env.push(("HELD_VOUCH", "1"));
+        }
+        if in_place {
+            env.push(("HELD_IN_PLACE", "1"));
+        }
+        let out = spawn(tmp.path(), &l, &env);
+        let case = format!("{numbers} vouched={vouch} in_place={in_place}");
+        match expected {
+            Some(why) => {
+                assert!(!out.status.success(), "{case}: extracted");
+                assert!(said(&out).contains(why), "{case}: {}", said(&out));
+                assert_eq!(fs::read(&l.away).unwrap(), bytes, "{case}: changed");
+                assert!(!l.paths().any_exist(), "{case}: progress written");
+            }
+            None => {
+                assert_ok(&out);
+                assert_tree(&l.out, &files);
+            }
+        }
+    }
+}
+
+/// A handle that is refused the cut is found out before anything is
+/// recorded; a kept archive is never asked, since it is never written to.
+#[test]
+fn a_held_archive_that_cannot_be_cut_is_refused_before_anything() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    for in_place in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.zip");
+        l.put_archive(&bytes);
+        let mut env = vec![("HATCHZIP_HELD_CUT_FAILS", "1")];
+        if in_place {
+            env.push(("HELD_IN_PLACE", "1"));
+        }
+        let out = spawn(tmp.path(), &l, &env);
+        if in_place {
+            assert!(!out.status.success(), "extracted in place");
+            assert!(said(&out).contains("cannot be shortened"), "{}", said(&out));
+            assert!(!l.paths().any_exist(), "progress written");
+            assert!(!l.out.exists() || snapshot(&l.out).is_empty());
+        } else {
+            assert_ok(&out);
+            assert_tree(&l.out, &files);
+        }
+        assert_eq!(fs::read(&l.away).unwrap(), bytes);
+    }
+}
+
+/// Past the last commit the finish checks the file again under the lock
+/// too, and stops, with nothing done, if it changed since the first check.
+#[test]
+fn a_held_finish_checks_the_file_under_the_lock() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_after_the_last_commit(tmp.path(), &l, &zip_bytes(&files));
+    let near = identity_json(&l)["near"]["at"]
+        .as_u64()
+        .expect("the sample from before the last commit is gone");
+    let at = near.to_string();
+    let before = snapshot(tmp.path());
+    let refused = spawn(
+        tmp.path(),
+        &l,
+        &[("HATCHZIP_HELD_CHANGE_AFTER_CHECK", at.as_str())],
+    );
+    assert!(!refused.status.success(), "finished:\n{}", said(&refused));
+    assert!(
+        said(&refused).contains("its bytes at"),
+        "{}",
+        said(&refused)
+    );
+    flip(&l.away, near);
+    assert_eq!(snapshot(tmp.path()), before, "the refusal changed files");
+    let done = spawn(tmp.path(), &l, &[]);
+    assert_ok(&done);
+    assert!(said(&done).contains("finished after the last commit"));
+    assert_tree(&l.out, &files);
+    assert_finished(&l, "finish", false);
+}
+
+/// A held run's progress is never taken up by an open by path, which would
+/// neither check the file nor know not to open it by name.
+#[test]
+fn a_held_run_is_not_taken_up_by_path() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let before = snapshot(tmp.path());
+    let reads = Arc::new(Reads::default());
+    for writable in [true, false] {
+        let refused = session::open(
+            &l.away,
+            &l.paths(),
+            Output::Named(l.out.clone()),
+            None,
+            writable,
+            None,
+            &reads,
+        )
+        .err()
+        .expect("a held run was taken up by path");
+        assert!(
+            format!("{refused:#}").contains("only goes on with the file it is handed"),
+            "{refused:#}"
+        );
+    }
+    assert_eq!(snapshot(tmp.path()), before);
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// Dropping a held run's progress puts back a file it replaced whose entry
+/// was not out yet, and leaves what was extracted.
+#[test]
+fn a_discarded_held_run_puts_back_what_it_replaced() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    // Extracted last, from the archive's start.
+    let first = {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let mut by_start: Vec<(u64, String)> = (0..z.len())
+            .map(|i| {
+                let e = z.by_index_raw(i).unwrap();
+                (e.header_start(), e.name().unwrap().to_string())
+            })
+            .collect();
+        by_start.sort();
+        by_start[0].1.clone()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&bytes);
+    let mine = b"the person's own file, which the run replaces".to_vec();
+    fs::create_dir_all(l.out.join(&first).parent().unwrap()).unwrap();
+    fs::write(l.out.join(&first), &mine).unwrap();
+    let crashed = first_run(
+        tmp.path(),
+        &l,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+            ("HELD_IN_PLACE", "1"),
+            ("HELD_REPLACE", "1"),
+        ],
+    );
+    assert!(!crashed.status.success(), "{}", said(&crashed));
+    assert!(!l.out.join(&first).exists(), "the file was not set aside");
+
+    let discarded = session::discard_held(&l.paths()).unwrap();
+    assert_eq!(discarded.set_aside, 0);
+    assert!(!l.paths().any_exist());
+    assert_eq!(fs::read(l.out.join(&first)).unwrap(), mine, "not put back");
+}
+
+/// A discard waits for no run: while one holds the progress folder it is
+/// refused, with nothing removed.
+#[test]
+fn a_held_run_in_use_is_not_discarded() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let file = open_and_move(&l);
+    let state = open_held(&file, &l, &l.paths(), Output::Named(l.out.clone()), true).unwrap();
+    let refused = session::discard_held(&l.paths()).expect_err("progress in use was discarded");
+    assert!(format!("{refused:#}").contains("in use"), "{refused:#}");
+    assert!(l.paths().exists());
+    drop(state);
+    session::discard_held(&l.paths()).unwrap();
+    assert!(!l.paths().any_exist());
+}
+
+fn sevenz_bytes(files: &Files) -> Vec<u8> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    for (name, data) in files {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A restore that wrote a 7z's new start header and was killed before it
+/// checked the result left the archive's first bytes rewritten. The bytes
+/// it saved come back for the comparison, so the file is still the archive,
+/// and running the restore again completes it.
+#[test]
+fn a_held_7z_restore_killed_after_writing_is_completed() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.7z");
+    l.put_archive(&sevenz_bytes(&files));
+    let crashed = first_run(
+        tmp.path(),
+        &l,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+            ("HELD_IN_PLACE", "1"),
+        ],
+    );
+    assert!(!crashed.status.success(), "{}", said(&crashed));
+    let killed = spawn(
+        tmp.path(),
+        &l,
+        &[
+            ("HELD_MODE", "restore"),
+            ("HATCHZIP_CRASH_AT", "restore-written"),
+        ],
+    );
+    assert!(!killed.status.success(), "{}", said(&killed));
+    assert!(
+        journal_json(&l)["restoring"].is_array(),
+        "the restore was not caught mid-way"
+    );
+    assert_ok(&spawn(tmp.path(), &l, &[("HELD_MODE", "restore")]));
+    assert!(!l.paths().any_exist(), "progress files were left");
+    let mut restored = sevenz_rust2::ArchiveReader::new(
+        File::open(&l.away).unwrap(),
+        sevenz_rust2::Password::empty(),
+    )
+    .unwrap();
+    let mut back = 0;
+    restored
+        .for_each_entries(|entry, reader| {
+            let mut data = Vec::new();
+            reader.read_to_end(&mut data)?;
+            assert_eq!(
+                files[entry.name()],
+                data,
+                "{} came back wrong",
+                entry.name()
+            );
+            back += 1;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(back > 0 && back < files.len(), "{back} entries came back");
 }

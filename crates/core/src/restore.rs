@@ -119,7 +119,8 @@ pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Resto
             name.display()
         );
     }
-    let (journal, tail) = session::load_held(file, name, paths)?;
+    let run = paths.lock_run()?;
+    let (journal, tail) = session::load_held(file, name, paths, Some(run))?;
     restore_loaded(journal, tail, paths, name.to_path_buf())
 }
 
@@ -390,17 +391,21 @@ fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Rest
     Ok(restored)
 }
 
-/// See [`session::discard_held`]. The journal is read as far as it can be:
-/// files the extraction replaced go back where they were, as far as no file
+/// See [`session::discard_held`], which holds the run folder's lock. Files
+/// the extraction replaced go back where they were, as far as no file
 /// extracted holds their paths, and the list of damaged entries is left in
-/// the output folder, since the journal that recorded them goes. A journal
-/// that can't be read has nothing to put back.
-pub(crate) fn discard_held(paths: &Paths) -> Result<()> {
-    if let Ok((mut journal, _)) = Journal::load(paths) {
-        put_back(&mut journal, paths, false)?;
-        engine::leave_damaged_list(&journal, &journal.output);
+/// the output folder, since the journal that recorded them goes. Only a
+/// journal that is not there has nothing to put back; one that can't be
+/// read stops the discard, which would otherwise lose what it records.
+pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
+    let mut discarded = session::Discarded::default();
+    if paths.exists() {
+        let (mut journal, _) = Journal::load(paths)?;
+        discarded.set_aside = put_back(&mut journal, paths, false)?;
+        discarded.damaged_list = engine::leave_damaged_list(&journal, &journal.output);
     }
-    paths.remove()
+    paths.remove()?;
+    Ok(discarded)
 }
 
 /// Moves the files the extraction replaced back where they were (see
