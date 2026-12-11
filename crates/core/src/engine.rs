@@ -4672,7 +4672,12 @@ impl Run<'_> {
             self.paths.remove()?;
             return Ok(done);
         }
-        let Self { job, paths, .. } = self;
+        let Self {
+            job,
+            paths,
+            mut journal,
+            ..
+        } = self;
         let Job {
             storage, format, ..
         } = job;
@@ -4680,12 +4685,53 @@ impl Run<'_> {
         drop(format);
         let storage = Arc::try_unwrap(storage)
             .map_err(|_| anyhow!("archive still in use at the end of extraction"))?;
+        if journal.leave_archive {
+            // The front end deletes it; what is left of it goes now, so the
+            // journal's word that it holds nothing is true.
+            storage.set_len(0).context("emptying the archive")?;
+            drop(storage);
+            return mark_emptied(&mut journal, &paths).map(|()| done);
+        }
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
         storage.remove()?;
         paths.remove()?;
         Ok(done)
     }
+}
+
+/// Journals that every entry is out and the archive holds nothing, which
+/// ends a run left to its front end; see [`finish_emptied`].
+fn mark_emptied(journal: &mut Journal, paths: &Paths) -> Result<()> {
+    journal.emptied = true;
+    journal.save(paths)?;
+    crash_point("after-emptied");
+    Ok(())
+}
+
+/// Ends a run that stopped at [`Journal::emptied`], once its front end has
+/// deleted the archive: removes the journal and the other progress files,
+/// in the same order as any other run. An archive still at its name may be
+/// left, but only with nothing in it.
+pub fn finish_emptied(paths: &Paths) -> Result<()> {
+    let (journal, _) = Journal::load(paths)?;
+    if !journal.emptied {
+        bail!(
+            "the extraction of {} is not emptied, so it is not finished this way. Nothing was \
+             modified",
+            paths.archive.display()
+        );
+    }
+    for (part, _) in journal.active_parts() {
+        if fs::metadata(part).is_ok_and(|m| m.len() > 0) {
+            bail!(
+                "{} still holds data. Delete it, then finish the extraction. Nothing was \
+                 modified",
+                part.display()
+            );
+        }
+    }
+    paths.remove()
 }
 
 /// Checks that every file `batch` extracted is whole on disk under its final
@@ -5325,9 +5371,35 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
         None
     };
     let out = journal.output.clone();
+    // Everything was done; only the front end's part is left.
+    if journal.emptied {
+        return Ok(Finished::of(journal, None, &out));
+    }
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out);
+    if journal.leave_archive {
+        // Every entry is out, so what the archive still holds can go; the
+        // file itself is the front end's to delete.
+        for (i, (part, _)) in journal.parts.iter().enumerate() {
+            let emptied = if i == 0 {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(part)
+                    .and_then(|file| file.set_len(0).and_then(|()| file.sync_all()))
+            } else {
+                fs::remove_file(part)
+            };
+            match emptied {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("emptying {}", part.display()));
+                }
+                _ => {}
+            }
+        }
+        mark_emptied(journal, paths)?;
+        return Ok(done);
+    }
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep && !journal.held_run {
