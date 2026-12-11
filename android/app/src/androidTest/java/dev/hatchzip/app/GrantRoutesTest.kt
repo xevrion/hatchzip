@@ -52,9 +52,11 @@ class GrantRoutesTest {
         Device.removeShared(name)
         // The route was really tried: am parsed the intent and sent it.
         assertTrue("am start did not try the intent: $out", "Starting: Intent" in out)
-        // No grant of any kind on API 30 or 36: am stops before the app
-        // starts, with the reason on stderr, which this shell does not
-        // capture; ci/emulator.sh runs the same command over adb to log it.
+        // No grant of any kind on API 30 or 36. am stops before the app
+        // starts, and says why on stderr (ci/emulator.sh runs the same
+        // command over adb to log it): "SecurityException: UID 2000 does not
+        // have permission to content://com.android.externalstorage.documents/
+        // ...; you could obtain access using ACTION_OPEN_DOCUMENT".
         assertFalse("The shell gave the app a grant", r.granted)
     }
 
