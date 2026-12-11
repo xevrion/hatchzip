@@ -2464,6 +2464,9 @@ pub(crate) fn create_part(part: &Path) -> Result<File> {
 struct Taken<'a> {
     /// How much of the file the point covers.
     written: u64,
+    /// The point lies inside this file, so the run that journaled it had
+    /// created its part file, even where it covers none of it yet.
+    resumed: bool,
     /// CRC-32 of those bytes, compared before anything after them is cut
     /// off. `None` when the run does not read its files back.
     head: Option<u32>,
@@ -2480,7 +2483,11 @@ struct Taken<'a> {
 /// anything written after that point.
 fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     let written = at.written;
-    if written == 0 {
+    // With nothing of it claimed, a file that is not there at all is begun
+    // as any other: nothing of it is lost.
+    let nothing_there =
+        || fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_err();
+    if written == 0 && (!at.resumed || nothing_there()) {
         return create_part(part);
     }
     let mut checked = false;
@@ -3589,6 +3596,7 @@ impl Run<'_> {
         // way of a new part file, it is not ours to remove.
         let taken = Taken {
             written: at.written,
+            resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
             // the run's own file from one the person put there.
             head: (self.reads_back() || self.job.shared).then_some(at.crc),
@@ -3866,6 +3874,18 @@ impl Run<'_> {
         // what the crashed run wrote past the point. It is cut back before
         // anything is written, and the space check counted it as free.
         let stale = self.job.past_resume_point(out);
+        // The file the point this run resumes from lies inside, if one: the
+        // walk hands it over first, with how much of it the point covers,
+        // which can be none of it.
+        let mut inside = self
+            .job
+            .resume
+            .as_ref()
+            .and_then(|r| r.stream.as_ref())
+            .and_then(|s| match &s.at {
+                TarAt::File { path, .. } => Some(path.clone()),
+                _ => None,
+            });
         self.ensure_room(
             out,
             "the archive",
@@ -3880,6 +3900,7 @@ impl Run<'_> {
             }
             match walk.next(BUF_SIZE)? {
                 Event::Entry { item, link, done } => {
+                    let resumed = inside.take().is_some_and(|p| p == item.path) || done > 0;
                     if self.job.selection().is_some_and(|o| !picks(o, &item.path)) {
                         skipping = item.kind == Kind::File;
                         continue;
@@ -3932,6 +3953,7 @@ impl Run<'_> {
                                 .map(|r| r.crc);
                             let taken = Taken {
                                 written: done,
+                                resumed,
                                 head,
                                 size: item.size,
                                 crc: None,
@@ -7543,6 +7565,7 @@ mod tests {
             let stop = AtomicBool::new(false);
             let taken = Taken {
                 written: 5,
+                resumed: true,
                 head: Some(crc32fast::hash(b"hello")),
                 size: 14,
                 crc: None,
