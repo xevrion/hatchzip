@@ -29,6 +29,8 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model, Timer, TimerMode};
 
 const PASSWORD: &str = "open sesame";
+/// The password of the archive that replaces one already open.
+const OTHER_PASSWORD: &str = "close sesame";
 
 fn make_zip(dir: &Path) -> PathBuf {
     make_zip_with(dir, None)
@@ -3362,14 +3364,14 @@ fn names_guards_flow() {
     // reason: here the archive was replaced by one with another password,
     // and the prompt for it is cancelled.
     let locked = dir.path().join("locked.zip");
-    encrypted_legacy_zip(&locked, "first");
+    encrypted_legacy_zip(&locked, PASSWORD);
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     (drops.on_drop.borrow().as_ref().unwrap())(locked.clone());
     let w = ui.as_weak();
     wait_until("the prompt", move || w.unwrap().get_password_shown());
-    ui.invoke_password_ok("first".into());
+    ui.invoke_password_ok(PASSWORD.into());
     let w = ui.as_weak();
     wait_until("the archive to open", move || {
         let ui = w.unwrap();
@@ -3377,7 +3379,7 @@ fn names_guards_flow() {
     });
     assert_eq!(ui.get_names_index(), 0);
     let rows = row_names(&ui);
-    encrypted_legacy_zip(&locked, "second");
+    encrypted_legacy_zip(&locked, OTHER_PASSWORD);
     start_reading(&ui, 1);
     let w = ui.as_weak();
     wait_until("the prompt again", move || w.unwrap().get_password_shown());
