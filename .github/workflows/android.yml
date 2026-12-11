@@ -95,12 +95,18 @@ jobs:
             for apk in build/out/*.apk; do echo "| $(basename "$apk") | $(stat -c %s "$apk") |"; done
             for so in src/main/jniLibs/*/*.so; do echo "| $so | $(stat -c %s "$so") |"; done
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          # Both ABIs are in every APK, and nothing else.
+          # Every APK has the bridge for both ABIs and no other ABI. Compose
+          # brings a library of its own (libandroidx.graphics.path.so).
           for apk in build/out/*.apk; do
-            libs=$(unzip -Z1 "$apk" 'lib/*' | sort | tr '\n' ' ')
-            echo "$(basename "$apk"): $libs"
-            [ "$libs" = "lib/arm64-v8a/libhatchzip_android.so lib/x86_64/libhatchzip_android.so " ] \
-              || { echo "unexpected native libraries in $apk" >&2; exit 1; }
+            libs=$(unzip -Z1 "$apk" 'lib/*' | sort)
+            echo "$(basename "$apk"):" $libs
+            abis=$(echo "$libs" | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            [ "$abis" = "arm64-v8a x86_64 " ] || { echo "unexpected ABIs in $apk: $abis" >&2; exit 1; }
+            for abi in arm64-v8a x86_64; do
+              grep -qx "lib/$abi/libhatchzip_android.so" <<<"$libs" \
+                || { echo "no bridge for $abi in $apk" >&2; exit 1; }
+            done
+            if grep -q sevenz <<<"$libs"; then echo "stray library in $apk" >&2; exit 1; fi
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

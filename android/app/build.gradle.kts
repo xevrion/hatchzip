@@ -90,6 +90,11 @@ val cargoNdk by tasks.registering(Exec::class) {
     val pages = "-C link-arg=-Wl,-z,max-page-size=16384"
     environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", pages)
     environment("CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS", pages)
+    // cargo-ndk copies every .so the build made, and sevenz-rust2 builds one
+    // of its own that nothing loads: the bridge links it statically.
+    doLast {
+        fileTree("src/main/jniLibs") { exclude("*/libhatchzip_android.so") }.forEach { it.delete() }
+    }
 }
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
     dependsOn(cargoNdk)
