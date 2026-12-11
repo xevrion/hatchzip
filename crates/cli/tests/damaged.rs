@@ -2138,6 +2138,78 @@ fn a_streamed_entry_the_cache_misreads_is_extracted() {
     assert!(text(&run).contains(DEFLATED), "{}", text(&run));
 }
 
+/// Where the second decoding can't read past the cache (a network share, a
+/// FUSE file system), a failure that repeats proves nothing: the cache may
+/// hold the same wrong byte both times. The run stops with nothing saved as
+/// damaged and nothing cut, and says why, rather than saving a whole entry
+/// as damaged.
+#[test]
+fn a_failure_read_again_through_the_cache_is_not_taken_for_damage() {
+    let tmp = TempDir::new().unwrap();
+    let files = zip_files();
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, STORED);
+    let misread = (start + len / 2).to_string();
+    let env = [
+        ("HATCHZIP_MISREAD_CACHED", &*misread),
+        ("HATCHZIP_CACHE_KEPT", "1"),
+    ];
+
+    let run = skip(&archive, &out, &env);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("could not be read past the system's cache")
+            && said.contains("nothing was saved as damaged")
+            && said.contains(STORED),
+        "{said}"
+    );
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+    assert!(!out.join(STORED).exists());
+    assert_eq!(fs::read(&archive).unwrap(), zip);
+
+    let run = skip(&archive, &out, &[]);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+}
+
+/// The same for an entry streamed while its archive bytes are freed.
+#[test]
+fn a_streamed_failure_read_again_through_the_cache_is_not_taken_for_damage() {
+    let tmp = TempDir::new().unwrap();
+    let files = zip_files_of(9_000_000, 11_000_000);
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, DEFLATED);
+    let misread = (start + len - 200_000).to_string();
+    let env = [
+        ("HATCHZIP_STREAM_STEP", STEP),
+        ("HATCHZIP_MISREAD_CACHED", &*misread),
+        ("HATCHZIP_CACHE_KEPT", "1"),
+    ];
+
+    let run = skip(&archive, &out, &env);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("could not be read past the system's cache") && said.contains(DEFLATED),
+        "{said}"
+    );
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+
+    // The next run, reading the byte as it is, completes.
+    let run = skip(&archive, &out, &[("HATCHZIP_STREAM_STEP", STEP)]);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+}
+
 #[test]
 fn folders_after_a_decoder_failure_in_a_7z_block_are_created() {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
