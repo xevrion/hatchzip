@@ -136,6 +136,19 @@ impl Reads {
         self.cache_answered.load(Ordering::Relaxed)
     }
 
+    /// Whether [`Self::from_disk`] holds now.
+    #[cfg(feature = "rar")]
+    pub(super) fn to_disk(&self) -> bool {
+        self.from_disk.load(Ordering::Relaxed) > 0
+    }
+
+    /// Counts in [`Self::cache_answered`] a decoding that read the archive
+    /// through its own handles, which may have been answered by the cache.
+    #[cfg(feature = "rar")]
+    pub(super) fn count_cache_answered(&self) {
+        self.cache_answered.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn reset(&self) {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
@@ -495,6 +508,52 @@ impl Storage {
     /// The file's identity from when it was opened, if it is one file.
     pub(super) fn identity(&self) -> Option<platform::Identity> {
         self.identity
+    }
+
+    /// The identity of the first volume as the handle this run holds on it
+    /// sees it, whatever its name names now.
+    #[cfg(feature = "rar")]
+    pub(super) fn first_identity(&self) -> io::Result<platform::Identity> {
+        platform::file_identity(&self.first())
+    }
+
+    /// Whether `len` bytes at `at` read the same through the system's cache
+    /// as past it, and every read meant to go past it did. A decoder that
+    /// opens the volumes itself, as UnRAR does, reads through the cache, so
+    /// after this its reads of those bytes return what the disk holds.
+    /// Where the bytes differ, the cache held something else, and where a
+    /// read could not go past it, nothing says it did not. A read that
+    /// fails, or comes back short the second time, is an error: the volume
+    /// changed or can't be read, which is not the cache's doing.
+    #[cfg(feature = "rar")]
+    pub(super) fn cache_agrees(&self, at: u64, len: u64) -> io::Result<bool> {
+        let mut cached = self.reader(None);
+        let mut disk = self.reader(None);
+        let (mut a, mut b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+        let end = at.saturating_add(len);
+        cached.pos = at;
+        disk.pos = at;
+        while cached.pos < end {
+            let from = cached.pos;
+            let want = (end - from).min(a.len() as u64) as usize;
+            let (n, through) = cached.read_at_pos(&mut a[..want], false)?;
+            if through {
+                misread_cached(from, &mut a[..n]);
+            }
+            // Second, so that on the systems where it drops the cached
+            // pages first, what is cached after it was read from the disk.
+            let (m, kept) = disk.read_at_pos(&mut b[..n], true)?;
+            if n == 0 || m != n {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "a volume ended early",
+                ));
+            }
+            if kept || a[..n] != b[..n] {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn first(&self) -> RwLockReadGuard<'_, platform::Exclusive> {
@@ -1207,18 +1266,23 @@ fn misread_once(from: u64, read: &mut [u8]) {
 /// With `HATCHZIP_CACHE_KEPT` set, no read can go past the cache, as on a
 /// network share. Release builds ignore both.
 fn misread_cached(from: u64, read: &mut [u8]) {
-    use std::sync::OnceLock;
-    static AT: OnceLock<Option<u64>> = OnceLock::new();
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let at = *AT.get_or_init(|| std::env::var("HATCHZIP_MISREAD_CACHED").ok()?.parse().ok());
-    if let Some(at) = at
+    if let Some(at) = misread_cached_at()
         && at >= from
         && at - from < read.len() as u64
     {
         read[(at - from) as usize] ^= 0x55;
     }
+}
+
+/// The archive offset `HATCHZIP_MISREAD_CACHED` names (see
+/// [`misread_cached`]), in a debug build.
+pub(super) fn misread_cached_at() -> Option<u64> {
+    use std::sync::OnceLock;
+    static AT: OnceLock<Option<u64>> = OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    *AT.get_or_init(|| std::env::var("HATCHZIP_MISREAD_CACHED").ok()?.parse().ok())
 }
 
 fn cache_kept() -> bool {
