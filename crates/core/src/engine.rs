@@ -5237,7 +5237,7 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        match fs::hard_link(&target, &path) {
+        match hard_link(&target, &path) {
             Ok(()) => {}
             // A file appeared at the path after the check above. Falling
             // back to a copy would replace it, so this is refused instead.
@@ -5257,23 +5257,22 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             // file.
             Err(_) => {
                 let part = part_path(&path);
-                // A leftover that can't be removed may share the target's
-                // data, and copying onto it would empty the target.
-                match fs::remove_file(&part) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        return Err(e).with_context(|| {
-                            format!("removing the leftover copy {}", part.display())
-                        });
-                    }
-                    _ => {}
-                }
-                // Linux flushes the copy with its folder's `syncfs`.
-                let copied =
-                    fs::copy(&target, &part).and_then(|_| match platform::SYNC_EACH_FILE {
-                        // Windows flushes only through a handle that can write.
-                        true => fs::OpenOptions::new().write(true).open(&part)?.sync_all(),
+                // Whatever is at the part name was not made here: another
+                // extraction into this folder may be writing a file under
+                // it, and it can be the only copy of bytes that run already
+                // cut from its archive. It is never removed or written to.
+                let mut file = create_part(&part)?;
+                let copied = fs::File::open(&target)
+                    .and_then(|mut from| io::copy(&mut from, &mut file))
+                    // Linux flushes the copy with its folder's `syncfs`.
+                    .and_then(|_| match platform::SYNC_EACH_FILE {
+                        true => file.sync_all(),
                         false => Ok(()),
+                    })
+                    .and_then(|()| {
+                        fs::set_permissions(&part, fs::metadata(&target)?.permissions())
                     });
+                drop(file);
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
                 {
@@ -5296,6 +5295,15 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
         platform::create_symlink(&path, &link.target)?;
     }
     Ok(())
+}
+
+/// Lets the tests take the copy that FAT32 and exFAT get instead of a hard
+/// link on a drive that has them.
+fn hard_link(target: &Path, path: &Path) -> io::Result<()> {
+    if test_knob("HATCHZIP_NO_HARD_LINKS").is_some() {
+        return Err(io::Error::other("simulated: no hard links on this drive"));
+    }
+    fs::hard_link(target, path)
 }
 
 /// Makes a symbolic link where nothing is, and replaces nothing: the way a

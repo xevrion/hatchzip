@@ -1148,6 +1148,57 @@ fn a_file_at_a_pending_links_part_name_is_refused() {
     assert_eq!(fs::read(&archive).unwrap(), before, "the archive changed");
 }
 
+/// A hard link that falls back to a copy, as on FAT32 and exFAT, writes it
+/// under `<name>.hatchzip-part`. A file that appears at that name after the
+/// run started, such as one another extraction into the same folder is
+/// writing, is that run's: it is left as it was and the link waits.
+#[test]
+fn a_link_copy_leaves_a_part_file_it_did_not_create() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "links.tar",
+        tar_bytes(&[
+            Tar::File("a.txt", b"a\n"),
+            Tar::File("b.txt", b"b\n"),
+            Tar::HardLink("h", "a.txt"),
+        ]),
+    );
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success(), "{crashed:?}");
+    assert!(side_files(&archive)[0].exists());
+    let part = out.join("h.hatchzip-part");
+    fs::write(&part, b"bytes only the other run has").unwrap();
+
+    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
+    let run = extract(&archive, &out, &copy);
+    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("h.hatchzip-part already exists"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&part).unwrap(), b"bytes only the other run has");
+    assert!(!out.join("h").exists());
+
+    // Once that file is gone, the same command makes the copy.
+    let kept = tmp.path().join("kept");
+    fs::rename(&part, &kept).unwrap();
+    assert_ok(&extract(&archive, &out, &copy));
+    assert_eq!(fs::read(out.join("h")).unwrap(), b"a\n");
+    assert!(!part.exists());
+    assert_eq!(fs::read(&kept).unwrap(), b"bytes only the other run has");
+}
+
 /// One name past 255 bytes, counting the `.hatchzip-part` it is written
 /// under first, can't be created anywhere.
 #[test]

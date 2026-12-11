@@ -1153,8 +1153,25 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     let mut part = link.as_os_str().to_owned();
     part.push(".hatchzip-part");
     let part = std::path::PathBuf::from(part);
-    let _ = fs::remove_file(&part);
-    fs::write(&part, target.to_string_lossy().as_bytes())?;
+    // A file already at the part name was not made here. Another extraction
+    // into this folder may be writing under it, so it is never removed.
+    let mut file = create_new_no_follow(&part).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(
+            e.kind(),
+            format!(
+                "{} already exists, and HatchZip does not replace a file it did not create. \
+                 Move it, then run the extraction again",
+                part.display()
+            ),
+        ),
+        _ => e,
+    })?;
+    let written = io::Write::write_all(&mut file, target.to_string_lossy().as_bytes());
+    drop(file);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
     fs::rename(&part, link)
 }
 
