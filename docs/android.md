@@ -94,7 +94,9 @@ Three screens and a service:
 3. **Progress**: progress bar, file count, bytes freed, "Pause". When done: "Open folder" (an `ACTION_VIEW` on the output folder, which the system's Files app handles).
 4. `ExtractionService`: the foreground service that owns the native run (see below).
 
-Jetpack Compose with Material 3 is proposed for the screens; the APK size it adds is measured in the first build pull request (see [open questions](#open-questions)).
+The screens use Jetpack Compose with Material 3. The first build pull request measures how much it adds to the APK.
+
+The application ID is `dev.hatchzip.app`, next to the probe's `dev.hatchzip.probe`.
 
 ## Storage Access Framework flow
 
@@ -115,7 +117,7 @@ Android keeps at most 512 persisted grants per app and drops the oldest silently
 
 ### Output folder
 
-The output goes to `Download/<archive name>/`, created by path. The probe confirmed that an app can create a folder in `Download` by path with no permission. If the folder exists and was not made by an earlier run of this archive, the name gets a number (`photos (2)`), as on the desktop. The same `session` checks that refuse an output folder holding a file where the archive has a folder apply unchanged.
+The output goes to `Download/HatchZip/<archive name>/`, created by path. Keeping every extraction under one `HatchZip` folder keeps `Download` itself tidy and makes the app's output easy to find. The probe confirmed that an app can create a folder in `Download` by path with no permission. If the folder exists and was not made by an earlier run of this archive, the name gets a number (`photos (2)`), as on the desktop. The same `session` checks that refuse an output folder holding a file where the archive has a folder apply unchanged.
 
 The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, never a hard-coded `/sdcard`.
 
@@ -237,7 +239,8 @@ The Progress screen shows the file count as well as bytes, since an archive of m
 
 - `arm64-v8a`: every current phone.
 - `x86_64`: the CI emulator and Chromebooks.
-- `armeabi-v7a`: older and Android Go phones. Built by CI already; shipping it is an open question.
+
+Milestone 1 ships these two only. `armeabi-v7a` (older and Android Go phones) is not shipped, but `ci.yml` keeps linting the core for it, so it can be added later.
 
 ### APK size
 
@@ -255,9 +258,9 @@ Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZI
 ### Signing and distribution
 
 - Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.
-- The release key is new, used only for Android, kept outside the repository, and given to `release.yml` as a secret, in the way `SIGN_MACOS` is.
+- The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: CI builds the unsigned release APK, the maintainer signs it with `apksigner` offline, and the signed APK and its checksum are attached to the release.
 - **Google Play** later: Play App Signing with an upload key. The app needs no restricted permission, so no All files access review. The `dataSync` foreground service needs a declaration in the Play Console, and the Data safety form states that no data is collected.
-- **F-Droid** later: without RAR the app has no non-free dependency. F-Droid either builds and signs with its own key, or ships the developer's signature if the build is reproducible. With two signatures, a person cannot move between the Play and F-Droid builds without uninstalling.
+- **F-Droid** later: without RAR the app has no non-free dependency. The build is made reproducible, so F-Droid rebuilds it, checks it matches the maintainer-signed APK, and ships that signature. The GitHub and F-Droid APKs then carry the same signature and update each other. The Play build is signed by Play App Signing, so moving between it and the others still needs an uninstall.
 
 ## Verification plan
 
@@ -295,7 +298,7 @@ It cannot prove:
 
 The app's instrumented tests start with the probe checks the design depends on, run on the device under test against a throwaway file: `PUNCH_HOLE` and `ftruncate` through SAF, `flock` answering `ENOSYS`, the six refused characters, and reopening a persisted grant. A phone that breaks an assumption fails these before any archive is extracted, and the result names the check.
 
-Phones for milestone 1: the maintainer's phone, and the OnePlus 15 and Samsung S25 the probe ran on, if @Xnick417x agrees to run the test build. Testers run the driver below only on archives it generates.
+Phones for milestone 1: the maintainer's phone, and the OnePlus 15 and Samsung S25 the probe ran on, with @Xnick417x invited to review this design and run the test build on them. Testers run the driver below only on archives it generates.
 
 ### `hatchzip-android-ctl`
 
@@ -329,11 +332,12 @@ In:
 - Pick one archive through the system picker.
 - ZIP, 7z and tar, plus the compressed tars the engine already extracts in place.
 - Space check screen.
-- In-place extraction into `Download/<archive name>/`.
+- In-place extraction into `Download/HatchZip/<archive name>/`.
 - Pause, and continue after the app is killed or the phone restarts.
 - Restore a half-extracted archive.
 - Deleting the emptied archive and releasing the grant.
-- English only.
+- English only. The app's strings follow the desktop catalogs' terms in milestone 2.
+- `arm64-v8a` and `x86_64`.
 - A signed test APK in a GitHub release.
 
 Out:
@@ -346,14 +350,5 @@ Out:
 - Extracting several archives at once.
 - Renaming entries Android refuses.
 - A notification after a reboot.
+- `armeabi-v7a`.
 - Translations, Google Play and F-Droid.
-
-## Open questions
-
-1. **Output folder**: `Download/<archive name>/` directly, or `Download/HatchZip/<archive name>/`?
-2. **32-bit ARM**: ship `armeabi-v7a` in milestone 1, or only `arm64-v8a` and `x86_64`?
-3. **UI toolkit**: Jetpack Compose with Material 3 (proposed), or plain Android views for a smaller APK?
-4. **Application ID**: `dev.hatchzip.app`, matching the probe's `dev.hatchzip.probe`?
-5. **Signing key**: who holds the Android release key, and is the F-Droid build meant to be reproducible so one signature covers GitHub and F-Droid?
-6. **Hatch**: invite @Xnick417x to review the design and test the build on their two phones? Their app stays a separate project either way.
-7. **Translations**: milestone 1 in English only, with the app's terms taken from the desktop catalogs later?
