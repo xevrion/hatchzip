@@ -199,6 +199,13 @@ const NETWORK: [u32; 14] = [
 ];
 const FUSE: u32 = 0x6573_5546;
 const OVERLAY: u32 = 0x794C_7630;
+/// File systems stacked on another one, whose pages the kernel's drop leaves
+/// in the cache below them as it does under FUSE and overlay mounts.
+const STACKED: [u32; 3] = [
+    0xF15F,      // eCryptfs
+    0x6175_6673, // aufs
+    0x5DCA_2DF5, // sdcardfs, Android's shared storage before FUSE
+];
 
 /// The largest file `dir`'s file system holds, when that is less than any
 /// archive may need: 4 GiB less one byte on FAT.
@@ -286,8 +293,8 @@ pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
 
 /// Refuses, with `Unsupported`, a file on a file system whose cache the
 /// kernel's own drop does not reach: on FUSE (Android's shared storage
-/// among them) and overlay mounts it drops the upper file's pages and leaves
-/// the lower one's, and on a network share the server and the client keep
+/// among them), overlay and other stacked mounts it drops the upper file's
+/// pages and leaves the lower one's, and on a network share the server and the client keep
 /// caches of their own. The call still succeeds there, so it is asked first.
 pub(crate) fn droppable(file: &File) -> io::Result<()> {
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
@@ -297,7 +304,9 @@ pub(crate) fn droppable(file: &File) -> io::Result<()> {
     }
     match st.f_type as u32 {
         FUSE | OVERLAY => Err(io::ErrorKind::Unsupported.into()),
-        magic if NETWORK.contains(&magic) => Err(io::ErrorKind::Unsupported.into()),
+        magic if NETWORK.contains(&magic) || STACKED.contains(&magic) => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
         _ => Ok(()),
     }
 }
