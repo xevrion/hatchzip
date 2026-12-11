@@ -729,6 +729,18 @@ mod tests {
         vec.iter().map(|v| v & 1 == 1).collect()
     }
 
+    /// The file system `dir` is on and the kernel, for a failure message.
+    fn where_(dir: &Path) -> String {
+        let c = c_path(dir).unwrap();
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        let kind = match unsafe { libc::statfs(c.as_ptr(), &mut st) } {
+            0 => format!("{:#x}", st.f_type as i64),
+            _ => io::Error::last_os_error().to_string(),
+        };
+        let kernel = fs::read_to_string("/proc/version").unwrap_or_default();
+        format!("file system {kind} at {}, {}", dir.display(), kernel.trim())
+    }
+
     /// The second decoding of a damaged entry must read the archive from the
     /// disk. `mincore` shows it does: dropping a range leaves none of its
     /// pages cached, so a read that follows has to go to the disk, and the
@@ -739,7 +751,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hatchzip-uncached-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("archive");
-        let bytes: Vec<u8> = (0..4u32 << 20)
+        let bytes: Vec<u8> = (0..8u32 << 20)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
         fs::write(&path, &bytes).unwrap();
@@ -747,8 +759,10 @@ mod tests {
         // Written back, since a dirty page is written rather than dropped.
         file.sync_all().unwrap();
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        // Starts and ends inside a page, which both have to go as well.
-        let (from, len) = (3 * page + 7, 2 << 20);
+        // Starts and ends inside a page, which both have to go as well, and
+        // far enough from either end of the file that Linux's widening to
+        // 2 MiB folios (`linux::folio_bounds`) leaves pages outside it.
+        let (from, len) = ((3 << 20) + 7, 1 << 20);
         let inside = from / page..(from + len).div_ceil(page);
 
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -757,7 +771,12 @@ mod tests {
 
         super::super::drop_cached(&file, from as u64, len as u64).unwrap();
         let cached = cached_pages(&file, bytes.len());
-        assert!(!cached[inside.clone()].iter().any(|&c| c), "pages left");
+        let kept: Vec<usize> = inside.clone().filter(|&i| cached[i]).collect();
+        assert!(
+            kept.is_empty(),
+            "pages left: {kept:?} of {inside:?}, {}",
+            where_(&dir)
+        );
         assert!(
             cached[0] && cached[cached.len() - 1],
             "pages outside dropped"
@@ -769,7 +788,12 @@ mod tests {
         assert_eq!(n, len);
         assert_eq!(buf, bytes[from..from + len]);
         let cached = cached_pages(&file, bytes.len());
-        assert!(!cached[inside].iter().any(|&c| c), "the read left pages");
+        let kept: Vec<usize> = inside.clone().filter(|&i| cached[i]).collect();
+        assert!(
+            kept.is_empty(),
+            "the read left pages: {kept:?}, {}",
+            where_(&dir)
+        );
         assert!(
             cached[0] && cached[cached.len() - 1],
             "pages outside dropped"

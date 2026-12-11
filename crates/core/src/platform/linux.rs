@@ -254,16 +254,15 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
 /// the handle already open. `O_DIRECT` would also skip the cache, but it
 /// needs a second open of the archive, which may have no path, and reads
 /// whose buffer, offset and length are aligned to what each filesystem
-/// wants. The kernel keeps a page that is only partly inside the range, so
-/// the range is widened to whole pages here. Dirty pages are written back
-/// rather than dropped, so nothing written to the file is lost.
-/// Android has its own, in `android.rs`.
+/// wants. The kernel keeps any folio, a run of pages it caches as one, that
+/// is only partly inside the range, and file systems such as XFS and ext4
+/// cache files in folios of up to 2 MiB, so the range is widened to 2 MiB
+/// boundaries: the extra pages it drops are read again when next needed.
+/// Dirty pages are written back rather than dropped, so nothing written to
+/// the file is lost. Android has its own, in `android.rs`.
 #[cfg(target_os = "linux")]
 pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
-    // SAFETY: sysconf has no preconditions.
-    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
-    let start = offset / page * page;
-    let end = offset.saturating_add(len).next_multiple_of(page);
+    let (start, end) = folio_bounds(offset, len);
     let (Ok(at), Ok(span)) = (
         libc::off_t::try_from(start),
         libc::off_t::try_from(end - start),
@@ -278,6 +277,17 @@ pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
         0 => Ok(()),
         e => Err(io::Error::from_raw_os_error(e)),
     }
+}
+
+/// `offset..offset + len` widened to the folios that hold it (see
+/// [`drop_cached`]). Folios are aligned to their size, and the largest the
+/// page cache makes is 2 MiB, or a page where pages are larger.
+pub(crate) fn folio_bounds(offset: u64, len: u64) -> (u64, u64) {
+    // SAFETY: sysconf has no preconditions.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let grain = page.max(2 << 20);
+    let start = offset / grain * grain;
+    (start, offset.saturating_add(len).next_multiple_of(grain))
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns

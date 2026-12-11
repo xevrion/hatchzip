@@ -143,10 +143,7 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// as `fallocate64` above: 32-bit Android's `off_t` would leave any range
 /// past 2 GiB in the cache.
 pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
-    // SAFETY: sysconf has no preconditions.
-    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
-    let start = offset / page * page;
-    let end = offset.saturating_add(len).next_multiple_of(page);
+    let (start, end) = super::linux::folio_bounds(offset, len);
     let (Ok(at), Ok(span)) = (i64::try_from(start), i64::try_from(end - start)) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
