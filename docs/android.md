@@ -1,0 +1,359 @@
+# HatchZip for Android: design
+
+Status: design for milestone 1, not built yet. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
+
+The Android app is a focused extractor, not a file manager. The person picks an archive (later also through "Open with" or the share sheet), the app checks the space, extracts in place into a folder of its own in `Download`, and continues where it stopped if Android kills the app or the phone restarts. Browsing and managing files is left to other apps.
+
+The app asks for no storage permission. It does not use All files access (`MANAGE_EXTERNAL_STORAGE`), and it has no network permission, like the desktop app.
+
+Read [how-it-works.md](how-it-works.md) first: the journal, the batch commit and the invariant below apply unchanged.
+
+> The journal never claims a file before it is durable, and the archive is never truncated past an entry the journal doesn't claim.
+
+## What the design starts from
+
+Everything below rests on the storage probe in `android/probe` ([#222](https://github.com/xevrion/hatchzip/pull/222)), run on two phones by @Xnick417x and reported on #117. Neither phone had All files access.
+
+| Finding | OnePlus 15, Android 16 | Samsung S25, Android 17 | Consequence |
+|---|---|---|---|
+| `ftruncate` shrink and `PUNCH_HOLE` on a document picked through the system picker | Work, blocks freed | Work, blocks freed | In-place extraction is possible through the Storage Access Framework (SAF), without All files access. |
+| `flock` on shared storage (FUSE) | `ENOSYS` | `ENOSYS` | The lock is a file in app-private storage. |
+| `st_dev` across a reboot | Changed | Stayed the same | An archive is never identified by its device number. |
+| `st_ino` across a reboot | Stayed the same | Stayed the same | The inode is one part of the identity, never all of it. |
+| Hard links and symbolic links on shared storage | Refused (`EACCES`) | Refused | Archives holding links are refused up front. |
+| Names with `: ? * " \| \` | Refused (`EPERM`) | Refused | Refused up front. |
+| A name ending in a dot | | Created, then neither listed as written nor deletable by name | Refused up front. |
+| `Download` folder and case | | Case-insensitive (`a.txt` and `A.TXT` are one file) | Shared storage is treated as case-insensitive. |
+| Persisted SAF grants | 600 taken, 512 kept, the oldest dropped silently | 512 kept | Each grant is released when its run ends. |
+| Reopening a SAF descriptor through `/proc/self/fd/N` | `EACCES` | `EACCES` | A library that only takes a path (UnRAR) cannot read a picked document. |
+| A small file on shared storage | About 3.8 to 4.8 ms flushed, 0.1 ms in app-private storage | About 3 ms with or without a flush (2,000 files: 6.0 s flushed, 6.9 s not) | The per-file cost is FUSE itself; journal commits go to app-private storage, and file flushes are grouped per batch. |
+| App-private folder | Plain f2fs, `flock` works | Same | Journal, records and the lock live there. |
+
+The Android 11 emulator in the probe's CI has a FUSE daemon without `fallocate`, so on Android 11 hole punching can be refused. The engine already handles a filesystem that cannot punch (`platform::punch_hole` returns `Ok(false)`, and the space plan asks for more room).
+
+What is already on `main`:
+
+- `crates/core/src/platform/android.rs`: Android takes `linux.rs` and replaces the lock, the name rule, the flush rule and hole punching.
+- [#285](https://github.com/xevrion/hatchzip/pull/285): the first volume is read and written through the handle the run holds, never reopened by name.
+- [#286](https://github.com/xevrion/hatchzip/pull/286): symbolic links and Android's unusable names are refused before extracting (`unix::android_name_problem`, `SYMLINKS = false`).
+- [#303](https://github.com/xevrion/hatchzip/pull/303): `session::set_state_dir`, and a stand-in lock in the state folder when `flock` answers `ENOSYS`.
+- `ci.yml` lints the core for `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android`, without RAR.
+
+## Prior work: Hatch by @Xnick417x
+
+[Hatch](https://github.com/Xnick417x/hatchzip-android) ([#165](https://github.com/xevrion/hatchzip/issues/165)) is an unofficial Android port built on HatchZip's engine: a Material 3 file manager with in-place extraction, compression, FTP and SFTP. It showed early that the engine runs on Android, and its Android platform code flushes each file and folder on its own instead of relying on `syncfs`, which the official design keeps.
+
+The two differ in scope and in how they reach storage:
+
+| | Hatch | This design |
+|---|---|---|
+| Scope | File manager, archive creation, network | Extractor only |
+| Storage access | All files access, real paths | SAF, no storage permission |
+| Journal | Next to the archive | App-private storage |
+| Bridge | JNI passing JSON (`crates/android`, `crates/driver`) | JNI with a small typed surface (see below) |
+| RAR | Included in its Full flavor | Not in milestone 1 |
+
+Hatch's workspace declares `MIT OR Apache-2.0`, the same as HatchZip. This design copies no code from it. Any later reuse of a file from Hatch is checked against that licence first, keeps its notice, and credits @Xnick417x in the commit and in the app's About screen.
+
+## Architecture
+
+```
+Kotlin UI (Activity, 3 screens)
+        |
+  ExtractionService (foreground service, owns the run)
+        |
+  Native.kt  (the only class with external functions)
+        |
+  crates/android  (cdylib libhatchzip_android.so, JNI, about 10 functions)
+        |
+  crates/core  (session, engine, journal, platform/android.rs)
+```
+
+### JNI, not uniffi
+
+The bridge is written by hand with the `jni` crate.
+
+- The surface is small: open, plan, start, progress, cancel, finish, list runs, release. About ten functions, none called in a tight loop.
+- The archive arrives as a raw file descriptor (`ParcelFileDescriptor.detachFd()`), an `int` that JNI passes as is.
+- uniffi's Kotlin bindings load the library through JNA, which adds a runtime dependency and its own native library per ABI, and a code generator to the build. Neither is needed for ten functions.
+- Progress is polled, not pushed: the engine runs on its own Rust thread and Kotlin reads a progress snapshot every 250 ms. Rust never calls into the JVM, so no Rust thread is ever attached to it.
+- Every exported function runs inside `catch_unwind` and turns an error into a typed result (an error kind plus the core's English message), so a panic never crosses into the JVM.
+
+### Crates
+
+- `crates/core` stays the engine. Android-specific behaviour stays in `platform/android.rs`; the rule of no `cfg(target_os)` outside `platform/` holds.
+- `crates/android` (new): the JNI functions and nothing else. It is a workspace member with `publish = false`, built only for Android targets, with no `rar` feature.
+- `android/app` (new): the Gradle project, Kotlin only.
+
+### Kotlin side
+
+Three screens and a service:
+
+1. **Start**: a "Pick an archive" button, and any half-done run with "Continue" and "Restore".
+2. **Check**: the archive's name and size, the space plan, refused names if any, and "Extract".
+3. **Progress**: progress bar, file count, bytes freed, "Pause". When done: "Open folder" (an `ACTION_VIEW` on the output folder, which the system's Files app handles).
+4. `ExtractionService`: the foreground service that owns the native run (see below).
+
+Jetpack Compose with Material 3 is proposed for the screens; the APK size it adds is measured in the first build pull request (see [open questions](#open-questions)).
+
+## Storage Access Framework flow
+
+### Picking
+
+1. `ACTION_OPEN_DOCUMENT` with `CATEGORY_OPENABLE` and the MIME types `application/zip`, `application/x-7z-compressed`, `application/x-tar` and `application/octet-stream`, since many providers report archives as the latter.
+2. `takePersistableUriPermission(uri, READ | WRITE)`. A run can only continue after a restart if the grant persists.
+3. `contentResolver.openFileDescriptor(uri, "rw")`, then `detachFd()`. The descriptor goes to Rust, which owns it from then on.
+4. Before anything is written, Rust checks that the descriptor is a regular file (`fstat`), opened read and write (`fcntl(F_GETFL)`), and that `ftruncate` to its current length succeeds. A provider that hands out a pipe or a cached copy (cloud storage) fails one of these and is refused with "Copy the archive to this phone first".
+
+### Grants and their release
+
+Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps exactly one grant per unfinished run and none otherwise:
+
+- A grant is released (`releasePersistableUriPermission`) when its run ends: finished, restored, or abandoned by the person.
+- On every start the app compares `persistedUriPermissions` with its run records and releases any grant no record names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
+- Milestone 1 allows one run at a time, so the app holds at most one grant.
+
+### Output folder
+
+The output goes to `Download/<archive name>/`, created by path. The probe confirmed that an app can create a folder in `Download` by path with no permission. If the folder exists and was not made by an earlier run of this archive, the name gets a number (`photos (2)`), as on the desktop. The same `session` checks that refuse an output folder holding a file where the archive has a folder apply unchanged.
+
+The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, never a hard-coded `/sdcard`.
+
+To be confirmed on a phone in milestone 1: whether files created by path show up in other apps without a `MediaScannerConnection.scanFile`.
+
+### Deleting the emptied archive
+
+The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start sees an emptied archive and a finished journal and only deletes the document.
+
+## Journal, state and lock
+
+### Where state lives
+
+`session::set_state_dir(context.filesDir / "hatchzip")` is called once, before anything else, from `Application.onCreate`. Everything the engine keeps goes under it, on app-private f2fs, where a flushed file costs about 0.1 ms:
+
+```
+files/hatchzip/
+  runs/<run-id>/
+    run.json      the document URI, display name, output folder, archive identity
+    journal       the engine's journal (.hatchzip on the desktop)
+    tail          the saved end of the archive (.hatchzip-tail)
+    folders       folder metadata (.hatchzip-folders)
+  locks/<dev>-<ino>   the stand-in lock from #303
+  outputs/            the engine's records of output folders
+```
+
+`<run-id>` is random, chosen when the run starts. On the desktop `journal::Paths::for_archive` puts these files next to the archive, and a journal in a folder of its own is never resumed (`Paths::beside_archive`). Milestone 1 adds a second kind of `Paths` for a held archive, kept in the state folder and resumable, whose record in `chosen` names the run. That is core work, tested on Linux CI like the rest of the journal.
+
+Uninstalling the app deletes `files/`, and with it the journal of any unfinished run. The half-extracted archive and the files already out stay in `Download`. This is shown on the Progress screen while a run is paused.
+
+### Identifying the archive without `st_dev`
+
+A run is matched to its archive by, in order:
+
+1. The document URI in `run.json`, reopened through the persisted grant.
+2. `st_ino`, which stayed the same across a reboot on both phones.
+3. The length, which must equal the journal's committed length.
+4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here.
+
+`st_dev` is not compared. A mismatch in any of the four refuses to continue and says which, as on the desktop.
+
+### Lock
+
+Shared storage answers `ENOSYS` to `flock`, so `platform::open_exclusive` falls back to locking `locks/<dev>-<ino>` in the state folder (#303). The device number is stable for the life of the process, which is all a lock needs. The app also runs one extraction at a time.
+
+## Names and case
+
+Before the archive is touched, the engine refuses an archive with:
+
+- a name containing `: ? * " | \`, or ending in a dot (`unix::android_name_problem`);
+- a name longer than 255 bytes minus the `.hatchzip-part` suffix;
+- a symbolic or hard link (`SYMLINKS = false`; shared storage refuses both).
+
+The Check screen lists the first refused names and says that nothing was changed. Renaming entries on the way out is out of milestone 1.
+
+Shared storage is treated as case-insensitive on every phone, since Samsung's `Download` is and others may be. Two entries that differ only in case are handled the way the desktop handles them on a case-insensitive folder (`session::case_sensitive` answers false). Milestone 1 makes `platform::android::case_sensitive` answer false for shared storage instead of relying on the ext4 casefold check in `linux.rs`, which cannot see through FUSE.
+
+## RAR: out of milestone 1
+
+UnRAR opens archives only by path. A SAF document has no path the app may open, and `/proc/self/fd/N` cannot be reopened (`EACCES` on both phones). Possible routes after milestone 1, each needing its own measurement and decision:
+
+- Patch UnRAR's file layer to read from a descriptor. Needs a reading of the UnRAR licence for modified sources, and is a fork to maintain.
+- A MediaStore descriptor, which Samsung let the app reopen through `/proc/self/fd` but the OnePlus did not. Not portable.
+- A separate build with All files access, as Hatch does. Google Play restricts that permission, and it is the opposite of this design's starting point.
+
+F-Droid treats UnRAR as non-free, so an F-Droid build would leave RAR out in any case.
+
+## Foreground service and resume
+
+### While running
+
+- The run lives in `ExtractionService`, a foreground service of type `dataSync`, never in an Activity or ViewModel. It holds a partial wake lock while the engine runs, so the screen turning off does not stall it.
+- The notification shows progress and a "Pause" action. Pause sets the engine's cancel flag; the engine stops at the next batch boundary, after the journal commit, as on the desktop.
+- Android 15 and later allow `dataSync` services 6 hours in 24, then call `Service.onTimeout`. The service treats that exactly like Pause and calls `stopSelf` within the few seconds allowed. The run continues the next time the person opens the app, which resets the timer.
+
+### After the app is killed or the phone restarts
+
+Nothing restarts on its own. Android 15 does not allow a `BOOT_COMPLETED` receiver to start a `dataSync` service, and a run that resumes without the person seeing it is not wanted for a tool that destroys its input. Instead:
+
+1. On start, the app lists `runs/`. A run whose journal exists is shown on the Start screen with "Continue" and "Restore".
+2. "Continue" reopens the URI through the grant, checks the identity above, deletes files a crashed batch wrote but never committed (as the desktop does before its space check), runs the space plan again, and starts the service.
+3. "Restore" uses the engine's existing restore (`crates/core/src/restore.rs`), which turns the half-extracted archive back into a normal one with what is left in it.
+
+A notification after a reboot ("An extraction is paused. Tap to continue") is out of milestone 1.
+
+## Space check
+
+The Check screen shows `session::plan` for the picked archive and the output folder:
+
+- **Free space**: `statvfs` on the output folder, minus files an earlier crashed batch left. `StorageManager.getAllocatableBytes` is shown next to it when it is larger, since Android can clear other apps' caches; the run is never planned on that larger figure.
+- **Needed**: `SpacePlan::in_place_needs` plus `keep_free`, a reserve like the desktop app's.
+- **Verdict**: "Fits" or "Needs X more". When `solid_block_bound` is set, the screen says one large block can only be freed once it is fully out. When `archive_kept_whole` is set (a compressed stream on storage that cannot punch, as on Android 11), it says the archive stays whole until the end.
+- `reclaims` is false when the archive is on an SD card and the output is on internal storage. Milestone 1 then offers only an extraction that keeps the archive, if it fits, and says why.
+
+All numbers come from the engine, so the app and the command line never disagree.
+
+## Flushes on FUSE
+
+The probe showed about 3 ms per small file on shared storage on the S25 with or without a flush, so the cost is the FUSE layer, not the flush. Batching cannot remove it, but it keeps flushes from adding to it:
+
+- `platform::android::SYNC_EACH_FILE` stays true: `syncfs` does not reach the disk through FUSE.
+- Files are flushed at the end of each batch rather than as each is written (`DEFER_FILE_SYNC`, as on Windows), so the engine's worker threads overlap FUSE round trips. Whether FUSE serves them in parallel is measured on both phones before this is turned on.
+- Each output folder is flushed once per batch, not once per file.
+- The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
+- Batches keep the engine's limits (512 units or 2 GiB).
+
+The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see.
+
+## Build and CI
+
+### Toolchain
+
+- Rust 1.95 from `rust-toolchain.toml`, built with [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) from a Gradle task, into `android/app/src/main/jniLibs`.
+- The NDK version is pinned in `android/app/build.gradle.kts`. Native libraries are linked with `-z max-page-size=16384` for 16 KB page devices, as the probe already is.
+- `minSdk` 30 (Android 11), the oldest version the probe and the core's Android lint target. `targetSdk` follows Play's current requirement.
+- Release profile: `opt-level = 3`, `lto = "thin"`, `strip = true`, `panic = "unwind"` (the bridge catches panics).
+
+### ABIs
+
+- `arm64-v8a`: every current phone.
+- `x86_64`: the CI emulator and Chromebooks.
+- `armeabi-v7a`: older and Android Go phones. Built by CI already; shipping it is an open question.
+
+### APK size
+
+Not measured yet: nothing is built during the design phase. The first build pull request reports the measured size of each ABI's library and of the APK, and the README quotes those figures only.
+
+### CI
+
+A new workflow, `android.yml`, on pull requests touching `android/app`, `crates/android` or `crates/core`:
+
+1. **Build**: `cargo clippy` and `cargo test` for `crates/android` on the host, then the debug and release APKs through Gradle. A step fails the build if the manifest asks for any permission beyond `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS` and `WAKE_LOCK`, in the way the probe's build refuses any permission at all. `INTERNET` and `MANAGE_EXTERNAL_STORAGE` are never allowed.
+2. **Emulator**: see [Emulator in CI](#emulator-in-ci).
+
+Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZIP_ANDROID_RULES` forcing Android's name rules in debug builds.
+
+### Signing and distribution
+
+- Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.
+- The release key is new, used only for Android, kept outside the repository, and given to `release.yml` as a secret, in the way `SIGN_MACOS` is.
+- **Google Play** later: Play App Signing with an upload key. The app needs no restricted permission, so no All files access review. The `dataSync` foreground service needs a declaration in the Play Console, and the Data safety form states that no data is collected.
+- **F-Droid** later: without RAR the app has no non-free dependency. F-Droid either builds and signs with its own key, or ships the developer's signature if the build is reproducible. With two signatures, a person cannot move between the Play and F-Droid builds without uninstalling.
+
+## Verification plan
+
+The rule from `AGENTS.md` applies: a behaviour is not finished until it ran for real, with a real archive extracted, the output compared byte for byte, and the crash tests passing.
+
+### Engine tests on Linux CI
+
+Every core change in milestone 1 comes with tests in `crates/core`, run on Linux, macOS and Windows in `ci.yml`:
+
+- opening from a held descriptor whose path is gone (the archive renamed away after opening);
+- crash and resume with `HATCHZIP_CRASH_AT` and `HATCHZIP_CRASH_AFTER` with the journal in the state folder;
+- resume refused when the inode, length or volume binding does not match, and accepted when only the device number changed;
+- the "emptied, not deleted" end state, and a kill between it and the deletion;
+- Android names and case handling with `HATCHZIP_ANDROID_RULES` and `HATCHZIP_IGNORE_CASE`.
+
+### Emulator in CI
+
+The emulator job runs the app's instrumented tests on API 30 and API 36, the two levels the probe already measures in CI: API 30 because its FUSE has no `fallocate`, so it exercises the path without hole punching, and API 36 as the current target.
+
+An emulator can prove:
+
+- the SAF flow end to end: pick, persist the grant, open `"rw"`, extract, delete the document, release the grant;
+- kill and resume through the real app process;
+- the names shared storage refuses, since the emulator's shared storage is FUSE too;
+- byte-for-byte output.
+
+It cannot prove:
+
+- vendor behaviour, such as Samsung's case-insensitive `Download` (forced in tests with `HATCHZIP_IGNORE_CASE` instead);
+- timing on real flash, including the per-file FUSE cost;
+- power loss: killing a process leaves the page cache intact, a power cut does not;
+- vendor background killers that stop foreground services more eagerly than stock Android.
+
+### Probe-backed tests on real phones
+
+The app's instrumented tests start with the probe checks the design depends on, run on the device under test against a throwaway file: `PUNCH_HOLE` and `ftruncate` through SAF, `flock` answering `ENOSYS`, the six refused characters, and reopening a persisted grant. A phone that breaks an assumption fails these before any archive is extracted, and the result names the check.
+
+Phones for milestone 1: the maintainer's phone, and the OnePlus 15 and Samsung S25 the probe ran on, if @Xnick417x agrees to run the test build. Testers run the driver below only on archives it generates.
+
+### `hatchzip-android-ctl`
+
+The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/app/verify/`. Same rules: it only works on archives it generates, every subcommand prints one JSON object, and evidence goes to `.verify-artifacts/`. It drives a phone or emulator over `adb`:
+
+1. **generate**: makes ZIP, 7z (default and `-ms=<size>`) and tar archives on the host from random files, with the same generators as `hatchzip-ctl`, and pushes them to `Download/hatchzip-verify/`.
+2. **open**: hands the archive to the debug build through the real SAF path. The intended route is an `ACTION_VIEW` intent with a `content://` URI for the pushed file and the grant flags; if the shell user cannot grant one on a given Android version, the driver picks the file in the system picker through UiAutomator instead. The driver pull request establishes which works on API 30, API 36 and the test phones.
+3. **extract**: confirms the Check screen and starts the run.
+4. **kill**: kills the app process mid-run, either at a random time or at a chosen point through the engine's crash knobs (`HATCHZIP_CRASH_AT`, `HATCHZIP_CRASH_AFTER`), which the debug build passes to the engine from an intent extra.
+5. **resume**: starts the app, taps "Continue", repeats kill and resume a given number of times.
+6. **compare**: pulls the output folder and compares every file with the generated sources byte for byte, checks that the archive document is gone, and that the app holds no persisted grant afterwards.
+
+### How each milestone 1 pull request proves its part
+
+| Pull request | Proof |
+|---|---|
+| Core: open from a held descriptor | Linux tests above; `hatchzip-ctl drive resume-after-crash` still passes. |
+| Core: journal in the state folder for a held archive, identity without `st_dev` | Linux crash and resume tests; refusal tests for each identity field. |
+| Core: "emptied" end state for front ends that delete the archive themselves | Linux tests including a kill before the deletion. |
+| Core: Android case handling and deferred per-file flushes | Linux tests with the knobs; timings from both phones pasted in the pull request before `DEFER_FILE_SYNC` is turned on. |
+| `crates/android` and the `android/app` skeleton | CI builds the APKs; host tests for the bridge; the manifest permission check; the measured APK and library sizes in the description. |
+| Picker, grants, output folder, Check screen | Emulator job; screenshots of the Check screen for a fitting and a non-fitting archive. |
+| Foreground service, Pause, `onTimeout`, resume on start | Emulator job with kill and resume; `onTimeout` forced with `adb shell cmd activity` on API 36 if the image allows it, otherwise stated as not verified. |
+| `hatchzip-android-ctl` and the emulator workflow | The workflow's own run, with its evidence uploaded as an artifact. |
+| Test build | `hatchzip-android-ctl` runs on at least two real phones, results attached to #117. |
+
+## Milestone 1
+
+In:
+
+- Pick one archive through the system picker.
+- ZIP, 7z and tar, plus the compressed tars the engine already extracts in place.
+- Space check screen.
+- In-place extraction into `Download/<archive name>/`.
+- Pause, and continue after the app is killed or the phone restarts.
+- Restore a half-extracted archive.
+- Deleting the emptied archive and releasing the grant.
+- English only.
+- A signed test APK in a GitHub release.
+
+Out:
+
+- RAR.
+- Split archives (each volume needs its own grant, and the 512 grant cap needs a plan first).
+- Encrypted archives.
+- "Open with" and the share sheet (milestone 2).
+- Output anywhere other than `Download`, and SD cards as output.
+- Extracting several archives at once.
+- Renaming entries Android refuses.
+- A notification after a reboot.
+- Translations, Google Play and F-Droid.
+
+## Open questions
+
+1. **Output folder**: `Download/<archive name>/` directly, or `Download/HatchZip/<archive name>/`?
+2. **32-bit ARM**: ship `armeabi-v7a` in milestone 1, or only `arm64-v8a` and `x86_64`?
+3. **UI toolkit**: Jetpack Compose with Material 3 (proposed), or plain Android views for a smaller APK?
+4. **Application ID**: `dev.hatchzip.app`, matching the probe's `dev.hatchzip.probe`?
+5. **Signing key**: who holds the Android release key, and is the F-Droid build meant to be reproducible so one signature covers GitHub and F-Droid?
+6. **Hatch**: invite @Xnick417x to review the design and test the build on their two phones? Their app stays a separate project either way.
+7. **Translations**: milestone 1 in English only, with the app's terms taken from the desktop catalogs later?
