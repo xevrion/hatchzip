@@ -75,6 +75,33 @@ fn numbered_set(root: &Path) -> (PathBuf, Vec<PathBuf>) {
     (parts[0].clone(), parts)
 }
 
+/// `a/game.7z.001` and `.002`, and `b/game.7z.003` and `.004`: a 7z with a
+/// block for each file, cut into four.
+fn sevenz_set(root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    for (name, data) in &files() {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    let parts: Vec<PathBuf> = bytes
+        .chunks(bytes.len().div_ceil(4))
+        .enumerate()
+        .map(|(i, chunk)| {
+            let path = if i < 2 { &a } else { &b }.join(format!("game.7z.{:03}", i + 1));
+            std::fs::write(&path, chunk).unwrap();
+            path
+        })
+        .collect();
+    assert_eq!(parts.len(), 4);
+    (parts[0].clone(), parts)
+}
+
 /// `a/game.z01`, and every later segment, the `.zip` too, in `b`: a native
 /// split ZIP cut at every local header and at the central directory.
 fn split_zip(root: &Path) -> (PathBuf, Vec<PathBuf>) {
@@ -364,6 +391,160 @@ fn stray_flow() {
     ui.hide().unwrap();
 }
 
+/// A part picked for the set that belongs to another archive of the same
+/// name: the set does not read whole, and the prompt for the part after it
+/// is cancelled. Opening the set again asks for that part afresh instead of
+/// keeping the wrong one and blaming the next.
+fn wrong_pick_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, parts) = numbered_set(tmp.path());
+    let other = tmp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let mut decoy_files = Files::new();
+    decoy_files.insert("other/file.bin".into(), noise(300_000, 99));
+    let decoy_bytes = zip_bytes(&decoy_files);
+    let decoy = other.join("game.zip.003");
+    std::fs::write(&decoy, &decoy_bytes[..decoy_bytes.len() / 2]).unwrap();
+    let mut all = parts.clone();
+    all.push(decoy.clone());
+    let before = snapshot(&all);
+    let (ui, drops) = window();
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    main_window::answer_part_picker(move |expected| {
+        let name = expected.file_name().unwrap().to_string_lossy().into_owned();
+        let answer = (name == "game.zip.003").then(|| decoy.clone());
+        seen.borrow_mut().push(name);
+        answer
+    });
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the set with a wrong part", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert_eq!(*asked.borrow(), ["game.zip.003", "game.zip.004"]);
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+
+    let requests = pick_from(&tmp.path().join("b"));
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the set with the right part", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert_eq!(
+        *requests.borrow(),
+        ["game.zip.003"],
+        "the wrong pick was kept"
+    );
+    assert_unchanged(&before);
+    ui.hide().unwrap();
+}
+
+/// One file given for two parts: the second prompt names another part, so
+/// the file is not taken for it, and nothing is touched.
+fn one_file_for_two_parts_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, parts) = numbered_set(tmp.path());
+    // `.004` in a third folder, so it is asked for after `.003`.
+    let c = tmp.path().join("c");
+    std::fs::create_dir(&c).unwrap();
+    std::fs::rename(&parts[3], c.join("game.zip.004")).unwrap();
+    let mut parts = parts;
+    parts[3] = c.join("game.zip.004");
+    let before = snapshot(&parts);
+    let (ui, drops) = window();
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (seen, third) = (asked.clone(), parts[2].clone());
+    main_window::answer_part_picker(move |expected| {
+        seen.borrow_mut()
+            .push(expected.file_name().unwrap().to_string_lossy().into_owned());
+        Some(third.clone())
+    });
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the refused second pick", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert_eq!(*asked.borrow(), ["game.zip.003", "game.zip.004"]);
+    assert_eq!(
+        ui.get_error_text(),
+        "The archive does not read whole without part game.zip.004. If it has that part, \
+         reopen the archive and select it."
+    );
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+    ui.hide().unwrap();
+}
+
+/// A part picked with its name in another case stands for it where names
+/// ignore case (Windows, macOS), in the window and in the engine alike, and
+/// is not taken where they don't (Linux).
+fn other_case_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, parts) = numbered_set(tmp.path());
+    let picked = tmp.path().join("b/GAME.ZIP.003");
+    std::fs::rename(&parts[2], &picked).unwrap();
+    // What the filesystem says, not what the code under test thinks.
+    let folds = parts[2].exists();
+    let (ui, drops) = window();
+    let answer = picked.clone();
+    main_window::answer_part_picker(move |_| Some(answer.clone()));
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the set with a part in another case", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    let expected = if folds { Screen::Opened } else { Screen::Error };
+    assert_eq!(ui.get_screen(), expected, "{}", ui.get_error_text());
+    assert_no_side_files(&first);
+    ui.hide().unwrap();
+}
+
+/// A compressed tar set that does not read whole is not asked about: its
+/// parts can only be extracted from one folder, and the window says so.
+fn compressed_tar_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("game.tar.gz.001");
+    // A gzip stream of one stored deflate block that is not the last, so
+    // the stream is cut short where this part ends.
+    let mut bytes = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let block = vec![0u8; 1024];
+    let len = block.len() as u16;
+    bytes.push(0);
+    bytes.extend(len.to_le_bytes());
+    bytes.extend((!len).to_le_bytes());
+    bytes.extend(&block);
+    std::fs::write(&first, &bytes).unwrap();
+    let before = snapshot(std::slice::from_ref(&first));
+    let (ui, drops) = window();
+    let requests = pick_from(tmp.path());
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the refused compressed tar", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    assert!(
+        ui.get_error_text()
+            .contains("is a compressed tar, whose parts can only be extracted from one folder"),
+        "{}",
+        ui.get_error_text()
+    );
+    assert_unchanged(&before);
+    ui.hide().unwrap();
+}
+
 /// A file named like the first part of a set that is no archive at all is
 /// refused as it was, with no part asked for.
 fn not_an_archive_flow() {
@@ -386,10 +567,12 @@ fn not_an_archive_flow() {
 }
 
 /// A run on picked parts that stopped goes on with the parts where it found
-/// them: opening the first part again asks for nothing.
-fn resume_flow() {
+/// them: opening the first part again asks for nothing. With `moved`, a
+/// part still needed was moved to another folder since, and is asked for
+/// and used there.
+fn resume_flow(moved: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let (first, parts) = numbered_set(tmp.path());
+    let (first, mut parts) = numbered_set(tmp.path());
     let out = tmp.path().join("out");
     let (_, paths) = session::locate(&first).unwrap();
     let State::Fresh(job, output) = session::open_in_place_volumes(
@@ -404,9 +587,18 @@ fn resume_flow() {
     };
     drop(session::begin(&job, &paths, output, false, None).unwrap());
     drop(job);
+    let answers = if moved {
+        let c = tmp.path().join("c");
+        std::fs::create_dir(&c).unwrap();
+        std::fs::rename(&parts[3], c.join("game.zip.004")).unwrap();
+        parts[3] = c.join("game.zip.004");
+        c
+    } else {
+        tmp.path().join("b")
+    };
 
     let (ui, drops) = window();
-    let requests = pick_from(&tmp.path().join("b"));
+    let requests = pick_from(&answers);
     drop_on(&drops, &first);
     let w = ui.as_weak();
     wait_until("the resume plan", move || {
@@ -414,7 +606,11 @@ fn resume_flow() {
         ui.get_screen() == Screen::Error || (ui.get_mode() == Mode::Resume && ui.get_plan().ready)
     });
     assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
-    assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    if moved {
+        assert_eq!(*requests.borrow(), ["game.zip.004"]);
+    } else {
+        assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    }
     click(&ui, "Resume extraction");
     let w = ui.as_weak();
     wait_until("the resumed extraction", move || {
@@ -459,7 +655,19 @@ fn parts_in_another_folder() {
         "Part game.zip is still missing. Reopen the archive to try again.",
         None,
     );
+    flow(
+        sevenz_set,
+        "game.7z.003",
+        "The archive does not read whole without part game.7z.003. If it has that part, \
+         reopen the archive and select it.",
+        Some("7z archive"),
+    );
     stray_flow();
+    wrong_pick_flow();
+    one_file_for_two_parts_flow();
+    other_case_flow();
     not_an_archive_flow();
-    resume_flow();
+    compressed_tar_flow();
+    resume_flow(false);
+    resume_flow(true);
 }

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::storage::{self, Reads};
 use hatchzip_core::engine::Job;
 use hatchzip_core::human;
 use hatchzip_core::session::{self, Output, State, display_name};
@@ -128,10 +128,19 @@ impl PartSelection {
     fn ends_early(&self, error: anyhow::Error) -> anyhow::Error {
         use hatchzip_core::archive::{
             MissingVolume, MovedVolume, PartsEndEarly, PasswordNeeded, StrayVolume, WrongPassword,
-            named_format, storage,
+            is_compressed_tar, named_format, parts_in_one_folder,
         };
+        use std::io::ErrorKind;
 
+        // A file the system would not let us read, or one another program
+        // holds, says so itself; the set is not the cause.
+        let refused_read = error.chain().any(|e| {
+            e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                !matches!(io.kind(), ErrorKind::UnexpectedEof | ErrorKind::InvalidData)
+            })
+        });
         if !self.selected.is_empty()
+            || refused_read
             || error.is::<MissingVolume>()
             || error.is::<MovedVolume>()
             || error.is::<PartsEndEarly>()
@@ -143,14 +152,23 @@ impl PartSelection {
         }
         // Only for a set whose name claims an archive format: anything else
         // named `.001` is no archive to ask more parts of.
-        let next = session::locate(&self.archive)
+        let Some((primary, format, next)) = session::locate(&self.archive)
             .ok()
-            .filter(|(primary, paths)| !paths.exists() && named_format(primary).is_some())
-            .and_then(|(primary, _)| storage::part_after_found(&primary));
-        match next {
-            Some(next) => error.context(PartsEndEarly { next }),
-            None => error,
+            .filter(|(_, paths)| !paths.exists())
+            .and_then(|(primary, _)| {
+                let format = named_format(&primary)?;
+                let next = storage::part_after_found(&primary)?;
+                Some((primary, format, next))
+            })
+        else {
+            return error;
+        };
+        // Its parts can't be picked from other folders, so asking for one
+        // would only end in this.
+        if is_compressed_tar(format) {
+            return error.context(parts_in_one_folder(&primary));
         }
+        error.context(PartsEndEarly { next })
     }
 }
 
@@ -806,8 +824,13 @@ impl App {
         }
         match result {
             Err(error) => {
-                use hatchzip_core::archive::{MissingVolume, MovedVolume, PartsEndEarly};
+                use hatchzip_core::archive::{
+                    MissingVolume, MovedVolume, PartsEndEarly, RAR, named_format,
+                };
 
+                // RAR volumes say themselves whether more follow; the engine's
+                // advice about a next part is for the command line there.
+                let rar = named_format(&storage::first_volume(&selection.archive)) == Some(RAR);
                 // A part the engine knows is missing, or the one a set that
                 // ends early would read next, which may not exist: the
                 // archive may be damaged instead.
@@ -822,6 +845,7 @@ impl App {
                     .or_else(|| {
                         error
                             .downcast_ref::<PartsEndEarly>()
+                            .filter(|_| !rar)
                             .map(|early| (early.next.clone(), true))
                     });
                 if let Some((expected, guessed)) = wanted {
@@ -892,13 +916,14 @@ impl App {
         if generation != self.generation.get() {
             return;
         }
-        // Keep the earlier picks if the next choice is cancelled or fails to open.
-        self.picked_parts
-            .borrow_mut()
-            .clone_from(&selection.selected);
-        let Some(path) =
-            answer.filter(|path| path.is_file() && path.file_name() == expected.file_name())
-        else {
+        // Picks are kept only for an open that succeeds: one that did not
+        // may be a part of another archive with the same name, and keeping it
+        // would blame every later attempt on the part asked for after it.
+        let same_name = |path: &Path| match (path.file_name(), expected.file_name()) {
+            (Some(picked), Some(wanted)) => storage::same_part_name(picked, wanted),
+            _ => false,
+        };
+        let Some(path) = answer.filter(|path| path.is_file() && same_name(path)) else {
             let ui = self.ui();
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
@@ -919,9 +944,7 @@ impl App {
             ui.set_screen(Screen::Error);
             return;
         };
-        selection
-            .selected
-            .retain(|p| p.file_name() != path.file_name());
+        selection.selected.retain(|p| !same_name(p));
         selection.selected.push(path);
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {

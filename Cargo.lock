@@ -2067,6 +2067,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "slint",
  "slint-build",
  "sys-locale",

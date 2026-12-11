@@ -146,18 +146,27 @@ impl Storage {
         let mut choices = HashMap::with_capacity(selected.len());
         for path in selected {
             let path = std::path::absolute(path)?;
-            let name = path.file_name().context("Select a volume file")?;
-            if naming.continuation(&path).is_none() {
+            path.file_name().context("Select a volume file")?;
+            // Keyed by the name the volume has in the set, which a file
+            // given in another case stands for where names ignore case.
+            let name = naming
+                .continuation(&path)
+                .and_then(|i| match i {
+                    usize::MAX => naming.last(),
+                    i => naming.volume(i),
+                })
+                .and_then(|v| v.file_name().map(std::ffi::OsStr::to_os_string));
+            let Some(name) = name else {
                 bail!(
                     "{} is not a later volume of {}",
                     path.display(),
                     primary.display()
                 );
-            }
+            };
             if !path.is_file() {
                 bail!("{} is not an available volume file", path.display());
             }
-            if let Some(earlier) = choices.insert(name.to_os_string(), path.clone())
+            if let Some(earlier) = choices.insert(name, path.clone())
                 && !crate::fsutil::same_path(&earlier, &path)
             {
                 bail!(
@@ -258,14 +267,13 @@ impl Storage {
     }
 
     /// The name the volume after the last one would have, next to the first
-    /// one, for a set whose names say nothing about how many there are
-    /// (`.001`). A split ZIP's names do: it ends with its `.zip`. RAR
-    /// volumes say themselves whether more follow, and name the next one
-    /// as a [`super::MissingVolume`].
+    /// one, for a set whose names say nothing about how many there are. A
+    /// split ZIP's names do: it ends with its `.zip`.
     pub(crate) fn volume_after_last(&self) -> Option<PathBuf> {
-        match VolumeNaming::of_first(self.primary())? {
-            naming @ VolumeNaming::Numbered { .. } => naming.volume(self.parts.len()),
-            _ => None,
+        let naming = VolumeNaming::of_first(self.primary())?;
+        match naming.last() {
+            Some(_) => None,
+            None => naming.volume(self.parts.len()),
         }
     }
 
@@ -1011,12 +1019,25 @@ pub fn names_first_volume(path: &Path) -> bool {
     VolumeNaming::of_first(path).is_some()
 }
 
+/// Whether a file named `picked` stands for the part named `expected`, as
+/// the engine matches the parts given to it: in any case on Windows and
+/// macOS, as written on Linux.
+pub fn same_part_name(picked: &std::ffi::OsStr, expected: &std::ffi::OsStr) -> bool {
+    crate::fsutil::same_name(picked, expected)
+}
+
 /// The name of the part after the last one found next to `primary`, for a
 /// split set whose names don't say how many parts it has (`.7z.001`). Such
 /// a set that does not read whole may go on in a part kept somewhere else.
-/// `None` for any other archive.
+/// `None` for any other archive. RAR volumes say themselves whether more
+/// follow, and name the next one as a [`super::MissingVolume`].
 pub fn part_after_found(primary: &Path) -> Option<PathBuf> {
-    VolumeNaming::of_first(primary)?;
+    if !matches!(
+        VolumeNaming::of_first(primary)?,
+        VolumeNaming::Numbered { .. }
+    ) {
+        return None;
+    }
     Storage::open(primary, false).ok()?.volume_after_last()
 }
 
@@ -1427,12 +1448,19 @@ impl VolumeNaming {
                 Some(disk) => disk,
                 None => {
                     let last = self.last()?;
-                    return (last.file_name() == Some(name)).then_some(usize::MAX);
+                    let same = last
+                        .file_name()
+                        .is_some_and(|l| crate::fsutil::same_name(l, name));
+                    return same.then_some(usize::MAX);
                 }
             },
         };
-        (index > 0 && self.volume(index).as_deref().and_then(Path::file_name) == Some(name))
-            .then_some(index)
+        let same = self
+            .volume(index)
+            .as_deref()
+            .and_then(Path::file_name)
+            .is_some_and(|v| crate::fsutil::same_name(v, name));
+        (index > 0 && same).then_some(index)
     }
 }
 
@@ -1725,6 +1753,43 @@ mod tests {
         assert_eq!(zip.continuation(&there.join("game.7z.002")), None);
         assert!(VolumeNaming::of_first(&here.join("game.z02")).is_none());
         assert!(split.last().is_none() && rar.last().is_none());
+    }
+
+    /// The part after the last one found is named for RAR and `.001` sets,
+    /// for the advice that goes with a set that does not read whole, and not
+    /// for a split ZIP, which ends with its `.zip`. The app's guess at a part
+    /// kept elsewhere is for `.001` sets alone: RAR volumes say themselves
+    /// whether more follow.
+    #[test]
+    fn the_part_after_the_last_one_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for name in [
+            "set.part1.rar",
+            "set.part2.rar",
+            "game.7z.001",
+            "game.7z.002",
+        ] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        for name in ["pack.z01", "pack.zip"] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        let after = |first: &str| {
+            Storage::open(&d.join(first), false)
+                .unwrap()
+                .volume_after_last()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        assert_eq!(after("set.part1.rar").as_deref(), Some("set.part3.rar"));
+        assert_eq!(after("game.7z.001").as_deref(), Some("game.7z.003"));
+        assert_eq!(after("pack.z01"), None);
+        assert_eq!(
+            part_after_found(&d.join("game.7z.001")),
+            Some(d.join("game.7z.003"))
+        );
+        assert_eq!(part_after_found(&d.join("set.part1.rar")), None);
+        assert_eq!(part_after_found(&d.join("pack.z01")), None);
     }
 
     /// Volumes given from other folders are found by name, the ones not

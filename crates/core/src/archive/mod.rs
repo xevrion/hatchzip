@@ -646,18 +646,8 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
-    // A set picked from several folders commits whole units, and its
-    // journal never holds a resume point inside one. A compressed tar is one
-    // stream that records such points as it goes, so it is refused here,
-    // before anything is touched, rather than left unable to resume.
-    if storage.selected_volumes()
-        && [targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&name.as_str())
-    {
-        bail!(
-            "{} is a compressed tar, whose parts can only be extracted from one folder. Put \
-             every part next to the first one and try again. Nothing was modified",
-            storage.primary().display()
-        );
+    if storage.selected_volumes() && is_compressed_tar(&name) {
+        return Err(parts_in_one_folder(storage.primary()));
     }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password, names),
@@ -1047,6 +1037,25 @@ pub fn detect(path: &Path) -> Option<&'static str> {
         return zip_has_an_index(path).then_some("zip");
     }
     None
+}
+
+/// Whether `format` is a compressed tar, one stream whose parts can only be
+/// extracted from one folder: see [`parts_in_one_folder`].
+pub fn is_compressed_tar(format: &str) -> bool {
+    [targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&format)
+}
+
+/// Why the parts of the compressed tar whose first part is `primary` can't
+/// be picked from several folders: a set picked so commits whole units, and
+/// its journal never holds a resume point inside one, which the one stream
+/// of a compressed tar records as it goes. Refused before anything is
+/// touched, rather than left unable to resume.
+pub fn parts_in_one_folder(primary: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} is a compressed tar, whose parts can only be extracted from one folder. Put every \
+         part next to the first one and try again. Nothing was modified",
+        primary.display()
+    )
 }
 
 /// The format `path` holds if its name claims an archive format and its

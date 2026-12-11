@@ -52,6 +52,16 @@ pub fn fold_name(name: &str) -> String {
     folded.nfd().collect()
 }
 
+/// Whether two file names are the same name where names are usually
+/// compared: in any case on Windows and macOS, as written on Linux. For a
+/// part of a split archive picked in a dialog, which may show the name in
+/// another case than the set's first part has.
+pub fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    a == b
+        || (platform::IGNORES_NAME_CASE
+            && matches!((a.to_str(), b.to_str()), (Some(a), Some(b)) if fold_name(a) == fold_name(b)))
+}
+
 /// Whether two absolute paths name the same location. Both are resolved
 /// against the disk with their folder canonicalized and the last name kept
 /// as written, so a link at the last name is never followed and a name that

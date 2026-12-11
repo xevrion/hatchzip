@@ -337,6 +337,10 @@ pub fn sync_batch(out: &Path) -> io::Result<()> {
 /// file, such as U+212A KELVIN SIGN and `K`.
 pub const NORMALIZES_NAMES: bool = true;
 
+/// Whether a name typed or picked in another case is usually the same file.
+/// APFS and HFS+ fold case unless formatted case-sensitive.
+pub const IGNORES_NAME_CASE: bool = true;
+
 /// Whether `dir` is known to keep apart names that differ only in case. Only
 /// APFS and HFS+ are taken at their word: a network or FUSE volume reports
 /// what its server claims.

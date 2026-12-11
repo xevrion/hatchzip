@@ -2549,9 +2549,20 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         let wrong_folder = tempfile::tempdir().unwrap();
         let wrong_volume = wrong_folder.path().join(last_choice);
         std::fs::copy(&archive, &wrong_volume).unwrap();
+        // A pick is kept only for an open that succeeds, so the right one
+        // from before is asked for again.
+        let wrong_asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = wrong_asked.clone();
+        let first_pick = second.clone();
         main_window::answer_part_picker(move |expected| {
-            assert!(expected.ends_with(last_choice), "the earlier pick was lost");
-            Some(wrong_volume.clone())
+            let name = expected.file_name().unwrap().to_str().unwrap().to_string();
+            let answer = if name == "set.part2.rar" {
+                first_pick.clone()
+            } else {
+                wrong_volume.clone()
+            };
+            seen.borrow_mut().push(name);
+            Some(answer)
         });
         open();
         let weak = ui.as_weak();
@@ -2563,6 +2574,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             "{}",
             ui.get_error_text()
         );
+        assert_eq!(*wrong_asked.borrow(), ["set.part2.rar", last_choice]);
     }
     let requests = Rc::new(RefCell::new(Vec::new()));
     let asked = requests.clone();
@@ -2588,11 +2600,8 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         !ui.get_password_shown(),
         "the volume picker should reuse the password"
     );
-    let expected_picks = if encrypted {
-        vec!["set.part2.rar", last_choice]
-    } else {
-        vec![last_choice]
-    };
+    // The earlier attempts failed, so none of their picks were kept.
+    let expected_picks = vec!["set.part2.rar", last_choice];
     assert_eq!(*requests.borrow(), expected_picks);
     assert_eq!(ui.get_mode(), Mode::Fresh);
     assert!(ui.get_relocated_parts() && !ui.get_kept_only());

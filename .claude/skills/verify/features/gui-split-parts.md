@@ -36,5 +36,8 @@ Preconditions:
 - No window opens: `parts_drive` runs the real main window on Slint's testing backend with the software renderer. Each run saves its last screen as `screen-NN-*.png` in the evidence folder.
 - The app starts the engine's English sentence with a capital, so match part names without regard to case.
 - A 7z `.001` set's names don't say how many parts it has. The app asks for the next part only because the set did not read whole, and only when the name claims an archive format (`notes.txt.001` is refused without a dialog). A cancelled dialog then says the archive does not read whole without that part, with the engine's reason under it, which can be damage.
+- Picks are kept only for an open that succeeds: after a cancelled dialog or a failed open, opening the set again asks for every part afresh.
+- A compressed tar set (`.tar.gz.001` and the like) is never asked about: its parts can only be extracted from one folder, and the window says so at once.
+- A part picked with its name in another case stands for it on Windows and macOS, as it does for `--parts`; on Linux it does not.
 - The resume needs the record of the run in `HATCHZIP_STATE_DIR`; the helper keeps it in the run directory for both runs.
 - RAR sets are covered by `cargo test -p hatchzip-gui --features rar --test ui` (`rar_volume_flow`), not by this drive; there is no `rar` writer here.
