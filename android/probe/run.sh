@@ -203,8 +203,9 @@ until adb shell "echo ready > $ready && rm $ready" >/dev/null 2>&1; do
 done
 
 if [ "$mode" = flush ]; then
-    # The same files flushed five ways, as the shell user and then as the
-    # app, in shared storage (FUSE) and next to it without FUSE.
+    # The same files flushed six ways, and one large file written by one
+    # thread and by several, as the shell user and then as the app, in
+    # shared storage (FUSE) and next to it without FUSE.
     run_probe flush-bench --dir "$shared" --label adb-shell
     run_probe flush-bench --dir "$plain" --label adb-tmp
 
@@ -232,7 +233,7 @@ if [ "$mode" = flush ]; then
     run_probe clean --dir "$app_folder" --keep-marker --label adb-sweep >/dev/null
 
     echo
-    echo "== Flush speed, files per second (copy from here) =="
+    echo "== Flush speed: files per second, and MB per second for one large file (copy from here) =="
     echo '```'
     grep '"suite":"env","check":"device"' "$results" | head -n 1
     grep '"suite":"flush","check":"summary"' "$results"
