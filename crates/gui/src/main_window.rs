@@ -268,6 +268,8 @@ struct App {
     names: Cell<Option<NameEncoding>>,
     /// What the tree's names were read as, which the list shows.
     shown_names: Cell<Option<NameEncoding>>,
+    /// A pick's reading of the names is under way.
+    reading_names: Cell<bool>,
     #[cfg(feature = "rar")]
     rar_volumes: RefCell<Vec<PathBuf>>,
     settings: RefCell<Settings>,
@@ -480,6 +482,7 @@ pub fn build(
         password: RefCell::new(None),
         names: Cell::new(None),
         shown_names: Cell::new(None),
+        reading_names: Cell::new(false),
         #[cfg(feature = "rar")]
         rar_volumes: RefCell::default(),
         settings: RefCell::new(settings),
@@ -800,6 +803,8 @@ impl App {
         }
         self.names.set(names);
         self.shown_names.set(None);
+        // A whole new look at the archive overtakes a reading of its names.
+        self.reading_names.set(false);
         ui.set_names_index(-1);
 
         #[cfg(feature = "rar")]
@@ -1035,6 +1040,7 @@ impl App {
             return;
         }
         self.names.set(Some(names));
+        self.reading_names.set(true);
         let generation = self.next_generation();
         self.next_plan_generation();
         ui.set_plan(PlanView::default());
@@ -1046,9 +1052,11 @@ impl App {
     }
 
     /// The archive is being read again with the encoding just picked, so the
-    /// tree's names are still the earlier reading.
+    /// tree's names are still the earlier reading. Kept as its own flag: a
+    /// pick back to the encoding shown starts a reading too, and a reading
+    /// that finds no names to decode shows none at all.
     fn rereading(&self) -> bool {
-        self.names.get().is_some() && self.names.get() != self.shown_names.get()
+        self.reading_names.get()
     }
 
     /// The archive read again with another encoding: shown, or, when its
@@ -1057,6 +1065,7 @@ impl App {
         if generation != self.generation.get() {
             return;
         }
+        self.reading_names.set(false);
         if result.is_ok() {
             self.loaded(generation, result);
             return;
