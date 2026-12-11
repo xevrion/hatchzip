@@ -151,6 +151,11 @@ struct Header {
     known: bool,
     mode: Option<u32>,
     mtime: Option<SystemTime>,
+    /// The header's bytes after its size, decrypted. What UnRAR reads of it
+    /// that the fields above leave out, such as a RAR 5 file's IV, its
+    /// encryption flags and a hash record, is in here, so two headers that
+    /// are equal say the same to UnRAR.
+    raw: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -732,6 +737,7 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
             }
             2 => {
                 let mut h = file5(v, flags, &body[p..extra_at], &body[extra_at..])?;
+                h.raw = body.to_vec();
                 h.start = vol.start + pos;
                 h.data = vol.start + data_at;
                 h.packed = data;
@@ -1070,6 +1076,7 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
         known: version <= 1,
         mode,
         mtime,
+        raw: Vec::new(),
     })
 }
 
@@ -1230,6 +1237,7 @@ fn parse4(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
             }
             0x74 => {
                 let mut h = file4(v, flags, &block)?;
+                h.raw = block.to_vec();
                 h.start = vol.start + pos;
                 h.data = vol.start + end;
                 h.packed = data;
@@ -1300,6 +1308,7 @@ fn file4(v: usize, flags: u16, b: &[u8]) -> Result<Header> {
         // The times are DOS local times, which can't be placed on the
         // timeline without the zone the archive was made in.
         mtime: None,
+        raw: Vec::new(),
     })
 }
 
@@ -1728,11 +1737,14 @@ fn flip_after_open(storage: &Storage) {
     };
     *byte ^= 0x55;
     if let Some(h) = header {
-        let mut p = h + 4;
+        let Some(mut p) = h.checked_add(4) else {
+            return;
+        };
         let Ok(size) = vint(&bytes, &mut p) else {
             return;
         };
-        let Some(sized) = bytes.get(h + 4..p + size as usize) else {
+        let end = usize::try_from(size).ok().and_then(|s| p.checked_add(s));
+        let Some(sized) = end.and_then(|end| bytes.get(h + 4..end)) else {
             return;
         };
         let crc = crc32fast::hash(sized).to_le_bytes();
@@ -1791,6 +1803,17 @@ impl Read for Chunks {
             match self.rx.recv() {
                 Ok(Msg::Data(d)) => {
                     self.got += d.len() as u64;
+                    if self.got > self.size {
+                        self.done = true;
+                        self.failed = true;
+                        return Err(io::Error::other(format!(
+                            "UnRAR handed out more of the file than the {} bytes its header \
+                             records, so the archive did not read as it did when it was \
+                             checked. Nothing was saved as damaged. Check that every volume \
+                             is there and can be read, then run the command again",
+                            self.size
+                        )));
+                    }
                     self.buf = d;
                     self.at = 0;
                 }
@@ -2421,6 +2444,7 @@ mod tests {
             known: true,
             mode: None,
             mtime: None,
+            raw: Vec::new(),
         }
     }
 

@@ -1141,6 +1141,135 @@ fn the_flip_knob_never_touches_a_kept_archive() {
     }
 }
 
+/// The RAR 5 header holding the byte at `pos` of `vol`: where it begins,
+/// where its extra area begins, and where it ends. Found by its checksum.
+fn header_around5(vol: &[u8], pos: usize) -> (usize, usize, usize) {
+    for h in (8..pos).rev() {
+        let mut p = h + 4;
+        if p >= vol.len() {
+            continue;
+        }
+        let size = read_vint(vol, &mut p) as usize;
+        let end = p + size;
+        if end <= pos || end > vol.len() || size == 0 {
+            continue;
+        }
+        if crc32fast::hash(&vol[h + 4..end]).to_le_bytes() != vol[h..h + 4] {
+            continue;
+        }
+        read_vint(vol, &mut p); // type
+        let flags = read_vint(vol, &mut p);
+        let extra = if flags & 1 != 0 {
+            read_vint(vol, &mut p) as usize
+        } else {
+            0
+        };
+        return (h, end - extra, end);
+    }
+    panic!("no header holds byte {pos}");
+}
+
+/// Where the record of `kind` begins its content in the extra area from
+/// `from` to `end` of `vol`.
+fn record5(vol: &[u8], from: usize, end: usize, kind: u64) -> usize {
+    let mut e = from;
+    while e < end {
+        let size = read_vint(vol, &mut e) as usize;
+        let next = e + size;
+        if read_vint(vol, &mut e) == kind {
+            return e;
+        }
+        e = next;
+    }
+    panic!("no record of kind {kind}");
+}
+
+/// An encrypted file's header that still reads once the run is under way
+/// but holds another AES IV: UnRAR decrypts the data that is fine to
+/// something else and fails it. The header no longer says what it said when
+/// the archive was checked, so that is never taken for damage. (UnRAR takes
+/// a split file's IV from its first header; the one in a continuation does
+/// not change what it decrypts.)
+#[test]
+fn a_changed_iv_in_a_file_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-pw", tmp.path());
+    // `game/d.pak` begins in the first volume and runs into the third.
+    let vol = fs::read(&archive).unwrap();
+    let name = vol.windows(10).position(|w| w == b"game/d.pak").unwrap();
+    let (header, extra, end) = header_around5(&vol, name);
+    let crypt = record5(&vol, extra, end, 1);
+    // Version, flags, the iteration count and the salt come before the IV.
+    let mut at = crypt;
+    read_vint(&vol, &mut at);
+    read_vint(&vol, &mut at);
+    let iv = at + 1 + 16;
+    let out = tmp.path().join("out");
+    let knob = format!("set.part1.rar:{iv}:{header}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &["--password", PW], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(text(&run).contains("game/d.pak"), "{}", text(&run));
+}
+
+/// A continuation header that still reads once the run is under way but
+/// now holds a BLAKE2 hash record: UnRAR checks the file against a hash it
+/// did not have when the archive was checked, and fails data that is fine.
+/// That is never taken for damage. The record was there all along as one
+/// of a kind nobody reads (0x57), and one changed byte makes it a hash
+/// record (kind 2), so nothing else in the volume moves.
+#[test]
+fn a_hash_record_that_appears_in_a_continuation_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let (_, archive) = spanning_set(tmp.path());
+    let second = tmp.path().join("set.part2.rar");
+    let vol = fs::read(&second).unwrap();
+    let (_, end) = crc_field5(&vol, CONTINUATION);
+    let mut p = CONTINUATION + 4;
+    read_vint(&vol, &mut p);
+    let mut fields = Vec::new();
+    for _ in 0..2 {
+        fields.push(read_vint(&vol, &mut p));
+    }
+    let rest = vol[p..end].to_vec();
+    // The record: its size, its kind, then BLAKE2 (0) and 32 bytes.
+    let mut record = Vec::new();
+    let mut content = vec![0x57, 0];
+    content.extend(noise(32, 9));
+    vint(content.len() as u64, &mut record);
+    record.extend(content);
+    let mut body = Vec::new();
+    vint(fields[0], &mut body); // type
+    vint(fields[1] | 0x01, &mut body); // flags, with an extra area
+    vint(record.len() as u64, &mut body);
+    body.extend(&rest);
+    let kind_in_body = body.len() + 1;
+    body.extend(&record);
+    let mut rewritten = vol[..CONTINUATION].to_vec();
+    let header = block5(&body);
+    let kind_at = CONTINUATION + header.len() - body.len() + kind_in_body;
+    rewritten.extend(header);
+    rewritten.extend(&vol[end..]);
+    assert_eq!(rewritten[kind_at], 0x57);
+    fs::write(&second, &rewritten).unwrap();
+    let out = tmp.path().join("out");
+    let knob = format!("set.part2.rar:{kind_at}:{CONTINUATION}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_eq!(
+        fs::read(&second).unwrap()[kind_at],
+        2,
+        "the knob did not make it a hash record"
+    );
+}
+
 /// A continuation header that still reads once the run is under way but
 /// records another CRC-32, its own checksum written anew: UnRAR fails data
 /// that is fine against it. The headers no longer say what they said when
