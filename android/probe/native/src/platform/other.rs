@@ -16,6 +16,10 @@ pub fn punch_hole(_file: &File, _offset: u64, _len: u64) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
 
+pub fn syncfs(_file: &File) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
 // The field types differ between systems.
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
 pub fn space(file: &File) -> io::Result<Space> {
