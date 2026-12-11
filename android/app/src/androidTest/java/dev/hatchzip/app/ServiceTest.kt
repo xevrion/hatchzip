@@ -204,11 +204,11 @@ class ServiceTest {
             }
         }
         if (Device.click(pause, 5_000)) {
-            ui.pressBack()
+            closeShade()
             return "notification"
         }
         Device.dumpScreen("service-shade")
-        ui.pressBack()
+        closeShade()
         // The API 36 image opens the shade (see service-shade-open) but its
         // window is missing from what UiAutomator sees. The notification's
         // own Pause action is sent instead: it proves the action is there
@@ -224,6 +224,11 @@ class ServiceTest {
         assertTrue("No Pause action in the notification", Build.VERSION.SDK_INT < 33)
         assertTrue("No Pause button", Device.click(By.text("Pause")))
         return "screen"
+    }
+
+    /** Not Back: where the shade's window is hidden from UiAutomator, Back reaches the app and leaves the screen. */
+    private fun closeShade() {
+        Device.shell("cmd statusbar collapse")
     }
 
     private fun services() = Device.shell("dumpsys activity services ${Device.PACKAGE}/.ExtractionService")
