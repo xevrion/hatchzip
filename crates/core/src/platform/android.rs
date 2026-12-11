@@ -50,6 +50,22 @@ fn lock(file: &File) -> io::Result<()> {
 
 pub use super::unix::android_name_problem as name_problem;
 
+/// Never known to keep apart names that differ only in case. Samsung's
+/// `Download` folder treats `a.txt` and `A.TXT` as one file, and the FUSE
+/// layer in front of shared storage hides the casefold flag `linux.rs` reads.
+/// Deciding by path (`/storage/emulated`, a FUSE mount) was left out: SD cards
+/// and USB drives mount elsewhere and may fold case too, and only the app's
+/// private folder is known to keep it, which costs nothing to give up, since
+/// all it loses is an archive whose names differ only in case, refused before
+/// anything is touched instead of extracted.
+///
+/// `ignores_case` stays as `linux.rs` has it (unknown, so no): it decides
+/// whether two archive paths are one record, and on a phone whose `Download`
+/// keeps case, `a.zip` and `A.zip` are two archives.
+pub fn case_sensitive(_dir: &Path) -> bool {
+    false
+}
+
 /// Shared storage is a FUSE file system that refuses symbolic links, and
 /// they are made last, after the archive is gone, so an archive holding one
 /// is refused up front instead.

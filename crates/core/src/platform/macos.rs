@@ -339,9 +339,10 @@ pub const NORMALIZES_NAMES: bool = true;
 
 /// Whether `dir` is known to keep apart names that differ only in case. Only
 /// APFS and HFS+ are taken at their word: a network or FUSE volume reports
-/// what its server claims.
+/// what its server claims. A debug build told to apply Android's rules
+/// answers no, as Android does.
 pub fn case_sensitive(dir: &Path) -> bool {
-    dir_case_sensitive(dir) == Some(true)
+    !super::android_rules_forced() && dir_case_sensitive(dir) == Some(true)
 }
 
 /// Whether `dir` is known to ignore case. Unknown volumes answer false.

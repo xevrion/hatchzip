@@ -329,8 +329,11 @@ pub const NORMALIZES_NAMES: bool = false;
 /// asked. A filesystem this doesn't list can ignore case on its own terms,
 /// such as a ZFS dataset. bcachefs stays out until it has been run: it would
 /// have to report the casefold flag here, and pass it on to new folders.
+/// Android answers no everywhere (`android.rs`), and so does a debug build
+/// told to apply its rules, so that tests reach that refusal on ext4.
+#[cfg(not(target_os = "android"))]
 pub fn case_sensitive(dir: &Path) -> bool {
-    dir_case_sensitive(dir) == Some(true)
+    !super::android_rules_forced() && dir_case_sensitive(dir) == Some(true)
 }
 
 /// Whether `dir` is known to ignore case. Unknown filesystems answer false.
