@@ -933,16 +933,18 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
 /// sector size Windows supports on a fixed disk, so the read covers whole
 /// 4096-byte blocks, into a buffer of its own.
 ///
-/// The read is made through the cache instead, and returns `false`, on a
-/// network share, where the server keeps a cache of its own that no flag
-/// here reaches, and where the file system refuses unbuffered reads. The
+/// The read is made through the cache instead, and returns `false`, for a
+/// file not on a disk of this computer ([`on_local_disk`]): a network share,
+/// whose server keeps a cache of its own that no flag here reaches, `\\wsl$`
+/// or a virtual machine's shared folder. Also where the file system refuses
+/// unbuffered reads. The
 /// engine then takes nothing that read for proof of damage. Any other
 /// error, a bad sector among them, is returned as `read_at` would return it.
 pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
     };
-    if remote(file) {
+    if !on_local_disk(file) {
         return Ok((read_at(file, buf, offset)?, false));
     }
     match unbuffered_read_at(file, buf, offset) {
@@ -959,24 +961,56 @@ pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<
     }
 }
 
-/// Whether `file` is on a network share: only a remote file has a protocol
-/// to report.
-fn remote(file: &File) -> bool {
+/// Whether `file` is on a disk of this computer, fixed or removable, where
+/// an unbuffered read goes to the drive. Fails closed: anything that cannot
+/// be shown to be one counts as not. A network share, `\\wsl$` or a virtual
+/// machine's shared folder has no volume GUID, and a redirector that does not
+/// answer for its protocol is still caught by that; a file that reports a
+/// remote protocol is not one either way.
+fn on_local_disk(file: &File) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_REMOTE_PROTOCOL_INFO, FileRemoteProtocolInfo, GetFileInformationByHandleEx,
+        FILE_REMOTE_PROTOCOL_INFO, FileRemoteProtocolInfo, GetDriveTypeW,
+        GetFileInformationByHandleEx, VOLUME_NAME_GUID,
     };
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
     // SAFETY: all zeros is a valid value of the structure, which the call
     // fills, and its size is passed along.
     let mut info: FILE_REMOTE_PROTOCOL_INFO = unsafe { std::mem::zeroed() };
-    unsafe {
+    let remote = unsafe {
         GetFileInformationByHandleEx(
             file.as_raw_handle(),
             FileRemoteProtocolInfo,
             (&raw mut info).cast(),
             size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
         ) != 0
+    };
+    if remote {
+        return false;
     }
+    // `\\?\Volume{GUID}\path`: the root is the part before the path.
+    let Some(path) = final_path_with(file, VOLUME_NAME_GUID) else {
+        return false;
+    };
+    let Some(volume) = path
+        .strip_prefix(r"\\?\")
+        .and_then(|p| p.split('\\').next())
+    else {
+        return false;
+    };
+    if !volume.starts_with("Volume{") {
+        return false;
+    }
+    let root: Vec<u16> = format!(r"\\?\{volume}\")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a terminated wide string that outlives the call.
+    matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_FIXED | DRIVE_REMOVABLE
+    )
 }
 
 fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
