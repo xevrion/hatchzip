@@ -69,7 +69,7 @@ fn setup(count: usize) -> (Setup, Vec<(String, Vec<u8>)>) {
 
 #[test]
 fn extracts_a_held_archive_and_reports_progress() {
-    let (mut s, files) = setup(40);
+    let (s, files) = setup(40);
     let original = fs::read(&s.archive).unwrap();
     // The name is all the bridge knows of the document: it has no path.
     let opened = s
@@ -116,7 +116,7 @@ fn extracts_a_held_archive_and_reports_progress() {
 #[test]
 fn a_paused_run_is_listed_and_restore_forgets_it() {
     // Enough entries that the run is still going when it is asked to stop.
-    let (mut s, _) = setup(3000);
+    let (s, _) = setup(3000);
     let original = fs::read(&s.archive).unwrap();
     let opened = s.bridge.open(open_rw(&s.archive), URI, "big.zip").unwrap();
     let run = s.bridge.start(opened.handle, &s.parent).unwrap();
@@ -156,15 +156,49 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
 
 #[test]
 fn refuses_what_is_not_a_regular_file() {
-    let (mut s, _) = setup(1);
+    let (s, _) = setup(1);
     let folder = File::open(s.archive.parent().unwrap()).unwrap();
     let e = s.bridge.open(folder, URI, "folder.zip").unwrap_err();
     assert_eq!(e.kind, ErrorKind::NotInPlace);
 }
 
 #[test]
+fn refuses_a_descriptor_it_may_not_write_through() {
+    let (s, _) = setup(1);
+    let read_only = File::open(&s.archive).unwrap();
+    let e = s.bridge.open(read_only, URI, "picked.zip").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotInPlace);
+    let append = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(&s.archive)
+        .unwrap();
+    let e = s.bridge.open(append, URI, "picked.zip").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotInPlace);
+}
+
+#[test]
+fn progress_is_answered_while_another_call_is_busy() {
+    let (s, _) = setup(1);
+    // As if a plan or start were reading the archive.
+    let _busy = lock(&s.bridge.changing);
+    let archives = lock(&s.bridge.archives);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let snapshot = s.bridge.progress("nothing");
+            s.bridge.cancel("nothing");
+            tx.send(snapshot.state).unwrap();
+        });
+        let state = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(state, RunState::Failed);
+    });
+    drop(archives);
+}
+
+#[test]
 fn passes_on_the_core_refusals() {
-    let (mut s, _) = setup(1);
+    let (s, _) = setup(1);
     fs::write(&s.archive, b"not an archive at all").unwrap();
     let opened = s
         .bridge

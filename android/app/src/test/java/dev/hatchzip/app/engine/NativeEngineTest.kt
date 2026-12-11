@@ -26,6 +26,10 @@ class NativeEngineTest {
                 """"bytesDone":7,"bytesTotal":8}]}"""
         override fun restore(run: String) = """{"err":{"kind":"Refused","message":"no"}}"""
         override fun release(handle: Long) = """{"ok":null}"""
+        val closed = mutableListOf<Int>()
+        override fun closeUnopened(fd: Int) {
+            closed += fd
+        }
     }
 
     private val engine = NativeEngine(Canned())
@@ -80,5 +84,44 @@ class NativeEngineTest {
         assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m")), engine.restore(RunId("r")))
         val p = engine.progress(RunId("r"))
         assertTrue(p.error == null)
+    }
+
+    @Test
+    fun aPanicInFinishOrRestoreIsAnInternalError() {
+        val engine = NativeEngine(object : Canned() {
+            override fun finish(run: String): String = throw RuntimeException("panicked in finish")
+            override fun restore(run: String): String = throw RuntimeException("panicked in restore")
+        })
+        assertEquals(
+            EngineResult.Err(EngineError(ErrorKind.Internal, "panicked in finish")),
+            engine.finish(RunId("r")),
+        )
+        assertEquals(
+            EngineResult.Err(EngineError(ErrorKind.Internal, "panicked in restore")),
+            engine.restore(RunId("r")),
+        )
+    }
+
+    @Test
+    fun anUnexpectedShapeOrStateIsNotACrash() {
+        val engine = NativeEngine(object : Canned() {
+            override fun start(handle: Long, outputParent: String) = """{"ok":{"not":"a string"}}"""
+            override fun progress(run: String) =
+                """{"ok":{"state":"Exploded","bytesDone":1,"bytesTotal":2,"filesDone":0,"filesTotal":4,""" +
+                    """"bytesFreed":0,"error":null}}"""
+        })
+        assertEquals(ErrorKind.Internal, (engine.start(ArchiveHandle(1), "/d") as EngineResult.Err).error.kind)
+        assertEquals(RunState.Failed, engine.progress(RunId("r")).state)
+    }
+
+    @Test
+    fun aLibraryThatFailedToLoadClosesTheDescriptor() {
+        val calls = object : Canned() {
+            override fun open(fd: Int, documentUri: String, displayName: String): String =
+                throw UnsatisfiedLinkError("no libhatchzip_android.so")
+        }
+        val r = NativeEngine(calls).open(42, "u", "n") as EngineResult.Err
+        assertEquals(ErrorKind.Internal, r.error.kind)
+        assertEquals(listOf(42), calls.closed)
     }
 }

@@ -9,8 +9,9 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -160,8 +161,12 @@ struct Slot {
 }
 
 impl Slot {
+    fn state(&self) -> RunState {
+        lock(&self.end).0
+    }
+
     fn snapshot(&self) -> Snapshot {
-        let (state, error) = self.end.lock().unwrap().clone();
+        let (state, error) = lock(&self.end).clone();
         let done = self.done.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         let files_total = self.units.iter().map(|u| u.1).sum();
@@ -198,11 +203,17 @@ impl Slot {
     }
 }
 
+/// Shared by every JNI call. The maps are locked only to look up or change
+/// an entry, never across a file operation, so [`Bridge::progress`] and
+/// [`Bridge::cancel`] never wait for an open, a plan or a journal flush.
 pub struct Bridge {
     state_dir: PathBuf,
-    archives: HashMap<i64, Archive>,
-    runs: HashMap<String, Arc<Slot>>,
-    next: i64,
+    archives: Mutex<HashMap<i64, Arc<Archive>>>,
+    runs: Mutex<HashMap<String, Arc<Slot>>>,
+    next: AtomicI64,
+    /// Held by whatever begins or forgets a run (start, finish, restore),
+    /// so two of them never act on the same run's folder at once.
+    changing: Mutex<()>,
 }
 
 impl Bridge {
@@ -212,16 +223,18 @@ impl Bridge {
         session::set_state_dir(state_dir.clone());
         Self {
             state_dir,
-            archives: HashMap::new(),
-            runs: HashMap::new(),
-            next: 1,
+            archives: Mutex::new(HashMap::new()),
+            runs: Mutex::new(HashMap::new()),
+            next: AtomicI64::new(1),
+            changing: Mutex::new(()),
         }
     }
 
     /// Takes `file`, opened read and write on a picked document. Anything
     /// but a regular file (a pipe from a provider that streams) can't be
-    /// extracted in place and is refused, and dropped, here.
-    pub fn open(&mut self, file: File, uri: &str, name: &str) -> BridgeResult<Opened> {
+    /// extracted in place and is refused, and dropped, here, as is a
+    /// descriptor opened read only or for appending.
+    pub fn open(&self, file: File, uri: &str, name: &str) -> BridgeResult<Opened> {
         let meta = file
             .metadata()
             .map_err(|e| BridgeError::new(ErrorKind::Io, format!("reading the archive: {e}")))?;
@@ -231,15 +244,29 @@ impl Bridge {
                 "this document is not a file on this phone. Copy the archive to this phone first",
             ));
         }
-        let handle = self.next;
-        self.next += 1;
-        self.archives.insert(
+        // SAFETY: F_GETFL only reads the flags of a descriptor `file` owns.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(BridgeError::new(
+                ErrorKind::Io,
+                format!("reading the archive: {e}"),
+            ));
+        }
+        if flags & libc::O_ACCMODE != libc::O_RDWR || flags & libc::O_APPEND != 0 {
+            return Err(BridgeError::new(
+                ErrorKind::NotInPlace,
+                "this app may not change that file. Copy the archive to this phone first",
+            ));
+        }
+        let handle = self.next.fetch_add(1, Ordering::Relaxed);
+        lock(&self.archives).insert(
             handle,
-            Archive {
+            Arc::new(Archive {
                 file,
                 uri: uri.to_string(),
                 name: name.to_string(),
-            },
+            }),
         );
         Ok(Opened {
             handle,
@@ -247,15 +274,16 @@ impl Bridge {
         })
     }
 
-    pub fn release(&mut self, handle: i64) {
-        self.archives.remove(&handle);
+    /// Closes the descriptor, once no call that is using it still is.
+    pub fn release(&self, handle: i64) {
+        lock(&self.archives).remove(&handle);
     }
 
     pub fn plan(&self, handle: i64, output_parent: &Path) -> BridgeResult<Plan> {
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
         let paths = self.paths(&key, &archive.name);
-        let output = self.output_for(archive, &key, output_parent);
+        let output = self.output_for(&archive, &key, output_parent);
         // Only looking: no lock, and nothing is written.
         let reads = Arc::new(Reads::default());
         let state = core(session::open_held(
@@ -292,11 +320,13 @@ impl Bridge {
     /// Begins a run, or goes on with one the journal records, on a thread of
     /// its own. Returns the run's id, which is the same for every run of
     /// the same document.
-    pub fn start(&mut self, handle: i64, output_parent: &Path) -> BridgeResult<String> {
+    pub fn start(&self, handle: i64, output_parent: &Path) -> BridgeResult<String> {
+        let _changing = lock(&self.changing);
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
-        if let Some(slot) = self.runs.get(&key)
-            && slot.end.lock().unwrap().0 == RunState::Running
+        if self
+            .slot(&key)
+            .is_some_and(|s| s.state() == RunState::Running)
         {
             return Err(BridgeError::new(
                 ErrorKind::Internal,
@@ -304,7 +334,7 @@ impl Bridge {
             ));
         }
         let paths = self.paths(&key, &archive.name);
-        let output = self.output_for(archive, &key, output_parent);
+        let output = self.output_for(&archive, &key, output_parent);
         let reads = Arc::new(Reads::default());
         let state = core(session::open_held(
             &archive.file,
@@ -357,13 +387,20 @@ impl Bridge {
             }
         };
         let slot = Arc::new(slot_for(&job, &journal));
-        self.runs.insert(key.clone(), slot.clone());
-        spawn(job, journal, paths, slot);
+        lock(&self.runs).insert(key.clone(), slot.clone());
+        if let Err(e) = spawn(job, journal, paths, slot) {
+            // The journal is written, so the run stays listed as paused.
+            lock(&self.runs).remove(&key);
+            return Err(BridgeError::new(
+                ErrorKind::Io,
+                format!("starting the extraction: {e}"),
+            ));
+        }
         Ok(key)
     }
 
     pub fn progress(&self, run: &str) -> Snapshot {
-        match self.runs.get(run) {
+        match self.slot(run) {
             Some(slot) => slot.snapshot(),
             None => Snapshot {
                 state: RunState::Failed,
@@ -383,27 +420,28 @@ impl Bridge {
     /// Asks the run to stop after its next commit; [`Bridge::progress`]
     /// says when it has.
     pub fn cancel(&self, run: &str) {
-        if let Some(slot) = self.runs.get(run) {
+        if let Some(slot) = self.slot(run) {
             slot.stop.store(true, Ordering::Relaxed);
         }
     }
 
     /// Forgets a finished run: its record and whatever the core left of
     /// its progress files.
-    pub fn finish(&mut self, run: &str) -> BridgeResult<()> {
-        let Some(slot) = self.runs.get(run) else {
+    pub fn finish(&self, run: &str) -> BridgeResult<()> {
+        let _changing = lock(&self.changing);
+        let Some(slot) = self.slot(run) else {
             return Err(BridgeError::new(
                 ErrorKind::Internal,
                 format!("no run {run} is going"),
             ));
         };
-        if slot.end.lock().unwrap().0 != RunState::Finished {
+        if slot.state() != RunState::Finished {
             return Err(BridgeError::new(
                 ErrorKind::Internal,
                 "the run has not finished",
             ));
         }
-        self.runs.remove(run);
+        lock(&self.runs).remove(run);
         remove_dir(&self.run_dir(run))
     }
 
@@ -418,9 +456,8 @@ impl Bridge {
             .filter_map(|e| {
                 let key = e.file_name().to_str()?.to_string();
                 if self
-                    .runs
-                    .get(&key)
-                    .is_some_and(|s| s.end.lock().unwrap().0 == RunState::Finished)
+                    .slot(&key)
+                    .is_some_and(|s| s.state() == RunState::Finished)
                 {
                     return None;
                 }
@@ -445,9 +482,11 @@ impl Bridge {
     /// Gives up on a run. A run that kept its archive never touched it, so
     /// forgetting its progress is all there is to do; the files it wrote
     /// stay in the output folder.
-    pub fn restore(&mut self, run: &str) -> BridgeResult<()> {
-        if let Some(slot) = self.runs.get(run)
-            && slot.end.lock().unwrap().0 == RunState::Running
+    pub fn restore(&self, run: &str) -> BridgeResult<()> {
+        let _changing = lock(&self.changing);
+        if self
+            .slot(run)
+            .is_some_and(|s| s.state() == RunState::Running)
         {
             return Err(BridgeError::new(
                 ErrorKind::Internal,
@@ -463,13 +502,18 @@ impl Bridge {
                 "HatchZip cannot yet restore an archive it was handed open. Nothing was modified",
             ));
         }
-        self.runs.remove(run);
+        lock(&self.runs).remove(run);
         remove_dir(&self.run_dir(run))
     }
 
-    fn archive(&self, handle: i64) -> BridgeResult<&Archive> {
-        self.archives
+    fn slot(&self, run: &str) -> Option<Arc<Slot>> {
+        lock(&self.runs).get(run).cloned()
+    }
+
+    fn archive(&self, handle: i64) -> BridgeResult<Arc<Archive>> {
+        lock(&self.archives)
             .get(&handle)
+            .cloned()
             .ok_or_else(|| BridgeError::new(ErrorKind::Internal, "the archive is no longer open"))
     }
 
@@ -517,6 +561,12 @@ impl Bridge {
         fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))?;
         Ok(())
     }
+}
+
+/// A poisoned lock only means a thread panicked while holding it; the maps
+/// it guards are never left half changed.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn fits(plan: session::SpacePlan) -> BridgeResult<()> {
@@ -576,44 +626,49 @@ fn slot_for(job: &Job, journal: &Journal) -> Slot {
     }
 }
 
-fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) {
-    thread::spawn(move || {
-        let (bytes, commits) = (slot.clone(), slot.clone());
-        let run = Run {
-            job,
-            journal,
-            paths,
-            stop: &slot.stop,
-            progress: EngineProgress {
-                on_bytes: Box::new(move |n| {
-                    bytes.done.fetch_add(n, Ordering::Relaxed);
-                }),
-                on_commit: Box::new(move |len| commits.archive_len.store(len, Ordering::Relaxed)),
-            },
-            keep_free: 0,
-        };
-        // A panic in the engine ends the run as failed instead of leaving
-        // it "running" forever; the journal is as safe as at any crash.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.execute()));
-        let end = match result {
-            Ok(Ok(Outcome::Finished(_))) => {
-                slot.done
-                    .store(slot.total.load(Ordering::Relaxed), Ordering::Relaxed);
-                slot.archive_len.store(0, Ordering::Relaxed);
-                (RunState::Finished, None)
-            }
-            Ok(Ok(Outcome::Paused)) => (RunState::Paused, None),
-            Ok(Err(e)) => (RunState::Failed, Some(BridgeError::from_core(&e))),
-            Err(_) => (
-                RunState::Failed,
-                Some(BridgeError::new(
-                    ErrorKind::Internal,
-                    "the engine stopped on an internal error",
-                )),
-            ),
-        };
-        *slot.end.lock().unwrap() = end;
-    });
+fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name("hatchzip-run".into())
+        .spawn(move || {
+            let (bytes, commits) = (slot.clone(), slot.clone());
+            let run = Run {
+                job,
+                journal,
+                paths,
+                stop: &slot.stop,
+                progress: EngineProgress {
+                    on_bytes: Box::new(move |n| {
+                        bytes.done.fetch_add(n, Ordering::Relaxed);
+                    }),
+                    on_commit: Box::new(move |len| {
+                        commits.archive_len.store(len, Ordering::Relaxed)
+                    }),
+                },
+                keep_free: 0,
+            };
+            // A panic in the engine ends the run as failed instead of leaving
+            // it "running" forever; the journal is as safe as at any crash.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.execute()));
+            let end = match result {
+                Ok(Ok(Outcome::Finished(_))) => {
+                    slot.done
+                        .store(slot.total.load(Ordering::Relaxed), Ordering::Relaxed);
+                    slot.archive_len.store(0, Ordering::Relaxed);
+                    (RunState::Finished, None)
+                }
+                Ok(Ok(Outcome::Paused)) => (RunState::Paused, None),
+                Ok(Err(e)) => (RunState::Failed, Some(BridgeError::from_core(&e))),
+                Err(_) => (
+                    RunState::Failed,
+                    Some(BridgeError::new(
+                        ErrorKind::Internal,
+                        "the engine stopped on an internal error",
+                    )),
+                ),
+            };
+            *lock(&slot.end) = end;
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]

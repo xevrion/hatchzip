@@ -1,5 +1,6 @@
 package dev.hatchzip.app.engine
 
+import android.os.ParcelFileDescriptor
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,9 +11,12 @@ import org.json.JSONObject
  * [calls] is the native library; tests give it canned answers.
  */
 class NativeEngine internal constructor(private val calls: Calls) : Engine {
-    /** Run records go in [stateDir], a folder of the app's own. */
+    /**
+     * Run records go in [stateDir], a folder of the app's own. Throws
+     * IllegalStateException when the library can't be loaded or set up.
+     */
     constructor(stateDir: String) : this(LibraryCalls) {
-        unit(calls.init(stateDir)).let { if (it is EngineResult.Err) error(it.error.message) }
+        call({ calls.init(stateDir) }) { }.let { if (it is EngineResult.Err) error(it.error.message) }
     }
 
     /** The functions of [Native], as an interface tests can stand in for. */
@@ -27,6 +31,9 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         fun listRuns(): String
         fun restore(run: String): String
         fun release(handle: Long): String
+
+        /** Closes a descriptor the library never received. */
+        fun closeUnopened(fd: Int)
     }
 
     private object LibraryCalls : Calls {
@@ -40,10 +47,19 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun listRuns() = Native.listRuns()
         override fun restore(run: String) = Native.restore(run)
         override fun release(handle: Long) = Native.release(handle)
+        override fun closeUnopened(fd: Int) = ParcelFileDescriptor.adoptFd(fd).close()
     }
 
     override fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive> =
-        call({ calls.open(fd, documentUri, displayName) }) { ok ->
+        call({
+            try {
+                calls.open(fd, documentUri, displayName)
+            } catch (e: LinkageError) {
+                // The library never ran, so the descriptor is still ours to close.
+                calls.closeUnopened(fd)
+                throw e
+            }
+        }) { ok ->
             val o = ok as JSONObject
             OpenedArchive(ArchiveHandle(o.getLong("handle")), displayName, o.getLong("size"))
         }
@@ -74,7 +90,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         call({ calls.cancel(run.id) }) { }
     }
 
-    override fun finish(run: RunId): EngineResult<Unit> = unit(calls.finish(run.id))
+    override fun finish(run: RunId): EngineResult<Unit> = call({ calls.finish(run.id) }) { }
 
     override fun listRuns(): List<UnfinishedRun> =
         when (val r = call({ calls.listRuns() }) { ok -> (ok as JSONArray).objects().map(::unfinishedOf) }) {
@@ -82,24 +98,25 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             is EngineResult.Err -> emptyList()
         }
 
-    override fun restore(run: RunId): EngineResult<Unit> = unit(calls.restore(run.id))
+    override fun restore(run: RunId): EngineResult<Unit> = call({ calls.restore(run.id) }) { }
 
     override fun release(archive: ArchiveHandle) {
         call({ calls.release(archive.id) }) { }
     }
 
-    private fun unit(json: String): EngineResult<Unit> = call({ json }) { }
-
     /**
-     * Makes a native call and reads its answer. A malformed answer or an
-     * exception thrown from the library (a panic caught on the Rust side)
-     * becomes an internal error instead of crashing the app.
+     * Makes a native call and reads its answer. A malformed answer, an
+     * exception thrown from the library (a panic caught on the Rust side) or
+     * a library that failed to load becomes an internal error instead of
+     * crashing the app.
      */
     private fun <T> call(native: () -> String?, read: (Any) -> T): EngineResult<T> {
         val text = try {
             native()
         } catch (e: RuntimeException) {
             return internal(e.message ?: e.toString())
+        } catch (e: LinkageError) {
+            return internal("The engine could not be loaded: ${e.message ?: e}")
         } ?: return internal("The engine gave no answer")
         return try {
             val o = JSONObject(text)
@@ -109,8 +126,9 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             } else {
                 EngineResult.Ok(read(o.get("ok")))
             }
-        } catch (e: org.json.JSONException) {
-            internal("The engine's answer could not be read: ${e.message}")
+        } catch (e: RuntimeException) {
+            // JSONException, or a value of an unexpected type.
+            internal("The engine's answer could not be read: ${e.message ?: e}")
         }
     }
 
@@ -122,7 +140,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         o?.let { EngineError(kindOf(it.getString("kind")), it.getString("message")) }
 
     private fun progressOf(o: JSONObject) = Progress(
-        state = RunState.valueOf(o.getString("state")),
+        // A state this app doesn't know is treated as an end it can't use.
+        state = o.getString("state").let { s -> RunState.entries.firstOrNull { it.name == s } } ?: RunState.Failed,
         bytesDone = o.getLong("bytesDone"),
         bytesTotal = o.getLong("bytesTotal"),
         filesDone = o.getLong("filesDone"),

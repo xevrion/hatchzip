@@ -2026,6 +2026,7 @@ dependencies = [
  "anyhow",
  "hatchzip-core",
  "jni",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

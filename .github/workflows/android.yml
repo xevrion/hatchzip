@@ -108,6 +108,19 @@ jobs:
             done
             if grep -q sevenz <<<"$libs"; then echo "stray library in $apk" >&2; exit 1; fi
           done
+          # The bridge links nothing but the system's C libraries.
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for so in src/main/jniLibs/*/libhatchzip_android.so; do
+            needed=$("$readelf" -d "$so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+            echo "$so needs:" $needed
+            [ -n "$needed" ] || { echo "no NEEDED entries read from $so" >&2; exit 1; }
+            for lib in $needed; do
+              case "$lib" in
+                libc.so|libm.so|libdl.so|liblog.so) ;;
+                *) echo "$so needs $lib" >&2; exit 1 ;;
+              esac
+            done
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hatchzip-android-apks

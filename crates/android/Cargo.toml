@@ -21,6 +21,8 @@ anyhow.workspace = true
 hatchzip-core.workspace = true
 # Already in the tree through the desktop app's windowing crates.
 jni = "0.22.4"
+# fcntl(F_GETFL), to refuse a descriptor opened read only or for appending.
+libc = "0.2.191"
 serde.workspace = true
 serde_json.workspace = true
 

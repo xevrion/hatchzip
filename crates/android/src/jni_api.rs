@@ -10,7 +10,7 @@
 use std::fs::File;
 use std::os::fd::FromRawFd;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
@@ -21,11 +21,12 @@ use serde_json::json;
 
 use crate::bridge::{Bridge, BridgeError, BridgeResult, ErrorKind};
 
-static BRIDGE: Mutex<Option<Bridge>> = Mutex::new(None);
+/// Set once by `Native.init`. The bridge locks only what each call needs,
+/// so `progress` is answered while another call opens or plans.
+static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
-fn with_bridge<T>(f: impl FnOnce(&mut Bridge) -> BridgeResult<T>) -> BridgeResult<T> {
-    let mut guard = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
-    match guard.as_mut() {
+fn with_bridge<T>(f: impl FnOnce(&Bridge) -> BridgeResult<T>) -> BridgeResult<T> {
+    match BRIDGE.get() {
         Some(bridge) => f(bridge),
         None => Err(BridgeError::new(
             ErrorKind::Internal,
@@ -62,10 +63,7 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_init<'caller>(
 ) -> JString<'caller> {
     reply(env, |env| {
         let dir = state_dir.try_to_string(env)?;
-        let mut guard = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            *guard = Some(Bridge::new(dir.into()));
-        }
+        BRIDGE.get_or_init(|| Bridge::new(dir.into()));
         Ok(answer(Ok(())))
     })
 }
