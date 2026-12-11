@@ -3,6 +3,7 @@ package dev.hatchzip.app
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,8 +62,13 @@ class CheckTest {
             val uri: Uri = checkNotNull(Device.persistedGrants().singleOrNull()) { "The app does not hold exactly one grant" }
             assertTrue("The grant is not read and write", Device.hasPersistedGrant(uri))
             val extract = checkNotNull(ui.findObject(By.text("Extract"))) { "No Extract button" }
-            // A Compose button merges its label into its own node, so this node is the button.
-            assertEquals("Extract is enabled when it should not be, or the other way round", verdict == "Fits", extract.isEnabled)
+            // The label is a node of its own that always reads as enabled; the
+            // button is the nearest clickable node at or above it (a disabled
+            // Compose button keeps its click action, marked disabled).
+            var button: UiObject2? = extract
+            while (button != null && !button.isClickable) button = button.parent
+            checkNotNull(button) { "No clickable node holds the Extract label" }
+            assertEquals("Extract is enabled when it should not be, or the other way round", verdict == "Fits", button.isEnabled)
             val output = checkNotNull(ui.findObject(By.textStartsWith("/storage/"))?.text) { "No output folder shown" }
             Device.screenshot(shot)
 
