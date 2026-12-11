@@ -128,7 +128,7 @@ impl PartSelection {
     fn ends_early(&self, error: anyhow::Error) -> anyhow::Error {
         use hatchzip_core::archive::{
             MissingVolume, MovedVolume, PartsEndEarly, PasswordNeeded, StrayVolume, WrongPassword,
-            storage,
+            named_format, storage,
         };
 
         if !self.selected.is_empty()
@@ -141,9 +141,11 @@ impl PartSelection {
         {
             return error;
         }
+        // Only for a set whose name claims an archive format: anything else
+        // named `.001` is no archive to ask more parts of.
         let next = session::locate(&self.archive)
             .ok()
-            .filter(|(_, paths)| !paths.exists())
+            .filter(|(primary, paths)| !paths.exists() && named_format(primary).is_some())
             .and_then(|(primary, _)| storage::part_after_found(&primary));
         match next {
             Some(next) => error.context(PartsEndEarly { next }),
@@ -337,7 +339,8 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
     /// Answers the folder picker of "Extract selected…" instead of a dialog.
     static PICKED: RefCell<Option<FolderAnswer>> = const { RefCell::new(None) };
-        static PICKED_PART: RefCell<Option<PartAnswer>> = const { RefCell::new(None) };
+    /// Answers the prompt for a missing part instead of a dialog.
+    static PICKED_PART: RefCell<Option<PartAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
 }
@@ -348,7 +351,7 @@ pub fn answer_folder_picker(answer: impl Fn() -> Option<PathBuf> + 'static) {
     PICKED.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 
-/// Answers the missing RAR volume picker in a test without a native dialog.
+/// Answers the prompt for a missing part in a test without a native dialog.
 pub fn answer_part_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
     PICKED_PART.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
@@ -896,17 +899,23 @@ impl App {
         let Some(path) =
             answer.filter(|path| path.is_file() && path.file_name() == expected.file_name())
         else {
-            if let Some(error) = guessed {
-                self.loaded(generation, Err(error));
-                return;
-            }
             let ui = self.ui();
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
-            ui.set_error_text(
-                ui.global::<Messages>()
-                    .invoke_part_needed(name.as_ref().into()),
-            );
+            let messages = ui.global::<Messages>();
+            match guessed {
+                // The set may have no such part: say why it did not open,
+                // in the engine's words, under the advice.
+                Some(error) => {
+                    ui.set_error_text(messages.invoke_part_not_found(name.as_ref().into()));
+                    let why: Vec<String> = error.chain().skip(1).map(|e| e.to_string()).collect();
+                    ui.set_error_detail(sentence(&why.join(": ")).into());
+                }
+                None => {
+                    ui.set_error_text(messages.invoke_part_needed(name.as_ref().into()));
+                    ui.set_error_detail("".into());
+                }
+            }
             ui.set_screen(Screen::Error);
             return;
         };
@@ -932,6 +941,7 @@ impl App {
             Ok(l) => l,
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
+                ui.set_error_detail("".into());
                 ui.set_screen(Screen::Error);
                 return;
             }

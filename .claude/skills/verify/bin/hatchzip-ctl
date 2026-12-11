@@ -1131,6 +1131,9 @@ def drive_gui_split_parts(r: Run) -> dict:
             extra["screens"][f"{kind}-cancel"] = s
             r.check(f"{kind} cancel: the app asked for {wanted}", s.get("asked") == [wanted], s.get("asked"))
             r.check(f"{kind} cancel: it ends on the error screen naming {wanted}", s.get("screen") == "Error" and wanted.lower() in s.get("error", "").lower(), s.get("error"))
+            if kind == "7z":
+                # Only guessed: the engine's reason it did not read whole goes under the advice.
+                r.check("7z cancel: the engine's reason is shown under the advice", "7z archive" in s.get("error_detail", ""), s.get("error_detail"))
             r.check(f"{kind} cancel: every part is byte for byte as before", all(p.exists() and sha256_file(p) == h for p, h in before.items()), parts_manifest(parts))
             r.check(f"{kind} cancel: no progress files were written", side_files_of(first) == [], side_files_of(first))
             r.check(f"{kind} cancel: no output folder was made", not (folder_a / "sample").exists())

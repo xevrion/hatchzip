@@ -71,7 +71,7 @@ pub enum Request {
         /// again before it starts. Its output is not scanned again, one
         /// level only.
         nested: Option<Written>,
-        /// Missing RAR volumes explicitly located in the main window.
+        /// Missing parts of a split set explicitly located in the main window.
         selected_parts: Vec<PathBuf>,
         /// Save what decodes of a damaged entry as `NAME.damaged` and go on
         /// past it. Never set at the start: the window offers it once a run

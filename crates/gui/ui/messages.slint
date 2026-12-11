@@ -9,6 +9,7 @@ export global Messages {
     public function open-archive-title() -> string { return @tr("Open archive"); }
     public function select-part(name: string) -> string { return @tr("Select part {}", name); }
     public function part-needed(name: string) -> string { return @tr("Part {} is still missing. Reopen the archive to try again.", name); }
+    public function part-not-found(name: string) -> string { return @tr("The archive does not read whole without part {}. If it has that part, reopen the archive and select it.", name); }
     public function archives-filter() -> string { return @tr("Archives"); }
     public function all-files-filter() -> string { return @tr("All files"); }
     public function destination-title() -> string { return @tr("Select destination folder"); }

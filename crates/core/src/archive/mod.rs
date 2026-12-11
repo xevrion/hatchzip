@@ -1060,6 +1060,13 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     if storage::is_split_zip(path) {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
     }
+    let expected = named_format(path)?;
+    (detect(path)? == expected).then_some(expected)
+}
+
+/// The archive format the name of `path` claims, the first part of a
+/// numbered set (`game.7z.001`) included, without reading the file.
+pub fn named_format(path: &Path) -> Option<&'static str> {
     let base = match storage::split_suffix(path) {
         Some((base, _, 1)) => std::borrow::Cow::Owned(base),
         Some(_) => return None,
@@ -1091,7 +1098,7 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     } else {
         return None;
     };
-    (detect(path)? == expected).then_some(expected)
+    Some(expected)
 }
 
 /// Whether the file at `path` starts the way the split reader takes a first

@@ -647,6 +647,9 @@ msgstr "Выберите том {}"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "По-прежнему отсутствует том {}. Откройте архив снова, чтобы повторить попытку."
 
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Архив не читается целиком без тома {}. Если этот том есть, откройте архив снова и выберите его."
+
 msgid "Extraction complete except for the damaged entries."
 msgstr "Извлечение завершено, кроме повреждённых элементов."
 

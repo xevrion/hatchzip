@@ -252,8 +252,14 @@ fn pick_from(folder: &Path) -> Rc<RefCell<Vec<String>>> {
 
 /// One set: the prompt cancelled, then answered and the set extracted in
 /// place. `asked` is the part the window has to ask for, `refused` what
-/// its error says once the prompt is cancelled.
-fn flow(build: fn(&Path) -> (PathBuf, Vec<PathBuf>), asked: &str, refused: &str) {
+/// its error says once the prompt is cancelled, and `why` what the engine's
+/// detail under it says, if there is one.
+fn flow(
+    build: fn(&Path) -> (PathBuf, Vec<PathBuf>),
+    asked: &str,
+    refused: &str,
+    why: Option<&str>,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let (first, parts) = build(tmp.path());
     let before = snapshot(&parts);
@@ -273,12 +279,16 @@ fn flow(build: fn(&Path) -> (PathBuf, Vec<PathBuf>), asked: &str, refused: &str)
     });
     assert_eq!(ui.get_screen(), Screen::Error);
     assert_eq!(*cancelled.borrow(), [asked]);
-    // The window starts the engine's sentence with a capital.
-    assert!(
-        ui.get_error_text().to_lowercase().contains(refused),
-        "{}",
-        ui.get_error_text()
-    );
+    assert_eq!(ui.get_error_text(), refused);
+    let detail = ui.get_error_detail();
+    match why {
+        Some(why) => {
+            assert!(detail.contains(why), "{detail}");
+            // The command line's advice is no use in the window.
+            assert!(!detail.contains("give the path"), "{detail}");
+        }
+        None => assert_eq!(detail, ""),
+    }
     assert_unchanged(&before);
     assert_no_side_files(&first);
 
@@ -297,6 +307,17 @@ fn flow(build: fn(&Path) -> (PathBuf, Vec<PathBuf>), asked: &str, refused: &str)
     assert!(ui.get_relocated_parts());
     assert!(ui.get_plan().fits, "{:?}", ui.get_plan());
     assert_unchanged(&before);
+
+    // Test reads the set through the picked part and changes nothing.
+    click(&ui, "Test");
+    let w = ui.as_weak();
+    wait_until("the test", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(*requests.borrow(), [asked], "Test asked again");
+    assert_unchanged(&before);
+    ui.invoke_back();
 
     let output = PathBuf::from(ui.get_output().as_str());
     click(&ui, "Extract");
@@ -340,6 +361,27 @@ fn stray_flow() {
     );
     assert_unchanged(&before);
     assert_no_side_files(&first);
+    ui.hide().unwrap();
+}
+
+/// A file named like the first part of a set that is no archive at all is
+/// refused as it was, with no part asked for.
+fn not_an_archive_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("notes.txt.001");
+    std::fs::write(&first, b"just some notes\n".repeat(100)).unwrap();
+    let before = snapshot(std::slice::from_ref(&first));
+    let (ui, drops) = window();
+    let requests = pick_from(tmp.path());
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the refused file", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    assert_eq!(ui.get_error_detail(), "");
+    assert_unchanged(&before);
     ui.hide().unwrap();
 }
 
@@ -403,9 +445,21 @@ fn parts_in_another_folder() {
 
     // The set reads as ending early; the part after the last one found may
     // be elsewhere, and once cancelled the reason it did not open is shown.
-    flow(numbered_set, "game.zip.003", "game.zip.003 was not found");
+    flow(
+        numbered_set,
+        "game.zip.003",
+        "The archive does not read whole without part game.zip.003. If it has that part, \
+         reopen the archive and select it.",
+        Some("has no index"),
+    );
     // The `.zip` holds the index, so it is known to be missing.
-    flow(split_zip, "game.zip", "part game.zip is still missing");
+    flow(
+        split_zip,
+        "game.zip",
+        "Part game.zip is still missing. Reopen the archive to try again.",
+        None,
+    );
     stray_flow();
+    not_an_archive_flow();
     resume_flow();
 }

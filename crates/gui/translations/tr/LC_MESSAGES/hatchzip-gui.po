@@ -635,6 +635,9 @@ msgstr "{} adlı parçayı seçin"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "{} parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
 
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Arşiv, {} parçası olmadan tam okunamıyor. Bu parça varsa arşivi yeniden açıp seçin."
+
 msgid "Extraction complete except for the damaged entries."
 msgstr "Çıkarma, hasarlı öğeler dışında tamamlandı."
 

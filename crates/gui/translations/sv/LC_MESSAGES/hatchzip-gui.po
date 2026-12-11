@@ -635,6 +635,9 @@ msgstr "Välj volym {}"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "Volymen {} saknas fortfarande. Öppna arkivet igen för att försöka på nytt."
 
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Arkivet kan inte läsas helt utan volymen {}. Om den volymen finns, öppna arkivet igen och välj den."
+
 msgid "Extraction complete except for the damaged entries."
 msgstr "Uppackningen är klar, förutom de skadade posterna."
 

@@ -93,9 +93,10 @@ impl VolumeBinding {
     /// `.zip.001` set, is emptied before it is removed. Nothing is left to
     /// compare, so it is known by its identity, and removing an empty file
     /// loses no data.
+    /// A file whose identity can't be read is not taken for the volume.
     pub(crate) fn emptied(&self, file: &File) -> io::Result<bool> {
         Ok(file.metadata()?.len() == 0
-            && platform::file_id(file)? == self.id
+            && platform::file_id(file).is_ok_and(|id| id == self.id)
             && platform::file_link_count(file)? == 1)
     }
 

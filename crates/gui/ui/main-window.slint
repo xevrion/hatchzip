@@ -297,6 +297,9 @@ export component MainWindow inherits Window {
     in property <string> loading-detail;
     in property <string> summary;
     in property <string> error-text;
+    // The engine's own words under a translated error-text, which stay
+    // English; empty when error-text is the engine's already.
+    in property <string> error-detail;
     in property <[EntryRow]> entries;
     // Rows chosen in the tree for "Extract selected…".
     in property <int> selection-count;
@@ -604,6 +607,13 @@ export component MainWindow inherits Window {
         Text {
             text: root.error-text;
             color: Theme.muted;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if root.error-detail != "": Text {
+            text: root.error-detail;
+            color: Theme.muted;
+            font-size: Theme.small-size;
             wrap: word-wrap;
             horizontal-alignment: center;
         }

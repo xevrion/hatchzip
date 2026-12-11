@@ -25,7 +25,7 @@ Preconditions:
 - On macOS the second drive is a 32 MB HFS+ disk image attached with `hdiutil attach -nobrowse`; elsewhere it is a plain folder and the space check is skipped, with a note.
 
 - **Generate.** Run `hatchzip-ctl drive gui-split-parts`. The helper writes `sample.7z.001` ... with `7zz -ms=256k -v512k` and `sample.z01` ... `sample.zip` with `zip -s 512k`, and moves the later half of each set to drive B.
-- **Cancel.** `parts_drive <first> - extract <png>` answers the dialog with a cancel. Its JSON has `"asked": ["sample.7z.004"]` (or `["sample.zip"]`) and `"screen": "Error"`; every part's sha256 is unchanged, and no `.hatchzip*` file or output folder exists.
+- **Cancel.** `parts_drive <first> - extract <png>` answers the dialog with a cancel. Its JSON has `"asked": ["sample.7z.004"]` (or `["sample.zip"]`) and `"screen": "Error"`, and for the 7z set an `error_detail` with the engine's reason; every part's sha256 is unchanged, and no `.hatchzip*` file or output folder exists.
 - **Pick and extract.** `parts_drive <first> <folder on drive B> extract <png>` answers with the file of that name on drive B and presses Extract. Its JSON has the same `asked`, `"opened_mode": "Fresh"`, `"relocated_parts": true` and `"phase": "Done"`; no part is left on either drive and the output equals the source.
 - **Space.** The same 7z set opened twice with `open`: half on drive B, then every part on drive A in two folders. `plan_in_place` is larger for the first (3.4 MB against 2.8 MB on the run that added this).
 - **Stray.** A file `sample.7z.<last+1>` holding `stale-data` next to the parts on drive B: the error names it as "is named as a part of", every file is unchanged.
@@ -35,6 +35,6 @@ Preconditions:
 
 - No window opens: `parts_drive` runs the real main window on Slint's testing backend with the software renderer. Each run saves its last screen as `screen-NN-*.png` in the evidence folder.
 - The app starts the engine's English sentence with a capital, so match part names without regard to case.
-- A 7z `.001` set's names don't say how many parts it has. The app asks for the next part only because the set did not read whole; a cancelled dialog then shows why it did not, which can be damage.
+- A 7z `.001` set's names don't say how many parts it has. The app asks for the next part only because the set did not read whole, and only when the name claims an archive format (`notes.txt.001` is refused without a dialog). A cancelled dialog then says the archive does not read whole without that part, with the engine's reason under it, which can be damage.
 - The resume needs the record of the run in `HATCHZIP_STATE_DIR`; the helper keeps it in the run directory for both runs.
 - RAR sets are covered by `cargo test -p hatchzip-gui --features rar --test ui` (`rar_volume_flow`), not by this drive; there is no `rar` writer here.

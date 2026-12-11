@@ -635,6 +635,9 @@ msgstr "Seleccionar el volumen {}"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "Sigue faltando el volumen {}. Vuelve a abrir el archivo para intentarlo de nuevo."
 
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "El archivo no se lee completo sin el volumen {}. Si tiene ese volumen, vuelve a abrir el archivo y selecciónalo."
+
 msgid "Extraction complete except for the damaged entries."
 msgstr "Extracción completada, salvo las entradas dañadas."
 

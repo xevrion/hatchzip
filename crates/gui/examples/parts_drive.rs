@@ -91,6 +91,7 @@ fn main() -> ExitCode {
     // What the person saw before pressing anything.
     let plan = ui.get_plan();
     let mode = format!("{:?}", ui.get_mode());
+    let mut problem = "";
     if extract && ui.get_screen() == Screen::Opened {
         click(
             &ui,
@@ -101,9 +102,11 @@ fn main() -> ExitCode {
             },
         );
         let w = ui.as_weak();
-        wait_until(Duration::from_secs(300), move || {
+        if !wait_until(Duration::from_secs(300), move || {
             matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
-        });
+        }) {
+            problem = "the extraction never ended";
+        }
     }
     let extra = format!(
         "\"opened_mode\":{},\"plan_needed\":{},\"plan_in_place\":{},\"plan_normal\":{},\"plan_fits\":{},",
@@ -113,7 +116,7 @@ fn main() -> ExitCode {
         json(&plan.normal),
         plan.fits,
     );
-    report_with(&ui, &asked.borrow(), shot, "", &extra)
+    report_with(&ui, &asked.borrow(), shot, problem, &extra)
 }
 
 fn report(ui: &MainWindow, asked: &[String], shot: &Path, problem: &str) -> ExitCode {
@@ -132,9 +135,10 @@ fn report_with(
     let task = ui.get_task();
     let asked = asked.iter().map(|a| json(a)).collect::<Vec<_>>().join(",");
     println!(
-        "{{{extra}\"screen\":{},\"asked\":[{asked}],\"error\":{},\"relocated_parts\":{},\"output\":{},\"phase\":{},\"message\":{},\"reason\":{},\"problem\":{}}}",
+        "{{{extra}\"screen\":{},\"asked\":[{asked}],\"error\":{},\"error_detail\":{},\"relocated_parts\":{},\"output\":{},\"phase\":{},\"message\":{},\"reason\":{},\"problem\":{}}}",
         json(&format!("{:?}", ui.get_screen())),
         json(&ui.get_error_text()),
+        json(&ui.get_error_detail()),
         ui.get_relocated_parts(),
         json(&ui.get_output()),
         json(&format!("{:?}", task.phase)),

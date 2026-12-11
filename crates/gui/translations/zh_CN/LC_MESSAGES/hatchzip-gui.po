@@ -623,6 +623,9 @@ msgstr "选择分卷 {}"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "仍缺少分卷 {}。请重新打开压缩包再试一次。"
 
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "缺少分卷 {}，无法完整读取压缩包。如果有该分卷，请重新打开压缩包并选择它。"
+
 msgid "Extraction complete except for the damaged entries."
 msgstr "解压完成，但损坏的条目除外。"
 
