@@ -327,7 +327,8 @@ pub enum Command {
         )]
         wait_for_space: Option<std::time::Duration>,
         /// Threads that write files of 1 MiB or more when one decoder hands
-        /// them over in turn, as in a solid 7z block or a RAR: auto, off, or
+        /// them over in turn, as in a solid 7z block, a compressed tar or a
+        /// RAR: auto, off, or
         /// 2 to 16. auto, the default, is 4 on Android's primary shared
         /// storage and off elsewhere
         #[arg(long, value_name = "N")]

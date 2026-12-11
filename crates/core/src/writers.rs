@@ -1,5 +1,6 @@
 //! Several threads writing the large files that one decoder hands over in
-//! order: the files of a solid 7z block, or of a batch of RAR files.
+//! order: the files of a solid 7z block, of a batch of RAR files, or of a
+//! stream (a compressed tar, a streamed 7z block).
 //!
 //! A decoder of those can only go front to back on one thread, and every
 //! file it hands over costs a create, a flush and a rename besides its
@@ -22,7 +23,8 @@
 //! Nothing here changes what a commit finds: [`run`] returns only once every
 //! writer has finished every file it was given, so a batch's files are all
 //! written, flushed where the system flushes each file, and named before the
-//! batch can be flushed, read back and journaled.
+//! batch can be flushed, read back and journaled. A stream's resume point
+//! waits the same way, with [`Handle::sync`] and [`Finished::wait`].
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -34,7 +36,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use anyhow::{Context, Result, anyhow};
 
 use crate::archive::Item;
-use crate::engine::{self, Job};
+use crate::engine::{self, Unflushed};
 use crate::platform;
 
 /// Files smaller than this are written by the decoder's own thread. The
@@ -108,6 +110,9 @@ enum Msg {
     /// closes the file under its part name and says so on `held`, and the
     /// decoder's thread then deals with it as with a file it wrote itself.
     Hold,
+    /// A resume point lies inside the file: write what was sent, flush the
+    /// file to disk, answer, and go on writing it.
+    Sync(SyncSender<io::Result<()>>),
 }
 
 /// A file handed to a writer.
@@ -118,8 +123,13 @@ struct Task {
     out: PathBuf,
     shared: bool,
     flush: bool,
+    /// Leave the part file whatever happens. In a stream, a part file can
+    /// hold bytes a resume point claims, whose archive bytes are freed.
+    keep_part: bool,
     chunks: Receiver<Msg>,
     held: SyncSender<()>,
+    /// Told once the writer is done with the file, however it went.
+    finished: SyncSender<()>,
 }
 
 /// What the writers failed at.
@@ -148,10 +158,23 @@ pub(crate) struct Pool<'a> {
 pub(crate) struct Handle<'a> {
     chunks: SyncSender<Msg>,
     held: Receiver<()>,
+    finished: Receiver<()>,
     failed: &'a Failure,
     path: PathBuf,
     /// The writer stopped and dropped the file.
     gone: bool,
+}
+
+/// A file handed over whole, whose writer may still be finishing it.
+pub(crate) struct Finished(Receiver<()>);
+
+impl Finished {
+    /// Waits until the writer is done with the file. Whether that went well
+    /// is for [`Pool::check`] or [`run`] to say.
+    pub(crate) fn wait(self) {
+        // A writer that went away is done with it as well.
+        let _ = self.0.recv();
+    }
 }
 
 /// Runs `body` with `width` writer threads, then waits for every one of
@@ -159,7 +182,7 @@ pub(crate) struct Handle<'a> {
 /// of whatever `body` returned, since it is what stopped the batch.
 pub(crate) fn run<R>(
     width: usize,
-    job: &Job,
+    unflushed: Unflushed,
     on_bytes: &(dyn Fn(u64) + Sync),
     body: impl FnOnce(&Pool) -> Result<R>,
 ) -> Result<R> {
@@ -168,7 +191,11 @@ pub(crate) fn run<R>(
     let failed: Failure = Mutex::default();
     let (result, panicked) = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..width)
-            .map(|_| scope.spawn(|| writer(&queue, &failed, job, on_bytes)))
+            .map(|_| {
+                let unflushed = unflushed.clone();
+                let (queue, failed) = (&queue, &failed);
+                scope.spawn(move || writer(queue, failed, &unflushed, on_bytes))
+            })
             .collect();
         let pool = Pool {
             tasks,
@@ -198,7 +225,8 @@ pub(crate) fn run<R>(
 
 impl Pool<'_> {
     /// Hands `item`, to be written at `dest` through `part`, to the next
-    /// writer that is free, waiting for one.
+    /// writer that is free, waiting for one. `keep_part`: see [`Task`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         &self,
         item: &Item,
@@ -207,6 +235,7 @@ impl Pool<'_> {
         out: &Path,
         shared: bool,
         flush: bool,
+        keep_part: bool,
     ) -> Result<Handle<'_>> {
         // A file whose writer failed stops the batch anyway; nothing more
         // is started behind it. The failure itself is left for its own
@@ -216,6 +245,7 @@ impl Pool<'_> {
         }
         let (chunks, rx) = mpsc::sync_channel(DEPTH);
         let (held, held_rx) = mpsc::sync_channel(1);
+        let (finished, finished_rx) = mpsc::sync_channel(1);
         let task = Task {
             item: item.clone(),
             dest: dest.to_path_buf(),
@@ -223,8 +253,10 @@ impl Pool<'_> {
             out: out.to_path_buf(),
             shared,
             flush,
+            keep_part,
             chunks: rx,
             held,
+            finished,
         };
         self.tasks
             .send(task)
@@ -232,10 +264,22 @@ impl Pool<'_> {
         Ok(Handle {
             chunks,
             held: held_rx,
+            finished: finished_rx,
             failed: self.failed,
             path: item.path.clone(),
             gone: false,
         })
+    }
+
+    /// A writer's failure, if one failed, taken so that it is returned once.
+    /// The caller has waited for the files it needs to be [`Finished`].
+    pub(crate) fn check(&self) -> Result<()> {
+        let mut f = failures(self.failed);
+        if f.list.is_empty() {
+            return Ok(());
+        }
+        let (path, e) = f.list.remove(0);
+        Err(e.context(format!("extracting '{}'", path.display())))
     }
 
     /// Whether a writer failed, and the kind of its error if it was one of
@@ -277,13 +321,30 @@ impl Handle<'_> {
     }
 
     /// Every byte is sent. The writer finishes and names the file on its
-    /// own; a failure there is returned by [`run`].
-    pub(crate) fn done(mut self) -> Result<()> {
+    /// own; a failure there is returned by [`Pool::check`] or [`run`].
+    pub(crate) fn done(mut self) -> Result<Finished> {
         if self.chunks.send(Msg::Done).is_err() {
             self.gone = true;
             return Err(take_failure(self.failed, &self.path));
         }
-        Ok(())
+        Ok(Finished(self.finished))
+    }
+
+    /// Waits until the writer has written everything sent so far and
+    /// flushed the file to disk. The writer then goes on with the file.
+    pub(crate) fn sync(&mut self) -> Result<()> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        if self.chunks.send(Msg::Sync(reply)).is_err() {
+            self.gone = true;
+            return Err(take_failure(self.failed, &self.path));
+        }
+        match answer.recv() {
+            Ok(flushed) => Ok(flushed?),
+            Err(_) => {
+                self.gone = true;
+                Err(take_failure(self.failed, &self.path))
+            }
+        }
     }
 
     /// Waits until the writer has written everything sent and closed the
@@ -317,7 +378,7 @@ enum Ended {
 fn writer(
     queue: &Mutex<Receiver<Task>>,
     failed: &Failure,
-    job: &Job,
+    unflushed: &Unflushed,
     on_bytes: &(dyn Fn(u64) + Sync),
 ) {
     loop {
@@ -340,8 +401,9 @@ fn writer(
         // one, once every writer had: the file fails instead, and the
         // writer takes the next. Its channels close with the task, which
         // stops a decoder sending to it.
-        let written =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&task, job, on_bytes)));
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write(&task, unflushed, on_bytes)
+        }));
         let ended = written.unwrap_or_else(|_| {
             Ended::Failed(anyhow!(
                 "a thread writing the extracted files stopped unexpectedly"
@@ -353,10 +415,12 @@ fn writer(
             Ended::Held => {
                 let _ = task.held.send(());
             }
-            Ended::Dropped => {
-                let _ = fs::remove_file(&task.part);
-            }
+            // Whatever made the decoder go has its own error. The part file
+            // is left: a resume deletes it, or in a stream cuts it back to
+            // the point that claims its start.
+            Ended::Dropped => {}
         }
+        let _ = task.finished.send(());
     }
 }
 
@@ -364,7 +428,7 @@ fn writer(
 /// decoder's thread: create the part file, write, set the time and mode,
 /// flush where each file is flushed, then name it. Only a part file this
 /// created is removed when it fails.
-fn write(task: &Task, job: &Job, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
+fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
     part_appears_for_test(task);
     let created = task
         .dest
@@ -377,7 +441,9 @@ fn write(task: &Task, job: &Job, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
         Err(e) => return Ended::Failed(e),
     };
     let lost = |e: anyhow::Error| {
-        let _ = fs::remove_file(&task.part);
+        if !task.keep_part {
+            let _ = fs::remove_file(&task.part);
+        }
         e
     };
     for msg in task.chunks.iter() {
@@ -395,7 +461,10 @@ fn write(task: &Task, job: &Job, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
                 drop(file);
                 return Ended::Held;
             }
-            Msg::Done => return Ended::Done(finish(file, task, job).map_err(lost)),
+            Msg::Sync(reply) => {
+                let _ = reply.send(file.sync_all());
+            }
+            Msg::Done => return Ended::Done(finish(file, task, unflushed).map_err(lost)),
         }
     }
     drop(file);
@@ -456,7 +525,7 @@ fn full_for_test(task: &Task) -> Option<io::Error> {
     (task.dest.file_name() == Some(&name)).then(|| io::ErrorKind::StorageFull.into())
 }
 
-fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
+fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
     engine::crash_point("writers-in-flight");
     // Once the decoder has handed over the whole file and gone on.
     panic_for_test(task);
@@ -480,7 +549,7 @@ fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
         task.flush && !platform::DEFER_FILE_SYNC,
     )?;
     if platform::DEFER_FILE_SYNC {
-        job.defer_flush(&task.item, &task.dest);
+        engine::defer_flush(unflushed, &task.item, &task.dest);
     }
     Ok(())
 }

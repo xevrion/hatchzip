@@ -1281,3 +1281,80 @@ fn a_point_at_the_first_byte_of_a_file_resumes() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// With writers (`--writers`, here `auto` given 4 by its debug knob), the
+/// files of 1 MiB or more go to writer threads, and every resume point
+/// first waits for them: the file they have open is written and flushed up
+/// to the point, the ones finished before it are named. Killed at every
+/// step of a point and while a writer holds a file, a resumed run gives the
+/// same files, with writers and without.
+#[test]
+fn writers_survive_a_crash_at_every_step_of_a_resume_point() {
+    let files = files();
+    let writers = ("HATCHZIP_WRITERS_AUTO", "4");
+    for (point, afters) in [
+        ("writers-in-flight", &[0u32, 1][..]),
+        ("stream-after-sync", &[0, 1, 4]),
+        ("stream-after-journal", &[0, 2, 5]),
+        ("stream-after-punch", &[0, 3]),
+    ] {
+        for &after in afters {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path(), &files);
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let after_s = after.to_string();
+            let what = format!("{point}#{after}");
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    writers,
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", &after_s),
+                ]),
+            );
+            assert!(
+                crashed.status.code().is_none(),
+                "{what} should have crashed"
+            );
+            check_crashed(
+                &archive,
+                &original,
+                point == "stream-after-punch",
+                &what,
+                &punch_probe_log(&crashed),
+                None,
+            );
+            let resume = match after % 2 {
+                0 => stream_env(&[writers]),
+                _ => stream_env(&[]),
+            };
+            assert_ok(&extract(&archive, &out, &resume));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A point reads back the files finished since the last one, by their
+/// names, so it has to wait for their writers to name them: a writer held
+/// back before it names one still gives a run that finishes.
+#[test]
+fn a_point_waits_for_a_slow_writer() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let run = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_WRITERS_AUTO", "4"),
+            ("HATCHZIP_WRITER_SLOW", "big.pak"),
+        ]),
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
