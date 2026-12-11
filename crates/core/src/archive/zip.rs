@@ -210,10 +210,14 @@ fn units<R: Read + Seek>(
         // The crate tells a folder by a trailing `/` or `\` in the raw
         // bytes, but in CP932 and Big5 `\` is also the second byte of
         // characters such as `表`.
+        // Nor is `\` at the end a folder's mark in a name read in the wrong
+        // code page. An entry that holds data is a file whatever its name
+        // ends with: as a folder, its bytes would be dropped and the archive
+        // cut behind it.
         let is_dir = match &decoded {
             Some(name) => name.ends_with(['/', '\\']),
             None => e.is_dir(),
-        };
+        } && e.size() == 0;
         // A name such as `dir/..` resolves to the destination folder itself,
         // where no file or link can be made. From zip 9.1 on, `enclosed_name`
         // also returns None for a component Windows cannot create (`CON.txt`,

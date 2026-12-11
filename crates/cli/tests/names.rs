@@ -290,6 +290,49 @@ fn the_option_overrides_detection() {
     );
 }
 
+/// `表` in CP932 ends in the byte of `\`, so read in an encoding where that
+/// byte is a character of its own, its name ends like a folder's. The entry
+/// holds data, so it is a file: as a folder its bytes would be dropped and
+/// the archive cut behind it.
+#[test]
+fn a_name_ending_in_a_backslash_byte_keeps_its_data() {
+    for encoding in ["cp437", "cp1251"] {
+        let tmp = TempDir::new().unwrap();
+        let names = ["日本語ファイル.txt", "表"];
+        let entries: Vec<Entry> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Entry::legacy(encoding_rs::SHIFT_JIS, n, &noise(3000, i as u64)))
+            .collect();
+        let archive = write_zip(tmp.path(), "a.zip", &entries);
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        assert_ok(&hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--name-encoding",
+                encoding,
+            ],
+            &[],
+        ));
+        let mut written: Vec<Vec<u8>> = names_under(&out)
+            .iter()
+            .map(|n| fs::read(out.join(n)).unwrap())
+            .collect();
+        written.sort();
+        let mut want = vec![noise(3000, 0), noise(3000, 1)];
+        want.sort();
+        assert_eq!(written, want, "{encoding}: {:?}", names_under(&out));
+        assert_consumed(&archive);
+    }
+}
+
 /// A Unicode Path field whose checksum matches the raw name is the name,
 /// and the raw name plays no part in detection. One whose checksum does
 /// not match is ignored.
