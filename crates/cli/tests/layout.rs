@@ -1404,6 +1404,44 @@ fn android_refuses_names_its_storage_cannot_create() {
     }
 }
 
+/// Samsung's `Download` folder makes one file of `Makefile` and `makefile`,
+/// so Android counts every folder as one that may, and refuses the pair as
+/// the desktop does on a folder not known to keep them apart. Without the
+/// Android rules, Linux CI's ext4 keeps them apart and extracts both.
+#[cfg(unix)]
+#[test]
+fn android_refuses_names_differing_only_in_case() {
+    for (name, build) in case_builders() {
+        if !matches!(name, "zip" | "tar") {
+            continue;
+        }
+        eprintln!("{name}");
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &case_files());
+        assert_refused_as_on_android(&archive, "is not known to keep such names apart");
+    }
+}
+
+/// The Android rules refuse only the pair: an archive without one extracts
+/// under them byte for byte.
+#[cfg(unix)]
+#[test]
+fn android_extracts_names_that_do_not_differ_only_in_case() {
+    let mut files = case_files();
+    files.remove("game/makefile");
+    for build in [
+        |d: &Path, f: &Files| zip_of(d, "plain.zip", f),
+        |d: &Path, f: &Files| tar_of(d, "plain.tar", f),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[("HATCHZIP_ANDROID_RULES", "1")]));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
 /// The same archives extract where nothing is forced.
 #[cfg(unix)]
 #[test]
