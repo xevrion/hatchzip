@@ -1,0 +1,68 @@
+package dev.hatchzip.app
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The whole flow a person goes through: Start, pick an archive in the system
+ * picker, Check, Extract, Progress, Finished, Done.
+ *
+ * With `-e archive <name>` it walks a file hatchzip-android-ctl pushed to
+ * Download/hatchzip-verify; without, it makes its own. Either way it logs one
+ * `walk` line the driver reads: how the file was picked, the output folder,
+ * and whether the grant was released at the end.
+ */
+@RunWith(AndroidJUnit4::class)
+class WalkTest {
+    @Test
+    fun startPickCheckExtractFinish() {
+        val given = InstrumentationRegistry.getArguments().getString("archive")
+        val name = given ?: "walk.zip"
+        val sha = if (given == null) Device.makeShared(name, 3 * 1024) else Device.sharedSha256(name).also { Device.scan(name) }
+        val uri = Device.sharedDocument(name)
+        val ui = Device.ui
+        val result = mutableMapOf<String, Any?>("archive" to name, "uri" to uri.toString(), "sha256_before" to sha)
+        var step = "start"
+        try {
+            Device.releaseGrants()
+            Device.launchApp()
+            Device.screenshot("walk-1-start")
+
+            step = "pick"
+            ui.findObject(By.text("Pick an archive")).click()
+            result["picked_by"] = SystemPicker.pick(name)
+
+            step = "check"
+            assertNotNull("The Check screen did not say the archive fits", ui.wait(Until.findObject(By.text("Fits")), 20_000))
+            assertTrue("The app holds no persisted grant on the picked document", Device.hasPersistedGrant(uri))
+            Device.screenshot("walk-2-check")
+
+            step = "extract"
+            ui.findObject(By.text("Extract")).click()
+            val finished = ui.wait(Until.findObject(By.text("Finished")), 120_000)
+            Device.screenshot("walk-3-progress")
+            assertNotNull("The run did not finish", finished)
+            result["output_dir"] = ui.findObject(By.textStartsWith("Into "))?.text?.removePrefix("Into ")
+            result["state"] = "Finished"
+
+            step = "done"
+            ui.findObject(By.text("Done")).click()
+            assertNotNull("Done did not go back to the Start screen", ui.wait(Until.findObject(By.text("Pick an archive")), 10_000))
+            Device.screenshot("walk-4-done")
+            val released = !Device.hasPersistedGrant(uri)
+            result["grant_released"] = released
+            assertTrue("The grant was kept after the run finished", released)
+        } catch (e: Throwable) {
+            Device.dumpScreen("walk-failed-$step")
+            Device.report("walk", ok = false, result + mapOf("step" to step, "problem" to e.toString()))
+            throw e
+        }
+        Device.report("walk", ok = true, result)
+    }
+}

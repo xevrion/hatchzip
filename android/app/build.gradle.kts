@@ -24,6 +24,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
+        // The emulator job runs these with `am instrument`; see ci/emulator.sh.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         // The two ABIs milestone 1 ships. The native library arrives with
         // the engine bridge; the filter is here so nothing else slips in.
         ndk {
@@ -70,4 +73,11 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+
+    // Instrumented tests, run on an emulator by .github/workflows/android.yml.
+    // They drive the app from outside through UiAutomator, the way a person
+    // and the system picker would, so they need no hooks in the app.
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

@@ -1,0 +1,62 @@
+package dev.hatchzip.app
+
+import android.view.KeyEvent
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Until
+import java.util.regex.Pattern
+
+/**
+ * Picks a file in Download/hatchzip-verify in the system picker
+ * (DocumentsUI), as a person would.
+ *
+ * The probe's emulator runs found that Android 11's picker shows the file
+ * but ignores taps sent from outside, while it follows the keyboard; later
+ * versions take the tap. So: tap first, then the keyboard.
+ */
+object SystemPicker {
+    private val PICKER: BySelector = By.pkg(Pattern.compile(".*documentsui"))
+
+    /** Returns how the file was picked: "tap" or "keyboard". Throws when it could not be. */
+    fun pick(name: String): String {
+        val ui = Device.ui
+        checkNotNull(ui.wait(Until.findObject(PICKER), 15_000)) { "The system picker did not open" }
+        if (!showFile(name)) {
+            Device.dumpScreen("picker-no-file")
+            error("$name is not in the picker")
+        }
+        repeat(2) {
+            ui.findObject(By.text(name))?.click()
+            if (ui.wait(Until.gone(PICKER), 3_000)) return "tap"
+        }
+        repeat(40) {
+            val focused = ui.findObject(By.focused(true).hasDescendant(By.text(name)))
+                ?: ui.findObject(By.focused(true).text(name))
+            if (focused != null) {
+                ui.pressEnter()
+                if (ui.wait(Until.gone(PICKER), 5_000)) return "keyboard"
+            }
+            ui.pressKeyCode(KeyEvent.KEYCODE_TAB)
+        }
+        Device.dumpScreen("picker-not-picked")
+        error("The picker showed $name but did not return it")
+    }
+
+    /** Gets the file on screen: from Recent, the current folder, or by going to Download/hatchzip-verify. */
+    private fun showFile(name: String): Boolean {
+        val ui = Device.ui
+        if (ui.wait(Until.hasObject(By.text(name)), 4_000)) return true
+        if (openFolder()) return ui.wait(Until.hasObject(By.text(name)), 5_000)
+        // The list of places: a drawer on a phone-sized screen.
+        ui.findObject(By.desc("Show roots"))?.click()
+        ui.wait(Until.findObject(By.text("Downloads")), 5_000)?.click() ?: return false
+        if (!openFolder()) return false
+        return ui.wait(Until.hasObject(By.text(name)), 5_000)
+    }
+
+    private fun openFolder(): Boolean {
+        val folder = Device.ui.wait(Until.findObject(By.text(Device.FOLDER)), 3_000) ?: return false
+        folder.click()
+        return true
+    }
+}

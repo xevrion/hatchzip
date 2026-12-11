@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Runs the app's instrumented tests and hatchzip-android-ctl on the emulator
+# the android workflow started, and keeps the evidence.
+#
+#   emulator.sh <folder with the debug and test APKs> <evidence folder>
+#
+# GrantRoutesTest answers the open question in docs/android.md (which routes
+# give the app a persistable grant without a person); its result lines are
+# printed and kept in grant-routes.jsonl. WalkTest walks the screens through
+# the system picker. Then the driver runs once on generated archives.
+set -euo pipefail
+
+apks=${1:?folder with hatchzip-debug.apk and hatchzip-debug-androidTest.apk}
+out=${2:?evidence folder}
+here=$(cd "$(dirname "$0")" && pwd)
+runner=dev.hatchzip.app.test/androidx.test.runner.AndroidJUnitRunner
+
+mkdir -p "$out"
+
+adb wait-for-device
+until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+# For a while after boot MediaProvider answers new files with EPERM.
+waited=0
+until adb shell "mkdir -p /sdcard/Download && echo ready > /sdcard/Download/.hatchzip-ready && rm /sdcard/Download/.hatchzip-ready" >/dev/null 2>&1; do
+    sleep 2
+    waited=$((waited + 2))
+    [ "$waited" -lt 180 ] || { echo "Shared storage did not become writable." >&2; exit 1; }
+done
+
+adb install -r -t "$apks/hatchzip-debug.apk"
+adb install -r -t "$apks/hatchzip-debug-androidTest.apk"
+adb shell rm -rf /data/local/tmp/hatchzip-app
+
+lines() {
+    adb logcat -d -v raw -s "HatchZipCtl:I" | tr -d '\r' | grep '^{' || true
+}
+
+# Runs one test class; its output is kept, and the job fails if it failed.
+instrument() {
+    local class=$1 log=$out/$2.txt
+    adb shell am instrument -w -e class "dev.hatchzip.app.$class" "$runner" | tr -d '\r' | tee "$log"
+    grep -q '^OK (' "$log"
+}
+
+status=0
+
+adb logcat -c
+instrument GrantRoutesTest grant-routes || status=1
+lines | tee "$out/grant-routes.jsonl"
+{
+    echo "### Grant routes, API $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+    echo
+    echo '| route | granted | persisted | opened rw | bytes match |'
+    echo '|---|---|---|---|---|'
+    jq -r '"| \(.route) | \(.granted) | \(.persisted) | \(.opened_rw) | \(.bytes_match) |"' "$out/grant-routes.jsonl"
+} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+adb logcat -c
+instrument WalkTest walk || status=1
+lines | tee "$out/walk.jsonl"
+
+# The driver, once, on archives it generates. FakeEngine writes nothing, so
+# the fake comparison checks that and that the archive is untouched.
+python3 "$here/../verify/hatchzip-android-ctl" drive --engine fake | tee "$out/ctl-drive.json" || status=1
+
+# Screenshots and screen dumps.
+adb pull /data/local/tmp/hatchzip-app "$out/screens" >/dev/null 2>&1 || true
+adb exec-out run-as dev.hatchzip.app tar -cf - -C files evidence 2>/dev/null | tar -xf - -C "$out" 2>/dev/null || true
+
+exit "$status"
