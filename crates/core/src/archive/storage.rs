@@ -5,7 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -39,6 +39,7 @@ pub struct Storage {
     /// Readers share it; a change takes it alone, since cutting on Windows
     /// moves the handle's position and so do reads there.
     first: Arc<RwLock<platform::Exclusive>>,
+    read_changes: Arc<ReadChanges>,
     /// Set for an extraction that keeps the archive. Every method that
     /// changes the archive's bytes refuses from then on, so a bug elsewhere
     /// can't cost the user an archive they asked to keep.
@@ -51,6 +52,30 @@ pub struct Storage {
     /// A scan made from it can be reused only by an open that finds the
     /// file exactly so.
     identity: Option<platform::Identity>,
+}
+
+#[derive(Default)]
+struct ReadChanges {
+    generation: AtomicU64,
+    active: AtomicUsize,
+}
+
+impl ReadChanges {
+    fn begin(&self) -> ArchiveChange<'_> {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        self.generation.fetch_add(1, Ordering::Release);
+        ArchiveChange(self)
+    }
+}
+
+struct ArchiveChange<'a>(&'a ReadChanges);
+
+impl Drop for ArchiveChange<'_> {
+    fn drop(&mut self) {
+        // Even a failed change can have written bytes or removed volumes.
+        self.0.generation.fetch_add(1, Ordering::Release);
+        self.0.active.fetch_sub(1, Ordering::Release);
+    }
 }
 
 /// How much of the archive its readers have read. Opening a compressed tar
@@ -436,6 +461,7 @@ impl Storage {
         Ok(Self {
             parts: parts.into(),
             first: Arc::new(RwLock::new(first)),
+            read_changes: Arc::default(),
             whole: AtomicBool::new(false),
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
@@ -573,6 +599,7 @@ impl Storage {
     /// point are deleted, the one it falls in is truncated.
     pub fn set_len(&self, len: u64) -> Result<()> {
         self.may_change()?;
+        let _change = self.read_changes.begin();
         self.check_volume_prefix(len)?;
         for (i, p) in self.parts.iter().enumerate().rev() {
             if p.start + p.len <= len {
@@ -609,6 +636,7 @@ impl Storage {
     /// up to a block at each end may stay allocated until truncation.
     pub fn punch(&self, from: u64, to: u64) -> Result<bool> {
         self.may_change()?;
+        let _change = self.read_changes.begin();
         for (i, p) in self.parts.iter().enumerate() {
             let (start, end) = (from.max(p.start), to.min(p.start + p.len));
             if start >= end {
@@ -636,6 +664,7 @@ impl Storage {
     /// may have been whole, and `set_len` never touches whole volumes.
     pub fn cut_to(&self, len: u64) -> Result<()> {
         self.may_change()?;
+        let _change = self.read_changes.begin();
         self.check_volume_lengths(len, true)?;
         for (i, p) in self.parts.iter().enumerate().rev() {
             let keep = len.saturating_sub(p.start).min(p.len);
@@ -671,6 +700,7 @@ impl Storage {
     /// past its current end go to the last volume still there, which grows.
     pub fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
         self.may_change()?;
+        let _change = self.read_changes.begin();
         let end = self.current_len()?;
         if offset > end {
             bail!(
@@ -746,6 +776,8 @@ impl Storage {
     /// Deletes whatever is left of every part.
     pub fn remove(self) -> Result<()> {
         self.may_change()?;
+        let changes = self.read_changes.clone();
+        let _change = changes.begin();
         if let Some(ids) = self.volume_bindings.clone() {
             let recorded = self.record();
             drop(self);
@@ -780,6 +812,11 @@ impl Storage {
             len,
             pos: 0,
             reads: self.reads.clone(),
+            read_changes: self.read_changes.clone(),
+            generation: self.read_changes.generation.load(Ordering::Acquire),
+            ahead: Vec::new(),
+            ahead_start: 0,
+            jumped: false,
         }
     }
 
@@ -794,6 +831,11 @@ impl Storage {
     /// Shares the byte counter used by archive reads with another reader.
     pub fn reads(&self) -> Arc<Reads> {
         self.reads.clone()
+    }
+
+    /// Make a deliberate reread go back to the archive, even for a reused reader.
+    pub(crate) fn discard_read_ahead(&self) {
+        self.read_changes.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Starts the count over for a pass that reads `total` bytes.
@@ -1065,6 +1107,8 @@ fn numbered(base: &Path, width: usize, n: u64) -> PathBuf {
     PathBuf::from(s)
 }
 
+const READ_AHEAD: usize = 64 * 1024;
+
 /// Reads the joined archive. Parts or regions that were already truncated
 /// away read as zeros: format parsers scan backwards over them looking for
 /// end records, and zeros never match a signature.
@@ -1080,6 +1124,11 @@ pub struct Reader {
     len: u64,
     pos: u64,
     reads: Arc<Reads>,
+    read_changes: Arc<ReadChanges>,
+    generation: u64,
+    ahead: Vec<u8>,
+    ahead_start: u64,
+    jumped: bool,
 }
 
 impl Read for Reader {
@@ -1121,6 +1170,13 @@ impl Reader {
         if self.pos >= self.len || buf.is_empty() {
             return Ok(0);
         }
+        let jumped = std::mem::take(&mut self.jumped);
+        let generation = self.read_changes.generation.load(Ordering::Acquire);
+        if generation != self.generation {
+            self.generation = generation;
+            self.ahead.clear();
+            self.open = None;
+        }
         let live_end = match &self.tail {
             Some(t) if self.pos >= t.start => {
                 let at = (self.pos - t.start) as usize;
@@ -1133,6 +1189,67 @@ impl Reader {
             Some(t) => t.start,
             None => self.len,
         };
+        let n = if buf.len() >= READ_AHEAD
+            || self.read_changes.active.load(Ordering::Acquire) != 0
+            || self.first.strong_count() == 0
+        {
+            self.read_direct(buf, live_end)?
+        } else if let Some(offset) = self.pos.checked_sub(self.ahead_start)
+            && offset < self.ahead.len() as u64
+        {
+            let available = &self.ahead[offset as usize..];
+            let n = available.len().min(buf.len());
+            buf[..n].copy_from_slice(&available[..n]);
+            n
+        } else if jumped {
+            // Sparse metadata scans seek over large payloads between headers.
+            self.read_direct(buf, live_end)?
+        } else {
+            self.fill_read_ahead(buf, live_end)?
+        };
+        self.pos += n as u64;
+        Ok(n)
+    }
+
+    fn fill_read_ahead(&mut self, buf: &mut [u8], live_end: u64) -> io::Result<usize> {
+        let mut ahead = std::mem::take(&mut self.ahead);
+        ahead.resize(READ_AHEAD, 0);
+        let result = match self.read_volume(&mut ahead, live_end) {
+            Ok((0, room)) => {
+                ahead.clear();
+                // A missing or shortened volume is counted on each read.
+                Ok(self.read_gap(buf, room))
+            }
+            Ok((n, _)) => {
+                ahead.truncate(n);
+                self.ahead_start = self.pos;
+                let take = n.min(buf.len());
+                buf[..take].copy_from_slice(&ahead[..take]);
+                Ok(take)
+            }
+            Err(_) => {
+                ahead.clear();
+                // A device can fail past the bytes the caller asked for.
+                self.read_direct(buf, live_end)
+            }
+        };
+        self.ahead = ahead;
+        result
+    }
+
+    fn read_direct(&mut self, buf: &mut [u8], live_end: u64) -> io::Result<usize> {
+        let (n, room) = self.read_volume(buf, live_end)?;
+        Ok(if n == 0 { self.read_gap(buf, room) } else { n })
+    }
+
+    fn read_gap(&self, buf: &mut [u8], room: usize) -> usize {
+        self.reads.gaps.fetch_add(1, Ordering::Relaxed);
+        let n = room.min(buf.len());
+        buf[..n].fill(0);
+        n
+    }
+
+    fn read_volume(&mut self, buf: &mut [u8], live_end: u64) -> io::Result<(usize, usize)> {
         let i = self.parts.partition_point(|p| p.start <= self.pos) - 1;
         let part = &self.parts[i];
         let room = (part.start + part.len).min(live_end) - self.pos;
@@ -1154,15 +1271,7 @@ impl Reader {
                 None => 0,
             }
         };
-        let n = if n == 0 {
-            self.reads.gaps.fetch_add(1, Ordering::Relaxed);
-            buf[..room].fill(0);
-            room
-        } else {
-            n
-        };
-        self.pos += n as u64;
-        Ok(n)
+        Ok((n, room))
     }
 }
 
@@ -1173,8 +1282,10 @@ impl Seek for Reader {
             SeekFrom::End(d) => self.len.checked_add_signed(d),
             SeekFrom::Current(d) => self.pos.checked_add_signed(d),
         };
-        self.pos = pos.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?;
-        Ok(self.pos)
+        let pos = pos.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?;
+        self.jumped |= self.pos.abs_diff(pos) >= READ_AHEAD as u64;
+        self.pos = pos;
+        Ok(pos)
     }
 }
 
@@ -1440,6 +1551,92 @@ fn zip_volume(path: &Path) -> Option<ZipSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ahead_stays_within_a_volume_and_counts_only_returned_bytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = dir.path().join("example.zip.001");
+        let second = dir.path().join("example.zip.002");
+        fs::write(&first, vec![b'a'; READ_AHEAD])?;
+        fs::write(&second, b"bcd")?;
+        let storage = Storage::open(&first, false)?;
+        let mut reader = storage.reader(None);
+        let mut large = vec![0; READ_AHEAD];
+        reader.read_exact(&mut large)?;
+        assert!(reader.ahead.is_empty());
+
+        // A metadata scan that jumps to a distant header only reads its request.
+        reader.seek(SeekFrom::Start(0))?;
+        let mut byte = [0];
+        reader.read_exact(&mut byte)?;
+        assert!(reader.ahead.is_empty());
+
+        reader.seek(SeekFrom::Start(READ_AHEAD as u64 - 2))?;
+        storage.expect_reads(5);
+        let mut small = [0; 5];
+        assert_eq!(reader.read(&mut small)?, 2);
+        assert_eq!(&small[..2], b"aa");
+        assert_eq!(reader.ahead.len(), 2);
+        assert_eq!(reader.read(&mut small)?, 3);
+        assert_eq!(&small[..3], b"bcd");
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 5);
+
+        storage.expect_reads(1);
+        reader.seek(SeekFrom::Start(READ_AHEAD as u64 + 1))?;
+        reader.read_exact(&mut small[..1])?;
+        assert_eq!(small[0], b'c');
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_reader_drops_stale_bytes_and_handles_after_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = dir.path().join("example.zip.001");
+        let second = dir.path().join("example.zip.002");
+        fs::write(&first, b"abc")?;
+        fs::write(&second, b"def")?;
+        let storage = Storage::open(&first, true)?;
+        let mut reader = storage.reader(None);
+        let mut byte = [0];
+        reader.read_exact(&mut byte)?;
+        assert_eq!(reader.ahead, b"abc");
+
+        storage.write_at(1, b"X")?;
+        reader.read_exact(&mut byte)?;
+        assert_eq!(byte, [b'X']);
+        reader.seek(SeekFrom::Start(3))?;
+        reader.read_exact(&mut byte)?;
+        assert_eq!(reader.ahead, b"def");
+        assert!(reader.open.is_some());
+
+        storage.set_len(3)?;
+        reader.read_exact(&mut byte)?;
+        assert_eq!(byte, [0]);
+        assert!(reader.open.is_none());
+        assert!(reader.ahead.is_empty());
+        assert_eq!(storage.reads().gaps.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn deliberately_rereading_ignores_buffered_bytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.bin");
+        fs::write(&path, b"abc")?;
+        let storage = Storage::open(&path, false)?;
+        let mut reader = storage.reader(None);
+        let mut byte = [0];
+        reader.read_exact(&mut byte)?;
+        assert_eq!(reader.ahead, b"abc");
+        reader.ahead[0] = b'X';
+
+        storage.discard_read_ahead();
+        reader.seek(SeekFrom::Start(0))?;
+        reader.read_exact(&mut byte)?;
+        assert_eq!(byte, [b'a']);
+        Ok(())
+    }
 
     /// A read answered with zeros because a volume is gone is counted, so
     /// nothing decoded from it is ever taken for the archive's own bytes.

@@ -3111,6 +3111,8 @@ impl Run<'_> {
             [one] => format!("'{}'", one.path.display()),
             items => format!("a block of {} entries", items.len()),
         };
+        // This pass must see what the system returns again, without our buffer.
+        self.job.storage.discard_read_ahead();
         let confirmed = match worker.extract(whole, &mut again) {
             Err(e) if !is_skipped(&e) => Err(e),
             _ if !sink.watch.trusted() => Err(unreliable(anyhow!("{what} failed to decode"))),
