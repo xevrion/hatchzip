@@ -91,7 +91,7 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Uncompressed tar, including long names, symlinks and hard links
 - [x] Split archives (`.001`, `.002`, ...), volumes deleted as they empty
 - [x] Free space inside one large file while extracting it (hole punching plus durable resume points): stored and Deflate ZIP entries, tar entries; space really freed on ext4, APFS and NTFS (CI requires it)
-- [ ] The same inside a 7z solid block (LZMA2 resume points); fixes 7z made with 7-Zip's default settings
+- [x] The same inside a 7z solid block (LZMA2 resume points); fixes 7z made with 7-Zip's default settings (#327)
 - [x] `.tar.gz` and `.tgz`, freeing the compressed bytes behind the decoder, with resume points at deflate block and gzip member boundaries; space really freed on ext4, APFS and NTFS (CI)
 - [x] `.tar.xz`: every xz block start is a free resume point (xz 5.8 writes 24 MiB blocks by default); a single-block file needs the LZMA state saved. See `docs/formats.md`
 - [x] `.tar.zst`: a frame start is a free resume point, so multi-frame files are freed frame by frame and the usual single frame is extracted only while the archive is kept. See `docs/formats.md`

@@ -924,6 +924,52 @@ def make_tar_packed(src: Path, archive: Path, mode: str) -> str:
     return f"python tarfile {mode}"
 
 
+def oversized_record_stream(kind: bytes, size: int):
+    """A tar whose first record (`L`, `K` or `x`) claims `size` bytes of data,
+    then a file f.txt, yielded in 1 MiB pieces so it is never on disk."""
+    info = tarfile.TarInfo("././@LongLink")
+    info.type = kind
+    info.size = size
+    yield info.tobuf(tarfile.GNU_FORMAT)
+    piece = b"a" * (1 << 20)
+    left = size
+    while left > 0:
+        n = min(left, len(piece))
+        yield piece[:n]
+        left -= n
+    yield b"\0" * (-size % 512)
+    f = tarfile.TarInfo("f.txt")
+    f.size = 5
+    yield f.tobuf(tarfile.GNU_FORMAT) + b"hello" + b"\0" * 507 + b"\0" * 1024
+
+
+def feed_measured(r: Run, argv: list, chunks) -> dict:
+    """Runs `argv` with `chunks` on its standard input and returns its exit,
+    output, the bytes it took before closing the pipe, and its peak RSS from
+    wait4, which counts only this process."""
+    env = dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))
+    started = time.time()
+    errfile = r.dir / "measured-stderr.txt"
+    with open(errfile, "wb") as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=r.work)
+        fed = 0
+        try:
+            for c in chunks:
+                proc.stdin.write(c)
+                fed += len(c)
+        except BrokenPipeError:
+            pass
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+    # ru_maxrss is in bytes on macOS and in KiB on Linux.
+    rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+    return {"exit": proc.returncode, "stderr": errfile.read_text(errors="replace"), "fed": fed, "peak_rss": rss, "seconds": round(time.time() - started, 2)}
+
+
 def drive_tar_stdin(r: Run) -> dict:
     hz = str(binary())
     make_tree(r.src)
@@ -1022,7 +1068,35 @@ def drive_tar_stdin(r: Run) -> dict:
     refused = r.run("cat sample.zip | hatchzip extract - (refused)", ["sh", "-c", pipeline, "sh", zarchive, hz, zout], expect=(1,))
     r.check("the refusal says why and what to do", "ZIP archive" in refused.stderr and "Save it to a file first" in refused.stderr, refused.stderr.strip())
     r.check("nothing was written for the ZIP", not zout.exists())
-    return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}}
+
+    # 4. A long-name, long-link or pax record that claims 1 GiB is refused
+    # before its data is read, so the run's memory stays small.
+    oversized = {}
+    claimed = 1 << 30
+    for kind, label in [(tarfile.GNUTYPE_LONGNAME, "long-name"), (tarfile.GNUTYPE_LONGLINK, "long-link"), (tarfile.XHDTYPE, "pax")]:
+        oout = r.dir / f"out-oversized-{label}"
+        argv = [hz, "extract", "-", "-o", str(oout), "--keep-free", "1MB"]
+        m = feed_measured(r, argv, oversized_record_stream(kind, claimed))
+        r.commands.append(
+            {
+                "step": f"a {label} record claiming {claimed} bytes | hatchzip extract - (refused)",
+                "argv": argv,
+                "env": {},
+                "stdin": f"generated: a {label} record of {claimed} bytes, then f.txt; {m['fed']} bytes written before the pipe closed",
+                "exit": m["exit"],
+                "expected_exit": [1],
+                "seconds": m["seconds"],
+                "stdout": "",
+                "stderr": m["stderr"],
+                "peak_rss_bytes": m["peak_rss"],
+            }
+        )
+        r.check(f"{label}: refused with exit 1 and a message naming the 1 MiB limit", m["exit"] == 1 and "exceed 1 MiB" in m["stderr"], m["stderr"].strip())
+        r.check(f"{label}: peak RSS under 64 MiB", m["peak_rss"] < 64 << 20, m["peak_rss"])
+        r.check(f"{label}: stopped reading within the first 16 MiB of the record", m["fed"] < 16 << 20, m["fed"])
+        r.check(f"{label}: nothing written", not (oout / "f.txt").exists() and pipe_parts(oout) == [])
+        oversized[label] = {"peak_rss_bytes": m["peak_rss"], "fed_bytes": m["fed"]}
+    return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}, "oversized_records": oversized}
 
 
 def drive_gui_pack(r: Run) -> dict:

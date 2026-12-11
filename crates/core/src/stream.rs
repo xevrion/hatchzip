@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind, tar::describe};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
@@ -232,98 +233,240 @@ fn read_entries(
     keep_free: u64,
     done: &mut Streamed,
 ) -> Result<(Vec<Link>, Vec<folders::Folder>)> {
-    let mut archive = ::tar::Archive::new(input);
     let mut links = Vec::new();
     let mut made = HashMap::new();
     let mut seen = Seen::default();
-    let entries = archive.entries().context("reading the tar")?;
-    for (n, entry) in entries.enumerate() {
-        let mut e = entry.map_err(|err| {
-            if n == 0 {
-                anyhow!(
-                    "standard input is not a tar archive, or a compressed one ({err}). Pipe a \
-                     tar, .tar.gz, .tar.bz2, .tar.xz or .tar.zst in"
-                )
+    let mut headers = Vec::new();
+    let mut first = true;
+    while next_header(input, &mut headers, first)? {
+        let last = ::tar::Header::from_byte_slice(&headers[headers.len() - 512..]);
+        if last.entry_type().is_gnu_sparse() {
+            bail!(
+                "'{}' is a sparse file, which is not supported",
+                String::from_utf8_lossy(&last.path_bytes())
+            );
+        }
+        // The tar crate resolves the long-name and pax records from the
+        // bounded copy, then reads the entry's data from the stream itself.
+        let mut counted = Counted {
+            inner: &mut *input,
+            read: 0,
+        };
+        let size = {
+            let mut archive = ::tar::Archive::new(io::Cursor::new(&headers).chain(&mut counted));
+            let mut records = archive.entries().context("reading the tar")?;
+            let mut e = records
+                .next()
+                .ok_or_else(|| Damaged(anyhow!("reading the tar headers: an entry is incomplete")))?
+                .map_err(|err| {
+                    if first {
+                        not_a_tar(err)
+                    } else {
+                        Damaged(anyhow!("reading the tar headers: {err}")).into()
+                    }
+                })?;
+            if e.header().entry_type().is_pax_global_extensions() && e.size() > MAX_HEADER {
+                bail!("reading the tar headers: a global pax record exceeds 1 MiB");
+            }
+            first = false;
+            entry(
+                &mut e, out, keep_free, done, &mut links, &mut made, &mut seen,
+            )?;
+            e.size()
+        };
+        let read = counted.read;
+        skip_rest(input, size, read)?;
+    }
+    Ok((links, made.into_values().flatten().collect()))
+}
+
+fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(
+        "standard input is not a tar archive, or a compressed one ({err}). Pipe a tar, .tar.gz, \
+         .tar.bz2, .tar.xz or .tar.zst in"
+    )
+}
+
+/// Reads the records of the next entry's header into `headers`: any GNU
+/// long-name, long-link and pax records with their data, then the entry's
+/// own header. [`group`] refuses records over [`MAX_HEADER`] before their
+/// data is read, so a stream can't make the run hold an unbounded name in
+/// memory. `false` at the tar's end marker, or where the stream ends.
+fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Result<bool> {
+    headers.clear();
+    loop {
+        // Too many records is refused as such; any other record that does
+        // not add up is a stream that is damaged or cut off.
+        let grouped = group(headers).map_err(|e| {
+            if e.is::<HeaderTooLarge>() {
+                e
+            } else if first && !valid_header(headers) {
+                not_a_tar(format!("{e:#}"))
             } else {
-                Damaged(anyhow!("reading the tar headers: {err}")).into()
+                Damaged(e).into()
             }
         })?;
-        let Some((item, target)) = describe(&mut e)? else {
-            continue;
-        };
-        let path = &item.path;
-        check_name(path, out)?;
-        seen.add(path, &item.kind, out)?;
-        let dest = out.join(path);
-        let taken = fs::symlink_metadata(&dest);
-        match &item.kind {
-            Kind::Dir => {
-                match taken {
-                    Ok(m) if m.is_dir() => {}
-                    Ok(_) => bail!(
-                        "{} is not a folder, where the archive has one; extraction stopped",
-                        dest.display()
-                    ),
-                    Err(_) => {
-                        create_folders(out, path, &mut made)?;
-                        if made.contains_key(path) {
-                            done.folders += 1;
-                        }
+        match grouped {
+            Group::Complete => return Ok(true),
+            Group::End => return Ok(false),
+            Group::Need(needed) => {
+                let got = input
+                    .by_ref()
+                    .take(needed as u64)
+                    .read_to_end(headers)
+                    .map_err(|e| Damaged(anyhow!("reading the tar headers: {e}")))?;
+                if got != needed {
+                    if headers.is_empty() {
+                        return Ok(false);
                     }
-                }
-                if let Some(pending) = made.get_mut(path)
-                    && let Some(folder) = folders::Folder::from_item(&item)
-                {
-                    *pending = Some(folder);
-                }
-            }
-            _ if taken.is_ok() => {
-                io::copy(&mut e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
-                done.kept.push(path.clone());
-            }
-            Kind::Symlink => {
-                if !platform::SYMLINKS || platform::android_rules_forced() {
-                    bail!(
-                        "'{}' is a symbolic link, which Android's shared storage cannot hold; \
-                         extraction stopped",
-                        path.display()
-                    );
-                }
-                let target = String::from_utf8(target.unwrap_or_default()).map_err(|_| {
-                    anyhow!("the target of link '{}' is not valid UTF-8", path.display())
-                })?;
-                links.push(Link {
-                    path: path.clone(),
-                    target: PathBuf::from(target),
-                    hard: false,
-                });
-            }
-            Kind::HardLink(to) => links.push(Link {
-                path: path.clone(),
-                target: to.clone(),
-                hard: true,
-            }),
-            Kind::File => {
-                let free = fsutil::available_space(out)?;
-                if free < keep_free.saturating_add(item.size) {
-                    return Err(NoSpace(format!(
-                        "{} has {} free, and writing '{}' ({}) would leave less than the {} to \
-                         keep free",
-                        out.display(),
-                        human(free),
-                        path.display(),
-                        human(item.size),
-                        human(keep_free)
+                    if first && headers.len() < 512 {
+                        return Err(not_a_tar("it ends inside its first header"));
+                    }
+                    return Err(Damaged(anyhow!(
+                        "the stream ended inside a tar header, so it was cut off"
                     ))
                     .into());
                 }
-                write_file(&mut e, &item, out, &mut made)?;
-                done.files += 1;
-                done.bytes += item.size;
             }
         }
     }
-    Ok((links, made.into_values().flatten().collect()))
+}
+
+/// Whether `held` starts with a tar header block whose checksum adds up,
+/// which tells a tar with a broken record from input that is no tar.
+fn valid_header(held: &[u8]) -> bool {
+    let Some(block) = held.get(..512) else {
+        return false;
+    };
+    let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
+        return false;
+    };
+    // The checksum counts its own 8 bytes as spaces.
+    let sum: u32 = block
+        .iter()
+        .enumerate()
+        .map(|(i, b)| u32::from(if (148..156).contains(&i) { b' ' } else { *b }))
+        .sum();
+    sum == stored
+}
+
+/// Reads past what is left of the entry `size` bytes long whose header
+/// `input` was last read to, and past the padding after it.
+fn skip_rest(input: &mut impl Read, size: u64, read: u64) -> Result<()> {
+    let left = size
+        .checked_next_multiple_of(512)
+        .and_then(|end| end.checked_sub(read))
+        .ok_or_else(|| Damaged(anyhow!("reading the tar headers: an entry size is invalid")))?;
+    let skipped = io::copy(&mut input.by_ref().take(left), &mut io::sink())
+        .map_err(|e| Damaged(anyhow!("reading the tar: {e}")))?;
+    if skipped != left {
+        return Err(Damaged(anyhow!(
+            "the stream ended inside an entry, so it was cut off"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Counts the bytes an entry's data took from the stream.
+struct Counted<R> {
+    inner: R,
+    read: u64,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        Ok(n)
+    }
+}
+
+/// Writes one entry, or notes what is to be made of it at the end.
+fn entry<R: Read>(
+    e: &mut ::tar::Entry<'_, R>,
+    out: &Path,
+    keep_free: u64,
+    done: &mut Streamed,
+    links: &mut Vec<Link>,
+    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+    seen: &mut Seen,
+) -> Result<()> {
+    let Some((item, target)) = describe(e)? else {
+        return Ok(());
+    };
+    let path = &item.path;
+    check_name(path, out)?;
+    seen.add(path, &item.kind, out)?;
+    let dest = out.join(path);
+    let taken = fs::symlink_metadata(&dest);
+    match &item.kind {
+        Kind::Dir => {
+            match taken {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => bail!(
+                    "{} is not a folder, where the archive has one; extraction stopped",
+                    dest.display()
+                ),
+                Err(_) => {
+                    create_folders(out, path, made)?;
+                    if made.contains_key(path) {
+                        done.folders += 1;
+                    }
+                }
+            }
+            if let Some(pending) = made.get_mut(path)
+                && let Some(folder) = folders::Folder::from_item(&item)
+            {
+                *pending = Some(folder);
+            }
+        }
+        _ if taken.is_ok() => {
+            io::copy(e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
+            done.kept.push(path.clone());
+        }
+        Kind::Symlink => {
+            if !platform::SYMLINKS || platform::android_rules_forced() {
+                bail!(
+                    "'{}' is a symbolic link, which Android's shared storage cannot hold; \
+                     extraction stopped",
+                    path.display()
+                );
+            }
+            let target = String::from_utf8(target.unwrap_or_default()).map_err(|_| {
+                anyhow!("the target of link '{}' is not valid UTF-8", path.display())
+            })?;
+            links.push(Link {
+                path: path.clone(),
+                target: PathBuf::from(target),
+                hard: false,
+            });
+        }
+        Kind::HardLink(to) => links.push(Link {
+            path: path.clone(),
+            target: to.clone(),
+            hard: true,
+        }),
+        Kind::File => {
+            let free = fsutil::available_space(out)?;
+            if free < keep_free.saturating_add(item.size) {
+                return Err(NoSpace(format!(
+                    "{} has {} free, and writing '{}' ({}) would leave less than the {} to \
+                     keep free",
+                    out.display(),
+                    human(free),
+                    path.display(),
+                    human(item.size),
+                    human(keep_free)
+                ))
+                .into());
+            }
+            write_file(e, &item, out, made)?;
+            done.files += 1;
+            done.bytes += item.size;
+        }
+    }
+    Ok(())
 }
 
 /// Every path the stream has written or will make a link at, and every
