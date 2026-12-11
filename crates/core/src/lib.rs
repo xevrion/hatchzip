@@ -31,5 +31,6 @@ mod sfv;
 pub mod sha256;
 pub mod stream;
 pub mod support;
+pub mod writers;
 
 pub use engine::human;

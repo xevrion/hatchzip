@@ -944,6 +944,13 @@ pub const SYNC_EACH_FILE: bool = true;
 /// that name.
 pub const DEFER_FILE_SYNC: bool = true;
 
+/// How many threads write the large files of a unit decoded on one, for
+/// output to `out`, unless the run says; see `crate::writers`. None: no
+/// measured gain here.
+pub fn parallel_writers(_out: &Path) -> Option<usize> {
+    None
+}
+
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
 /// it is finished, and [`rename_flushed`] flushes the new name of every
 /// other rename.

@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::sha256::Sha256Sum;
+use hatchzip_core::writers::Writers;
 
 pub const EXIT_FAILURE: u8 = 1;
 pub const EXIT_NO_SPACE: u8 = 3;
@@ -324,6 +325,12 @@ pub enum Command {
             value_parser = parse_duration
         )]
         wait_for_space: Option<std::time::Duration>,
+        /// Threads that write files of 1 MiB or more when one decoder hands
+        /// them over in turn, as in a solid 7z block or a RAR: auto, off, or
+        /// 2 to 16. auto, the default, is 4 on Android's primary shared
+        /// storage and off elsewhere
+        #[arg(long, value_name = "N")]
+        writers: Option<Writers>,
     },
     /// Show the space plan for an archive without modifying it
     #[command(visible_alias = "c")]

@@ -237,6 +237,14 @@ pub const SYNC_EACH_FILE: bool = false;
 /// finished: nothing is left for the commit to flush file by file.
 pub const DEFER_FILE_SYNC: bool = false;
 
+/// How many threads write the large files of a unit decoded on one, for
+/// output to `out`, unless the run says; see `crate::writers`. Not
+/// measured on Linux, so none.
+#[cfg(target_os = "linux")]
+pub fn parallel_writers(_out: &Path) -> Option<usize> {
+    None
+}
+
 #[cfg(target_os = "linux")]
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     let f = File::open(output)?;

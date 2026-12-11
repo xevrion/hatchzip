@@ -29,6 +29,7 @@ use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum};
+use hatchzip_core::writers::Writers;
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -328,6 +329,7 @@ fn run(mut command: Command) -> Result<u8> {
             skip_damaged,
             salvage,
             wait_for_space,
+            writers,
         } => {
             if salvage && target.parts {
                 bail!(
@@ -360,6 +362,7 @@ fn run(mut command: Command) -> Result<u8> {
                 skip_damaged,
                 wait_for_space,
                 parts,
+                writers: writers.unwrap_or_default(),
             };
             extract_all(target, opts)
         }
@@ -1916,6 +1919,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         skip_damaged,
         salvage,
         wait_for_space,
+        writers,
     } = command
     else {
         unreachable!("only extract reads an archive from standard input");
@@ -1932,6 +1936,8 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (skip_damaged, "--skip-damaged"),
         (salvage, "--salvage"),
         (wait_for_space.is_some(), "--wait-for-space"),
+        // Files from a pipe are written one at a time as they arrive.
+        (writers.is_some(), "--writers"),
         (
             secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin,
             "a password",
@@ -2215,6 +2221,8 @@ struct Options {
     wait_for_space: Option<Duration>,
     /// With `--parts`, the parts given besides the first one.
     parts: Vec<PathBuf>,
+    /// Threads that write the large files of a unit decoded on one.
+    writers: Writers,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -2784,6 +2792,8 @@ fn extract(
         .map(|i| i.path.clone())
         .collect();
     let (b1, b2) = (bar.clone(), bar.clone());
+    let mut job = job;
+    job.set_writers(opts.writers);
     let run = Run {
         job,
         journal,
