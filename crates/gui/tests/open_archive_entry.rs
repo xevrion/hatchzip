@@ -1,14 +1,19 @@
-//! Drives archive entry opening and the edit-confirmation flow headlessly.
+//! Drives opening with the real window and synthetic fixtures, without a native viewer.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hatchzip_gui::backend::Drops;
 use hatchzip_gui::settings::Settings;
 use hatchzip_gui::{MainWindow, Screen, main_window};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
-use slint::{ComponentHandle, Model, Timer, TimerMode};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, Timer, TimerMode};
 
 /// Runs the event loop until `done` holds, so worker threads can report in.
 fn wait_until(what: &str, done: impl Fn() -> bool + 'static) {
@@ -32,8 +37,34 @@ fn wait_until(what: &str, done: impl Fn() -> bool + 'static) {
     assert!(ok.get(), "timed out waiting for {what}");
 }
 
+fn click(ui: &MainWindow, label: &str) {
+    let target = ElementHandle::find_by_accessible_label(ui, label)
+        .next()
+        .unwrap_or_else(|| panic!("missing control: {label}"));
+    let p = target.absolute_position();
+    let s = target.size();
+    let position = LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
+// A one-pixel RGB PNG generated for this test.
+const PHOTO: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+    0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 96, 248, 207, 0, 0, 2, 2,
+    1, 0, 123, 9, 129, 120, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 #[test]
-fn opening_editing_and_saving_only_changes_the_selected_zip_entry() {
+fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: false,
         threading: true,
@@ -43,18 +74,22 @@ fn opening_editing_and_saving_only_changes_the_selected_zip_entry() {
     drop(MainWindow::new().unwrap());
     slint::select_bundled_translation("en").unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("example.zip");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let archive = dir.path().join("example.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
     let options = zip::write::SimpleFileOptions::default();
-    for name in ["manual.pdf", "program.exe", "setup.msi", "shortcut.lnk"] {
+    for (name, bytes) in [
+        ("manual.txt", b"HatchZip sample notes\n".as_slice()),
+        ("other.txt", b"Unselected sample notes\n"),
+        ("photo.png", PHOTO),
+    ] {
         zip.start_file(name, options).unwrap();
-        std::io::Write::write_all(&mut zip, b"test bytes, never executed").unwrap();
+        zip.write_all(bytes).unwrap();
     }
     zip.finish().unwrap();
-    let original = std::fs::read(&path).unwrap();
+    let original = fs::read(&archive).unwrap();
 
     let ui = main_window::build(
-        Some(path.clone()),
+        Some(archive.clone()),
         &Drops::default(),
         Settings {
             keep_free: 0,
@@ -67,82 +102,68 @@ fn opening_editing_and_saving_only_changes_the_selected_zip_entry() {
     wait_until("the archive to open", move || {
         w.unwrap().get_screen() == Screen::Opened
     });
-    assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Open from archive…")
-            .next()
-            .is_some()
-    );
+    assert_eq!(ui.get_entries().row_count(), 3);
 
-    let windows = std::env::consts::OS == "windows";
-    assert!(ui.get_entries().row_data(0).unwrap().can_open);
-    assert_eq!(ui.get_entries().row_data(1).unwrap().can_open, windows);
-    assert_eq!(ui.get_entries().row_data(2).unwrap().can_open, windows);
-    ui.invoke_open_entry(3);
-    assert!(!ui.get_open_entry_asked());
-    assert!(!ui.get_open_entry_preparing());
-    if windows {
-        for (row, name) in [(1, "program.exe"), (2, "setup.msi")] {
-            ui.invoke_open_entry(row);
-            assert!(ui.get_open_entry_asked());
-            assert_eq!(ui.get_open_entry_name().as_str(), name);
-            assert!(!ui.get_open_entry_preparing());
-            ui.invoke_open_entry_cancel();
-            assert!(!ui.get_open_entry_asked());
-            assert!(!ui.get_open_entry_preparing());
+    let paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    for trigger in 0..3 {
+        let launched = paths.clone();
+        main_window::watch_opened_entry(move |file| {
+            let (name, expected) = if trigger == 2 {
+                ("photo.png", PHOTO)
+            } else {
+                ("manual.txt", b"HatchZip sample notes\n".as_slice())
+            };
+            assert_eq!(file.file_name().unwrap(), name);
+            assert_eq!(fs::read(file)?, expected);
+            assert!(fs::metadata(file)?.permissions().readonly());
+            assert_eq!(fs::read_dir(file.parent().unwrap())?.count(), 1);
+            launched.lock().unwrap().push(file.to_path_buf());
+            Ok(())
+        });
+        match trigger {
+            0 => click(&ui, "Open from archive…"),
+            1 => {
+                ElementHandle::find_by_accessible_label(&ui, "manual.txt")
+                    .next()
+                    .unwrap()
+                    .invoke_accessible_default_action();
+                ui.window().dispatch_event(WindowEvent::KeyPressed {
+                    text: Key::Return.into(),
+                });
+            }
+            2 => {
+                click(&ui, "photo.png");
+                click(&ui, "photo.png");
+            }
+            _ => unreachable!(),
         }
+        let launched = paths.clone();
+        let w = ui.as_weak();
+        wait_until("the copy to be opened with the launcher stub", move || {
+            !w.unwrap().get_open_entry_preparing() && launched.lock().unwrap().len() == trigger + 1
+        });
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
+    let opened = paths.lock().unwrap().clone();
+    assert!(opened.iter().all(|path| path.is_file()));
 
-    main_window::edit_opened_document(|file| {
-        assert_eq!(std::fs::read(file).unwrap(), b"test bytes, never executed");
-        std::fs::write(file, b"new notes").unwrap();
+    let failure_path = Arc::new(Mutex::new(None));
+    let failed = failure_path.clone();
+    main_window::watch_opened_entry(move |file| {
+        *failed.lock().unwrap() = Some(file.to_path_buf());
+        anyhow::bail!("simulated default app failure")
     });
     ui.invoke_open_entry(0);
     let w = ui.as_weak();
-    wait_until(
-        "the change confirmation after the editor closes",
-        move || w.unwrap().get_edit_save_asked(),
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), original);
-    ui.invoke_cancel_edit();
-    assert!(!ui.get_edit_save_asked());
-    assert!(ui.get_editing_entry());
-    ui.invoke_finish_editing();
-    let w = ui.as_weak();
-    wait_until("the change confirmation after Finish editing", move || {
-        w.unwrap().get_edit_save_asked()
+    let failed = failure_path.clone();
+    wait_until("the failed launch to finish", move || {
+        !w.unwrap().get_open_entry_preparing() && failed.lock().unwrap().is_some()
     });
-    ui.invoke_save_edit();
-    let w = ui.as_weak();
-    wait_until("the ZIP to reopen after the change was saved", move || {
-        let ui = w.unwrap();
-        ui.get_screen() == Screen::Opened && !ui.get_open_entry_preparing()
-    });
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
-    assert_eq!(zip.len(), 4);
-    let mut content = Vec::new();
-    std::io::Read::read_to_end(&mut zip.by_name("manual.pdf").unwrap(), &mut content).unwrap();
-    assert_eq!(content, b"new notes");
-    content.clear();
-    std::io::Read::read_to_end(&mut zip.by_name("program.exe").unwrap(), &mut content).unwrap();
-    assert_eq!(content, b"test bytes, never executed");
-    drop(zip);
+    assert!(!failure_path.lock().unwrap().as_ref().unwrap().exists());
 
-    let after_save = std::fs::read(&path).unwrap();
-    let temporary = Rc::new(RefCell::new(None));
-    let result = temporary.clone();
-    main_window::edit_opened_document(move |file| {
-        std::fs::write(file, b"keep this copy").unwrap();
-        *result.borrow_mut() = Some(file.to_path_buf());
-    });
-    ui.invoke_open_entry(0);
-    let w = ui.as_weak();
-    wait_until("the option to keep the temporary copy", move || {
-        w.unwrap().get_edit_save_asked()
-    });
-    ui.invoke_keep_edit();
-    assert_eq!(std::fs::read(path).unwrap(), after_save);
-    let edited = temporary.borrow_mut().take().unwrap();
-    assert_eq!(std::fs::read(&edited).unwrap(), b"keep this copy");
-    std::fs::remove_dir_all(edited.parent().unwrap().parent().unwrap()).unwrap();
+    ui.invoke_quit();
+    assert!(opened.iter().all(|path| !path.exists()));
+    assert_eq!(fs::read(&archive).unwrap(), original);
     ui.hide().unwrap();
 }

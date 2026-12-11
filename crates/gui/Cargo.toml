@@ -23,9 +23,6 @@ serde_json.workspace = true
 # The system's preferred languages, in order, to pick a translation from
 # (src/locale.rs). Already in the tree through Slint.
 sys-locale = "0.3.2"
-sha2 = "0.11.1"
-tempfile.workspace = true
-zip.workspace = true
 # No Qt backend: winit with FemtoVG (OpenGL) first and the software renderer
 # as the fallback for machines without a working GPU driver. `~1.18` because
 # `unstable-winit-030`, needed for files dropped on the window, may change in
@@ -87,9 +84,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Memory",
     "Win32_System_Ole",
-    "Win32_System_Registry",
     "Win32_System_SystemServices",
-    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
@@ -111,3 +106,5 @@ winresource = { version = "0.1.34", default-features = false }
 # Drives the real windows headlessly, drawn by the software renderer. Must
 # match the version `slint` pins its internals to.
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
+tempfile.workspace = true
+zip.workspace = true

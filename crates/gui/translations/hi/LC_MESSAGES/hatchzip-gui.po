@@ -814,47 +814,8 @@ msgstr "जब कोई एक्सट्रैक्शन 5 GB या उस
 msgid "Open from archive…"
 msgstr "आर्काइव से खोलें…"
 
-msgid "Extract and run"
-msgstr "निकालें और चलाएँ"
-
-msgid "Only run programs from sources you trust."
-msgstr "केवल विश्वसनीय स्रोतों के प्रोग्राम चलाएँ।"
-
-msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
-msgstr "प्रोग्राम के किए बदलाव रखने के लिए फ़ाइलों को किसी स्थायी फ़ोल्डर में निकालें।"
-
-msgid "Run program"
-msgstr "प्रोग्राम चलाएँ"
-
 msgid "Preparing a temporary copy…"
 msgstr "अस्थायी प्रति तैयार हो रही है…"
 
-msgid "Temporary files remain in {}."
-msgstr "अस्थायी फ़ाइलें {} में हैं।"
-
-msgid "{} will be extracted to a temporary folder without changing the archive."
-msgstr "{} को आर्काइव बदले बिना अस्थायी फ़ोल्डर में निकाला जाएगा।"
-
-msgid "The archive will be kept and its contents will be extracted to a temporary folder."
-msgstr "आर्काइव रखा जाएगा और उसकी सामग्री अस्थायी फ़ोल्डर में निकाली जाएगी।"
-
-msgid "Finish editing…"
-msgstr "संपादन पूरा करें…"
-
-msgid "Update the archive?"
-msgstr "आर्काइव अपडेट करें?"
-
-msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
-msgstr "फ़ाइल बदल गई है। ZIP में उसकी प्रविष्टि अपडेट करें या संपादित प्रति को आर्काइव के बाहर रखें।"
-
-msgid "Keep temporary copy"
-msgstr "अस्थायी प्रति रखें"
-
-msgid "Update archive"
-msgstr "आर्काइव अपडेट करें"
-
-msgid "Finish editing the open file before opening or extracting another one."
-msgstr "दूसरी फ़ाइल खोलने या निकालने से पहले खुली फ़ाइल का संपादन पूरा करें।"
-
-msgid "The edited file was saved to the archive."
-msgstr "संपादित फ़ाइल आर्काइव में सहेज दी गई है।"
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "अस्थायी प्रति नहीं खोली जा सकी। संग्रह में कोई बदलाव नहीं हुआ।"

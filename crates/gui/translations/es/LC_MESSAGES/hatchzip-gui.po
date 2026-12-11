@@ -814,47 +814,8 @@ msgstr "Una línea bajo el resultado cuando una extracción libera 5 GB o más, 
 msgid "Open from archive…"
 msgstr "Abrir desde el archivo comprimido…"
 
-msgid "Extract and run"
-msgstr "Extraer y ejecutar"
-
-msgid "Only run programs from sources you trust."
-msgstr "Ejecuta solo programas de fuentes de confianza."
-
-msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
-msgstr "Si quieres conservar los cambios del programa, extrae los archivos a una carpeta permanente."
-
-msgid "Run program"
-msgstr "Ejecutar programa"
-
 msgid "Preparing a temporary copy…"
 msgstr "Preparando una copia temporal…"
 
-msgid "Temporary files remain in {}."
-msgstr "Los archivos temporales siguen en {}."
-
-msgid "{} will be extracted to a temporary folder without changing the archive."
-msgstr "{} se extraerá a una carpeta temporal sin modificar el archivo comprimido."
-
-msgid "The archive will be kept and its contents will be extracted to a temporary folder."
-msgstr "Se conservará el archivo comprimido y su contenido se extraerá a una carpeta temporal."
-
-msgid "Finish editing…"
-msgstr "Terminar de editar…"
-
-msgid "Update the archive?"
-msgstr "¿Actualizar el archivo comprimido?"
-
-msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
-msgstr "El archivo cambió. Actualiza su entrada en el ZIP o conserva la copia editada fuera del archivo comprimido."
-
-msgid "Keep temporary copy"
-msgstr "Conservar copia temporal"
-
-msgid "Update archive"
-msgstr "Actualizar archivo comprimido"
-
-msgid "Finish editing the open file before opening or extracting another one."
-msgstr "Termina de editar el archivo abierto antes de abrir o extraer otro."
-
-msgid "The edited file was saved to the archive."
-msgstr "Se guardó el archivo editado en el archivo comprimido."
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "No se pudo abrir una copia temporal. El archivo no se modificó."

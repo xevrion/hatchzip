@@ -8,11 +8,11 @@ mod drag;
 mod entries;
 pub mod locale;
 pub mod main_window;
+mod open_entry;
 mod pack;
 mod password;
 mod platform;
 mod replace;
-mod run_archive;
 mod runner;
 pub mod settings;
 mod settings_window;
@@ -21,7 +21,6 @@ mod task;
 pub mod task_window;
 mod text;
 mod work;
-mod zip_edit;
 
 slint::include_modules!();
 

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
-    APPMODEL_ERROR_NO_PACKAGE, CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
-    DRAGDROP_S_USEDEFAULTCURSORS, GlobalFree, HGLOBAL, HWND, S_OK, WAIT_OBJECT_0,
+    APPMODEL_ERROR_NO_PACKAGE, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    GlobalFree, HGLOBAL, HWND, S_OK,
 };
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Com::{
@@ -23,66 +23,41 @@ use windows::Win32::System::Ole::{
     IDropSource_Impl, OleInitialize, OleUninitialize,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
-    DROPFILES, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHCreateDataObject, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
+    DROPFILES, SEE_MASK_NOASYNC, SHCreateDataObject, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SW_SHOWNORMAL, SetTimer};
 use windows_core::{BOOL, HRESULT, PCWSTR, implement};
 
 use crate::drag::Drag;
-use crate::run_archive::{FileType, Launch};
 
-/// Run the selected executable through the Windows shell, without opting
-/// out of its checks for downloaded files. Hold the returned process handle
-/// on the worker thread, not on the window's event loop.
-pub(crate) fn open_archive_entry(archive: &Path, entry: &Path, kind: FileType) -> Result<Launch> {
-    copy_download_mark(archive, entry)?;
-    let directory = entry
-        .parent()
-        .context("finding the extracted file's folder")?;
+/// Hand the staged document to its registered Windows viewer.
+pub(crate) fn open_preview(entry: &Path) -> Result<()> {
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
     let file = wide(entry.as_os_str());
-    let directory = wide(directory.as_os_str());
     let verb = wide(OsStr::new("open"));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+        fMask: SEE_MASK_NOASYNC,
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
-        lpDirectory: PCWSTR(directory.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: this worker has no COM apartment yet. Each successful
-    // initialization is balanced, and the three UTF-16 strings stay live.
+    // SAFETY: the strings outlive ShellExecuteExW, and this worker
+    // balances a successful COM initialization.
     unsafe { OleInitialize(None) }.context("starting the Windows shell")?;
     let started = unsafe { ShellExecuteExW(&mut info) };
     unsafe { OleUninitialize() };
-    started.with_context(|| format!("opening {}", entry.display()))?;
-    if info.hProcess.is_invalid() {
-        return Ok(Launch::Untracked);
-    }
-    // SAFETY: SEE_MASK_NOCLOSEPROCESS transfers this process handle to us.
-    // A document can be passed to an already-running viewer, and an MSI
-    // can outlive the installer process the shell returned.
-    let exited = kind != FileType::Installer
-        && unsafe { WaitForSingleObject(info.hProcess, INFINITE) } == WAIT_OBJECT_0;
-    let _ = unsafe { CloseHandle(info.hProcess) };
-    Ok(if exited {
-        Launch::Exited
-    } else {
-        Launch::Untracked
-    })
-}
-
-fn wide(text: &OsStr) -> Vec<u16> {
-    text.encode_wide().chain([0]).collect()
+    started.context("opening the preview in its default app")
 }
 
 /// Extraction makes a new file. Copy the archive's download mark so the
-/// shell still knows where the executable came from.
-fn copy_download_mark(archive: &Path, program: &Path) -> Result<()> {
+/// shell still knows where the document came from.
+pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
     fn mark_of_web(path: &Path) -> PathBuf {
         let mut stream = path.as_os_str().to_os_string();
         stream.push(":Zone.Identifier");
@@ -100,11 +75,7 @@ fn copy_download_mark(archive: &Path, program: &Path) -> Result<()> {
     if bytes.len() > 16_384 {
         bail!("the archive's download mark is too large to copy");
     }
-    fs::write(mark_of_web(program), bytes).context("preserving the archive's download mark")
-}
-
-pub(crate) fn mark_replacement(original: &Path, replacement: &Path) -> Result<()> {
-    copy_download_mark(original, replacement)
+    fs::write(mark_of_web(entry), bytes).context("preserving the archive's download mark")
 }
 
 /// The settings switch, named after this system's file manager.
@@ -434,6 +405,7 @@ fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::fs;
     use std::path::{Path, PathBuf};
 

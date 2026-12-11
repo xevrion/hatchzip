@@ -798,47 +798,8 @@ msgstr "解压释放 5 GB 或更多空间后，在结果下方显示一行，每
 msgid "Open from archive…"
 msgstr "从压缩包打开…"
 
-msgid "Extract and run"
-msgstr "解压并运行"
-
-msgid "Only run programs from sources you trust."
-msgstr "只运行来自可信来源的程序。"
-
-msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
-msgstr "如果要保留程序所做的更改，请解压到常用文件夹。"
-
-msgid "Run program"
-msgstr "运行程序"
-
 msgid "Preparing a temporary copy…"
 msgstr "正在准备临时副本…"
 
-msgid "Temporary files remain in {}."
-msgstr "临时文件保留在 {}。"
-
-msgid "{} will be extracted to a temporary folder without changing the archive."
-msgstr "{} 将解压到临时文件夹，原压缩包不会更改。"
-
-msgid "The archive will be kept and its contents will be extracted to a temporary folder."
-msgstr "原压缩包会保留，包内文件将解压到临时文件夹。"
-
-msgid "Finish editing…"
-msgstr "完成编辑…"
-
-msgid "Update the archive?"
-msgstr "更新压缩包？"
-
-msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
-msgstr "文件已更改。可以更新 ZIP 中的条目，也可以将编辑后的副本保留在压缩包外。"
-
-msgid "Keep temporary copy"
-msgstr "保留临时副本"
-
-msgid "Update archive"
-msgstr "更新压缩包"
-
-msgid "Finish editing the open file before opening or extracting another one."
-msgstr "请先完成当前文件的编辑，再打开或解压其他文件。"
-
-msgid "The edited file was saved to the archive."
-msgstr "已将编辑后的文件保存到压缩包。"
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "无法打开临时副本。原压缩包未更改。"

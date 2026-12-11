@@ -4,7 +4,7 @@
 //! chosen for "Extract selected…", which extracts only those.
 
 use crate::EntryRow;
-use crate::run_archive::{FileType, Plan};
+use crate::open_entry::{self, Plan};
 use hatchzip_core::{archive::Kind, engine::Job, human};
 use slint::{Model, ModelNotify, ModelTracker};
 use std::cell::RefCell;
@@ -45,9 +45,7 @@ struct Node {
 
 impl Node {
     fn can_open(&self) -> bool {
-        !self.dir
-            && !self.link
-            && FileType::of(Path::new(&self.name)).is_some_and(FileType::is_supported)
+        !self.dir && !self.link && open_entry::is_supported(Path::new(&self.name))
     }
 }
 
@@ -481,18 +479,10 @@ mod tests {
                 kind: Kind::Symlink,
             },
         ]));
-        assert_eq!(model.open_plan(0).unwrap().kind, FileType::Document);
-        assert_eq!(
-            model.open_plan(1).is_some(),
-            crate::platform::RUN_ARCHIVE_PROGRAMS
-        );
-        assert_eq!(
-            model.open_plan(2).is_some(),
-            crate::platform::RUN_ARCHIVE_PROGRAMS
-        );
-        assert!(model.open_plan(3).is_none());
-        assert!(model.open_plan(4).is_none());
-        assert!(model.open_plan(5).is_none());
+        assert!(model.open_plan(0).is_some());
+        for row in 1..=5 {
+            assert!(model.open_plan(row).is_none());
+        }
     }
 
     #[test]

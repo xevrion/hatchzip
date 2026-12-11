@@ -12,27 +12,58 @@ pub fn download_url(asset: &str) -> String {
     format!("{RELEASES}/download/{asset}")
 }
 
-pub(crate) const RUN_ARCHIVE_PROGRAMS: bool = cfg!(windows);
+/// Preview files are user-readable, never executable, and not writable.
+pub(crate) fn mark_preview_readonly(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o400)
+    };
+    #[cfg(windows)]
+    let permissions = {
+        let mut permissions = path.metadata()?.permissions();
+        permissions.set_readonly(true);
+        permissions
+    };
+    std::fs::set_permissions(path, permissions)
+}
 
-#[cfg(not(windows))]
-pub(crate) fn open_archive_entry(
-    _archive: &std::path::Path,
-    file: &std::path::Path,
-    kind: crate::run_archive::FileType,
-) -> anyhow::Result<crate::run_archive::Launch> {
-    use crate::run_archive::{FileType, Launch};
-    use anyhow::Context;
-    if kind != FileType::Document {
-        anyhow::bail!("running Windows programs is only available on Windows");
+/// TempDir removes the enclosing directory after the staged copy goes away.
+pub(crate) fn remove_preview_file(path: &std::path::Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = path.metadata() {
+        let readonly = meta.permissions();
+        let mut writable = readonly.clone();
+        writable.set_readonly(false);
+        if std::fs::set_permissions(path, writable).is_ok() && std::fs::remove_file(path).is_err() {
+            let _ = std::fs::set_permissions(path, readonly);
+        }
     }
-    open::that(file).with_context(|| format!("opening {}", file.display()))?;
-    Ok(Launch::Untracked)
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(path);
+}
+
+pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("hatchzip-preview-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
 }
 
 #[cfg(not(windows))]
-pub(crate) fn mark_replacement(
-    _original: &std::path::Path,
-    _replacement: &std::path::Path,
+pub(crate) fn open_preview(path: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    open::that_detached(path).context("opening the preview in its default app")
+}
+
+#[cfg(not(windows))]
+pub(crate) fn copy_download_mark(
+    _archive: &std::path::Path,
+    _entry: &std::path::Path,
 ) -> anyhow::Result<()> {
     Ok(())
 }

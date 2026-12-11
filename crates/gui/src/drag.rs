@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::{Kind, storage::Reads};
 use hatchzip_core::engine::{Outcome, Progress, Run};
 use hatchzip_core::journal::Paths;
 use hatchzip_core::session::{self, Output, State};
@@ -138,15 +138,19 @@ pub fn extracted(work: &Path, entry: &Path) -> PathBuf {
 /// among them, into [`output`] of `work`, keeping the archive. The run's
 /// journal goes in `work` too and is gone once it is done.
 pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<PathBuf> {
-    extract_temporary(source, Some(entries), work)
+    extract_temporary(source, entries, work, false)
 }
 
-/// Like a drag, but a caller can request the whole archive when the program
-/// to run is at its root.
-pub(crate) fn extract_temporary(
+/// Preview one regular file, without folder selection or link targets.
+pub(crate) fn extract_one(source: &Source, entry: &Path, work: &Path) -> Result<PathBuf> {
+    extract_temporary(source, &[entry.to_path_buf()], work, true)
+}
+
+fn extract_temporary(
     source: &Source,
-    entries: Option<&[PathBuf]>,
+    entries: &[PathBuf],
     work: &Path,
+    one_file: bool,
 ) -> Result<PathBuf> {
     let _busy = Busy::start();
     let (primary, beside) = session::locate(&source.archive)?;
@@ -175,7 +179,7 @@ pub(crate) fn extract_temporary(
         &primary,
         &paths,
         Output::Computed(output(work)),
-        entries,
+        Some(entries),
         false,
         source.password.as_deref(),
         &reads,
@@ -185,6 +189,16 @@ pub(crate) fn extract_temporary(
             "this archive is partially extracted. Resume or restore it first. Nothing was modified"
         );
     };
+    if one_file {
+        let mut selected = job.units.iter().flat_map(|unit| &unit.items);
+        if !selected
+            .next()
+            .is_some_and(|item| item.path == entries[0] && matches!(item.kind, Kind::File))
+            || selected.next().is_some()
+        {
+            bail!("the selection does not identify exactly one regular file");
+        }
+    }
     job.check_password()?;
     let plan = session::plan(&job, &out, false, source.keep_free, true)?;
     if !plan.fits {
