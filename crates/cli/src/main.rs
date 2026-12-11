@@ -1992,6 +1992,50 @@ fn extract_stdin(command: Command) -> Result<u8> {
             say!("  and {} more", done.kept.len() - 10);
         }
     }
+    let lists = [
+        (
+            &done.skipped,
+            format!(
+                "Skipped {}, named like HatchZip's own working folders",
+                entries(done.skipped.len())
+            ),
+        ),
+        (
+            &done.not_linked,
+            format!(
+                "Did not make {}, whose target this run did not write or changed after it was \
+                 written",
+                count(done.not_linked.len() as u64, "hard link", "hard links")
+            ),
+        ),
+        (
+            &done.copied,
+            format!(
+                "Copied {} from their target, since this volume could not link them",
+                count(done.copied.len() as u64, "hard link", "hard links")
+            ),
+        ),
+        (
+            &done.folders_unset,
+            format!(
+                "Did not set the mode and time of {}, since another user can rename entries \
+                 above them or they were replaced",
+                count(done.folders_unset.len() as u64, "folder", "folders")
+            ),
+        ),
+    ];
+    for (paths, what) in lists {
+        if paths.is_empty() {
+            continue;
+        }
+        say!("{what}:");
+        for p in paths.iter().take(10) {
+            say!("  {}", p.display());
+        }
+        if paths.len() > 10 {
+            say!("  and {} more", paths.len() - 10);
+        }
+    }
     Ok(0)
 }
 

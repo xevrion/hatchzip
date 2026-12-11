@@ -256,6 +256,9 @@ fn a_rerun_keeps_every_file_already_there() {
     assert!(said.contains(&kept), "{said}");
 }
 
+/// Where files are written under their name plus `.hatchzip-pipe` and
+/// renamed: a rerun removes the part file a stopped run left.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn a_leftover_part_file_is_replaced() {
     let files = sample_files();
@@ -265,6 +268,44 @@ fn a_leftover_part_file_is_replaced() {
     fs::create_dir_all(part.parent().unwrap()).unwrap();
     fs::write(&part, b"half of it").unwrap();
     assert_ok(&pipe(&compressed("tar", &files), &out, &[], &[]));
+    assert_tree(&out, &files);
+    assert!(!part.exists());
+}
+
+/// The same run on Linux, where a file has no name until it is whole: a
+/// part file an older run left is nobody's to remove, and is not in the way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_leftover_part_file_is_left_alone() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let part = out.join("game/data/big.pak.hatchzip-pipe");
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, b"half of it").unwrap();
+    assert_ok(&pipe(&compressed("tar", &files), &out, &[], &[]));
+    assert_eq!(fs::read(&part).unwrap(), b"half of it");
+    assert_eq!(
+        fs::read(out.join("game/data/big.pak")).unwrap(),
+        files["game/data/big.pak"]
+    );
+    fs::remove_file(&part).unwrap();
+    assert_tree(&out, &files);
+}
+
+/// On the older path the same leftover is removed, so a debug build told
+/// to take it shows both paths stay as they were.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_older_path_still_replaces_a_leftover_part_file() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let part = out.join("game/data/big.pak.hatchzip-pipe");
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, b"half of it").unwrap();
+    let env = [("HATCHZIP_PIPE_UNSUPPORTED", "1")];
+    assert_ok(&pipe(&compressed("tar", &files), &out, &[], &env));
     assert_tree(&out, &files);
     assert!(!part.exists());
 }
@@ -353,7 +394,7 @@ fn tar_with(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
         let mut h = tar::Header::new_gnu();
         h.set_entry_type(*kind);
         h.set_mode(0o644);
-        if *kind == tar::EntryType::Symlink {
+        if matches!(*kind, tar::EntryType::Symlink | tar::EntryType::Link) {
             h.set_size(0);
             b.append_link(&mut h, name, std::str::from_utf8(data).unwrap())
                 .unwrap();
@@ -542,4 +583,551 @@ fn a_long_name_record_then_the_end_marker_at_the_start_is_damage() {
     let run = pipe(&junk, &tmp.path().join("junk"), &[], &[]);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(stderr(&run).contains("not a tar"), "{}", stderr(&run));
+}
+
+/// Linux writes each file with no name and links it into place
+/// (`docs/design/stream-batch-flush.md`, step 1). These check what that
+/// path promises beyond what every system does.
+#[cfg(target_os = "linux")]
+mod unnamed {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::process::Child;
+
+    use super::*;
+
+    fn hatchzip_extract(out: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
+        cmd.args(["extract", "-", "-o", out.to_str().unwrap()])
+            .args(args)
+            .env("HATCHZIP_STATE_DIR", state_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd
+    }
+
+    /// A run fed `bytes` 4 KiB at a time, a millisecond apart, so two runs
+    /// started together overlap.
+    fn slow(bytes: &[u8], out: &Path) -> (Child, std::thread::JoinHandle<()>) {
+        let mut child = hatchzip_extract(out, &["--keep-free", "0"], &[])
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let bytes = bytes.to_vec();
+        let feeder = std::thread::spawn(move || {
+            for chunk in bytes.chunks(4096) {
+                if stdin.write_all(chunk).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        (child, feeder)
+    }
+
+    fn tar_of_entries(entries: &[(&str, tar::EntryType, u32, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, kind, mode, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(*kind);
+            h.set_mode(*mode);
+            h.set_mtime(1_000_000_000);
+            if *kind == tar::EntryType::Link {
+                h.set_size(0);
+                b.append_link(&mut h, name, std::str::from_utf8(data).unwrap())
+                    .unwrap();
+            } else {
+                h.set_size(data.len() as u64);
+                b.append_data(&mut h, name, *data).unwrap();
+            }
+        }
+        b.into_inner().unwrap()
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn many_small_files(n: usize) -> Files {
+        let mut files = sample_files();
+        for i in 0..n {
+            files.insert(
+                format!("bulk/d{:03}/f.txt", i % 97),
+                noise(300 + i, i as u64),
+            );
+            files.insert(format!("bulk/top{i:04}.txt"), noise(100, i as u64 + 7));
+        }
+        files
+    }
+
+    #[test]
+    fn files_that_look_like_hatchzips_own_are_left_alone() {
+        let files = sample_files();
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let planted = [
+            "x.hatchzip-pipe",
+            "report.hatchzip-pipe-backup",
+            ".hatchzip-pipe-0123456789abcdef/keep.txt",
+            ".HATCHZIP-PIPE-0123456789ABCDEF",
+            "game/data/big.pak.hatchzip-pipe",
+        ];
+        for p in planted {
+            fs::create_dir_all(out.join(p).parent().unwrap()).unwrap();
+            fs::write(out.join(p), p.as_bytes()).unwrap();
+        }
+        let inodes: Vec<u64> = planted
+            .iter()
+            .map(|p| fs::metadata(out.join(p)).unwrap().ino())
+            .collect();
+        let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
+        assert_ok(&pipe(&empty, &out, &[], &[]));
+        assert_ok(&pipe(&compressed("tar", &files), &out, &[], &[]));
+        for (p, ino) in planted.iter().zip(inodes) {
+            assert_eq!(fs::read(out.join(p)).unwrap(), p.as_bytes(), "{p}");
+            assert_eq!(fs::metadata(out.join(p)).unwrap().ino(), ino, "{p}");
+        }
+        for (name, data) in &files {
+            assert_eq!(fs::read(out.join(name)).unwrap(), *data, "{name}");
+        }
+    }
+
+    /// Two runs of one archive into one folder, overlapping: whichever names
+    /// a file first wins, the other keeps it, and nothing else is left.
+    #[test]
+    fn two_runs_into_one_folder_leave_only_whole_files() {
+        let files = many_small_files(400);
+        let tar = compressed("tar", &files);
+        for round in 0..5 {
+            let tmp = TempDir::new().unwrap();
+            let out = tmp.path().join("out");
+            let (a, fa) = slow(&tar, &out);
+            let (b, fb) = slow(&tar, &out);
+            let (ra, rb) = (a.wait_with_output().unwrap(), b.wait_with_output().unwrap());
+            fa.join().unwrap();
+            fb.join().unwrap();
+            assert_ok(&ra);
+            assert_ok(&rb);
+            assert_tree(&out, &files);
+            let _ = round;
+        }
+    }
+
+    /// Two different archives that share names: each name holds one of
+    /// the two files whole, never a mix and never a short one.
+    #[test]
+    fn two_runs_of_different_archives_never_mix_files() {
+        let mut one = Files::new();
+        let mut two = Files::new();
+        for i in 0..300 {
+            one.insert(format!("d/f{i:03}"), noise(5_000, i));
+            two.insert(format!("d/f{i:03}"), noise(7_000, i + 1_000));
+        }
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let (a, fa) = slow(&tar_bytes_of(&one), &out);
+        let (b, fb) = slow(&tar_bytes_of(&two), &out);
+        let (ra, rb) = (a.wait_with_output().unwrap(), b.wait_with_output().unwrap());
+        fa.join().unwrap();
+        fb.join().unwrap();
+        assert_ok(&ra);
+        assert_ok(&rb);
+        for (name, data) in &one {
+            let got = fs::read(out.join(name)).unwrap();
+            assert!(
+                got == *data || got == two[name],
+                "{name} is neither file whole"
+            );
+        }
+        assert_eq!(fs::read_dir(out.join("d")).unwrap().count(), one.len());
+    }
+
+    /// A killed run has published whole files and nothing else; there is
+    /// no part file to find, and the rerun completes.
+    #[test]
+    fn a_killed_run_leaves_no_staged_file() {
+        let files = many_small_files(300);
+        let tar = compressed("tar", &files);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let (mut child, feeder) = slow(&tar, &out);
+        let first = out.join("game/data/big.pak");
+        let waited = std::time::Instant::now();
+        while !first.exists() && waited.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        feeder.join().unwrap();
+        for entry in walk_files(&out) {
+            let rel = entry
+                .strip_prefix(&out)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let want = files
+                .get(&rel)
+                .unwrap_or_else(|| panic!("{rel} is not the archive's"));
+            assert_eq!(&fs::read(&entry).unwrap(), want, "{rel} is short");
+        }
+        assert_ok(&pipe(&tar, &out, &[], &[]));
+        assert_tree(&out, &files);
+    }
+
+    fn walk_files(dir: &Path) -> Vec<PathBuf> {
+        let mut all = Vec::new();
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() && !p.is_symlink() {
+                all.extend(walk_files(&p));
+            } else {
+                all.push(p);
+            }
+        }
+        all
+    }
+
+    /// Once a run is on this path, a failure to name a file stops it: it
+    /// never falls back to the part-file path, which removes leftovers.
+    #[test]
+    fn a_failed_link_stops_the_run_without_falling_back() {
+        let files = sample_files();
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let run = pipe(
+            &compressed("tar", &files),
+            &out,
+            &[],
+            &[("HATCHZIP_PIPE_LINK_ERRNO", "1")],
+        );
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
+        assert!(walk_files(&out).is_empty(), "{:?}", walk_files(&out));
+    }
+
+    #[test]
+    fn a_volume_below_the_output_that_cannot_take_it_stops_the_run() {
+        let tar = tar_of_entries(&[
+            ("a.txt", tar::EntryType::Regular, 0o644, b"a"),
+            ("sub/b.txt", tar::EntryType::Regular, 0o644, b"b"),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(out.join("sub")).unwrap();
+        let run = pipe(
+            &tar,
+            &out,
+            &[],
+            &[("HATCHZIP_PIPE_UNSUPPORTED_BELOW", "sub")],
+        );
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(stderr(&run).contains("separate volume"), "{}", stderr(&run));
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read_dir(out.join("sub")).unwrap().count(), 0);
+    }
+
+    /// A rerun with no room left still completes when every file is there.
+    #[test]
+    fn a_rerun_with_no_room_keeps_what_is_there() {
+        let files = sample_files();
+        let tar = compressed("tar", &files);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        assert_ok(&pipe(&tar, &out, &[], &[]));
+        let mut cmd = hatchzip_extract(&out, &["--keep-free", "1000000TB"], &[]);
+        let mut child = cmd.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&tar).unwrap();
+        let run = child.wait_with_output().unwrap();
+        assert_ok(&run);
+        assert!(
+            stdout(&run).contains("Extracted 0 files"),
+            "{}",
+            stdout(&run)
+        );
+        assert_tree(&out, &files);
+    }
+
+    #[test]
+    fn modes_and_times_are_set_and_special_bits_dropped() {
+        let tar = tar_of_entries(&[
+            ("none", tar::EntryType::Regular, 0o000, b"0"),
+            ("ro", tar::EntryType::Regular, 0o444, b"1"),
+            ("exe", tar::EntryType::Regular, 0o755, b"2"),
+            ("suid", tar::EntryType::Regular, 0o7755, b"3"),
+            ("dir/", tar::EntryType::Directory, 0o7750, b""),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        assert_ok(&pipe(&tar, &out, &[], &[]));
+        for (name, mode) in [
+            ("none", 0o000),
+            ("ro", 0o444),
+            ("exe", 0o755),
+            ("suid", 0o755),
+            ("dir", 0o750),
+        ] {
+            assert_eq!(mode_of(&out.join(name)), mode, "{name}");
+            assert_eq!(
+                fs::symlink_metadata(out.join(name)).unwrap().mtime(),
+                1_000_000_000,
+                "{name}"
+            );
+        }
+        fs::set_permissions(out.join("none"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn hatchzip_working_folders_in_an_archive_are_skipped() {
+        let tar = tar_of_entries(&[
+            ("a.txt", tar::EntryType::Regular, 0o644, b"a"),
+            (
+                ".hatchzip-pipe-0123456789abcdef/x",
+                tar::EntryType::Regular,
+                0o644,
+                b"x",
+            ),
+            (
+                ".HATCHZIP-PIPE-0123456789ABCDEF/y",
+                tar::EntryType::Regular,
+                0o644,
+                b"y",
+            ),
+            (
+                "alias",
+                tar::EntryType::Link,
+                0o644,
+                b".hatchzip-pipe-0123456789abcdef/x",
+            ),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let run = pipe(&tar, &out, &[], &[]);
+        assert_ok(&run);
+        assert!(
+            stdout(&run).contains("Skipped 3 entries"),
+            "{}",
+            stdout(&run)
+        );
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_already_there_is_counted_only_as_kept() {
+        let tar = tar_of_entries(&[
+            ("a.txt", tar::EntryType::Regular, 0o644, b"new a"),
+            ("b.txt", tar::EntryType::Regular, 0o644, b"b"),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("a.txt"), b"mine").unwrap();
+        let run = pipe(&tar, &out, &[], &[]);
+        assert_ok(&run);
+        assert!(
+            stdout(&run).contains("Extracted 1 file "),
+            "{}",
+            stdout(&run)
+        );
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"mine");
+    }
+
+    fn link_archive() -> Vec<u8> {
+        tar_of_entries(&[
+            ("src.txt", tar::EntryType::Regular, 0o640, b"source bytes"),
+            ("l1", tar::EntryType::Link, 0o640, b"src.txt"),
+            ("sub/l2", tar::EntryType::Link, 0o640, b"src.txt"),
+            ("chain", tar::EntryType::Link, 0o640, b"l1"),
+            ("pre", tar::EntryType::Link, 0o640, b"existing.txt"),
+            ("taken", tar::EntryType::Link, 0o640, b"src.txt"),
+        ])
+    }
+
+    #[test]
+    fn hard_links_go_only_to_files_this_run_wrote() {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("existing.txt"), b"someone else's").unwrap();
+        fs::write(out.join("taken"), b"mine").unwrap();
+        let run = pipe(&link_archive(), &out, &[], &[]);
+        assert_ok(&run);
+        let ino = |p: &str| fs::metadata(out.join(p)).unwrap().ino();
+        assert_eq!(ino("l1"), ino("src.txt"));
+        assert_eq!(ino("sub/l2"), ino("src.txt"));
+        assert!(!out.join("chain").exists());
+        assert!(!out.join("pre").exists());
+        assert_eq!(
+            fs::read(out.join("existing.txt")).unwrap(),
+            b"someone else's"
+        );
+        assert_eq!(fs::read(out.join("taken")).unwrap(), b"mine");
+        assert!(
+            stdout(&run).contains("Did not make 2 hard links"),
+            "{}",
+            stdout(&run)
+        );
+    }
+
+    #[test]
+    fn a_hard_link_the_volume_cannot_make_is_copied_and_checked() {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("existing.txt"), b"x").unwrap();
+        let run = pipe(
+            &link_archive(),
+            &out,
+            &[],
+            &[("HATCHZIP_PIPE_LINK_COPY", "1")],
+        );
+        assert_ok(&run);
+        let ino = |p: &str| fs::metadata(out.join(p)).unwrap().ino();
+        assert_ne!(ino("l1"), ino("src.txt"));
+        assert_eq!(fs::read(out.join("l1")).unwrap(), b"source bytes");
+        assert_eq!(fs::read(out.join("sub/l2")).unwrap(), b"source bytes");
+        assert_eq!(mode_of(&out.join("l1")), 0o640);
+        assert!(
+            stdout(&run).contains("Copied 3 hard links"),
+            "{}",
+            stdout(&run)
+        );
+    }
+
+    #[test]
+    fn a_hard_link_to_an_unreadable_file_is_not_copied() {
+        let tar = tar_of_entries(&[
+            ("secret", tar::EntryType::Regular, 0o000, b"s"),
+            ("alias", tar::EntryType::Link, 0o000, b"secret"),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let run = pipe(&tar, &out, &[], &[("HATCHZIP_PIPE_LINK_COPY", "1")]);
+        assert_ok(&run);
+        // Root reads any file, so there the copy is made.
+        let root = fs::metadata(out.join("secret")).unwrap().uid() == 0;
+        assert_eq!(out.join("alias").exists(), root);
+        fs::set_permissions(out.join("secret"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn an_output_that_can_be_written_but_not_listed_works() {
+        let files = sample_files();
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o300)).unwrap();
+        let run = pipe(&compressed("tar", &files), &out, &[], &[]);
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ok(&run);
+        assert_tree(&out, &files);
+    }
+
+    /// A folder made under one anyone may rename entries in could be
+    /// swapped for someone else's, so its mode is left alone and listed.
+    #[test]
+    fn a_folder_under_a_folder_others_can_change_keeps_its_default_mode() {
+        let tar = tar_of_entries(&[
+            ("d/", tar::EntryType::Directory, 0o700, b""),
+            ("d/f.txt", tar::EntryType::Regular, 0o644, b"f"),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o777)).unwrap();
+        let run = pipe(&tar, &out, &[], &[]);
+        assert_ok(&run);
+        assert_ne!(mode_of(&out.join("d")), 0o700);
+        assert!(
+            stdout(&run).contains("Did not set the mode and time of 1 folder"),
+            "{}",
+            stdout(&run)
+        );
+        // The sticky bit keeps others from renaming it, so there it is set.
+        let sticky = tmp.path().join("sticky");
+        fs::create_dir_all(&sticky).unwrap();
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).unwrap();
+        assert_ok(&pipe(&tar, &sticky, &[], &[]));
+        assert_eq!(mode_of(&sticky.join("d")), 0o700);
+    }
+
+    #[test]
+    fn a_folder_that_was_already_there_keeps_its_mode() {
+        let tar = tar_of_entries(&[("e/", tar::EntryType::Directory, 0o700, b"")]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(out.join("e")).unwrap();
+        fs::set_permissions(out.join("e"), fs::Permissions::from_mode(0o755)).unwrap();
+        let before = fs::metadata(out.join("e")).unwrap().mtime();
+        assert_ok(&pipe(&tar, &out, &[], &[]));
+        assert_eq!(mode_of(&out.join("e")), 0o755);
+        assert_eq!(fs::metadata(out.join("e")).unwrap().mtime(), before);
+    }
+
+    /// With a umask that leaves new folders searchable but not readable by
+    /// their owner, the archive's mode is still set, through the folder the
+    /// run holds open.
+    #[test]
+    fn folder_modes_are_set_under_a_strict_umask() {
+        let tar = tar_of_entries(&[
+            ("d/", tar::EntryType::Directory, 0o750, b""),
+            ("d/f.txt", tar::EntryType::Regular, 0o644, b"f"),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "umask 0477; exec \"$0\" extract - -o \"$1\" --keep-free 0",
+                env!("CARGO_BIN_EXE_hatchzip"),
+                out.to_str().unwrap(),
+            ])
+            // Its own, so nothing made under this umask lands in the shared one.
+            .env("HATCHZIP_STATE_DIR", tmp.path().join("state"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&tar).unwrap();
+        let run = child.wait_with_output().unwrap();
+        assert_ok(&run);
+        assert_eq!(mode_of(&out.join("d")), 0o750);
+        assert_eq!(fs::read(out.join("d/f.txt")).unwrap(), b"f");
+    }
+
+    /// More folders than the run keeps open at once, with and without the
+    /// birth times that let it open one again safely.
+    #[test]
+    fn more_folders_than_the_run_keeps_open() {
+        let mut files = Files::new();
+        for i in 0..150 {
+            files.insert(format!("a{i:03}/b/c.txt"), noise(10, i));
+        }
+        // Each folder again after the others, so it is opened a second time.
+        let mut entries: Vec<(String, Vec<u8>)> = files.clone().into_iter().collect();
+        for i in 0..150 {
+            entries.push((format!("a{i:03}/again.txt"), b"again".to_vec()));
+        }
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, data) in &entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, name, data.as_slice()).unwrap();
+        }
+        let tar = b.into_inner().unwrap();
+        for env in [&[][..], &[("HATCHZIP_PIPE_NO_BTIME", "1")][..]] {
+            let tmp = TempDir::new().unwrap();
+            let out = tmp.path().join("out");
+            assert_ok(&pipe(&tar, &out, &[], env));
+            for (name, data) in &entries {
+                assert_eq!(fs::read(out.join(name)).unwrap(), *data, "{name}");
+            }
+        }
+    }
 }

@@ -511,6 +511,696 @@ impl RarName {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use pipe::{PipeSource, PipeTree};
+
+/// `extract -` on Linux: each file is created with no name (`O_TMPFILE`),
+/// written, flushed, and only then linked into place with `linkat`, which
+/// refuses a name that is taken. Everything is reached from the output
+/// folder through folders opened one component at a time without following
+/// a link, so nothing another process renames or retargets later moves the
+/// run anywhere else. A killed run leaves no file behind, so no run ever
+/// removes one. `docs/design/stream-batch-flush.md` has the reasoning.
+#[cfg(target_os = "linux")]
+mod pipe {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::{CStr, CString, OsStr};
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Component, Path, PathBuf};
+
+    use crate::platform::{FolderMeta, Lookup};
+
+    /// Folders kept open at once, besides the output itself. Two more are
+    /// open for a moment while a path is walked, and one for the file being
+    /// written, so the run holds at most 64.
+    const FOLDER_PINS: usize = 60;
+
+    /// File systems where a folder's mode and owner are what decide who may
+    /// rename entries in it. FUSE, network and FAT volumes report modes that
+    /// mean nothing of the kind.
+    /// ext2, ext3 and ext4 share one magic number.
+    const ENFORCING: [i64; 5] = [
+        0xEF53,      // ext4
+        0x5846_5342, // xfs
+        0x9123_683E, // btrfs
+        0xF2F5_2010, // f2fs
+        0x0102_1994, // tmpfs
+    ];
+
+    const PROC_SUPER_MAGIC: i64 = 0x9FA0;
+
+    /// Which file a descriptor reaches. The birth time is what tells a file
+    /// from a later one that got the same inode number; some file systems
+    /// don't report it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Ident {
+        dev: (u32, u32),
+        ino: u64,
+        btime: Option<(i64, u32)>,
+    }
+
+    /// The volume a folder is on: its mount, or its device where the kernel
+    /// (before 5.8) does not say which mount.
+    type Volume = (bool, u64, u64);
+
+    struct Stat {
+        ident: Ident,
+        volume: Volume,
+        mode: u32,
+        uid: u32,
+        size: u64,
+        mtime: (i64, u32),
+    }
+
+    struct Pin {
+        fd: OwnedFd,
+        volume: Volume,
+        used: u64,
+    }
+
+    /// A file this run published, as it was when it got its name.
+    struct Published {
+        ident: Ident,
+        size: u64,
+        mtime: (i64, u32),
+        /// The inode itself, kept where there is no birth time to recognize
+        /// it by later.
+        pin: Option<OwnedFd>,
+    }
+
+    /// The output folder of one `extract -` run on Linux.
+    pub struct PipeTree {
+        root: OwnedFd,
+        root_volume: Volume,
+        /// Whether the output's file system reports birth times.
+        btime: bool,
+        pins: HashMap<PathBuf, Pin>,
+        clock: u64,
+        /// Every folder ever pinned, so one opened again is checked to be
+        /// the same folder.
+        seen: HashMap<PathBuf, Ident>,
+        /// Folders this run created, and whether their parent kept anyone
+        /// else from putting another folder in their place.
+        created: HashMap<PathBuf, bool>,
+        /// Volumes below the output already checked to take files with no
+        /// name.
+        volumes: HashSet<Volume>,
+        published: HashMap<PathBuf, Published>,
+        file_pins: usize,
+        file_pin_limit: usize,
+    }
+
+    /// A published file a hard link in the archive points to, checked to be
+    /// unchanged. `direct` is false where it could only be reopened by name
+    /// on a file system without birth times: then it is only read, for a
+    /// copy whose bytes are checked, never linked.
+    pub struct PipeSource {
+        fd: OwnedFd,
+        direct: bool,
+    }
+
+    impl PipeTree {
+        /// Opens `out`, following any link in the path as given, and
+        /// decides whether this run can use files with no name there.
+        /// `None` only when it positively can't: the file system or kernel
+        /// has no `O_TMPFILE`, or `/proc` is not mounted. Any other failure
+        /// of the check (no permission, no space) is left for the writes
+        /// that need it to report.
+        pub fn open(out: &Path) -> io::Result<Option<Self>> {
+            if knob("HATCHZIP_PIPE_UNSUPPORTED").is_some() || !proc_mounted() {
+                return Ok(None);
+            }
+            let root = open_at(
+                libc::AT_FDCWD,
+                &cstr(out.as_os_str())?,
+                libc::O_PATH | libc::O_DIRECTORY,
+            )?;
+            if !takes_unnamed(root.as_raw_fd()) {
+                return Ok(None);
+            }
+            let st = stat_fd(root.as_raw_fd())?;
+            let limit = raise_file_limit();
+            Ok(Some(Self {
+                btime: st.ident.btime.is_some() && knob("HATCHZIP_PIPE_NO_BTIME").is_none(),
+                root_volume: st.volume,
+                root,
+                pins: HashMap::new(),
+                clock: 0,
+                seen: HashMap::new(),
+                created: HashMap::new(),
+                volumes: HashSet::from([st.volume]),
+                published: HashMap::new(),
+                file_pins: 0,
+                file_pin_limit: (limit / 2).saturating_sub(128).min(1 << 16),
+            }))
+        }
+
+        pub fn lookup(&mut self, rel: &Path) -> io::Result<Lookup> {
+            let (parent, name) = split(rel)?;
+            let dir = match self.folder(parent, false, &mut Vec::new()) {
+                Ok(Some(fd)) => fd,
+                Ok(None) => return Ok(Lookup::Missing),
+                // Something in the way of the folder: nothing is at `rel`,
+                // and making the folder says what is wrong.
+                Err(e) if e.kind() == io::ErrorKind::NotADirectory => return Ok(Lookup::Missing),
+                Err(e) => return Err(e),
+            };
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let name = cstr(name)?;
+            // SAFETY: `dir` is open, `name` is terminated and `st` is filled.
+            let r =
+                unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+            if r != 0 {
+                let e = io::Error::last_os_error();
+                return match e.kind() {
+                    io::ErrorKind::NotFound => Ok(Lookup::Missing),
+                    _ => Err(e),
+                };
+            }
+            Ok(if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+                Lookup::Folder
+            } else {
+                Lookup::Other
+            })
+        }
+
+        /// Makes every missing folder of `rel`, and returns the ones made.
+        pub fn make_folders(&mut self, rel: &Path) -> io::Result<Vec<PathBuf>> {
+            let mut made = Vec::new();
+            self.folder(rel, true, &mut made)?;
+            Ok(made)
+        }
+
+        /// A new file with no name in the folder `folder`, which must exist.
+        pub fn new_file(&mut self, folder: &Path) -> io::Result<File> {
+            let dir = self
+                .folder(folder, false, &mut Vec::new())?
+                .ok_or(io::ErrorKind::NotFound)?;
+            let fd = open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR)?;
+            Ok(File::from(fd))
+        }
+
+        /// Gives `file`, flushed by the caller, the name `rel`.
+        /// `AlreadyExists` when the name is taken; nothing is replaced.
+        pub fn publish(&mut self, file: &File, rel: &Path) -> io::Result<()> {
+            if let Some(errno) = knob("HATCHZIP_PIPE_LINK_ERRNO").and_then(|v| v.parse().ok()) {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
+            self.link_fd(file.as_raw_fd(), rel)?;
+            let st = stat_fd(file.as_raw_fd())?;
+            let pin = if self.btime || self.file_pins >= self.file_pin_limit {
+                None
+            } else {
+                self.file_pins += 1;
+                Some(open_at(
+                    libc::AT_FDCWD,
+                    &proc_path(file.as_raw_fd()),
+                    libc::O_PATH,
+                )?)
+            };
+            self.published.insert(
+                rel.to_path_buf(),
+                Published {
+                    ident: st.ident,
+                    size: st.size,
+                    mtime: st.mtime,
+                    pin,
+                },
+            );
+            Ok(())
+        }
+
+        pub fn symlink(&mut self, target: &Path, rel: &Path) -> io::Result<()> {
+            let (parent, name) = split(rel)?;
+            let dir = self
+                .folder(parent, false, &mut Vec::new())?
+                .ok_or(io::ErrorKind::NotFound)?;
+            let (target, name) = (cstr(target.as_os_str())?, cstr(name)?);
+            // SAFETY: both strings are terminated and `dir` is open.
+            if unsafe { libc::symlinkat(target.as_ptr(), dir, name.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// The file this run published as `rel`, if it still is that file,
+        /// unchanged since. `None` for anything else.
+        pub fn source(&mut self, rel: &Path) -> io::Result<Option<PipeSource>> {
+            let Some(rec) = self.published.get(rel) else {
+                return Ok(None);
+            };
+            let (ident, size, mtime) = (rec.ident, rec.size, rec.mtime);
+            let (fd, direct) = match &rec.pin {
+                Some(pin) => (dup(pin.as_raw_fd())?, true),
+                None => {
+                    let (parent, name) = split(rel)?;
+                    let Some(dir) = self.folder(parent, false, &mut Vec::new())? else {
+                        return Ok(None);
+                    };
+                    match open_at(dir, &cstr(name)?, libc::O_PATH | libc::O_NOFOLLOW) {
+                        Ok(fd) => (fd, self.btime),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                        Err(e) => return Err(e),
+                    }
+                }
+            };
+            let st = stat_fd(fd.as_raw_fd())?;
+            let same = st.mode & libc::S_IFMT == libc::S_IFREG
+                && st.ident.dev == ident.dev
+                && st.ident.ino == ident.ino
+                && (!self.btime || st.ident.btime == ident.btime)
+                && st.size == size
+                && st.mtime == mtime;
+            Ok(same.then_some(PipeSource { fd, direct }))
+        }
+
+        /// Links `rel` to `source`. `Ok(false)` when this volume can't
+        /// (another device, no hard links, too many links), or when the
+        /// source may only be read: the caller copies it instead.
+        pub fn hard_link(&mut self, source: &PipeSource, rel: &Path) -> io::Result<bool> {
+            if !source.direct || knob("HATCHZIP_PIPE_LINK_COPY").is_some() {
+                return Ok(false);
+            }
+            match self.link_fd(source.fd.as_raw_fd(), rel) {
+                Ok(()) => Ok(true),
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EXDEV | libc::EMLINK | libc::EPERM)
+                    ) =>
+                {
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            }
+        }
+
+        /// The source opened for reading. It was checked to be a regular
+        /// file, so this can't wait on a FIFO.
+        pub fn read(&self, source: &PipeSource) -> io::Result<File> {
+            open_at(
+                libc::AT_FDCWD,
+                &proc_path(source.fd.as_raw_fd()),
+                libc::O_RDONLY,
+            )
+            .map(File::from)
+        }
+
+        /// Sets the mode (permission bits only) and time of a folder this run
+        /// created, through the folder it pinned. A folder someone else could
+        /// have swapped in is left as it is.
+        pub fn set_folder(
+            &mut self,
+            rel: &Path,
+            mode: Option<u32>,
+            mtime: Option<(i64, u32)>,
+        ) -> io::Result<FolderMeta> {
+            if self.created.get(rel) != Some(&true) {
+                return Ok(FolderMeta::NotOwned);
+            }
+            let dir = match self.folder(rel, false, &mut Vec::new()) {
+                Ok(Some(fd)) => fd,
+                Ok(None) => return Ok(FolderMeta::Changed),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(FolderMeta::Changed);
+                }
+                Err(e) => return Err(e),
+            };
+            let path = proc_path(dir);
+            if let Some(mode) = mode {
+                // SAFETY: `path` is terminated.
+                if unsafe { libc::chmod(path.as_ptr(), (mode & 0o777) as libc::mode_t) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if let Some((secs, nanos)) = mtime {
+                let times = [
+                    libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: libc::UTIME_OMIT,
+                    },
+                    libc::timespec {
+                        tv_sec: secs as libc::time_t,
+                        tv_nsec: nanos as _,
+                    },
+                ];
+                // SAFETY: `path` is terminated and `times` holds two entries.
+                if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) } != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(FolderMeta::Set)
+        }
+
+        /// `linkat` from an open file to `rel`, which never replaces.
+        fn link_fd(&mut self, fd: RawFd, rel: &Path) -> io::Result<()> {
+            let (parent, name) = split(rel)?;
+            let dir = self
+                .folder(parent, false, &mut Vec::new())?
+                .ok_or(io::ErrorKind::NotFound)?;
+            let (from, name) = (proc_path(fd), cstr(name)?);
+            // SAFETY: both strings are terminated and `dir` is open.
+            let r = unsafe {
+                libc::linkat(
+                    libc::AT_FDCWD,
+                    from.as_ptr(),
+                    dir,
+                    name.as_ptr(),
+                    libc::AT_SYMLINK_FOLLOW,
+                )
+            };
+            if r != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// The pinned folder `rel`, opened one component at a time from the
+        /// output without following a link. Missing folders are made when
+        /// `create` is set and listed in `made`; otherwise `None`.
+        ///
+        /// The descriptor is valid until the next call, which may close it.
+        fn folder(
+            &mut self,
+            rel: &Path,
+            create: bool,
+            made: &mut Vec<PathBuf>,
+        ) -> io::Result<Option<RawFd>> {
+            self.clock += 1;
+            if rel.as_os_str().is_empty() {
+                return Ok(Some(self.root.as_raw_fd()));
+            }
+            if let Some(pin) = self.pins.get_mut(rel) {
+                pin.used = self.clock;
+                return Ok(Some(pin.fd.as_raw_fd()));
+            }
+            let mut at = PathBuf::new();
+            let mut parent = (self.root.as_raw_fd(), self.root_volume);
+            for c in rel.components() {
+                let Component::Normal(name) = c else {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                };
+                at.push(name);
+                if let Some(pin) = self.pins.get_mut(&at) {
+                    pin.used = self.clock;
+                    parent = (pin.fd.as_raw_fd(), pin.volume);
+                    continue;
+                }
+                let cname = cstr(name)?;
+                let mut fresh = false;
+                let fd = match open_dir_at(parent.0, &cname) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
+                        // SAFETY: `cname` is terminated and the parent is open.
+                        if unsafe { libc::mkdirat(parent.0, cname.as_ptr(), 0o777) } == 0 {
+                            fresh = true;
+                        } else {
+                            let e = io::Error::last_os_error();
+                            if e.kind() != io::ErrorKind::AlreadyExists {
+                                return Err(e);
+                            }
+                        }
+                        open_dir_at(parent.0, &cname)?
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    other => other?,
+                };
+                let st = stat_fd(fd.as_raw_fd())?;
+                match self.seen.get(&at) {
+                    // The message is the folder's path in the output, for
+                    // the caller to word.
+                    Some(known) if !self.same(known, &st.ident) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            at.to_string_lossy().into_owned(),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.seen.insert(at.clone(), st.ident);
+                    }
+                }
+                // Tests stand a folder in for a mount below the output.
+                let below =
+                    knob("HATCHZIP_PIPE_UNSUPPORTED_BELOW").is_some_and(|v| Path::new(&v) == at);
+                let other = st.volume != parent.1 && !self.volumes.contains(&st.volume);
+                if below || (other && !takes_unnamed(fd.as_raw_fd())) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        at.to_string_lossy().into_owned(),
+                    ));
+                }
+                if other {
+                    self.volumes.insert(st.volume);
+                }
+                if fresh {
+                    self.created.insert(at.clone(), protects(parent.0));
+                    made.push(at.clone());
+                }
+                let raw = fd.as_raw_fd();
+                self.pins.insert(
+                    at.clone(),
+                    Pin {
+                        fd,
+                        volume: st.volume,
+                        used: self.clock,
+                    },
+                );
+                parent = (raw, st.volume);
+            }
+            self.evict();
+            Ok(Some(parent.0))
+        }
+
+        /// Whether a folder opened again is the one pinned before. Without
+        /// birth times only the inode number is left to compare, which is
+        /// why folders this run created are then never let go.
+        fn same(&self, known: &Ident, now: &Ident) -> bool {
+            known.dev == now.dev
+                && known.ino == now.ino
+                && (!self.btime || known.btime == now.btime)
+        }
+
+        /// Closes the folders used longest ago beyond [`FOLDER_PINS`]. The
+        /// ones used in the current call are the newest and stay.
+        fn evict(&mut self) {
+            while self.pins.len() > FOLDER_PINS {
+                let keep_created = !self.btime;
+                let oldest = self
+                    .pins
+                    .iter()
+                    .filter(|(p, pin)| {
+                        pin.used < self.clock && !(keep_created && self.created.contains_key(*p))
+                    })
+                    .min_by_key(|(_, pin)| pin.used)
+                    .map(|(p, _)| p.clone());
+                match oldest {
+                    Some(p) => {
+                        self.pins.remove(&p);
+                    }
+                    // Everything left is in use or must stay; the raised
+                    // descriptor limit carries it.
+                    None => break,
+                }
+            }
+        }
+    }
+
+    /// Whether nobody but this user (or root) can rename entries in the
+    /// folder `dir`: it is theirs or root's, no one else may write to it,
+    /// or the sticky bit keeps others from renaming what isn't theirs; it
+    /// has no access list granting more; and it is on a file system where
+    /// all of that is enforced.
+    fn protects(dir: RawFd) -> bool {
+        let Ok(st) = stat_fd(dir) else {
+            return false;
+        };
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if st.uid != me && st.uid != 0 {
+            return false;
+        }
+        if st.mode & 0o022 != 0 && st.mode & libc::S_ISVTX == 0 {
+            return false;
+        }
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `dir` is open and `fs` is filled.
+        if unsafe { libc::fstatfs(dir, &mut fs) } != 0 || !ENFORCING.contains(&(fs.f_type as i64)) {
+            return false;
+        }
+        let path = proc_path(dir);
+        // SAFETY: both strings are terminated; a null buffer of length 0
+        // only asks for the size.
+        let r = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                c"system.posix_acl_access".as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if r >= 0 {
+            return false;
+        }
+        matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENODATA | libc::ENOTSUP)
+        )
+    }
+
+    /// Whether `dir` takes a file with no name. Only a plain "not supported"
+    /// answers no; anything else (no permission, no space) answers yes and
+    /// shows up again when a write needs it.
+    fn takes_unnamed(dir: RawFd) -> bool {
+        match open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR) {
+            Ok(_) => true,
+            Err(e) => !matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)),
+        }
+    }
+
+    /// Whether `/proc` is procfs, which `linkat` through `/proc/self/fd`
+    /// needs.
+    fn proc_mounted() -> bool {
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the path is terminated and `fs` is filled.
+        let ok = unsafe { libc::statfs(c"/proc/self/fd".as_ptr(), &mut fs) } == 0;
+        ok && fs.f_type as i64 == PROC_SUPER_MAGIC
+    }
+
+    /// Raises the soft limit on open files to the hard one, and returns it.
+    fn raise_file_limit() -> usize {
+        let mut lim: libc::rlimit = unsafe { std::mem::zeroed() };
+        // SAFETY: `lim` is filled by the first call and read by the second.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) != 0 {
+                return 1024;
+            }
+            if lim.rlim_cur < lim.rlim_max {
+                let raised = libc::rlimit {
+                    rlim_cur: lim.rlim_max,
+                    rlim_max: lim.rlim_max,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 {
+                    lim = raised;
+                }
+            }
+        }
+        usize::try_from(lim.rlim_cur).unwrap_or(usize::MAX)
+    }
+
+    fn split(rel: &Path) -> io::Result<(&Path, &OsStr)> {
+        match (rel.parent(), rel.file_name()) {
+            (Some(parent), Some(name)) => Ok((parent, name)),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    fn cstr(s: &OsStr) -> io::Result<CString> {
+        CString::new(s.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the path holds a NUL byte"))
+    }
+
+    fn proc_path(fd: RawFd) -> CString {
+        CString::new(format!("/proc/self/fd/{fd}")).expect("no NUL in a number")
+    }
+
+    fn open_at(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+        loop {
+            // SAFETY: `name` is terminated; the mode is read only with
+            // `O_TMPFILE`, where it is what the file is created with.
+            let fd = unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_CLOEXEC, 0o600) };
+            if fd >= 0 {
+                // SAFETY: the descriptor was just opened and is owned here.
+                return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+
+    /// A folder below `dir`, never through a link. A link or a file in its
+    /// place is `NotADirectory`.
+    fn open_dir_at(dir: RawFd, name: &CStr) -> io::Result<OwnedFd> {
+        open_at(
+            dir,
+            name,
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        )
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ENOTDIR | libc::ELOOP) => io::ErrorKind::NotADirectory.into(),
+            _ => e,
+        })
+    }
+
+    fn dup(fd: RawFd) -> io::Result<OwnedFd> {
+        // SAFETY: `fd` is open; the new descriptor is owned here.
+        let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if new < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(new) })
+    }
+
+    /// `statx` on a descriptor, through the system call itself: the musl
+    /// the release binaries link against may predate its wrapper.
+    fn stat_fd(fd: RawFd) -> io::Result<Stat> {
+        let mut st: libc::statx = unsafe { std::mem::zeroed() };
+        let mask = libc::STATX_BASIC_STATS | libc::STATX_BTIME | libc::STATX_MNT_ID;
+        // SAFETY: the empty path is terminated and `st` is filled.
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_statx,
+                fd,
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+                mask,
+                &mut st as *mut libc::statx,
+            )
+        };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let dev = (st.stx_dev_major, st.stx_dev_minor);
+        let btime = (st.stx_mask & libc::STATX_BTIME != 0)
+            .then_some((st.stx_btime.tv_sec, st.stx_btime.tv_nsec));
+        let volume = if st.stx_mask & libc::STATX_MNT_ID != 0 {
+            (true, st.stx_mnt_id, 0)
+        } else {
+            (false, u64::from(dev.0), u64::from(dev.1))
+        };
+        Ok(Stat {
+            ident: Ident {
+                dev,
+                ino: st.stx_ino,
+                btime,
+            },
+            volume,
+            mode: u32::from(st.stx_mode),
+            uid: st.stx_uid,
+            size: st.stx_size,
+            mtime: (st.stx_mtime.tv_sec, st.stx_mtime.tv_nsec),
+        })
+    }
+
+    /// A test knob, read only by debug builds.
+    fn knob(name: &str) -> Option<String> {
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        std::env::var(name).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The overlap is the block the next punch reaches back to free, so it has
