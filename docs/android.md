@@ -223,6 +223,7 @@ The probe showed about 3 ms per small file on shared storage on the S25 with or 
 - `platform::android::SYNC_EACH_FILE` stays true: `syncfs` does not reach the disk through FUSE.
 - Files are flushed at the end of each batch rather than as each is written (`DEFER_FILE_SYNC`, as on Windows), so the engine's worker threads overlap FUSE round trips. Whether FUSE serves them in parallel is measured on both phones before this is turned on.
 - Each output folder is flushed once per batch, not once per file.
+- Files of 1 MiB or more that one decoder hands over in turn (a solid 7z block) are written by 4 threads, each creating, writing, flushing and naming its own files, when the output is on FUSE ([Several writers](how-it-works.md#several-writers)). The flush bench measured four threads at 325 files of 1 MiB a second against 168 on one on the OnePlus 15, and 472 against 210 on the S25; with 100 byte files four threads were slower on both, so smaller files stay on the decoder's thread. Compressed tar, streamed the whole way, does not use them yet.
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
 - Batches keep the engine's limits (512 units or 2 GiB).
 

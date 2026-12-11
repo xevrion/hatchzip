@@ -58,6 +58,7 @@ use crate::archive::{
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
+use crate::writers::{self, Pool, Writers};
 use crate::{folders, fsutil, platform, replace};
 
 /// Larger batches extract in parallel better, smaller ones redo less work
@@ -158,6 +159,8 @@ pub struct Job {
     /// [`Job::flush_finished`]. Each run keeps its own: the tests run
     /// extractions side by side in one process.
     unflushed: Mutex<Vec<Unflushed>>,
+    /// How many threads write the large files of a unit decoded on one.
+    writers: Writers,
 }
 
 /// A file waiting for [`Job::flush_finished`].
@@ -198,7 +201,7 @@ fn names_need_flush(paths: &Paths, out: &Path) -> bool {
 /// Gives a finished file its name. In a shared folder nothing already at
 /// that name is replaced. `flush` flushes the new name; see
 /// [`names_need_flush`].
-fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Result<()> {
+pub(crate) fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Result<()> {
     if !shared {
         return Ok(platform::rename_flushed(part, dest, flush)?);
     }
@@ -1035,7 +1038,14 @@ impl Job {
             found: Mutex::default(),
             pending_links: Vec::new(),
             unflushed: Mutex::default(),
+            writers: Writers::Auto,
         })
+    }
+
+    /// How many threads write the large files of a unit that one decoder
+    /// hands over in order; see [`crate::writers`].
+    pub fn set_writers(&mut self, writers: Writers) {
+        self.writers = writers;
     }
 
     /// Makes this an extraction into a folder its person goes on using.
@@ -1146,7 +1156,7 @@ impl Job {
 
     /// Notes a file finished at `at` without a flush, for the next commit or
     /// resume point to flush.
-    fn defer_flush(&self, item: &Item, at: &Path) {
+    pub(crate) fn defer_flush(&self, item: &Item, at: &Path) {
         self.unflushed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2435,7 +2445,7 @@ fn not_the_same(what: &str, clean: bool) -> anyhow::Error {
 /// already at that name was not made by this run: a file there is someone
 /// else's to keep, and a link there would send the data wherever it points.
 /// Fresh runs refuse both before the archive is touched.
-fn create_part(part: &Path) -> Result<File> {
+pub(crate) fn create_part(part: &Path) -> Result<File> {
     platform::create_new_no_follow(part).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             anyhow!(
@@ -4221,6 +4231,45 @@ impl Run<'_> {
     /// Returns `None` if a stop request interrupted the batch. Nothing in the
     /// archive has been touched at that point, so the batch simply reruns.
     fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Extracted>> {
+        let width = self.writers_for(batch, out);
+        if width < 2 {
+            return self.extract_with(batch, out, None);
+        }
+        writers::run(width, &self.job, |pool| {
+            self.extract_with(batch, out, Some(pool))
+        })
+    }
+
+    /// How many writer threads `batch` gets ([`crate::writers`]): none
+    /// unless files of 1 MiB or more come out of one decoder in turn,
+    /// which they do in a format decoded on one thread and in a unit
+    /// holding several, such as a solid 7z block. A batch of several units
+    /// is decoded on as many threads, each writing its own files, so it
+    /// only gets writers while it has fewer units than writers.
+    fn writers_for(&self, batch: &[Unit], out: &Path) -> usize {
+        let width = self.job.writers.width(out);
+        if width < 2 {
+            return 0;
+        }
+        let large = |u: &Unit| {
+            u.items
+                .iter()
+                .filter(|i| i.kind == Kind::File && i.size >= writers::MIN_SIZE)
+                .count()
+        };
+        let worth = match self.job.format.serial() {
+            true => batch.iter().map(large).sum::<usize>() >= 2,
+            false => batch.len() < width && batch.iter().any(|u| large(u) >= 2),
+        };
+        if worth { width } else { 0 }
+    }
+
+    fn extract_with(
+        &self,
+        batch: &[Unit],
+        out: &Path,
+        pool: Option<&Pool>,
+    ) -> Result<Option<Extracted>> {
         let on_bytes = &*self.progress.on_bytes;
         let reads_back = self.reads_back();
         let flush_names = names_need_flush(&self.paths, out);
@@ -4236,6 +4285,7 @@ impl Run<'_> {
                 shared: self.job.shared,
                 flush_names,
                 watch: Watch::over(&self.job),
+                pool,
             };
             let mut worker = self
                 .job
@@ -4271,6 +4321,7 @@ impl Run<'_> {
                         shared: self.job.shared,
                         flush_names,
                         watch: Watch::over(&self.job),
+                        pool,
                     };
                     (self.job.format.worker(threads), sink)
                 },
@@ -5372,6 +5423,8 @@ struct DiskSink<'a> {
     /// Whether a finished file flushes its new name; see [`names_need_flush`].
     flush_names: bool,
     watch: Watch<'a>,
+    /// Threads that write the large files, when the batch has them.
+    pool: Option<&'a Pool<'a>>,
 }
 
 /// What a sink needs to tell damaged data from every other failure, and to
@@ -5558,40 +5611,20 @@ impl DiskSink<'_> {
             Kind::File => {}
         }
 
+        let part = part_path(&dest);
+        if let Some(pool) = self.pool
+            && item.size >= writers::MIN_SIZE
+        {
+            return self.write_pooled(pool, index, item, data, &dest, &part);
+        }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let part = part_path(&dest);
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &mut tally) {
-            // Damaged data is kept as far as it decoded, as
-            // `<name>.damaged` and never as the entry itself. Any other
-            // failure leaves nothing behind.
-            let mut saved = None;
-            let passed = self.past(index, item, e, &tally, |fault| {
-                saved = Some(keep_damaged(job, item, &part, &dest, fault, 0)?);
-                Ok(())
-            });
-            match (saved, &mut self.written) {
-                (None, _) => {
-                    let _ = fs::remove_file(&part);
-                }
-                // The read back holds the file against what was counted
-                // and summed as it was written.
-                (Some(1..), Some(written)) => written.push(Written {
-                    path: item.path.clone(),
-                    at: At::Damaged,
-                    from: 0,
-                    len: tally.bytes,
-                    crc: tally.sum(),
-                    head: None,
-                    unreadable: false,
-                }),
-                _ => {}
-            }
-            return passed;
+            return self.failed(index, item, e, &tally, &dest, &part);
         }
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
@@ -5603,6 +5636,89 @@ impl DiskSink<'_> {
         if platform::DEFER_FILE_SYNC {
             job.defer_flush(item, &dest);
         }
+        self.wrote(item, &tally);
+        Ok(())
+    }
+
+    /// Writes a file of `item` through a writer thread of `pool`, which
+    /// creates, flushes and names it as [`DiskSink::write`] does here. A
+    /// failure inside the file is dealt with here, as one in a file written
+    /// on this thread, once the writer has let go of the part file.
+    fn write_pooled(
+        &mut self,
+        pool: &Pool,
+        index: usize,
+        item: &Item,
+        data: &mut dyn Read,
+        dest: &Path,
+        part: &Path,
+    ) -> Result<()> {
+        let job = self.watch.job;
+        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        let mut file = pool.start(item, dest, part, self.out, self.shared, flush)?;
+        let mut tally = Tally::new(self.written.is_some() || job.skip);
+        let sent = self.pump(item, data, &mut tally, &mut |bytes| {
+            if !bytes.is_empty() {
+                file.send(bytes.to_vec())?;
+            }
+            Ok(())
+        });
+        match sent {
+            Ok(()) => {
+                file.done()?;
+                self.wrote(item, &tally);
+                Ok(())
+            }
+            Err(e) => {
+                // A failure of the writer's own comes first: it removed
+                // the part file, and nothing of the entry is kept.
+                file.hold()?;
+                self.failed(index, item, e, &tally, dest, part)
+            }
+        }
+    }
+
+    /// What follows `e`, which stopped `item` after `tally` with its part
+    /// file closed. Damaged data is kept as far as it decoded, as
+    /// `<name>.damaged` and never as the entry itself. Any other failure
+    /// leaves nothing behind.
+    fn failed(
+        &mut self,
+        index: usize,
+        item: &Item,
+        e: anyhow::Error,
+        tally: &Tally,
+        dest: &Path,
+        part: &Path,
+    ) -> Result<()> {
+        let job = self.watch.job;
+        let mut saved = None;
+        let passed = self.past(index, item, e, tally, |fault| {
+            saved = Some(keep_damaged(job, item, part, dest, fault, 0)?);
+            Ok(())
+        });
+        match (saved, &mut self.written) {
+            (None, _) => {
+                let _ = fs::remove_file(part);
+            }
+            // The read back holds the file against what was counted
+            // and summed as it was written.
+            (Some(1..), Some(written)) => written.push(Written {
+                path: item.path.clone(),
+                at: At::Damaged,
+                from: 0,
+                len: tally.bytes,
+                crc: tally.sum(),
+                head: None,
+                unreadable: false,
+            }),
+            _ => {}
+        }
+        passed
+    }
+
+    /// Notes a finished file for the read back.
+    fn wrote(&mut self, item: &Item, tally: &Tally) {
         if let Some(written) = &mut self.written {
             written.push(Written {
                 path: item.path.clone(),
@@ -5614,7 +5730,6 @@ impl DiskSink<'_> {
                 unreadable: owner_cannot_read(item),
             });
         }
-        Ok(())
     }
 
     /// Writes `data` to `dst`. `tally` is left holding what was written,
@@ -5625,6 +5740,28 @@ impl DiskSink<'_> {
         data: &mut dyn Read,
         mut dst: File,
         tally: &mut Tally,
+    ) -> Result<()> {
+        self.pump(item, data, tally, &mut |bytes| Ok(dst.write_all(bytes)?))?;
+        if let Some(t) = item.mtime {
+            dst.set_modified(t)?;
+        }
+        platform::apply_mode(&dst, item.mode)?;
+        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+            // Durable once the commit has run `platform::sync_batch`.
+            platform::stage_file(&dst, self.out)?;
+        }
+        Ok(())
+    }
+
+    /// Reads `item`'s data to its end and hands it to `put`, checking it
+    /// against the size the archive records. `tally` is left holding what
+    /// `put` took, also when this fails.
+    fn pump(
+        &mut self,
+        item: &Item,
+        data: &mut dyn Read,
+        tally: &mut Tally,
+        put: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let piece = self.piece();
         loop {
@@ -5643,7 +5780,7 @@ impl DiskSink<'_> {
             // a failed read is reported, so nothing that decoded is left
             // out of what is saved.
             let fits = (item.size - tally.bytes).min(read.len as u64) as usize;
-            dst.write_all(&self.buf[..fits])?;
+            put(&self.buf[..fits])?;
             tally.add(&self.buf[..fits]);
             (self.on_bytes)(fits as u64);
             if fits < read.len {
@@ -5662,14 +5799,6 @@ impl DiskSink<'_> {
             return Err(self
                 .watch
                 .mismatch("it is smaller than the archive records"));
-        }
-        if let Some(t) = item.mtime {
-            dst.set_modified(t)?;
-        }
-        platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
-            // Durable once the commit has run `platform::sync_batch`.
-            platform::stage_file(&dst, self.out)?;
         }
         Ok(())
     }

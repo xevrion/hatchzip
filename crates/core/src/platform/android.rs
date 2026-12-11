@@ -121,6 +121,15 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Four on shared storage, a FUSE file system where every create and flush
+/// is a round trip: four threads each writing their own 1 MiB files were
+/// about twice as fast as one on a OnePlus 15 and a Samsung S25. Four is
+/// the only number of threads measured. In app-private storage, plain f2fs,
+/// they were slower on the OnePlus and faster on the S25, so none there.
+pub fn parallel_writers(out: &Path) -> Option<usize> {
+    (unreliable_filesystem(out) == Some(super::FUSE)).then_some(4)
+}
+
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
 /// `Ok(false)` when the filesystem can't, as Android 11's shared storage
 /// can't. The kernel zeroes partial blocks at either end and frees the
