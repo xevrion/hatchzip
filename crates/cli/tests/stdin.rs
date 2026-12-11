@@ -487,3 +487,107 @@ fn an_oversized_header_record_is_refused_before_it_is_read() {
         assert_eq!(fs::read(out.join(&long)).unwrap(), b"hello");
     }
 }
+
+/// A second run into the same folder while one is writing there would
+/// remove the first one's part file as a leftover, and the first one would
+/// then give the second one's half-written file its name. It is refused.
+#[test]
+fn a_second_run_into_the_same_folder_is_refused_while_one_writes() {
+    let files = sample_files();
+    let tar = tar_bytes_of(&files);
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let mut first = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+        .args([
+            "extract",
+            "-",
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+        ])
+        .env("HATCHZIP_STATE_DIR", state_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = first.stdin.take().unwrap();
+    // Up to inside big.pak's data, and the pipe stays open.
+    stdin.write_all(&tar[..400_000]).unwrap();
+    let part = out.join("game/data/big.pak.hatchzip-pipe");
+    let started = std::time::Instant::now();
+    while !part.exists() {
+        assert!(started.elapsed() < Duration::from_secs(60), "no part file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let second = pipe(&tar, &out, &[], &[]);
+    assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
+    assert!(
+        stderr(&second).contains("another `hatchzip extract -` is extracting into"),
+        "{}",
+        stderr(&second)
+    );
+    assert!(part.exists(), "the first run's part file was removed");
+    assert!(!out.join("game/data/big.pak").exists());
+
+    drop(stdin);
+    let first = first.wait_with_output().unwrap();
+    assert_eq!(first.status.code(), Some(4), "{}", stderr(&first));
+    assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
+    // With the first run gone, the same command finishes.
+    assert_ok(&pipe(&tar, &out, &[], &[]));
+    assert_tree(&out, &files);
+    assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
+}
+
+/// A folder a run may write in and search but not list (mode 0300) takes a
+/// stream: the batch is flushed through one of its files, not the folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_takes_a_stream() {
+    use std::os::unix::fs::PermissionsExt;
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o300)).unwrap();
+    let run = pipe(&compressed("tar", &files), &out, &[], &[]);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
+}
+
+/// A long-name record with no entry after it, where the tar's end marker
+/// comes instead, is a damaged stream (status 4), not a refusal. The file
+/// before it stays.
+#[test]
+fn a_long_name_record_before_the_end_marker_is_damage() {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut f = tar::Header::new_gnu();
+    f.set_entry_type(tar::EntryType::Regular);
+    f.set_mode(0o644);
+    f.set_size(5);
+    b.append_data(&mut f, "f.txt", &b"hello"[..]).unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::GNULongName);
+    h.set_path("././@LongLink").unwrap();
+    h.set_mode(0o644);
+    h.set_size(6);
+    h.set_cksum();
+    b.append(&h, &b"name\0\0"[..]).unwrap();
+    let tar = b.into_inner().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let run = pipe(&tar, &out, &[], &[]);
+    assert_eq!(run.status.code(), Some(4), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("no entry after it"),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(fs::read(out.join("f.txt")).unwrap(), b"hello");
+    assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
+}

@@ -236,6 +236,19 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes durable everything written to the file system `file` is on, with
+/// one `syncfs` through `file`'s own descriptor. Since Linux 5.8 that call
+/// reports a write-back error from after the descriptor was opened, even
+/// one some other caller has seen already, so `file` should be opened
+/// before the writes it covers.
+#[cfg(target_os = "linux")]
+pub fn sync_batch_file(file: &File) -> io::Result<()> {
+    if unsafe { libc::syncfs(file.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Flushes a file a batch has finished writing, where `SYNC_EACH_FILE` says
 /// each one is, as on Android. Nothing there flushes several files at once,
 /// so the file is durable when this returns.

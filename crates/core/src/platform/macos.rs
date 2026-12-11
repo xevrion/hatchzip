@@ -333,6 +333,13 @@ pub fn sync_batch(out: &Path) -> io::Result<()> {
     File::open(out)?.sync_all()
 }
 
+/// [`sync_batch`] through a file of the batch on the output's volume
+/// instead of the folder: `F_FULLFSYNC` drains the whole device queue,
+/// whichever file on it is asked.
+pub fn sync_batch_file(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 /// Whether this system can treat different names as one file on a case-sensitive
 /// filesystem. APFS and HFS+ do: names equal after Unicode normalization are one
 /// file, such as U+212A KELVIN SIGN and `K`.

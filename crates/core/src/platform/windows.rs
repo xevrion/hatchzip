@@ -836,6 +836,11 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Nothing to do, as for [`sync_batch`].
+pub fn sync_batch_file(_file: &File) -> io::Result<()> {
+    Ok(())
+}
+
 /// A folder cannot be flushed dependably on Windows. A rename flushes the
 /// renamed entry itself, except on an NTFS or ReFS volume with the journal,
 /// where the journal save orders it; the folder is only the fallback for an

@@ -94,6 +94,11 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Nothing to do: each file was flushed on its own.
+pub fn sync_batch_file(_file: &std::fs::File) -> io::Result<()> {
+    Ok(())
+}
+
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
 /// `Ok(false)` when the filesystem can't, as Android 11's shared storage
 /// can't. The kernel zeroes partial blocks at either end and frees the

@@ -451,6 +451,20 @@ impl<F: Feed> TarStream<F> {
     }
 }
 
+/// An entry's long-name, long-link and pax records together are over
+/// [`MAX_HEADER`]. A refusal rather than damage: the records may well be
+/// whole, there is just more of them than HatchZip holds in memory.
+#[derive(Debug)]
+pub(crate) struct HeaderTooLarge;
+
+impl std::fmt::Display for HeaderTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reading the tar headers: an entry's header records exceed 1 MiB")
+    }
+}
+
+impl std::error::Error for HeaderTooLarge {}
+
 pub(crate) enum Group {
     /// This many more bytes are needed to tell.
     Need(usize),
@@ -483,7 +497,7 @@ pub(crate) fn group(held: &[u8]) -> Result<Group> {
                     .context("reading the tar headers")?;
                 let next = (at as u64 + 512).saturating_add(size.saturating_add(511) & !511);
                 if next > MAX_HEADER {
-                    bail!("reading the tar headers: an entry's header records exceed 1 MiB");
+                    return Err(HeaderTooLarge.into());
                 }
                 at = next as usize;
             }

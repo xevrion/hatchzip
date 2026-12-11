@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::archive::targz::{Group, MAX_HEADER, group};
+use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind, tar::describe};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
@@ -97,6 +97,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     let packing = sniff(&head)?;
     session::check_destination(out, false)?;
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    let _lock = OutputLock::take(out)?;
 
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
@@ -147,6 +148,63 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     done.links = links.len() as u64;
     folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
+}
+
+/// The output folder held by one `extract -` run. A second run into the
+/// same folder would remove this one's part files as leftovers, or this
+/// run's batch would give the second one's half-written file its name. The
+/// lock is a file named just [`PIPE_PART_SUFFIX`] in the folder, a name no
+/// archive entry can have ([`check_name`]); it is removed at the end, and
+/// one a killed run left is taken over.
+struct OutputLock {
+    path: PathBuf,
+    _file: File,
+}
+
+impl OutputLock {
+    fn take(out: &Path) -> Result<Self> {
+        let path = out.join(PIPE_PART_SUFFIX);
+        let what = |verb: &str| format!("{verb} {}", path.display());
+        // A run that finishes removes the file while it holds the lock, so a
+        // lock taken on a file that is no longer at the path holds nothing.
+        for _ in 0..16 {
+            let file = match platform::create_new_no_follow(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    match platform::open_existing_no_follow(&path) {
+                        Ok(f) => f,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(e).with_context(|| what("opening")),
+                    }
+                }
+                Err(e) => return Err(e).with_context(|| what("creating")),
+            };
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => bail!(
+                    "another `hatchzip extract -` is extracting into {}. Wait for it to finish \
+                     or stop it, then run this again. Nothing was extracted",
+                    platform::shown_path(out)
+                ),
+                Err(fs::TryLockError::Error(e)) => return Err(e).with_context(|| what("locking")),
+            }
+            let same = |i: platform::Identity| (i.file, i.volume);
+            let held = platform::file_identity(&file).with_context(|| what("reading"))?;
+            if platform::path_identity(&path).is_ok_and(|i| same(i) == same(held)) {
+                return Ok(Self { path, _file: file });
+            }
+        }
+        bail!(
+            "{} keeps being replaced; extraction stopped",
+            path.display()
+        )
+    }
+}
+
+impl Drop for OutputLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// The bytes [`sniff`] looks at.
@@ -259,7 +317,18 @@ fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
 fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Result<bool> {
     headers.clear();
     loop {
-        match group(headers)? {
+        // Too many records is refused as such; any other record that does
+        // not add up is a stream that is damaged or cut off.
+        let grouped = group(headers).map_err(|e| {
+            if e.is::<HeaderTooLarge>() {
+                e
+            } else if first {
+                not_a_tar(format!("{e:#}"))
+            } else {
+                Damaged(e).into()
+            }
+        })?;
+        match grouped {
             Group::Complete => return Ok(true),
             Group::End => return Ok(false),
             Group::Need(needed) => {
@@ -457,8 +526,8 @@ fn entry<R: Read>(
                 ))
                 .into());
             }
-            let part = write_file(e, &item, out, made)?;
-            batch.add(part, out.join(path), item.size);
+            let (part, file, on_out) = write_file(e, &item, out, made)?;
+            batch.add(part, out.join(path), item.size, file, on_out);
             if batch.full() {
                 batch.commit(out, done)?;
             }
@@ -478,6 +547,13 @@ struct Batch {
     files: Vec<(PathBuf, PathBuf, u64)>,
     bytes: u64,
     started: Option<Instant>,
+    /// The first file of the batch on the output's file system, kept open
+    /// to flush the batch through. It was opened before any of the batch
+    /// was written, so a write that failed since is reported by the flush
+    /// (Linux reports to each descriptor the errors after it was opened),
+    /// and the output folder itself is never opened, which a folder that
+    /// can be written to but not listed would refuse.
+    flush: Option<File>,
 }
 
 impl Batch {
@@ -490,8 +566,13 @@ impl Batch {
     const BYTES: u64 = 64 << 20;
     const WAIT: Duration = Duration::from_secs(1);
 
-    fn add(&mut self, part: PathBuf, dest: PathBuf, size: u64) {
+    /// `on_out`: the file is on the output's file system, so the batch's
+    /// flush is what makes it durable.
+    fn add(&mut self, part: PathBuf, dest: PathBuf, size: u64, file: File, on_out: bool) {
         self.started.get_or_insert_with(Instant::now);
+        if on_out && self.flush.is_none() {
+            self.flush = Some(file);
+        }
         self.files.push((part, dest, size));
         self.bytes = self.bytes.saturating_add(size);
     }
@@ -516,7 +597,11 @@ impl Batch {
                 let _ = fs::remove_file(part);
             }
         };
-        if let Err(e) = platform::sync_batch(out) {
+        let flushed = self
+            .flush
+            .take()
+            .map_or(Ok(()), |f| platform::sync_batch_file(&f));
+        if let Err(e) = flushed {
             remove_rest(&mut files);
             return Err(e)
                 .with_context(|| format!("flushing the files written to {}", out.display()));
@@ -687,7 +772,7 @@ fn write_file(
     item: &Item,
     out: &Path,
     made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, File, bool)> {
     if let Some(parent) = item.path.parent() {
         create_folders(out, parent, made)?;
     }
@@ -704,14 +789,16 @@ fn write_file(
         ),
         Err(_) => {}
     }
-    let file = platform::create_new_no_follow(&part)
+    let mut file = platform::create_new_no_follow(&part)
         .with_context(|| format!("creating {}", part.display()))?;
-    let written = fill(data, item, file, &part, out);
-    if let Err(e) = written {
-        let _ = fs::remove_file(&part);
-        return Err(e);
+    match fill(data, item, &mut file, &part, out) {
+        Ok(on_out) => Ok((part, file, on_out)),
+        Err(e) => {
+            drop(file);
+            let _ = fs::remove_file(&part);
+            Err(e)
+        }
     }
-    Ok(part)
 }
 
 /// A failed read of the stream: the decoder found its data damaged, or the
@@ -727,10 +814,10 @@ fn unreadable(e: io::Error, path: &Path) -> anyhow::Error {
 fn fill(
     data: &mut impl Read,
     item: &crate::archive::Item,
-    mut file: File,
+    file: &mut File,
     part: &Path,
     out: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     let mut buf = vec![0; (item.size.min(1 << 20) as usize).max(8192)];
     let mut copied = 0u64;
     loop {
@@ -766,20 +853,22 @@ fn fill(
     if let Some(t) = item.mtime {
         file.set_modified(t)?;
     }
-    platform::apply_mode(&file, item.mode)?;
+    platform::apply_mode(file, item.mode)?;
     // A file only gets its name once its bytes are on disk, so a crash or a
     // power cut never leaves a short file a rerun would take for whole. The
     // batch's flush ([`Batch::commit`]) finishes what this starts. That
     // flush covers the file system `out` is on, so a file below it on
     // another one, under a mount point, is flushed whole here.
+    let on_out = platform::same_filesystem(part, out);
     let flushed = if platform::SYNC_EACH_FILE {
-        platform::stage_file(&file, out)
-    } else if !platform::same_filesystem(part, out) {
+        platform::stage_file(file, out)
+    } else if !on_out {
         file.sync_all()
     } else {
         Ok(())
     };
-    flushed.with_context(|| format!("flushing {}", part.display()))
+    flushed.with_context(|| format!("flushing {}", part.display()))?;
+    Ok(on_out)
 }
 
 #[cfg(test)]
