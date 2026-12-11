@@ -9,7 +9,9 @@ import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
 /**
@@ -28,6 +30,10 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class GrantRoutesTest {
+    // A route that hangs fails with a stack trace instead of using up the job.
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(120)
+
     @Before
     fun noGrants() = Device.releaseGrants()
 
@@ -83,7 +89,8 @@ class GrantRoutesTest {
         val uri = TestDocuments.uri(name)
         Device.launchApp()
         Device.shell("logcat -c")
-        val out = Device.shell("am start -W -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name --es how $how")
+        // No -W: the activity finishes at once, and on API 30 waiting for it hung.
+        val out = Device.shell("am start -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name --es how $how")
         // The provider's owner may grant its own documents.
         assertTrue("No persistable read and write grant through $route", record(route, uri, Device.sha256(TestDocuments.content(name)), out).ok)
     }

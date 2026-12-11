@@ -41,7 +41,8 @@ lines() {
 # Runs one test class; its output is kept, and the job fails if it failed.
 instrument() {
     local class=$1 log=$out/$2.txt
-    adb shell am instrument -w -e class "dev.hatchzip.app.$class" "$runner" | tr -d '\r' | tee "$log"
+    # A test class that hangs ends here, so the steps after it still run.
+    timeout 900 adb shell am instrument -w -e class "dev.hatchzip.app.$class" "$runner" | tr -d '\r' | tee "$log"
     grep -q '^OK (' "$log"
 }
 
