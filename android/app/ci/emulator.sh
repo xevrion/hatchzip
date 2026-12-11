@@ -75,6 +75,13 @@ adb logcat -d >"$out/logcat-grant-routes.txt"
     jq -r '"| \(.route) | \(.granted) | \(.persisted) | \(.opened_rw) | \(.bytes_match) |"' "$out/grant-routes.jsonl" || true
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+# A real extraction through the JNI bridge, which the debug build's screens
+# don't use: they run FakeEngine.
+adb logcat -c
+instrument NativeExtractTest native-extract || status=1
+lines native_extract | tee "$out/native-extract.jsonl"
+adb logcat -d >"$out/logcat-native-extract.txt"
+
 adb logcat -c
 instrument CheckTest check || status=1
 lines check | tee "$out/check.jsonl"
