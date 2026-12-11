@@ -32,6 +32,12 @@ for apk in "$@"; do
     dump=$("$aapt2" dump permissions "$apk")
     echo "$dump"
     requested=$(echo "$dump" | sed -nE "s/^uses-permission(-sdk-23)?: name='([^']+)'.*/\2/p" | sort -u)
+    # The manifest always asks for this one. Not finding it means aapt2's
+    # output changed and the parse above sees nothing, which must not pass.
+    if ! grep -qxF android.permission.FOREGROUND_SERVICE <<<"$requested"; then
+        echo "FAIL: found no FOREGROUND_SERVICE in $apk; the aapt2 output was not understood." >&2
+        status=1
+    fi
     for permission in $requested; do
         for banned in $never; do
             if [ "$permission" = "$banned" ]; then
