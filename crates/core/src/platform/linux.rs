@@ -324,10 +324,6 @@ fn filesystem(dir: &Path) -> Option<(i64, u64)> {
 /// filesystem. Linux leaves names as they are.
 pub const NORMALIZES_NAMES: bool = false;
 
-/// Whether a name typed or picked in another case is usually the same file.
-/// Linux filesystems keep case apart, unless a folder has the casefold flag.
-pub const IGNORES_NAME_CASE: bool = false;
-
 /// Whether `dir` is known to keep apart names that differ only in case. What
 /// isn't known counts as not: only btrfs always does, and the rest can be
 /// asked. A filesystem this doesn't list can ignore case on its own terms,

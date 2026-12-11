@@ -171,6 +171,40 @@ impl std::fmt::Display for MissingVolume {
 
 impl std::error::Error for MissingVolume {}
 
+/// The archive's data ends before the index its headers point at, or
+/// before an end record that names it: a file cut short, or a split set
+/// whose later parts are not among those found. Its message is the format's
+/// own. Damage of any other kind is not this, so it gets no advice about
+/// parts kept elsewhere.
+#[derive(Debug)]
+pub struct CutShort(pub String);
+
+impl std::fmt::Display for CutShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CutShort {}
+
+/// Whether `error` says the archive's data ended early: a [`CutShort`],
+/// also inside a [`Damaged`] or [`DamagedData`], which hold their cause
+/// rather than chain it, or a read that met the end of the data before it
+/// was done.
+pub fn reads_cut_short(error: &anyhow::Error) -> bool {
+    error.is::<CutShort>()
+        || error
+            .downcast_ref::<DamagedData>()
+            .is_some_and(|d| reads_cut_short(&d.error))
+        || error
+            .downcast_ref::<Damaged>()
+            .is_some_and(|d| reads_cut_short(&d.0))
+        || error.chain().any(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+        })
+}
+
 /// A split set whose names don't say how many parts it has (`.7z.001`)
 /// did not read whole from the parts found, so it may go on in a part
 /// that is somewhere else. Added as context to the reason it did not read,
@@ -672,8 +706,8 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
-    if storage.selected_volumes() && is_compressed_tar(&name) {
-        return Err(parts_in_one_folder(storage.primary()));
+    if storage.selected_volumes() && parts_in_one_folder_only(&name) {
+        return Err(parts_in_one_folder(storage.primary(), &name));
     }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password, names),
@@ -1065,18 +1099,30 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     None
 }
 
-/// Whether `format` is a compressed tar, one stream whose parts can only be
-/// extracted from one folder: see [`parts_in_one_folder`].
-pub fn is_compressed_tar(format: &str) -> bool {
-    [targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&format)
+/// Whether the parts of an archive in `format` can only be extracted from
+/// one folder: a tar, plain or compressed. See [`parts_in_one_folder`].
+pub fn parts_in_one_folder_only(format: &str) -> bool {
+    ["tar", targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&format)
 }
 
-/// Why the parts of the compressed tar whose first part is `primary` can't
-/// be picked from several folders: a set picked so commits whole units, and
-/// its journal never holds a resume point inside one, which the one stream
-/// of a compressed tar records as it goes. Refused before anything is
-/// touched, rather than left unable to resume.
-pub fn parts_in_one_folder(primary: &Path) -> anyhow::Error {
+/// Why the parts of the tar in `format` whose first part is `primary` can't
+/// be picked from several folders, refused before anything is touched.
+///
+/// A set picked so commits whole units, and its journal never holds a
+/// resume point inside one, which the one stream of a compressed tar
+/// records as it goes. A plain tar has no checksum of its data, so a part
+/// of another archive with the name and size of one of its own would be
+/// extracted as its own, and cut and deleted with the rest; parts found
+/// next to each other at least came together.
+pub fn parts_in_one_folder(primary: &Path, format: &str) -> anyhow::Error {
+    if format == "tar" {
+        return anyhow::anyhow!(
+            "{} is a tar archive, which has no checksums to tell its own parts from those of \
+             another archive, so its parts can only be extracted from one folder. Put every \
+             part next to the first one and try again. Nothing was modified",
+            primary.display()
+        );
+    }
     anyhow::anyhow!(
         "{} is a compressed tar, whose parts can only be extracted from one folder. Put every \
          part next to the first one and try again. Nothing was modified",

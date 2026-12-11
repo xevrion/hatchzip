@@ -177,6 +177,10 @@ impl Storage {
             if !path.is_file() {
                 bail!("{} is not an available volume file", path.display());
             }
+            // Recorded under the set's own spelling, as the run's journal and
+            // record keep it: a file given in another case was taken only in
+            // a folder that ignores case, where this names the same file.
+            let path = path.with_file_name(&name);
             if let Some(earlier) = choices.insert(name, path.clone())
                 && !crate::fsutil::same_path(&earlier, &path)
             {
@@ -1023,10 +1027,10 @@ pub fn names_first_volume(path: &Path) -> bool {
     VolumeNaming::of_first(path).is_some()
 }
 
-/// Whether a file named `picked` stands for the part named `expected`, as
-/// the engine matches the parts given to it: in any case on Windows and
-/// macOS, as written on Linux.
-pub fn same_part_name(picked: &std::ffi::OsStr, expected: &std::ffi::OsStr) -> bool {
+/// Whether the file at `picked` stands for the part named `expected`, as
+/// the engine matches the parts given to it: in any case in a folder that
+/// ignores case, as written elsewhere.
+pub fn same_part_name(picked: &Path, expected: &std::ffi::OsStr) -> bool {
     crate::fsutil::same_name(picked, expected)
 }
 
@@ -1444,7 +1448,7 @@ impl VolumeNaming {
     /// The index of the volume after the first that `path` is named as, in
     /// whatever folder it is. A split ZIP's `.zip` counts as one too.
     fn continuation(&self, path: &Path) -> Option<usize> {
-        let name = path.file_name()?;
+        path.file_name()?;
         let index = match self {
             Self::Rar(_) => rar_spelling(path)?.index,
             Self::Numbered { .. } => usize::try_from(split_suffix(path)?.2.checked_sub(1)?).ok()?,
@@ -1454,7 +1458,7 @@ impl VolumeNaming {
                     let last = self.last()?;
                     let same = last
                         .file_name()
-                        .is_some_and(|l| crate::fsutil::same_name(l, name));
+                        .is_some_and(|l| crate::fsutil::same_name(path, l));
                     return same.then_some(usize::MAX);
                 }
             },
@@ -1463,7 +1467,7 @@ impl VolumeNaming {
             .volume(index)
             .as_deref()
             .and_then(Path::file_name)
-            .is_some_and(|v| crate::fsutil::same_name(v, name));
+            .is_some_and(|v| crate::fsutil::same_name(path, v));
         (index > 0 && same).then_some(index)
     }
 }

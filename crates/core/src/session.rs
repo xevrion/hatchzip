@@ -551,13 +551,24 @@ pub fn preview_relocated_volumes(
                 break;
             }
             needed = needed.saturating_sub(*len);
-            if let Some(picked) = selected.iter().find(|p| p.file_name() == path.file_name())
-                && picked != path
+            // Matched as the window and the engine match a picked part.
+            if let Some(picked) = selected.iter().find(|p| {
+                path.file_name()
+                    .is_some_and(|name| crate::fsutil::same_name(p, name))
+            }) && picked != path
                 && !path
                     .try_exists()
                     .with_context(|| format!("checking {}", path.display()))?
             {
-                let replacement = std::path::absolute(picked)
+                // Under the set's own spelling: a pick in another case was
+                // taken only in a folder that ignores case, where it is the
+                // same file, and the record of the run keeps names as the set
+                // has them.
+                let canonical = match path.file_name() {
+                    Some(name) => picked.with_file_name(name),
+                    None => picked.clone(),
+                };
+                let replacement = std::path::absolute(&canonical)
                     .with_context(|| format!("resolving {}", picked.display()))?;
                 crate::platform::open_read_no_follow(&replacement).with_context(|| {
                     format!("opening the picked volume {}", replacement.display())

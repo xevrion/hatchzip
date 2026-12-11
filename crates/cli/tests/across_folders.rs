@@ -436,3 +436,30 @@ fn a_compressed_tar_across_folders_is_refused() {
     assert_unchanged(&before);
     assert_no_side_files(&first);
 }
+
+/// A plain tar has no checksum of its data, so a part of another archive of
+/// the same name and size would be extracted, cut and deleted as its own:
+/// its parts are refused from several folders too.
+#[test]
+fn a_plain_tar_across_folders_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let first = split_up(&tar_of(&a, "game.tar", &files()), 3);
+    fs::rename(a.join("game.tar.003"), b.join("game.tar.003")).unwrap();
+    let parts = [
+        first.clone(),
+        a.join("game.tar.002"),
+        b.join("game.tar.003"),
+    ];
+    let before = snapshot_of(&parts);
+    let out = tmp.path().join("out");
+    assert_refused(
+        &run(&[&first, &parts[2]], &out, &[]),
+        "is a tar archive, which has no checksums",
+    );
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+    assert!(!out.exists());
+}

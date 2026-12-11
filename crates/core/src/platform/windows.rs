@@ -1230,10 +1230,6 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
 /// filesystem. Moot here, since no folder counts as one.
 pub const NORMALIZES_NAMES: bool = false;
 
-/// Whether a name typed or picked in another case is usually the same file.
-/// NTFS, ReFS and FAT fold case.
-pub const IGNORES_NAME_CASE: bool = true;
-
 /// Whether `dir` is known to keep apart names that differ only in case. NTFS
 /// can, folder by folder, but that isn't checked, so the answer is no.
 pub fn case_sensitive(_dir: &Path) -> bool {

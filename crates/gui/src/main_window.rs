@@ -127,26 +127,18 @@ impl PartSelection {
     /// says so itself.
     fn ends_early(&self, error: anyhow::Error) -> anyhow::Error {
         use hatchzip_core::archive::{
-            MissingVolume, MovedVolume, PartsEndEarly, PasswordNeeded, StrayVolume, WrongPassword,
-            is_compressed_tar, named_format, parts_in_one_folder,
+            MissingVolume, MovedVolume, PartsEndEarly, named_format, parts_in_one_folder,
+            parts_in_one_folder_only, reads_cut_short,
         };
-        use std::io::ErrorKind;
 
-        // A file the system would not let us read, or one another program
-        // holds, says so itself; the set is not the cause.
-        let refused_read = error.chain().any(|e| {
-            e.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                !matches!(io.kind(), ErrorKind::UnexpectedEof | ErrorKind::InvalidData)
-            })
-        });
+        // Only data that ends early points at a part kept elsewhere. Damage,
+        // a method or layout HatchZip refuses, a password, or a file the
+        // system would not let it read say what they are, unchanged.
         if !self.selected.is_empty()
-            || refused_read
+            || !reads_cut_short(&error)
             || error.is::<MissingVolume>()
             || error.is::<MovedVolume>()
             || error.is::<PartsEndEarly>()
-            || error.is::<PasswordNeeded>()
-            || error.is::<WrongPassword>()
-            || error.is::<StrayVolume>()
         {
             return error;
         }
@@ -165,8 +157,8 @@ impl PartSelection {
         };
         // Its parts can't be picked from other folders, so asking for one
         // would only end in this.
-        if is_compressed_tar(format) {
-            return error.context(parts_in_one_folder(&primary));
+        if parts_in_one_folder_only(format) {
+            return error.context(parts_in_one_folder(&primary, format));
         }
         error.context(PartsEndEarly { next })
     }
@@ -919,9 +911,10 @@ impl App {
         // Picks are kept only for an open that succeeds: one that did not
         // may be a part of another archive with the same name, and keeping it
         // would blame every later attempt on the part asked for after it.
-        let same_name = |path: &Path| match (path.file_name(), expected.file_name()) {
-            (Some(picked), Some(wanted)) => storage::same_part_name(picked, wanted),
-            _ => false,
+        let same_name = |path: &Path| {
+            expected
+                .file_name()
+                .is_some_and(|wanted| storage::same_part_name(path, wanted))
         };
         let Some(path) = answer.filter(|path| path.is_file() && same_name(path)) else {
             let ui = self.ui();

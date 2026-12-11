@@ -52,14 +52,18 @@ pub fn fold_name(name: &str) -> String {
     folded.nfd().collect()
 }
 
-/// Whether two file names are the same name where names are usually
-/// compared: in any case on Windows and macOS, as written on Linux. For a
-/// part of a split archive picked in a dialog, which may show the name in
-/// another case than the set's first part has.
-pub fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
-    a == b
-        || (platform::IGNORES_NAME_CASE
-            && matches!((a.to_str(), b.to_str()), (Some(a), Some(b)) if fold_name(a) == fold_name(b)))
+/// Whether the file at `picked` has the name `expected`, as its folder
+/// compares names: in any case in a folder that ignores case, as written in
+/// one that keeps it or that can't be asked. For a part of a split archive
+/// picked in a dialog, which may show the name in another case than the
+/// set's first part has.
+pub fn same_name(picked: &Path, expected: &std::ffi::OsStr) -> bool {
+    let Some(name) = picked.file_name() else {
+        return false;
+    };
+    name == expected
+        || matches!((name.to_str(), expected.to_str()), (Some(a), Some(b)) if fold_name(a) == fold_name(b))
+            && picked.parent().is_some_and(platform::ignores_case)
 }
 
 /// The text of a small file a person may have saved by hand, such as a list

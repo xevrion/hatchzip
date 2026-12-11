@@ -545,6 +545,40 @@ fn compressed_tar_flow() {
     ui.hide().unwrap();
 }
 
+/// A complete set that does not open for a reason other than missing data
+/// (here two entries that need one path as a file and as a folder) is
+/// refused as it is: no part is asked for, since none is missing.
+fn complete_set_refused_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    let mut clash = files();
+    clash.insert("game".into(), b"a file where a folder is".to_vec());
+    let bytes = zip_bytes(&clash);
+    let parts: Vec<PathBuf> = bytes
+        .chunks(bytes.len().div_ceil(4))
+        .enumerate()
+        .map(|(i, chunk)| {
+            let path = a.join(format!("game.zip.{:03}", i + 1));
+            std::fs::write(&path, chunk).unwrap();
+            path
+        })
+        .collect();
+    let before = snapshot(&parts);
+    let (ui, drops) = window();
+    let requests = pick_from(tmp.path());
+    drop_on(&drops, &parts[0]);
+    let w = ui.as_weak();
+    wait_until("the refused complete set", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    assert_eq!(ui.get_error_detail(), "");
+    assert_unchanged(&before);
+    ui.hide().unwrap();
+}
+
 /// A file named like the first part of a set that is no archive at all is
 /// refused as it was, with no part asked for.
 fn not_an_archive_flow() {
@@ -571,6 +605,18 @@ fn not_an_archive_flow() {
 /// part still needed was moved to another folder since, and is asked for
 /// and used there.
 fn resume_flow(moved: bool) {
+    resume_with(moved, "game.zip.004")
+}
+
+/// A paused run whose moved part is picked with its name in another case:
+/// where the folder ignores case, the resume takes it once and goes on;
+/// where it keeps case, the pick is not taken. Either way the window asks
+/// once, never again and again for the same part.
+fn resume_moved_other_case_flow() {
+    resume_with(true, "GAME.ZIP.004")
+}
+
+fn resume_with(moved: bool, moved_name: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let (first, mut parts) = numbered_set(tmp.path());
     let out = tmp.path().join("out");
@@ -590,27 +636,48 @@ fn resume_flow(moved: bool) {
     let answers = if moved {
         let c = tmp.path().join("c");
         std::fs::create_dir(&c).unwrap();
-        std::fs::rename(&parts[3], c.join("game.zip.004")).unwrap();
-        parts[3] = c.join("game.zip.004");
+        std::fs::rename(&parts[3], c.join(moved_name)).unwrap();
+        parts[3] = c.join(moved_name);
         c
     } else {
         tmp.path().join("b")
     };
+    // What the filesystem says, not what the code under test thinks.
+    let taken = !moved || answers.join("game.zip.004").exists();
 
     let (ui, drops) = window();
-    let requests = pick_from(&answers);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let (seen, picked) = (requests.clone(), answers.join(moved_name));
+    main_window::answer_part_picker(move |expected| {
+        let mut seen = seen.borrow_mut();
+        seen.push(expected.file_name().unwrap().to_string_lossy().into_owned());
+        // Stop a prompt that keeps coming back, for the assertion to say so.
+        (seen.len() <= 3)
+            .then(|| picked.clone())
+            .filter(|p| p.is_file())
+    });
     drop_on(&drops, &first);
     let w = ui.as_weak();
     wait_until("the resume plan", move || {
         let ui = w.unwrap();
         ui.get_screen() == Screen::Error || (ui.get_mode() == Mode::Resume && ui.get_plan().ready)
     });
-    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
     if moved {
         assert_eq!(*requests.borrow(), ["game.zip.004"]);
     } else {
         assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
     }
+    if !taken {
+        assert_eq!(ui.get_screen(), Screen::Error);
+        // The paused run is as it was.
+        assert!(paths.exists());
+        for part in &parts {
+            assert!(part.exists(), "{}", part.display());
+        }
+        ui.hide().unwrap();
+        return;
+    }
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
     click(&ui, "Resume extraction");
     let w = ui.as_weak();
     wait_until("the resumed extraction", move || {
@@ -667,7 +734,9 @@ fn parts_in_another_folder() {
     one_file_for_two_parts_flow();
     other_case_flow();
     not_an_archive_flow();
+    complete_set_refused_flow();
     compressed_tar_flow();
     resume_flow(false);
     resume_flow(true);
+    resume_moved_other_case_flow();
 }

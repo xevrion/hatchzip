@@ -791,11 +791,7 @@ impl Job {
         let after = storage.volume_after_last();
         let opened = Self::open_storage(storage, password, names, reads);
         let mut job = opened.map_err(|e| match after {
-            Some(next)
-                if !e.is::<archive::PasswordNeeded>()
-                    && !e.is::<archive::WrongPassword>()
-                    && !e.is::<archive::StrayVolume>() =>
-            {
+            Some(next) if archive::reads_cut_short(&e) => {
                 e.context(archive::PartsEndEarly { next })
             }
             _ => e,
