@@ -106,7 +106,7 @@ Names are never flushed and folders are never opened, as on main: the guarantee 
 
 FUSE, exFAT and VFAT get a full flush per file on every system, which is today's behavior, through whichever publisher the volume allows.
 
-**Measured on a phone.** The #355 flush bench ran on a OnePlus 15 (CPH2747, Android 16, build `08c4357`, on battery). Summary lines are in [comment 7627659152](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627659152) and the raw file in [comment 7627789278](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627789278). Numbers are files per second; the S25 run is still to come.
+**Measured on a phone.** The #355 flush bench ran on a OnePlus 15 (CPH2747, Android 16, build `08c4357`, on battery). Summary lines are in [comment 7627659152](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627659152) and the raw file in [comment 7627789278](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627789278). Numbers are files per second.
 
 | Mode | Shared storage (FUSE), 2,000 × 100 B | Shared, 200 × 1 MiB | App-private, 2,000 × 100 B | App-private, 200 × 1 MiB |
 |---|---|---|---|---|
@@ -115,6 +115,18 @@ FUSE, exFAT and VFAT get a full flush per file on every system, which is today's
 | `parallel`: deferred, flushed on 4 threads | 420 | 195 | 23,585 | 534 |
 | `parallel_each`: 4 threads, each writing and flushing its share | 345 | 325 | 26,992 | 687 |
 | `end`: no flush per file, one `syncfs` | 365 (not durable, see below) | 231 (not durable) | 25,993 | 1,192 |
+
+The same bench on a Samsung Galaxy S25 (SM-S931U, Android 17, build `08c4357`, on battery): [comment 7628802651](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7628802651). `syncfs` failed (`ENOENT`) in every shared-storage `end` run.
+
+| Mode | Shared storage (FUSE), 2,000 × 100 B | Shared, 200 × 1 MiB | App-private, 2,000 × 100 B | App-private, 200 × 1 MiB |
+|---|---|---|---|---|
+| `each` | 346 | 210 | 10,734 | 603 |
+| `deferred` | 219 | 269 | 10,418 | 1,088 |
+| `parallel` | 295 | 323 | 18,726 | 995 |
+| `parallel_each` | 295 | 472 | 25,668 | 819 |
+| `end` | 275 (not durable) | 347 (not durable) | 25,512 | 1,189 |
+
+Both phones agree. On FUSE, flushing each file is fastest for small files. Parallel writers roughly double the rate for large files. `syncfs` cannot make a batch durable there.
 
 - **Shared storage stays per file.** Deferring flushes there is slower: 212/s against 437/s for small files. The time goes into creating each file (4.3 to 6.6 s for 2,000 files across modes, per the comment), not into the flush.
 - **`syncfs` cannot make a batch durable on Android FUSE.** It failed in every `end` run in shared storage (`syncfs_ok: false`, `ENOENT` or `EACCES`). This is measured.
