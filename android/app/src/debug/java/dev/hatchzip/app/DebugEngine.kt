@@ -5,15 +5,20 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.FakeEngine
+import java.io.File
 
 /**
  * The engine of debug builds, which the screenshot and emulator tests drive.
  * It lives in src/debug so no release build can ship it; release builds run
  * the real engine (src/release).
  */
-@Suppress("UNUSED_PARAMETER")
-internal fun createEngine(app: Application): Engine =
-    FakeEngine(AndroidDescriptors, freeBytes = { freeBytesOverride ?: freeBytesAt(it) })
+internal fun createEngine(app: Application): Engine = FakeEngine(
+    AndroidDescriptors,
+    freeBytes = { freeBytesOverride ?: freeBytesAt(it) },
+    // The records file stands in for the engine's runs/ folder, so a run
+    // outlives the process as it will with the real engine.
+    records = File(app.filesDir, "fake-runs.tsv"),
+)
 
 /**
  * The free space the fake reports, when a test set it: the emulator has far

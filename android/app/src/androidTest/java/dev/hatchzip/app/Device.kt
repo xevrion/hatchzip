@@ -143,6 +143,8 @@ object Device {
      * sets the free space the debug build's fake engine reports.
      */
     fun launchApp(fakeFreeBytes: Long? = null) {
+        // So the notification permission prompt never covers the screens.
+        if (Build.VERSION.SDK_INT >= 33) shell("pm grant $PACKAGE android.permission.POST_NOTIFICATIONS")
         app.startActivity(
             Intent(Intent.ACTION_MAIN)
                 .setClassName(PACKAGE, "$PACKAGE.MainActivity")

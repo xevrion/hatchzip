@@ -1,5 +1,8 @@
 package dev.hatchzip.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -101,9 +104,19 @@ private fun App(app: HatchZipApp, version: String) {
     val nav: Navigation = viewModel { Navigation() }
     val home = nav.stack.first()
     val homeVm: HomeViewModel = viewModel(home) {
-        HomeViewModel(app.engine, app.grants, app.documents, app.orphanGrants, Dispatchers.IO)
+        HomeViewModel(app.engine, app.grants, app.documents, app.orphanGrants, Dispatchers.IO) { app.runs.running }
     }
     val top = nav.stack.last()
+
+    // Back in the app while the service is extracting: show that run, not Start.
+    LaunchedEffect(Unit) {
+        // Not one already pausing (Pause or onTimeout): it is about to stop.
+        val going = app.runs.state.value?.takeIf { it.running && !it.pausing }?.run
+        if (going != null && nav.stack.size == 1) nav.push(Screen.Progress(going))
+    }
+
+    // Without it the run still goes, only its notification is not shown.
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     // The Check screen's view model is made as its entry is pushed, so the
     // descriptor has an owner from that moment, composed or not.
@@ -123,7 +136,9 @@ private fun App(app: HatchZipApp, version: String) {
 
     when (val screen = top.screen) {
         Screen.Home -> {
-            LaunchedEffect(top) { homeVm.refresh() }
+            // Again when the service's run stops, so Home offers it at once.
+            val active by app.runs.state.collectAsStateWithLifecycle()
+            LaunchedEffect(top, active?.running) { homeVm.refresh() }
             HomeScreen(
                 state = homeState,
                 onPick = { picker.launch(ARCHIVE_TYPES) },
@@ -141,13 +156,23 @@ private fun App(app: HatchZipApp, version: String) {
             val state by vm.state.collectAsStateWithLifecycle()
             CheckScreen(
                 state = state,
-                onExtract = { vm.extract { started -> nav.replaceTop(Screen.Progress(started)) } },
+                onExtract = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    vm.extract { started ->
+                        app.runStarted(started)
+                        nav.replaceTop(Screen.Progress(started))
+                    }
+                },
                 onBack = nav::pop,
             )
         }
         is Screen.Progress -> {
             val vm: ProgressViewModel = viewModel(top) {
-                ProgressViewModel(app.engine, app.grants, Dispatchers.IO, screen.run)
+                ProgressViewModel(app.runs, screen.run)
             }
             val state by vm.state.collectAsStateWithLifecycle()
             ProgressScreen(state = state, onPause = vm::pause, onDone = nav::home)

@@ -7,6 +7,7 @@ import dev.hatchzip.app.Grants
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.UnfinishedRun
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -58,6 +59,8 @@ class HomeViewModel(
     private val documents: DocumentOpener,
     private val orphans: OrphanGrants,
     private val io: CoroutineDispatcher,
+    /** The run the service is extracting now, which is not offered to continue or restore. */
+    private val running: () -> RunId? = { null },
 ) : ViewModel() {
     private val _state = MutableStateFlow(HomeState())
     val state: StateFlow<HomeState> = _state.asStateFlow()
@@ -74,12 +77,18 @@ class HomeViewModel(
         refresh()
     }
 
-    /** Lists the unfinished runs. */
+    /**
+     * Lists the unfinished runs, from the run records the engine keeps on
+     * disk: after the process was killed, those are what says a run is
+     * unfinished (#369), and the startup sweep reads them before it drops
+     * any grant. The running run is not offered: the service is extracting it.
+     */
     fun refresh() {
         viewModelScope.launch {
             sweep.join()
             val runs = withContext(io) { engine.listRuns() }
-            _state.update { it.copy(loading = false, runs = runs) }
+            val going = running()
+            _state.update { it.copy(loading = false, runs = runs.filter { r -> r.run != going }) }
         }
     }
 
