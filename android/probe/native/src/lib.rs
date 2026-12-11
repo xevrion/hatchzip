@@ -9,6 +9,7 @@
 mod compare;
 mod dircheck;
 mod fdcheck;
+mod flushbench;
 pub mod json;
 mod platform;
 mod sys;
@@ -35,6 +36,14 @@ hatchzip-probe: measures what a storage location lets an in-place extractor do.
       Checks on an open descriptor. Looks only, unless told otherwise:
       --write-probe also truncates the file to the length it already has;
       --destructive overwrites it, shrinks it, punches it and leaves it empty.
+
+  hatchzip-probe flush-bench --dir FOLDER [--label NAME] [--threads N]
+                     [--small-files N] [--small-size BYTES]
+                     [--large-files N] [--large-size BYTES] [--out FILE]
+      Times ways to flush many files: a flush per file, flushes deferred to
+      the end, deferred flushes on N threads, N threads each flushing per
+      file, and one syncfs at the end. Defaults: 2000 files of 100 bytes and
+      200 of 1 MiB, 4 threads. Works in a run-... folder it removes.
 
   hatchzip-probe compare BEFORE AFTER
       Compares two result files, for example from before and after a reboot.
@@ -80,6 +89,9 @@ struct Args {
     large_mb: Option<u64>,
     small_files: Option<u64>,
     small_size: Option<usize>,
+    large_files: Option<u64>,
+    large_size: Option<usize>,
+    threads: Option<usize>,
     out: Option<PathBuf>,
     no_bench: bool,
     keep_marker: bool,
@@ -108,6 +120,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--large-mb" => parsed.large_mb = Some(number(arg, value()?)?),
             "--small-files" => parsed.small_files = Some(number(arg, value()?)?),
             "--small-size" => parsed.small_size = Some(number(arg, value()?)?),
+            "--large-files" => parsed.large_files = Some(number(arg, value()?)?),
+            "--large-size" => parsed.large_size = Some(number(arg, value()?)?),
+            "--threads" => parsed.threads = Some(number(arg, value()?)?),
             "--out" => parsed.out = Some(PathBuf::from(value()?)),
             "--no-bench" => parsed.no_bench = true,
             "--keep-marker" => parsed.keep_marker = true,
@@ -156,6 +171,29 @@ fn dispatch(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             let mut ctx = context(&args, "path", out)?;
             process(&mut ctx);
             dircheck::run(&mut ctx, &dir, &opts);
+        }
+        "flush-bench" => {
+            let dir = args.dir.clone().ok_or("flush-bench needs --dir FOLDER")?;
+            let opts = flushbench::Opts {
+                small_files: within(
+                    "--small-files",
+                    args.small_files.unwrap_or(2000),
+                    0,
+                    200_000,
+                )?,
+                small_size: within("--small-size", args.small_size.unwrap_or(100), 1, 1 << 20)?,
+                large_files: within("--large-files", args.large_files.unwrap_or(200), 0, 10_000)?,
+                large_size: within(
+                    "--large-size",
+                    args.large_size.unwrap_or(1 << 20),
+                    1,
+                    64 << 20,
+                )?,
+                threads: within("--threads", args.threads.unwrap_or(4), 1, 64)?,
+            };
+            let mut ctx = context(&args, "path", out)?;
+            process(&mut ctx);
+            flushbench::run(&mut ctx, &dir, &opts);
         }
         "fd" => {
             let fd = args.fd.filter(|fd| *fd >= 0).ok_or("fd needs --fd N")?;
@@ -493,6 +531,68 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(find(&rows, "dir", "clean")["ok"], "true");
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_flush_bench_times_every_mode_and_cleans_up() {
+        let temp = Temp::new();
+        let dir = temp.0.join("scratch");
+        let (code, rows) = cli(&[
+            "flush-bench",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--label",
+            "test",
+            "--small-files",
+            "30",
+            "--large-files",
+            "3",
+            "--large-size",
+            "65536",
+            "--threads",
+            "3",
+        ]);
+        assert_eq!(code, 0);
+        let summary = find(&rows, "flush", "summary");
+        for (load, files, size) in [("small", "30", "100"), ("large", "3", "65536")] {
+            assert_eq!(summary[&format!("{load}_files")], files);
+            for mode in flushbench::MODES {
+                let row = find(&rows, "flush", &format!("{load}_{mode}"));
+                assert_eq!(row["ok"], "true", "{load}_{mode}");
+                assert_eq!(row["files"], files);
+                assert_eq!(row["file_size"], size);
+                assert_eq!(row["delete_ok"], "true");
+                let threads = if mode.starts_with("parallel") {
+                    "3"
+                } else {
+                    "1"
+                };
+                assert_eq!(row["threads"], threads, "{load}_{mode}");
+                let rate: f64 = row["files_per_s"].parse().unwrap();
+                assert!(rate > 0.0, "{load}_{mode}");
+                assert_eq!(summary[&format!("{load}_{mode}")], row["files_per_s"]);
+            }
+        }
+        // syncfs is only tried in the mode that relies on it.
+        assert!(find(&rows, "flush", "small_end").contains_key("syncfs_ok"));
+        assert!(!find(&rows, "flush", "small_deferred").contains_key("syncfs_ok"));
+        let syncfs = platform::syncfs(&File::open(&temp.0).unwrap()).is_ok();
+        assert_eq!(
+            find(&rows, "flush", "small_end")["syncfs_ok"],
+            syncfs.to_string()
+        );
+        assert_eq!(find(&rows, "flush", "cleanup")["ok"], "true");
+        // The folder it was given stays, empty.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        let (code, _) = cli(&[
+            "flush-bench",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--threads",
+            "0",
+        ]);
+        assert_eq!(code, 2);
     }
 
     #[test]
