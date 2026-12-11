@@ -918,6 +918,57 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
+/// Reads at `offset` from the disk, never from the system's cache. A decoding
+/// that fails is done a second time before HatchZip calls the entry damaged,
+/// and a second read answered from the cache would return whatever wrong
+/// bytes a bad read left there.
+///
+/// Windows has no call that drops one file's cached pages. Opening it with
+/// `FILE_FLAG_NO_BUFFERING` purges them only when no other handle reads it
+/// through the cache, and the run's own handle on the archive always does.
+/// So the read is made on a second handle that bypasses the cache, made with
+/// `ReOpenFile` from the one held, which works for an archive with no path
+/// and keeps its sharing. Such reads must start and end on a sector boundary
+/// and land in a buffer aligned to one; 4096 bytes is a multiple of every
+/// sector size Windows supports on a fixed disk, so the read covers whole
+/// 4096-byte blocks, into a buffer of its own.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_NO_BUFFERING, FILE_SHARE_WRITE, ReOpenFile,
+    };
+    const ALIGN: usize = 4096;
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    // SAFETY: `file` is an open handle for the whole call; the new one is
+    // owned by the `File` made from it and closed when that drops.
+    let direct = unsafe {
+        let h = ReOpenFile(
+            file.as_raw_handle(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_NO_BUFFERING,
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_handle(h)
+    };
+    let skip = (offset % ALIGN as u64) as usize;
+    let len = (skip + buf.len()).next_multiple_of(ALIGN);
+    let mut bounce = vec![0u8; len + ALIGN];
+    let at = bounce.as_ptr().align_offset(ALIGN);
+    let window = &mut bounce[at..at + len];
+    // At the end of the file the read stops there, wherever that is.
+    let got = direct.seek_read(window, offset - skip as u64)?;
+    let n = got.saturating_sub(skip).min(buf.len());
+    buf[..n].copy_from_slice(&window[skip..skip + n]);
+    Ok(n)
+}
+
 pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
     while !buf.is_empty() {
         match read_at(file, buf, offset) {
@@ -1642,6 +1693,41 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
 
+    /// The second decoding of a damaged entry reads through a handle that
+    /// bypasses the cache, in whole aligned blocks. Whatever the offset and
+    /// length asked, it returns the bytes `read_at` does, on the archive's
+    /// own handle, written or kept. Windows offers no way to ask which pages
+    /// of a file are cached, so this cannot show the read missed the cache;
+    /// `FILE_FLAG_NO_BUFFERING` is what makes it.
+    #[test]
+    fn an_uncached_read_returns_what_a_cached_one_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("archive");
+        let bytes: Vec<u8> = (0..(1u32 << 20) + 1234)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        let held = super::open_exclusive(&path).unwrap();
+        let kept = File::open(&path).unwrap();
+        for file in [&*held, &kept] {
+            for (from, len) in [
+                (0, 1),
+                (0, 4096),
+                (7, 4096),
+                (4095, 2),
+                (12_345, 300_000),
+                (bytes.len() - 10, 4096),
+                (bytes.len(), 10),
+            ] {
+                let mut buf = vec![0xaa; len];
+                let n = super::read_at_uncached(file, &mut buf, from as u64).unwrap();
+                let mut want = vec![0xaa; len];
+                let m = super::read_at(file, &mut want, from as u64).unwrap();
+                assert_eq!((n, &buf[..n]), (m, &want[..m]), "{from} {len}");
+                assert_eq!(buf[..n], bytes[from..from + n]);
+            }
+        }
+    }
     #[test]
     fn shown_path_drops_the_verbatim_prefix() {
         use std::path::Path;

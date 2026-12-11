@@ -21,10 +21,10 @@ pub use super::unix::{
     create_symlink_new, device, file_identity, flush_open, flush_renamed, foreign_owner, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
     names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
-    others_can_read, path_identity, path_len, read_at, read_back_open, read_back_read,
-    read_exact_at, remove_same, rename_flushed, same_file, same_filesystem, set_len_now,
-    set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow,
-    unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
+    others_can_read, path_identity, path_len, read_at, read_at_uncached, read_back_open,
+    read_back_read, read_exact_at, remove_same, rename_flushed, same_file, same_filesystem,
+    set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file,
+    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -246,6 +246,36 @@ pub fn stage_file(file: &File, _out: &Path) -> io::Result<()> {
 /// Flushes a folder that holds new names of a batch; see [`stage_file`].
 pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
     sync_dir(dir)
+}
+
+/// Drops the cached pages that hold `len` bytes at `offset`, so the next
+/// read of them goes to the disk (see [`super::read_at_uncached`]).
+/// `POSIX_FADV_DONTNEED` does it for one range of one file, without root, on
+/// the handle already open. `O_DIRECT` would also skip the cache, but it
+/// needs a second open of the archive, which may have no path, and reads
+/// whose buffer, offset and length are aligned to what each filesystem
+/// wants. The kernel keeps a page that is only partly inside the range, so
+/// the range is widened to whole pages here. Dirty pages are written back
+/// rather than dropped, so nothing written to the file is lost.
+pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    // SAFETY: sysconf has no preconditions.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let start = offset / page * page;
+    let end = offset.saturating_add(len).next_multiple_of(page);
+    let (Ok(at), Ok(span)) = (
+        libc::off_t::try_from(start),
+        libc::off_t::try_from(end - start),
+    ) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: plain call on an open descriptor.
+    match unsafe { libc::posix_fadvise(file.as_raw_fd(), at, span, libc::POSIX_FADV_DONTNEED) } {
+        0 => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e)),
+    }
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns

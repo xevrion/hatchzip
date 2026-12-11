@@ -326,6 +326,21 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, offset)
 }
 
+/// Reads at `offset` from the disk, never from the system's cache. A decoding
+/// that fails is done a second time before HatchZip calls the entry damaged,
+/// and a second read answered from the cache would return whatever wrong
+/// bytes a bad read left there. The range's pages are dropped before the
+/// read, so it has to go to the disk, and after, so they don't answer the
+/// next such read either. Where the system won't drop them (a network
+/// share, say), the read is still made, as it was before.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    let len = buf.len() as u64;
+    let _ = super::drop_cached(file, offset, len);
+    let n = read_at(file, buf, offset)?;
+    let _ = super::drop_cached(file, offset, len);
+    Ok(n)
+}
+
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
 }
@@ -680,6 +695,86 @@ mod tests {
         assert!(open_existing_no_follow(&file).is_ok());
         assert_eq!(fs::read(&file).unwrap(), b"kept");
         assert!(create_new_no_follow(&dir.join("new")).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Which pages of `file`'s first `len` bytes the system has cached.
+    fn cached_pages(file: &File, len: usize) -> Vec<bool> {
+        use std::os::fd::AsRawFd;
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let mut vec = vec![0u8; len.div_ceil(page)];
+        // SAFETY: a fresh read-only mapping that is never read through, and
+        // a vector with one byte for each of its pages.
+        unsafe {
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+            let got = libc::mincore(map, len, vec.as_mut_ptr().cast());
+            let e = io::Error::last_os_error();
+            libc::munmap(map, len);
+            assert_eq!(got, 0, "mincore: {e}");
+        }
+        vec.iter().map(|v| v & 1 == 1).collect()
+    }
+
+    /// The second decoding of a damaged entry must read the archive from the
+    /// disk. `mincore` shows it does: dropping a range leaves none of its
+    /// pages cached, so a read that follows has to go to the disk, and the
+    /// read leaves none behind for the next one. Pages outside the range
+    /// stay, so a run's other reads are not slowed.
+    #[test]
+    fn an_uncached_read_goes_to_the_disk() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-uncached-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive");
+        let bytes: Vec<u8> = (0..4u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        let file = File::open(&path).unwrap();
+        // Written back, since a dirty page is written rather than dropped.
+        file.sync_all().unwrap();
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        // Starts and ends inside a page, which both have to go as well.
+        let (from, len) = (3 * page + 7, 2 << 20);
+        let inside = from / page..(from + len).div_ceil(page);
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let cached = cached_pages(&file, bytes.len());
+        assert!(cached.iter().all(|&c| c), "the test file was not cached");
+
+        super::super::drop_cached(&file, from as u64, len as u64).unwrap();
+        let cached = cached_pages(&file, bytes.len());
+        assert!(!cached[inside.clone()].iter().any(|&c| c), "pages left");
+        assert!(
+            cached[0] && cached[cached.len() - 1],
+            "pages outside dropped"
+        );
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut buf = vec![0; len];
+        let n = read_at_uncached(&file, &mut buf, from as u64).unwrap();
+        assert_eq!(n, len);
+        assert_eq!(buf, bytes[from..from + len]);
+        let cached = cached_pages(&file, bytes.len());
+        assert!(!cached[inside].iter().any(|&c| c), "the read left pages");
+        assert!(
+            cached[0] && cached[cached.len() - 1],
+            "pages outside dropped"
+        );
+
+        // Past the end it reads what is there, as `read_at` does.
+        let mut buf = vec![0; 3 * page];
+        let end = bytes.len() - page;
+        let n = read_at_uncached(&file, &mut buf, end as u64).unwrap();
+        assert_eq!(buf[..n], bytes[end..]);
+        drop(file);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

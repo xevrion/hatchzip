@@ -14,10 +14,10 @@ pub use super::unix::{
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
     name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
     open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
-    read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
-    same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir,
-    unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target,
-    zip_mode,
+    read_at_uncached, read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed,
+    same_file, same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours,
+    sync_dir, unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at,
+    zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -430,6 +430,49 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
             _ => return Err(e),
         }
     }
+}
+
+/// Drops the cached pages that hold `len` bytes at `offset`, so the next
+/// read of them goes to the disk (see [`super::read_at_uncached`]). macOS has
+/// no `posix_fadvise`, and `F_NOCACHE` only stops new pages being kept: one
+/// already cached still answers the read. `msync(MS_INVALIDATE)` on a
+/// mapping of the range drops them, without root. `MS_SYNC` writes any page
+/// that is dirty first, so nothing written to the file is lost.
+pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    // SAFETY: sysconf has no preconditions.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let start = offset / page * page;
+    let (Ok(at), Ok(span)) = (
+        libc::off_t::try_from(start),
+        usize::try_from(offset.saturating_add(len) - start),
+    ) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: a fresh read-only mapping nothing else sees, which is only
+    // synced and then unmapped, never read through.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            span,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            at,
+        );
+        if map == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let synced = libc::msync(map, span, libc::MS_SYNC | libc::MS_INVALIDATE);
+        let e = io::Error::last_os_error();
+        libc::munmap(map, span);
+        if synced != 0 {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 /// APFS allocates 4 KiB blocks; 64 KiB leaves a margin for anything coarser.
