@@ -1470,6 +1470,30 @@ fn a_lone_last_segment_with_bytes_after_its_comment_is_refused() {
     assert_split_refused(&last, &last, "last part of a split ZIP");
 }
 
+/// With every count saturated, the part count is only in the ZIP64 end
+/// record, which a set with a gap can't place: the gap is still named as
+/// the missing part, not taken for damage.
+#[test]
+fn a_zip64_split_zip_with_a_part_missing_names_it() {
+    let tmp = TempDir::new().unwrap();
+    let split = Split {
+        zip64: true,
+        ..Split::default()
+    };
+    let first = split_zip_of(tmp.path(), &sample_files(), &split);
+    let mut before = split_zip_snapshot(&first);
+    let missing = first.with_extension("z02");
+    assert!(first.with_extension("z03").exists());
+    let says = format!(
+        "game.z02 is missing: this split ZIP has {} parts. Put the missing parts",
+        before.len()
+    );
+    fs::remove_file(&missing).unwrap();
+    before.retain(|(path, _)| path != &missing);
+    assert_split_refused(&first, &first, &says);
+    assert_unchanged(&before);
+}
+
 #[test]
 fn a_native_split_zip_with_a_part_missing_or_extra_is_refused() {
     let files = sample_files();

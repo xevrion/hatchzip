@@ -88,11 +88,9 @@ impl VolumeBinding {
         Ok(true)
     }
 
-    /// Whether `file` is the volume itself, cut to nothing by the run: a
-    /// volume whose data starts at its first byte, like the first part of a
-    /// `.zip.001` set, is emptied before it is removed. Nothing is left to
-    /// compare, so it is known by its identity, and removing an empty file
-    /// loses no data.
+    /// Whether `file` is the volume itself, cut to nothing by the run.
+    /// Nothing is left to compare, so it is known by its identity, and
+    /// removing an empty file loses no data.
     /// A file whose identity can't be read is not taken for the volume.
     pub(crate) fn emptied(&self, file: &File) -> io::Result<bool> {
         Ok(file.metadata()?.len() == 0

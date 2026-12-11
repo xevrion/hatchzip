@@ -883,9 +883,7 @@ fn original_volume_len(
                 if let Some(original_len) = retired {
                     // Nothing remains to extract from this part. A file at
                     // its old name may belong to the user, so leave it alone.
-                    if len > original_len
-                        || !(binding.matches(&file, stable)? || binding.emptied(&file)?)
-                    {
+                    if len > original_len || !binding.matches(&file, stable)? {
                         return Ok(None);
                     }
                 } else {
@@ -931,10 +929,33 @@ pub(crate) fn remove_bound_volumes(
         original_volume_len(path, binding, u64::MAX, Some(*len))?;
     }
     // As in a batch, remove the first volume last.
-    for ((path, len), binding) in parts.iter().zip(bindings).rev() {
+    for (i, ((path, len), binding)) in parts.iter().zip(bindings).enumerate().rev() {
+        if i == 0 && first_emptied(path, binding)? {
+            fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))?;
+            crate::fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
+            continue;
+        }
         remove_part(path, Some((binding, *len)))?;
     }
     Ok(())
+}
+
+/// Whether the first volume is there, cut to nothing by the run: one whose
+/// data starts at its first byte, like the first part of a `.zip.001` set,
+/// is emptied before it is removed, and has no bytes left to compare. Only
+/// the first volume: it is shortened and never removed before the end, so
+/// no other file can have taken its identity, as a new file can take that
+/// of a later volume the run removed.
+fn first_emptied(path: &Path, binding: &VolumeBinding) -> Result<bool> {
+    match platform::open_read_no_follow(path) {
+        Ok(file) => binding
+            .emptied(&file)
+            .with_context(|| format!("checking the original volume {}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => {
+            Err(e).with_context(|| format!("checking the original volume {}", path.display()))
+        }
+    }
 }
 
 /// The path of the first volume, if `path` names any volume of a split set.

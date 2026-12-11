@@ -1170,6 +1170,11 @@ fn parse_end_record(
         let field = |i| u64_at(l, i).unwrap_or(0);
         let disk = u64::from(u32_at(l, 4).unwrap_or(0));
         let disks = u64::from(u32_at(l, 16).unwrap_or(0));
+        // The ZIP64 record is on a part past the last one here: the set
+        // has a gap, which can't place the record. Name the gap instead.
+        if disk >= parts.len() as u64 {
+            check_part_count(parts, disk)?;
+        }
         let record = joined(parts, disk, field(8))
             .ok_or_else(|| damaged("the ZIP64 end record is outside the set"))?;
         let loc = eocd - 20;
