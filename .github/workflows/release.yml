@@ -777,28 +777,9 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  # The Android test build (android-release.yml), attached to the release as
-  # hatchzip-android.apk when the ANDROID_RELEASE_* secrets are set; without
-  # them it builds unsigned and attaches nothing. Off until the app runs the
-  # real engine: deleting the `if: false` line below turns it on.
-  android:
-    if: false
-    uses: ./.github/workflows/android-release.yml
-    secrets:
-      ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-      ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
-      ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
-      ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-      ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
-      ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
-      ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
-      ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
-
   publish:
-    needs: [linux, linux-arm, windows, macos, linux-packages, android]
-    # `android` is skipped while it is off, and a skipped need would skip
-    # this job too; this still stops on any failed or cancelled one.
-    if: startsWith(github.ref, 'refs/tags/') && !cancelled() && !failure()
+    needs: [linux, linux-arm, windows, macos, linux-packages]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -816,7 +797,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          pattern: '{linux-*,windows-*,macos,linux-packages*,android-release}'
+          pattern: '{linux-*,windows-*,macos,linux-packages*}'
           merge-multiple: true
       - id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

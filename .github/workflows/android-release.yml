@@ -1,49 +1,32 @@
 name: android release
 
-# The Android release build: the release APK for GitHub and the AAB for
-# Google Play, each signed when its key's secrets are set.
-# packaging/play/signing.md says how to make the keys and set the secrets.
+# The Android release build: the APK for the GitHub release and the AAB for
+# Google Play. packaging/play/signing.md has the steps around it.
 #
-#   APK: ANDROID_RELEASE_KEYSTORE_BASE64, ANDROID_RELEASE_KEYSTORE_PASSWORD,
-#        ANDROID_RELEASE_KEY_ALIAS, ANDROID_RELEASE_KEY_PASSWORD
-#   AAB: ANDROID_UPLOAD_KEYSTORE_BASE64, ANDROID_UPLOAD_KEYSTORE_PASSWORD,
-#        ANDROID_UPLOAD_KEY_ALIAS, ANDROID_UPLOAD_KEY_PASSWORD
+# CI holds one key only, the Play upload key, and signs only the AAB with
+# it. The APK is always built unsigned; the maintainer signs it offline with
+# the Android release key and attaches it to the release.
 #
-# Where the keys come from:
-# - Pull requests never get the real keys. They sign with a throwaway key
-#   made in the job and deleted after it, so the signing steps run on every
-#   change to them.
-# - A tag (through release.yml) or a run by hand signs with the real keys.
-#   Without them it builds unsigned, says so in a notice, and passes: the
-#   unsigned files can still be signed offline.
+# - `build` runs the Gradle build and has no secrets. Outside tags it signs
+#   both files with a throwaway key made in the job, so the signing commands
+#   run on every change to them; those files can't be installed over a real
+#   build or uploaded to Play.
+# - `sign` runs on v* tags only, in the `android-signing` environment, which
+#   only v* tags may use and which alone holds the ANDROID_UPLOAD_* secrets.
+#   It never runs Gradle or the build's code: it signs the AAB `build`
+#   uploaded. Without the secrets it says so in a notice and passes.
 #
-# release.yml calls this on a tag and attaches the signed APK to the release
-# as hatchzip-android.apk. That job is off until the app runs the real
-# engine; see the `android` job in release.yml.
+# Pre-release tags (v0.2.0-rc.1) are skipped: Play version codes come from
+# X.Y.Z only (ci/version.sh).
 on:
   pull_request:
     paths:
       - 'android/app/**'
       - '.github/workflows/android-release.yml'
   workflow_dispatch:
-  workflow_call:
-    secrets:
-      ANDROID_RELEASE_KEYSTORE_BASE64:
-        required: false
-      ANDROID_RELEASE_KEYSTORE_PASSWORD:
-        required: false
-      ANDROID_RELEASE_KEY_ALIAS:
-        required: false
-      ANDROID_RELEASE_KEY_PASSWORD:
-        required: false
-      ANDROID_UPLOAD_KEYSTORE_BASE64:
-        required: false
-      ANDROID_UPLOAD_KEYSTORE_PASSWORD:
-        required: false
-      ANDROID_UPLOAD_KEY_ALIAS:
-        required: false
-      ANDROID_UPLOAD_KEY_PASSWORD:
-        required: false
+  # Off until the app runs the real engine. Uncommenting the next line
+  # builds every release tag and signs its AAB.
+  # push: {tags: ['v*']}
 
 permissions:
   contents: read
@@ -56,6 +39,7 @@ concurrency:
 jobs:
   build:
     name: android release build
+    if: ${{ !(startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -92,10 +76,11 @@ jobs:
           mkdir -p build/out/unsigned
           cp build/outputs/apk/release/*-release-unsigned.apk build/out/unsigned/hatchzip-android-unsigned.apk
           cp build/outputs/bundle/release/*-release.aab build/out/unsigned/hatchzip-android-unsigned.aab
+          (cd build/out/unsigned && sha256sum ./* >SHA256SUMS)
 
       - name: Tools
         run: |
-          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           echo "build-tools: $tools"
           echo "BUILD_TOOLS=$tools" >>"$GITHUB_ENV"
           # bundletool turns the AAB into the APK Play would install, for
@@ -113,78 +98,35 @@ jobs:
           echo "$badging"
           grep -q "versionCode='$CODE' versionName='$NAME'" <<<"$badging"
 
-      - name: Sign
-        env:
-          EVENT: ${{ github.event_name }}
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-          UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
-          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
-          UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
-          UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+      # Not on tags: a tag's AAB is signed by `sign`, and its APK offline.
+      - name: Sign with a throwaway key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           keys="$RUNNER_TEMP/keys"
           mkdir -m 700 "$keys"
-
-          throwaway() {
-            if [ ! -f "$keys/throwaway.p12" ]; then
-              pw=$(openssl rand -hex 24)
-              echo "::add-mask::$pw"
-              keytool -genkeypair -keystore "$keys/throwaway.p12" -storetype PKCS12 \
-                -alias throwaway -keyalg RSA -keysize 2048 -validity 1 \
-                -dname "CN=HatchZip CI throwaway key, O=Not for distribution" \
-                -storepass "$pw" -keypass "$pw" 2>&1
-              echo "$pw" >"$keys/throwaway.pw"
-            fi
-            pw=$(cat "$keys/throwaway.pw")
-            KEYSTORE_FILE="$keys/throwaway.p12" STORE_PASSWORD="$pw" KEY_ALIAS=throwaway KEY_PASSWORD="$pw" \
-              bash ci/sign.sh "$1" "$BUILD_TOOLS" "$2" "$3"
-          }
-
-          # sign_one <apk|aab> <RELEASE|UPLOAD> <unsigned> <signed> <what>
-          sign_one() {
-            kind=$1 prefix=$2 in=$3 out=$4 what=$5
-            b64_var=${prefix}_KEYSTORE_BASE64 sp_var=${prefix}_KEYSTORE_PASSWORD
-            alias_var=${prefix}_KEY_ALIAS kp_var=${prefix}_KEY_PASSWORD
-            if [ "$EVENT" = pull_request ]; then
-              throwaway "$kind" "$in" "build/out/throwaway/$(basename "$out")"
-              echo "- $what: signed with a throwaway key (pull request)" >>"$GITHUB_STEP_SUMMARY"
-            elif [ -n "${!b64_var}" ] && [ -n "${!sp_var}" ] && [ -n "${!alias_var}" ] && [ -n "${!kp_var}" ]; then
-              base64 -d <<<"${!b64_var}" >"$keys/$prefix.keystore"
-              KEYSTORE_FILE="$keys/$prefix.keystore" STORE_PASSWORD="${!sp_var}" \
-                KEY_ALIAS="${!alias_var}" KEY_PASSWORD="${!kp_var}" \
-                bash ci/sign.sh "$kind" "$BUILD_TOOLS" "$in" "$out"
-              echo "- $what: signed with the ANDROID_${prefix} key" >>"$GITHUB_STEP_SUMMARY"
-            elif [ "$EVENT" = workflow_dispatch ] && [[ "$GITHUB_REF" != refs/tags/* ]]; then
-              throwaway "$kind" "$in" "build/out/throwaway/$(basename "$out")"
-              echo "::notice::$what: no ANDROID_${prefix}_* secrets, signed with a throwaway key for this dry run"
-              echo "- $what: signed with a throwaway key (dry run, no secrets)" >>"$GITHUB_STEP_SUMMARY"
-            else
-              echo "::notice::$what: the ANDROID_${prefix}_* secrets are not all set, so it is left unsigned. Sign it offline (packaging/play/signing.md)."
-              echo "- $what: left unsigned, no ANDROID_${prefix}_* secrets" >>"$GITHUB_STEP_SUMMARY"
-            fi
-          }
-
-          mkdir -p build/out/signed build/out/throwaway
-          echo "### Signing" >>"$GITHUB_STEP_SUMMARY"
-          sign_one apk RELEASE build/out/unsigned/hatchzip-android-unsigned.apk build/out/signed/hatchzip-android.apk "APK (GitHub)"
-          sign_one aab UPLOAD build/out/unsigned/hatchzip-android-unsigned.aab build/out/signed/hatchzip-android.aab "AAB (Play)"
-          for dir in build/out/signed build/out/throwaway; do
-            for f in "$dir"/*; do
-              [ -f "$f" ] || continue
-              (cd "$dir" && sha256sum "$(basename "$f")" >"$(basename "$f").sha256")
-            done
-          done
-          find build/out -type f | sort
-
-      - name: Delete the keys
+          pw=$(openssl rand -hex 24)
+          echo "::add-mask::$pw"
+          keytool -genkeypair -keystore "$keys/throwaway.p12" -storetype PKCS12 \
+            -alias throwaway -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=HatchZip CI throwaway key, O=Not for distribution" \
+            -storepass "$pw" -keypass "$pw" 2>&1
+          mkdir -p build/out/throwaway
+          export KEYSTORE_FILE="$keys/throwaway.p12" STORE_PASSWORD="$pw" KEY_ALIAS=throwaway KEY_PASSWORD="$pw"
+          bash ci/sign.sh apk "$BUILD_TOOLS" build/out/unsigned/hatchzip-android-unsigned.apk build/out/throwaway/hatchzip-android-throwaway.apk
+          bash ci/sign.sh aab "$BUILD_TOOLS" build/out/unsigned/hatchzip-android-unsigned.aab build/out/throwaway/hatchzip-android-throwaway.aab
+          echo "- APK and AAB: signed with a throwaway key (not a tag)" >>"$GITHUB_STEP_SUMMARY"
+      - name: Delete the throwaway key
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
 
-      # The APK as built and signed, and the APK Play would make from the
-      # AAB, both checked against the allowlist, which rules out INTERNET.
+      - name: The APK is left unsigned
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          echo "::notice::hatchzip-android-unsigned.apk is unsigned by design. Sign it offline with the Android release key and attach it to the release (packaging/play/signing.md)."
+          echo "- APK: unsigned, to sign offline" >>"$GITHUB_STEP_SUMMARY"
+
+      # The APK as built, any signed APK, and the APK Play would make from
+      # the AAB, all checked against the allowlist, which rules out INTERNET.
       - name: Permissions in the release manifests
         run: |
           java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --mode=universal \
@@ -192,7 +134,7 @@ jobs:
           unzip -o -q "$RUNNER_TEMP/universal.apks" universal.apk -d "$RUNNER_TEMP"
           mv "$RUNNER_TEMP/universal.apk" "$RUNNER_TEMP/from-aab-universal.apk"
           apks=(build/out/unsigned/hatchzip-android-unsigned.apk "$RUNNER_TEMP/from-aab-universal.apk")
-          for f in build/out/signed/*.apk build/out/throwaway/*.apk; do
+          for f in build/out/throwaway/*.apk; do
             [ -f "$f" ] && apks+=("$f")
           done
           bash ci/check-permissions.sh "$BUILD_TOOLS/aapt2" "${apks[@]}"
@@ -207,37 +149,73 @@ jobs:
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Unsigned, for signing offline.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-unsigned
           path: android/app/build/out/unsigned
           if-no-files-found: error
           retention-days: 30
-      # The name release.yml publishes. Only ever holds files signed with
-      # the real release key.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: hashFiles('android/app/build/out/signed/hatchzip-android.apk') != ''
-        with:
-          name: android-release
-          path: |
-            android/app/build/out/signed/hatchzip-android.apk
-            android/app/build/out/signed/hatchzip-android.apk.sha256
-          if-no-files-found: error
-          retention-days: 30
-      # For Play only, never attached to the GitHub release.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: hashFiles('android/app/build/out/signed/hatchzip-android.aab') != ''
-        with:
-          name: android-play-bundle
-          path: |
-            android/app/build/out/signed/hatchzip-android.aab
-            android/app/build/out/signed/hatchzip-android.aab.sha256
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: hashFiles('android/app/build/out/throwaway/*') != ''
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           name: android-throwaway-signed
           path: android/app/build/out/throwaway
+          if-no-files-found: error
           retention-days: 7
+
+  sign:
+    name: sign the AAB with the upload key
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Only v* tags may use it (signing.md); it holds the upload key.
+    environment: android-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: android/app/ci
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: unsigned
+      - name: Sign
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          (cd unsigned && sha256sum -c SHA256SUMS)
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::notice::The ANDROID_UPLOAD_* secrets are not all set in the android-signing environment, so the AAB is left unsigned. Sign it offline (packaging/play/signing.md)."
+            echo "- AAB: left unsigned, no ANDROID_UPLOAD_* secrets" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          keys="$RUNNER_TEMP/keys"
+          mkdir -m 700 "$keys"
+          base64 -d <<<"$KEYSTORE_BASE64" >"$keys/upload.keystore"
+          mkdir signed
+          # sign.sh needs build-tools only for APKs.
+          KEYSTORE_FILE="$keys/upload.keystore" bash android/app/ci/sign.sh aab /nonexistent \
+            unsigned/hatchzip-android-unsigned.aab signed/hatchzip-android.aab
+          (cd signed && sha256sum hatchzip-android.aab >hatchzip-android.aab.sha256)
+          echo "signed=true" >>"$GITHUB_OUTPUT"
+          echo "- AAB: signed with the Play upload key" >>"$GITHUB_STEP_SUMMARY"
+      - name: Delete the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
+      # For Play only, never attached to the GitHub release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: android-play-bundle
+          path: signed
+          if-no-files-found: error
+          retention-days: 30

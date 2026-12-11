@@ -111,12 +111,14 @@ should be different."
 
 How this fits "Yash holds the key offline":
 
-- **Recommended: Google-generated app signing key, plus an offline upload
-  key that only Yash holds.** Nothing Yash holds can lock him out of the
-  Play listing: if the upload key is lost, "you are not locked out of your
-  app"; he makes a new key, exports its certificate with `keytool`, and uses
-  **Request upload key reset**. CI never sees either key, as with the
-  GitHub APK.
+- **Recommended: Google-generated app signing key, plus an upload key Yash
+  holds.** Nothing Yash holds can lock him out of the Play listing: if the
+  upload key is lost, "you are not locked out of your app"; he makes a new
+  key, exports its certificate with `keytool`, and uses **Request upload key
+  reset**. Yash decided (2026-12-12) that CI may hold a copy of the upload
+  key, in the `android-signing` environment only `v*` tags can use, to sign
+  the AAB. The release key for the GitHub APK never goes to CI
+  ([signing.md](signing.md)).
 - The upload key is **a new key, not the GitHub/F-Droid release key**
   (docs/android.md: the release key "is new, used only for Android, and held
   offline"). Keeping them apart means the Play upload key can be reset
@@ -278,11 +280,15 @@ What the CI build task (A5) needs:
   doesn't have.
 - [x] The AAB is signed with `jarsigner`, not `apksigner`, which Android's
   [command line build docs](https://developer.android.com/build/building-cmdline)
-  confirm. CI signs it when the `ANDROID_UPLOAD_*` secrets are set, otherwise
-  Yash signs it offline. [signing.md](signing.md) has both.
+  confirm. On a `v*` tag, CI signs it with the upload key from the
+  `android-signing` environment when its `ANDROID_UPLOAD_*` secrets are set,
+  otherwise Yash signs it offline. [signing.md](signing.md) has both.
 - [x] The GitHub release gets the APK signed with the Android release key,
-  as docs/android.md says. The AAB is only for Play and is not attached to
-  the GitHub release.
+  as docs/android.md says. CI builds it unsigned; Yash signs it offline and
+  attaches it with `gh release upload`. The AAB is only for Play and is not
+  attached to the GitHub release.
+- [x] Only a tag's AAB goes to Play: its version code comes from the tag, and
+  a branch build carries the last release's code.
 - [ ] Native debug symbols: upload the unstripped `.so` symbols to Play
   (**App bundle explorer**) so crash reports in Android vitals are readable.
   The release profile strips them (`strip = true`), so CI keeps a copy of
