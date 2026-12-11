@@ -12,6 +12,7 @@ use ::tar::EntryType;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::storage::{Reader, Storage, Tail};
+use super::targz::{Group, MAX_HEADER, group};
 use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
 use crate::fsutil;
 
@@ -29,39 +30,61 @@ struct Tar {
 
 pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     let resuming = tail.as_ref().map(|t| t.start);
-    let mut archive = ::tar::Archive::new(storage.reader(tail));
+    let mut reader = storage.reader(tail);
     let mut units = Vec::new();
     let mut entries = Vec::new();
-    let mut end = 0;
+    let mut end = 0u64;
+    let mut headers = Vec::new();
 
-    for entry in archive
-        .entries_with_seek()
-        .context("reading the tar headers")?
-    {
-        let mut e = entry.context("reading the tar headers")?;
+    while read_headers(&mut reader, &mut headers)? {
+        let last = ::tar::Header::from_byte_slice(&headers[headers.len() - 512..]);
+        if last.entry_type().is_gnu_sparse() {
+            let name = last.path_bytes();
+            bail!(
+                "'{}' is a sparse file, which is not supported",
+                String::from_utf8_lossy(&name)
+            );
+        }
+        // The tar crate resolves GNU and pax records from the bounded group.
+        // Keep the reader attached so it can also validate a global pax record.
+        let mut archive = ::tar::Archive::new(Cursor::new(&headers).chain(&mut reader));
+        let mut records = archive.entries().context("reading the tar headers")?;
+        let mut e = records
+            .next()
+            .context("reading the tar headers: an entry is incomplete")?
+            .context("reading the tar headers")?;
+        if e.header().entry_type().is_pax_global_extensions() && e.size() > MAX_HEADER {
+            bail!("reading the tar headers: a global pax record exceeds 1 MiB");
+        }
         // The unit starts where the previous entry ended, so any long-name
         // or pax records in between belong to it, and so does an entry that
         // is skipped.
         let start = end;
+        let data_start = start
+            .checked_add(e.raw_file_position())
+            .context("reading the tar headers: an entry offset is invalid")?;
         end = e
             .size()
             .checked_next_multiple_of(512)
-            .and_then(|n| n.checked_add(e.raw_file_position()))
+            .filter(|&span| i64::try_from(span).is_ok())
+            .and_then(|n| n.checked_add(data_start))
             .ok_or_else(|| anyhow!("reading the tar headers: an entry size is invalid"))?;
-        let Some((item, target)) = describe(&mut e)? else {
-            continue;
-        };
-        units.push(Unit {
-            start,
-            key: entries.len(),
-            items: vec![item],
-            encrypted: false,
-        });
-        entries.push(Entry {
-            data_start: e.raw_file_position(),
-            size: e.size(),
-            target,
-        });
+        if let Some((item, target)) = describe(&mut e)? {
+            units.push(Unit {
+                start,
+                key: entries.len(),
+                items: vec![item],
+                encrypted: false,
+            });
+            entries.push(Entry {
+                data_start,
+                size: e.size(),
+                target,
+            });
+        }
+        reader
+            .seek(SeekFrom::Start(end))
+            .context("reading the tar headers")?;
     }
     super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
 
@@ -74,6 +97,29 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         units,
         tail_start: resuming.unwrap_or(end),
     })
+}
+
+fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>) -> Result<bool> {
+    headers.clear();
+    loop {
+        match group(headers)? {
+            Group::Complete => return Ok(true),
+            Group::End => return Ok(false),
+            Group::Need(needed) => {
+                let n = reader
+                    .by_ref()
+                    .take(needed as u64)
+                    .read_to_end(headers)
+                    .context("reading the tar headers")?;
+                if n != needed {
+                    if headers.is_empty() {
+                        return Ok(false);
+                    }
+                    bail!("reading the tar headers: unexpected end of archive");
+                }
+            }
+        }
+    }
 }
 
 /// What a tar entry extracts to, and a symlink's target, which tar keeps in
@@ -241,4 +287,77 @@ pub fn closing(hard_links: &[(&Path, &Path)]) -> Result<Vec<u8>> {
             .with_context(|| format!("writing the tar entry for '{}'", path.display()))?;
     }
     Ok(b.into_inner()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_header_groups_use_the_compressed_tar_limit() -> Result<()> {
+        for kind in [
+            EntryType::GNULongName,
+            EntryType::GNULongLink,
+            EntryType::XHeader,
+        ] {
+            let mut extension = ::tar::Header::new_gnu();
+            extension.set_entry_type(kind);
+            extension.set_size(MAX_HEADER - 512);
+            let mut file = ::tar::Header::new_gnu();
+            file.set_entry_type(EntryType::Regular);
+            let mut reader = extension
+                .as_bytes()
+                .as_slice()
+                .chain(std::io::repeat(b'a').take(MAX_HEADER - 512))
+                .chain(file.as_bytes().as_slice());
+            let mut headers = Vec::new();
+            assert!(read_headers(&mut reader, &mut headers)?);
+            assert_eq!(headers.len() as u64, MAX_HEADER + 512);
+
+            extension.set_size(MAX_HEADER - 511);
+            let error = read_headers(&mut extension.as_bytes().as_slice(), &mut headers)
+                .expect_err("the group is over the limit after rounding");
+            assert!(error.to_string().contains("exceed 1 MiB"));
+            assert_eq!(headers.len(), 512, "the extension payload was never read");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_global_pax_header_keeps_the_following_entry_offsets() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.tar");
+        let mut tar = ::tar::Builder::new(std::fs::File::create(&path)?);
+        let pax = b"14 comment=ok\n";
+        let mut header = ::tar::Header::new_ustar();
+        header.set_path("pax_global_header")?;
+        header.set_entry_type(EntryType::XGlobalHeader);
+        header.set_size(pax.len() as u64);
+        header.set_cksum();
+        tar.append(&header, pax.as_slice())?;
+
+        let mut header = ::tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(5);
+        tar.append_data(&mut header, "hello.txt", b"hello".as_slice())?;
+        drop(tar.into_inner()?);
+
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let archive = open(&storage, None)?;
+        assert_eq!(archive.units.len(), 1);
+        assert_eq!(archive.units[0].start, 1024);
+        assert_eq!(
+            archive.units[0].items[0].path,
+            std::path::PathBuf::from("hello.txt")
+        );
+        assert_eq!(
+            archive
+                .format
+                .stream(&archive.units[0])?
+                .unwrap()
+                .data_start,
+            1536
+        );
+        Ok(())
+    }
 }
