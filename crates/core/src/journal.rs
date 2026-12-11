@@ -1642,16 +1642,19 @@ mod tests {
         // journal is written (`Job::skip_refusal`).
         let rar = write_with(&dir, DAMAGED_VERSION, r#","skip_damaged":true"#);
         let json = fs::read_to_string(&rar.journal).unwrap();
+        assert!(Journal::load(&rar).is_ok());
         fs::write(
             &rar.journal,
             json.replace(r#""format":"zip""#, r#""format":"rar""#),
         )
         .unwrap();
-        let (journal, _) = Journal::load(&rar).unwrap();
+        let loaded = Journal::load(&rar);
+        assert!(loaded.is_ok(), "{:?}", loaded.err());
+        let (journal, _) = loaded.unwrap();
         assert!(journal.skip_damaged && journal.format == crate::archive::RAR);
         let (mut journal, _) = Journal::load(&write(&dir, VERSION)).unwrap();
         journal.format = crate::archive::RAR.to_string();
-        journal.allow_damaged(&paths).unwrap();
+        assert!(journal.allow_damaged(&paths).is_ok());
         assert!(journal.skip_damaged);
         assert_eq!(journal.version, DAMAGED_VERSION);
         // Nor one that replaces files.
