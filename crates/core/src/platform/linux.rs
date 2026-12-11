@@ -21,11 +21,11 @@ pub use super::unix::{
     create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open, flush_renamed,
     foreign_owner, is_locked, journal_save_orders_renames, link_count, local_parts, local_time,
     meta_identity, mode_hides, names, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
-    read_at_uncached, read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed,
-    same_file, same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours,
-    sync_dir, unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at,
-    zip_link_target, zip_mode,
+    open_read_no_follow, open_source, opened_for_writing, others_can_read, path_identity, path_len,
+    read_at, read_at_uncached, read_back_open, read_back_read, read_exact_at, remove_same,
+    rename_flushed, same_file, same_filesystem, set_len_now, set_mode_no_follow, shown_path,
+    symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow, unlock_folder, unread_cause,
+    write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of

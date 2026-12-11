@@ -171,6 +171,48 @@ pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
     Ok(super::Exclusive::from(file).released_by(unlock_top_byte))
 }
 
+/// Whether `file` was opened for reading and writing, asked of the handle's
+/// own access rights without writing anything.
+pub fn opened_for_writing(file: &File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // FILE_ACCESS_INFORMATION, which only the native call returns.
+    const FILE_ACCESS_INFORMATION: i32 = 8;
+    const FILE_READ_DATA: u32 = 0x1;
+    const FILE_WRITE_DATA: u32 = 0x2;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationFile(
+            handle: HANDLE,
+            status: *mut IO_STATUS_BLOCK,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            class: i32,
+        ) -> i32;
+    }
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut access: u32 = 0;
+    // SAFETY: the handle is open for as long as `file` is, and `access` is
+    // the four bytes this information class writes.
+    let result = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            (&raw mut access).cast(),
+            4,
+            FILE_ACCESS_INFORMATION,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::other(format!(
+            "could not read the handle's access rights (status {result:#x})"
+        )));
+    }
+    Ok(access & (FILE_READ_DATA | FILE_WRITE_DATA) == FILE_READ_DATA | FILE_WRITE_DATA)
+}
+
 /// Where [`hold_exclusive`] locks: the last byte a file could have.
 fn top_byte() -> windows_sys::Win32::System::IO::OVERLAPPED {
     // SAFETY: an all-zero OVERLAPPED is valid; the offset is set below.

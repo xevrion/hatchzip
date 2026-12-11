@@ -45,6 +45,18 @@ pub(crate) fn refuse_append(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `file` was opened for reading and writing, asked without writing
+/// anything: a write of nothing would still change its times.
+pub fn opened_for_writing(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & libc::O_ACCMODE == libc::O_RDWR)
+}
+
 /// Takes the lock [`open_exclusive`] takes, on an archive the caller already
 /// opened. `flock` itself rather than `File::try_lock`, which the standard
 /// library leaves unsupported on Android. A file system without locks

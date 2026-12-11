@@ -665,3 +665,71 @@ fn a_held_rar_is_refused() {
     assert_eq!(fs::read(&l.away).unwrap(), before);
     assert!(!paths.exists());
 }
+
+/// What tells a file was written to: its length, its time of modification,
+/// and on Unix its time of change.
+fn times(path: &Path) -> (u64, std::time::SystemTime, Option<(i64, i64)>) {
+    let meta = fs::metadata(path).unwrap();
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.ctime(), meta.ctime_nsec()))
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    (meta.len(), meta.modified().unwrap(), changed)
+}
+
+/// A kept archive is not written to at all, not even with its own length:
+/// a program still downloading it would lose what it wrote meanwhile, and
+/// its times would say it changed.
+#[test]
+fn a_held_run_leaves_the_archive_times_alone() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    let bytes = zip_bytes(&files);
+    fs::write(&l.away, &bytes).unwrap();
+    let before = times(&l.away);
+    // Past the coarsest file time there is, so a write would show.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_ok(&spawn(tmp.path(), &l, &[]));
+    assert_tree(&l.out, &files);
+    assert_eq!(fs::read(&l.away).unwrap(), bytes);
+    assert_eq!(times(&l.away), before, "the held archive was written to");
+}
+
+/// The archive itself and the run's own progress files are never a place to
+/// extract to, even when the output folder holds them: a replaced file is
+/// moved aside and deleted at the end, which would take the archive or the
+/// journal with it. A held archive is told by what it is, not its name.
+#[test]
+fn a_held_archive_is_not_extracted_onto_itself_or_its_progress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    let mut onto = Files::new();
+    onto.insert("renamed.bin".into(), noise(1_000, 7));
+    onto.insert("journal".into(), noise(1_000, 8));
+    l.put_archive(&zip_bytes(&onto));
+    let file = open_and_move(&l);
+    let bytes = fs::read(&l.away).unwrap();
+    // The archive sits in the output folder under the name of an entry.
+    let folder = l.away.parent().unwrap().to_path_buf();
+    let refused = open_held(&file, &l, &l.paths(), Output::Named(folder.clone()), true)
+        .err()
+        .expect("an extraction onto the archive itself was opened");
+    assert!(
+        format!("{refused:#}").contains("the archive's own files"),
+        "unexpected refusal: {refused:#}"
+    );
+    // The journal would be at an entry's path in the output folder.
+    let refused = open_held(&file, &l, &l.paths(), Output::Named(l.run.clone()), true)
+        .err()
+        .expect("an extraction onto its own journal was opened");
+    assert!(
+        format!("{refused:#}").contains("the archive's own files"),
+        "unexpected refusal: {refused:#}"
+    );
+    assert_eq!(fs::read(&l.away).unwrap(), bytes);
+    assert!(fs::read_dir(&l.run).unwrap().next().is_none());
+}

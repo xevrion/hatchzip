@@ -409,7 +409,7 @@ pub fn open_held(
         );
     }
     if writable {
-        if paths.exists() {
+        if paths.any_exist() {
             bail!(
                 "{} has an extraction under way, and HatchZip cannot yet continue one of an \
                  archive it was handed open. Nothing was modified",
@@ -424,15 +424,64 @@ pub fn open_held(
         }
     }
     let job = Job::open_held(file, name, writable, password, None, reads.clone())?;
-    open_fresh(job, paths, output, only, writable)
+    let state = open_fresh(job, paths, output, only, writable)?;
+    if writable && let State::Fresh(job, out) = &state {
+        check_held_own_files(job, paths, out)?;
+    }
+    Ok(state)
+}
+
+/// [`check_own_files`] for an archive handed over open, whose name says
+/// nothing about where it is: refuses an entry that would land on the
+/// archive itself, told by its identity, or on one of the run's progress
+/// files in `paths`. Either would be moved aside as a file the run
+/// replaces and deleted at the end.
+pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Result<()> {
+    let archive = job.storage.identity();
+    let folded = |p: &Path| {
+        let dir = p.parent().and_then(|d| fs::canonicalize(d).ok());
+        let name = p
+            .file_name()
+            .map(|n| fsutil::fold_name(&n.to_string_lossy()));
+        (dir, name)
+    };
+    let progress: Vec<_> = [&paths.journal, &paths.tail, &paths.folders]
+        .into_iter()
+        .chain(&paths.stub)
+        .map(|p| folded(p))
+        .collect();
+    for item in job.units.iter().flat_map(|u| &u.items) {
+        let dest = out.join(&item.path);
+        let is_archive = archive.is_some_and(|a| {
+            crate::platform::path_identity(&dest)
+                .is_ok_and(|d| (d.file, d.volume) == (a.file, a.volume))
+        });
+        let at = folded(&dest);
+        let is_progress = at.0.is_some() && progress.contains(&at);
+        if is_archive || is_progress {
+            bail!(
+                "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
+                 destination. Nothing was modified",
+                item.path.display(),
+                crate::platform::shown_path(&dest)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Whether a run by path could take any of `paths` for its own progress
 /// files: they are the ones next to `name`, or named like such files.
 fn held_paths_look_like_a_path_run(name: &Path, paths: &Paths) -> bool {
     let by_path = Paths::for_archive(name);
-    let mine = [&paths.journal, &paths.tail, &paths.folders];
-    let theirs = [&by_path.journal, &by_path.tail, &by_path.folders];
+    let mine: Vec<&PathBuf> = [&paths.journal, &paths.tail, &paths.folders]
+        .into_iter()
+        .chain(&paths.stub)
+        .collect();
+    let theirs: Vec<&PathBuf> = [&by_path.journal, &by_path.tail, &by_path.folders]
+        .into_iter()
+        .chain(&by_path.stub)
+        .collect();
     mine.iter().any(|p| {
         let named_like = p.file_name().is_some_and(|n| {
             let n = n.to_string_lossy().to_lowercase();
@@ -1739,6 +1788,10 @@ fn begin_with(
              Nothing was modified",
             job.storage.primary().display()
         );
+    }
+    // The folder may have changed since the open checked it.
+    if job.storage.is_held() {
+        check_held_own_files(job, paths, &output)?;
     }
     // Front ends ask earlier; the folder may have changed since.
     job.check_case(&output)?;

@@ -224,14 +224,17 @@ impl Storage {
             let claim = HeldClaim::take(&own).map_err(|e| in_use(e, name))?;
             // Locked first: until then another run may be cutting it.
             let first = platform::hold_exclusive(own).map_err(|e| in_use(e, name))?;
-            // Truncating to the length it has changes nothing, and fails on
-            // a handle that can't write, before anything is touched.
-            first.set_len(first.metadata()?.len()).map_err(|e| {
-                anyhow!(e).context(format!(
+            // Asked of the handle, never by writing: a write of nothing
+            // still changes the file's times, and could cut back what a
+            // program still downloading it wrote meanwhile.
+            let rw = platform::opened_for_writing(&first)
+                .with_context(|| format!("reading how {} was opened", name.display()))?;
+            if !rw {
+                bail!(
                     "{} was not opened for reading and writing. Nothing was modified",
                     name.display()
-                ))
-            })?;
+                );
+            }
             (first, Some(claim))
         } else {
             (own.into(), None)
@@ -245,6 +248,9 @@ impl Storage {
         }];
         let mut storage = Self::assemble(parts, first, true);
         storage._claim = claim;
+        // Kept whole whatever the run: nothing can continue a held run that
+        // changed it yet (see `session::open_held`).
+        storage.protect();
         Ok(storage)
     }
 
@@ -594,7 +600,7 @@ impl Storage {
     }
 
     /// The file's identity from when it was opened, if it is one file.
-    pub(super) fn identity(&self) -> Option<platform::Identity> {
+    pub(crate) fn identity(&self) -> Option<platform::Identity> {
         self.identity
     }
 
@@ -896,12 +902,13 @@ impl Storage {
     /// be another file's, and whoever handed it over deletes it.
     pub fn remove(self) -> Result<()> {
         self.may_change()?;
+        // Never by its name, which may now be another file's, and not
+        // through the handle either until a held run can be continued.
         if self.held {
-            let first = self.first_alone();
-            platform::set_len_now(&first, 0)
-                .and_then(|()| first.sync_all())
-                .with_context(|| format!("emptying {}", self.primary().display()))?;
-            return Ok(());
+            bail!(
+                "refusing to remove {}: it was handed over open",
+                self.primary().display()
+            );
         }
         if let Some(ids) = self.volume_bindings.clone() {
             let recorded = self.record();
