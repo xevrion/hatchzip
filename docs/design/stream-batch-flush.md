@@ -79,9 +79,23 @@ Names are never flushed, and folders are never opened, which matches main. The g
 | macOS | `fsync` on the file's descriptor | One `F_FULLFSYNC` on the descriptor of a part in the batch, held open | The file's volume is not APFS or HFS+, or not the anchor's device (`macos.rs::covered`, already used by in-place extraction): exFAT, FAT, FUSE, network, or a mount below the output |
 | Linux | Nothing | `syncfs` on the batch's first part, opened before any of the batch's writes, so the writeback-error sequence reports a failed write in the batch (Linux 5.8 and later) | The file's `fstatfs` type is outside an allowlist (ext4, xfs and btrfs, to be confirmed against kernel source), or its device differs from the anchor's (a mount below the output), or the kernel is older than 5.8. Before batching is enabled on Linux, the 2,000-file timing is measured there; if `fsync` per file is close, Linux stays per file |
 | Windows | Nothing | `FlushFileBuffers` on each held handle, several at a time as `platform::flush_files` does | Always per file; the gain is only parallel flushes, and it is measured before it is turned on |
-| Android | `sync_all` | None | Always per file, as now: shared storage is FUSE, where `syncfs` does not reach the disk (`android.rs::SYNC_EACH_FILE`). Batching only delays renames there, so it stays off |
+| Android | `sync_all` | None | Always per file in shared storage, as now (`android.rs::SYNC_EACH_FILE`). Measured, not assumed; see "Measured on a phone" below |
 
 - **FUSE**, exFAT and VFAT get a full flush per file on every system. That is today's behavior, with R1 to R4 still applied.
+
+**Measured on a phone.** The #355 flush bench ran on a OnePlus 15 (CPH2747, Android 16, build `08c4357`, on battery), summary lines in [comment 7627659152](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627659152), raw file in [comment 7627789278](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627789278). Numbers are files per second; the S25 run is still to come.
+
+| Mode | Shared storage (FUSE), 2,000 × 100 B | Shared, 200 × 1 MiB | App-private, 2,000 × 100 B | App-private, 200 × 1 MiB |
+|---|---|---|---|---|
+| `each`: write, flush, close, next (today) | 437 | 168 | 11,375 | 871 |
+| `deferred`: write all, then reopen and flush each | 212 | 144 | 15,578 | 1,105 |
+| `parallel`: deferred, flushed on 4 threads | 420 | 195 | 23,585 | 534 |
+| `parallel_each`: 4 threads, each writing and flushing its share | 345 | 325 | 26,992 | 687 |
+| `end`: no flush per file, one `syncfs` | 365 (not durable, see below) | 231 (not durable) | 25,993 | 1,192 |
+
+- **Shared storage stays per file.** Deferring flushes there is slower: 212/s against 437/s for small files. The time goes into creating each file (4.3 to 6.6 s for 2,000 files across modes, per the comment), not into the flush, so batching has nothing to save.
+- **`syncfs` cannot make a batch durable on Android FUSE.** It failed in every `end` run in shared storage (`syncfs_ok: false`, `ENOENT` or `EACCES`). This is measured, not inferred from `SYNC_EACH_FILE`.
+- **App-private storage** (ext4 or f2fs; the summary line does not say which) behaves like the Linux plan above. One `syncfs` (`end`, 25,993/s) is 2.3 times `each` (11,375/s) for small files. Parallel flushes are slower than `each` for 1 MiB files (534 against 871). `extract -` does not write there, but it supports enabling `syncfs` batching on Linux ext4 and f2fs, subject to the Linux measurement.
 - **Other mounts below the output** are judged per file, by the file's own descriptor. A file that the anchor's flush does not cover is flushed alone before its rename.
 - **Open descriptors**: a batch holds up to 64 plus the anchor, well under macOS's default soft limit of 256 (`launchctl limit maxfiles` on macOS 27.0; a shell may raise its own).
 
@@ -125,3 +139,8 @@ Not provable here: a real power cut. Process kills at the crash points, plus the
 - Is leaving dead parts in place, with Ctrl+C cleanup and documentation, acceptable, or must a rerun clean them? Any cleanup needs a liveness signal (a lock), which this model removes on purpose.
 - Linux: turn batching on only if measurement shows a gain, or never?
 - The byte cap, the large-file threshold and the time limit for a waiting batch are left to measurement.
+- Should the Linux allowlist include f2fs? The phone's app-private numbers point that way.
+
+## Later, not part of this change
+
+- **Parallel file writers on FUSE.** Four threads, each writing and flushing its own 1 MiB files, nearly doubled shared-storage throughput on the OnePlus 15: 325/s against 168/s (#355). This is a separate idea from batching. A stream decodes on one thread, so it would need entries handed to writer threads in order. It applies to the in-place engine first.
