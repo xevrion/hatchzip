@@ -506,45 +506,41 @@ fn part_of(dir: &Path, name: &str) -> Option<PathBuf> {
         })
 }
 
-/// Starts `extract -` into `out` with the state folder `state`, feeds it
-/// the tar up to inside big.pak's data and keeps the pipe open, and
-/// returns once big.pak's part file exists, with its path. The caller
-/// waits on the child, which clippy can't follow through the return.
-#[allow(clippy::zombie_processes)]
-fn start_slow(
+/// `extract -` into `out` with the state folder `state`, its pipes open.
+fn slow_run(out: &Path, state: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
+    cmd.args([
+        "extract",
+        "-",
+        "-o",
+        out.to_str().unwrap(),
+        "--keep-free",
+        "0",
+    ])
+    .env("HATCHZIP_STATE_DIR", state)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    cmd
+}
+
+/// Feeds `child` the tar up to inside big.pak's data, keeps the pipe open,
+/// and returns once big.pak's part file is in `seen_in`, with its path.
+/// Should it never come, the panic drops the pipe, which ends the run.
+fn feed_until_part(
+    child: &mut std::process::Child,
     tar: &[u8],
-    out: &Path,
-    state: &Path,
     seen_in: &Path,
-) -> (std::process::Child, std::process::ChildStdin, PathBuf) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
-        .args([
-            "extract",
-            "-",
-            "-o",
-            out.to_str().unwrap(),
-            "--keep-free",
-            "0",
-        ])
-        .env("HATCHZIP_STATE_DIR", state)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+) -> (std::process::ChildStdin, PathBuf) {
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(&tar[..400_000]).unwrap();
     let dir = seen_in.join("game/data");
     let started = std::time::Instant::now();
     loop {
         if let Some(part) = part_of(&dir, "big.pak") {
-            return (child, stdin, part);
+            return (stdin, part);
         }
-        if started.elapsed() > Duration::from_secs(60) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("no part file");
-        }
+        assert!(started.elapsed() < Duration::from_secs(60), "no part file");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -560,7 +556,8 @@ fn two_runs_into_one_folder_both_finish_with_whole_files() {
     let tmp = TempDir::new().unwrap();
     let out = tmp.path().join("out");
     let (state_a, state_b) = (tmp.path().join("state-a"), tmp.path().join("state-b"));
-    let (first, mut first_in, part) = start_slow(&tar, &out, &state_a, &out);
+    let mut first = slow_run(&out, &state_a).spawn().unwrap();
+    let (mut first_in, part) = feed_until_part(&mut first, &tar, &out);
 
     let state_b = state_b.to_str().unwrap();
     let second = pipe(&tar, &out, &[], &[("HATCHZIP_STATE_DIR", state_b)]);
@@ -720,10 +717,12 @@ fn a_run_through_a_retargeted_link_stays_in_its_folder() {
     fs::create_dir(&b).unwrap();
     let link = tmp.path().join("out");
     std::os::unix::fs::symlink(&a, &link).unwrap();
-    let (first, first_in, first_part) = start_slow(&tar, &link, &state_dir(), &a);
+    let mut first = slow_run(&link, &state_dir()).spawn().unwrap();
+    let (first_in, first_part) = feed_until_part(&mut first, &tar, &a);
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&b, &link).unwrap();
-    let (second, second_in, second_part) = start_slow(&tar, &link, &state_dir(), &b);
+    let mut second = slow_run(&link, &state_dir()).spawn().unwrap();
+    let (second_in, second_part) = feed_until_part(&mut second, &tar, &b);
 
     drop(first_in);
     let first = first.wait_with_output().unwrap();
