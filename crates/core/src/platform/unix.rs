@@ -32,6 +32,7 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
 
 /// Locks `file` for this run without waiting: `WouldBlock` when another
 /// run holds it. The lock goes when the file is closed.
+#[cfg(not(target_os = "android"))]
 pub fn try_lock_file(file: &File) -> io::Result<()> {
     match file.try_lock() {
         Ok(()) => Ok(()),
