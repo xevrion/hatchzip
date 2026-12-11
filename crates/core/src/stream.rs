@@ -724,14 +724,10 @@ fn write_file(
     }
     let file = platform::create_new_no_follow(&part)
         .with_context(|| format!("creating {}", part.display()))?;
-    let written = fill(data, item, &file, &part, None);
-    drop(file);
-    match written {
-        Ok(durable) => durable.naming(),
-        Err(e) => {
-            let _ = fs::remove_file(&part);
-            return Err(e);
-        }
+    // Closed before the rename, as it always was.
+    if let Err(e) = fill(data, item, file, &part, None) {
+        let _ = fs::remove_file(&part);
+        return Err(e);
     }
     match platform::rename_no_replace(&part, &dest) {
         Ok(()) => Ok(()),
@@ -767,8 +763,8 @@ fn write_unnamed(
         .map_err(|e| tree_error(e, out, parent))
         .with_context(|| format!("creating a file for {}", dest.display()))?;
     let mut sha256 = Sha256::new();
-    fill(data, item, &file, &dest, Some(&mut sha256))?.naming();
-    match unnamed.tree.publish(&file, &item.path) {
+    let flushed = fill(data, item, file, &dest, Some(&mut sha256))?;
+    match publish(unnamed, &flushed, &item.path) {
         Ok(()) => {
             unnamed.written.insert(
                 item.path.clone(),
@@ -978,7 +974,6 @@ fn copy_source(
         .tree
         .new_file(parent)
         .map_err(|e| tree_error(e, out, parent))?;
-    let mut durable = Durable::default();
     let mut sha256 = Sha256::new();
     let mut buf = vec![0; 1 << 20];
     let mut writer = &file;
@@ -995,7 +990,6 @@ fn copy_source(
         writer
             .write_all(&buf[..n])
             .map_err(|e| no_space(e, alias))?;
-        durable.changed();
     }
     if <[u8; 32]>::from(sha256.finalize()) != want_sha {
         // It changed after it was written; the copy is let go unnamed.
@@ -1006,12 +1000,8 @@ fn copy_source(
         file.set_modified(t)?;
     }
     platform::apply_mode(&file, mode)?;
-    durable.changed();
-    file.sync_all()
-        .with_context(|| format!("flushing the copy for {}", dest.display()))?;
-    durable.flushed();
-    durable.naming();
-    match unnamed.tree.publish(&file, alias) {
+    let flushed = Flushed::new(file, &dest)?;
+    match publish(unnamed, &flushed, alias) {
         Ok(()) => {
             done.links += 1;
             done.copied.push(alias.to_path_buf());
@@ -1027,28 +1017,31 @@ fn copy_source(
     }
 }
 
-/// Debug builds check that a file is only given its name after a flush that
-/// started after its last change, to its bytes or to its mode and time.
-#[derive(Default)]
-struct Durable {
-    flushed: bool,
+/// A file flushed after its last change, to its bytes or its mode and time.
+/// It is made only by [`Flushed::new`], after the flush returned, and no
+/// longer gives out the file to change, so only a durable file can be named.
+struct Flushed(File);
+
+impl Flushed {
+    fn new(file: File, shown: &Path) -> Result<Self> {
+        let flushed = if test_knob("HATCHZIP_PIPE_FAIL_FSYNC") {
+            Err(io::Error::other("simulated flush failure"))
+        } else {
+            file.sync_all()
+        };
+        flushed.with_context(|| format!("flushing {}", shown.display()))?;
+        Ok(Self(file))
+    }
 }
 
-impl Durable {
-    fn changed(&mut self) {
-        self.flushed = false;
-    }
+/// Gives a flushed file its name in the tree.
+fn publish(unnamed: &mut Unnamed, flushed: &Flushed, rel: &Path) -> io::Result<()> {
+    unnamed.tree.publish(&flushed.0, rel)
+}
 
-    fn flushed(&mut self) {
-        self.flushed = true;
-    }
-
-    fn naming(&self) {
-        debug_assert!(
-            self.flushed,
-            "a file was about to get its name before a flush that covers its last change"
-        );
-    }
+/// A test knob, read only by debug builds.
+fn test_knob(name: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var_os(name).is_some()
 }
 
 /// A failed read of the stream: the decoder found its data damaged, or the
@@ -1061,15 +1054,15 @@ fn unreadable(e: io::Error, path: &Path) -> anyhow::Error {
     .into()
 }
 
+/// Writes the entry's bytes, mode and time to `file` and flushes it.
 fn fill(
     data: &mut impl Read,
     item: &crate::archive::Item,
-    file: &File,
+    file: File,
     part: &Path,
     mut sha256: Option<&mut Sha256>,
-) -> Result<Durable> {
-    let mut durable = Durable::default();
-    let mut file = file;
+) -> Result<Flushed> {
+    let mut writer = &file;
     let mut buf = vec![0; (item.size.min(1 << 20) as usize).max(8192)];
     let mut copied = 0u64;
     loop {
@@ -1079,7 +1072,7 @@ fn fill(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(unreadable(e, &item.path)),
         };
-        file.write_all(&buf[..n]).map_err(|e| {
+        writer.write_all(&buf[..n]).map_err(|e| {
             let full = matches!(
                 e.kind(),
                 io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
@@ -1096,7 +1089,6 @@ fn fill(
         if let Some(h) = sha256.as_deref_mut() {
             h.update(&buf[..n]);
         }
-        durable.changed();
         copied += n as u64;
     }
     if copied != item.size {
@@ -1109,14 +1101,10 @@ fn fill(
     if let Some(t) = item.mtime {
         file.set_modified(t)?;
     }
-    platform::apply_mode(file, item.mode)?;
-    durable.changed();
+    platform::apply_mode(&file, item.mode)?;
     // A file only gets its name once its bytes are on disk, so a crash or a
     // power cut never leaves a short file a rerun would take for whole.
-    file.sync_all()
-        .with_context(|| format!("flushing {}", part.display()))?;
-    durable.flushed();
-    Ok(durable)
+    Flushed::new(file, part)
 }
 
 #[cfg(test)]
@@ -1168,25 +1156,5 @@ mod tests {
         ] {
             assert!(!working_name(Path::new(kept)), "{kept}");
         }
-    }
-
-    #[test]
-    fn a_file_flushed_after_its_last_change_may_be_named() {
-        let mut d = Durable::default();
-        d.changed();
-        d.changed();
-        d.flushed();
-        d.naming();
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "before a flush that covers its last change")]
-    fn a_file_changed_after_its_flush_may_not_be_named() {
-        let mut d = Durable::default();
-        d.changed();
-        d.flushed();
-        d.changed();
-        d.naming();
     }
 }

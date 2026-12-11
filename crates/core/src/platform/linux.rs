@@ -539,22 +539,29 @@ mod pipe {
     const FOLDER_PINS: usize = 60;
 
     /// File systems where a folder's mode and owner are what decide who may
-    /// rename entries in it. FUSE, network and FAT volumes report modes that
-    /// mean nothing of the kind.
-    /// ext2, ext3 and ext4 share one magic number.
-    const ENFORCING: [i64; 5] = [
+    /// rename entries in it, and which take `O_TMPFILE` (overlayfs since
+    /// Linux 6.6). FUSE, network and FAT volumes report modes that mean
+    /// nothing of the kind. ext2, ext3 and ext4 share one magic number.
+    const LOCAL: [i64; 8] = [
         0xEF53,      // ext4
         0x5846_5342, // xfs
         0x9123_683E, // btrfs
         0xF2F5_2010, // f2fs
         0x0102_1994, // tmpfs
+        0x794C_7630, // overlayfs
+        0x2FC1_2FC1, // zfs
+        0xCA45_1A4E, // bcachefs
     ];
 
     const PROC_SUPER_MAGIC: i64 = 0x9FA0;
 
+    /// Descriptors left for everything else the process opens.
+    const RESERVED_FILES: usize = 32;
+
     /// Which file a descriptor reaches. The birth time is what tells a file
     /// from a later one that got the same inode number; some file systems
-    /// don't report it.
+    /// don't report it, and then two are the same when device and inode are.
+    /// Whether it is there is decided per file, so per volume.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Ident {
         dev: (u32, u32),
@@ -571,6 +578,7 @@ mod pipe {
         volume: Volume,
         mode: u32,
         uid: u32,
+        nlink: u32,
         size: u64,
         mtime: (i64, u32),
     }
@@ -579,6 +587,9 @@ mod pipe {
         fd: OwnedFd,
         volume: Volume,
         used: u64,
+        /// Whether it can be recognized again after it is let go: only by
+        /// its birth time, which its volume may not have.
+        known: bool,
     }
 
     /// A file this run published, as it was when it got its name.
@@ -595,8 +606,6 @@ mod pipe {
     pub struct PipeTree {
         root: OwnedFd,
         root_volume: Volume,
-        /// Whether the output's file system reports birth times.
-        btime: bool,
         pins: HashMap<PathBuf, Pin>,
         clock: u64,
         /// Every folder ever pinned, so one opened again is checked to be
@@ -609,14 +618,19 @@ mod pipe {
         /// name.
         volumes: HashSet<Volume>,
         published: HashMap<PathBuf, Published>,
+        /// How many of `published` hold their inode open.
         file_pins: usize,
-        file_pin_limit: usize,
+        /// The open files the system allows this process, less what is
+        /// reserved for the rest of it. Folders and file pins share it, and
+        /// file pins give way first.
+        budget: usize,
     }
 
     /// A published file a hard link in the archive points to, checked to be
     /// unchanged. `direct` is false where it could only be reopened by name
-    /// on a file system without birth times: then it is only read, for a
-    /// copy whose bytes are checked, never linked.
+    /// on a volume without birth times, which can't tell it from a later
+    /// file with its inode number: then it is only read, for a copy whose
+    /// bytes are checked, never linked.
     pub struct PipeSource {
         fd: OwnedFd,
         direct: bool,
@@ -626,9 +640,9 @@ mod pipe {
         /// Opens `out`, following any link in the path as given, and
         /// decides whether this run can use files with no name there.
         /// `None` only when it positively can't: the file system or kernel
-        /// has no `O_TMPFILE`, or `/proc` is not mounted. Any other failure
-        /// of the check (no permission, no space) is left for the writes
-        /// that need it to report.
+        /// has no `O_TMPFILE` or no `statx` (Linux before 4.11, or a sandbox
+        /// that forbids it), or `/proc` is not mounted. See [`takes_unnamed`]
+        /// for a check the output's permissions get in the way of.
         pub fn open(out: &Path) -> io::Result<Option<Self>> {
             if knob("HATCHZIP_PIPE_UNSUPPORTED").is_some() || !proc_mounted() {
                 return Ok(None);
@@ -638,13 +652,18 @@ mod pipe {
                 &cstr(out.as_os_str())?,
                 libc::O_PATH | libc::O_DIRECTORY,
             )?;
+            let st = match stat_fd(root.as_raw_fd()) {
+                Ok(st) => st,
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) => {
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
             if !takes_unnamed(root.as_raw_fd()) {
                 return Ok(None);
             }
-            let st = stat_fd(root.as_raw_fd())?;
-            let limit = raise_file_limit();
+            let budget = raise_file_limit().saturating_sub(RESERVED_FILES).max(16);
             Ok(Some(Self {
-                btime: st.ident.btime.is_some() && knob("HATCHZIP_PIPE_NO_BTIME").is_none(),
                 root_volume: st.volume,
                 root,
                 pins: HashMap::new(),
@@ -654,7 +673,7 @@ mod pipe {
                 volumes: HashSet::from([st.volume]),
                 published: HashMap::new(),
                 file_pins: 0,
-                file_pin_limit: (limit / 2).saturating_sub(128).min(1 << 16),
+                budget,
             }))
         }
 
@@ -695,12 +714,25 @@ mod pipe {
         }
 
         /// A new file with no name in the folder `folder`, which must exist.
+        /// A folder whose file system turns out not to take one, which the
+        /// output's own check could not see, is `Unsupported` with the
+        /// folder's path as the message, like a separate volume.
         pub fn new_file(&mut self, folder: &Path) -> io::Result<File> {
             let dir = self
                 .folder(folder, false, &mut Vec::new())?
                 .ok_or(io::ErrorKind::NotFound)?;
-            let fd = open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR)?;
-            Ok(File::from(fd))
+            match open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR) {
+                Ok(fd) => Ok(File::from(fd)),
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)) => {
+                    let at = if folder.as_os_str().is_empty() {
+                        ".".into()
+                    } else {
+                        folder.to_string_lossy().into_owned()
+                    };
+                    Err(io::Error::new(io::ErrorKind::Unsupported, at))
+                }
+                Err(e) => Err(e),
+            }
         }
 
         /// Gives `file`, flushed by the caller, the name `rel`.
@@ -710,17 +742,20 @@ mod pipe {
                 return Err(io::Error::from_raw_os_error(errno));
             }
             self.link_fd(file.as_raw_fd(), rel)?;
-            let st = stat_fd(file.as_raw_fd())?;
-            let pin = if self.btime || self.file_pins >= self.file_pin_limit {
-                None
-            } else {
-                self.file_pins += 1;
-                Some(open_at(
-                    libc::AT_FDCWD,
-                    &proc_path(file.as_raw_fd()),
-                    libc::O_PATH,
-                )?)
+            // The file has its name now; what follows only helps hard links
+            // to it later, so nothing here may fail it.
+            let Ok(st) = stat_fd(file.as_raw_fd()) else {
+                return Ok(());
             };
+            // A file is pinned only where nothing else could recognize it
+            // later, and only while folders leave room for it.
+            let room = self.pins.len() + self.file_pins + 4 < self.budget;
+            let pin = if st.ident.btime.is_none() && room {
+                open_at(libc::AT_FDCWD, &proc_path(file.as_raw_fd()), libc::O_PATH).ok()
+            } else {
+                None
+            };
+            self.file_pins += usize::from(pin.is_some());
             self.published.insert(
                 rel.to_path_buf(),
                 Published {
@@ -749,32 +784,78 @@ mod pipe {
         /// The file this run published as `rel`, if it still is that file,
         /// unchanged since. `None` for anything else.
         pub fn source(&mut self, rel: &Path) -> io::Result<Option<PipeSource>> {
+            if !self.published.contains_key(rel) {
+                return Ok(None);
+            }
+            self.meddle_with_source(rel);
             let Some(rec) = self.published.get(rel) else {
                 return Ok(None);
             };
             let (ident, size, mtime) = (rec.ident, rec.size, rec.mtime);
-            let (fd, direct) = match &rec.pin {
-                Some(pin) => (dup(pin.as_raw_fd())?, true),
+            let pinned = match &rec.pin {
+                Some(pin) => Some(dup(pin.as_raw_fd())?),
+                None => None,
+            };
+            let (fd, direct) = match pinned {
+                Some(fd) => (fd, true),
                 None => {
                     let (parent, name) = split(rel)?;
                     let Some(dir) = self.folder(parent, false, &mut Vec::new())? else {
                         return Ok(None);
                     };
+                    // `O_PATH` never waits, even on a FIFO now at the name.
                     match open_at(dir, &cstr(name)?, libc::O_PATH | libc::O_NOFOLLOW) {
-                        Ok(fd) => (fd, self.btime),
+                        Ok(fd) => (fd, ident.btime.is_some()),
                         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                         Err(e) => return Err(e),
                     }
                 }
             };
             let st = stat_fd(fd.as_raw_fd())?;
+            // A file with no name left can't be linked to again.
             let same = st.mode & libc::S_IFMT == libc::S_IFREG
-                && st.ident.dev == ident.dev
-                && st.ident.ino == ident.ino
-                && (!self.btime || st.ident.btime == ident.btime)
+                && st.nlink > 0
+                && st.ident == ident
                 && st.size == size
                 && st.mtime == mtime;
             Ok(same.then_some(PipeSource { fd, direct }))
+        }
+
+        /// Test knobs that change a published file before links to it are
+        /// made: `HATCHZIP_PIPE_TOUCH_SOURCE` adds a byte to it,
+        /// `HATCHZIP_PIPE_FIFO_SOURCE` puts a FIFO at its name instead.
+        fn meddle_with_source(&mut self, rel: &Path) {
+            let hit = |name: &str| knob(name).is_some_and(|v| Path::new(&v) == rel);
+            let (touch, fifo) = (
+                hit("HATCHZIP_PIPE_TOUCH_SOURCE"),
+                hit("HATCHZIP_PIPE_FIFO_SOURCE"),
+            );
+            if !touch && !fifo {
+                return;
+            }
+            let Ok((parent, name)) = split(rel) else {
+                return;
+            };
+            let Ok(Some(dir)) = self.folder(parent, false, &mut Vec::new()) else {
+                return;
+            };
+            let Ok(name) = cstr(name) else {
+                return;
+            };
+            // SAFETY: test-only calls on a terminated name in an open folder.
+            unsafe {
+                if touch {
+                    let fd = libc::openat(dir, name.as_ptr(), libc::O_WRONLY | libc::O_APPEND);
+                    if fd >= 0 {
+                        libc::write(fd, b"!".as_ptr().cast(), 1);
+                        libc::close(fd);
+                    }
+                }
+                if fifo {
+                    libc::unlinkat(dir, name.as_ptr(), 0);
+                    libc::mkfifoat(dir, name.as_ptr(), 0o644);
+                }
+            }
         }
 
         /// Links `rel` to `source`. `Ok(false)` when this volume can't
@@ -801,12 +882,20 @@ mod pipe {
         /// The source opened for reading. It was checked to be a regular
         /// file, so this can't wait on a FIFO.
         pub fn read(&self, source: &PipeSource) -> io::Result<File> {
-            open_at(
-                libc::AT_FDCWD,
-                &proc_path(source.fd.as_raw_fd()),
-                libc::O_RDONLY,
-            )
-            .map(File::from)
+            let path = proc_path(source.fd.as_raw_fd());
+            let file = open_at(libc::AT_FDCWD, &path, libc::O_RDONLY).map(File::from)?;
+            // A test knob: someone writes to the source while it is copied.
+            if knob("HATCHZIP_PIPE_WRITE_DURING_COPY").is_some() {
+                // SAFETY: test-only calls on a terminated path.
+                unsafe {
+                    let fd = libc::open(path.as_ptr(), libc::O_WRONLY);
+                    if fd >= 0 {
+                        libc::pwrite(fd, b"#".as_ptr().cast(), 1, 0);
+                        libc::close(fd);
+                    }
+                }
+            }
+            Ok(file)
         }
 
         /// Sets the mode (permission bits only) and time of a folder this run
@@ -917,7 +1006,7 @@ mod pipe {
                 }
                 let cname = cstr(name)?;
                 let mut fresh = false;
-                let fd = match open_dir_at(parent.0, &cname) {
+                let fd = match self.open_dir(parent.0, &cname) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
                         // SAFETY: `cname` is terminated and the parent is open.
                         if unsafe { libc::mkdirat(parent.0, cname.as_ptr(), 0o777) } == 0 {
@@ -928,7 +1017,7 @@ mod pipe {
                                 return Err(e);
                             }
                         }
-                        open_dir_at(parent.0, &cname)?
+                        self.open_dir(parent.0, &cname)?
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                     other => other?,
@@ -972,6 +1061,7 @@ mod pipe {
                         fd,
                         volume: st.volume,
                         used: self.clock,
+                        known: st.ident.btime.is_some(),
                     },
                 );
                 parent = (raw, st.volume);
@@ -980,36 +1070,90 @@ mod pipe {
             Ok(Some(parent.0))
         }
 
-        /// Whether a folder opened again is the one pinned before. Without
-        /// birth times only the inode number is left to compare, which is
-        /// why folders this run created are then never let go.
+        /// Whether a folder opened again is the one pinned before: the same
+        /// device and inode, and the same birth time where its volume has
+        /// one. Without it the inode number is all there is, which is why
+        /// folders this run created are then never let go.
         fn same(&self, known: &Ident, now: &Ident) -> bool {
-            known.dev == now.dev
-                && known.ino == now.ino
-                && (!self.btime || known.btime == now.btime)
+            known == now
+        }
+
+        /// Opens a folder below `dir`. When the system runs out of
+        /// descriptors, the files kept open for hard links are let go first
+        /// (links to them are then copied and checked instead), and only
+        /// then is it an error, which names the limit.
+        fn open_dir(&mut self, dir: RawFd, name: &CStr) -> io::Result<OwnedFd> {
+            let full =
+                |e: &io::Error| matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE));
+            match open_dir_at(dir, name) {
+                Err(e) if full(&e) && self.file_pins > 0 => {
+                    for rec in self.published.values_mut() {
+                        rec.pin = None;
+                    }
+                    self.file_pins = 0;
+                    open_dir_at(dir, name)
+                }
+                other => other,
+            }
+            .map_err(|e| {
+                if full(&e) {
+                    io::Error::new(
+                        e.kind(),
+                        format!(
+                            "this run needs more open folders than the {} open files the \
+                             system allows it. Raise the limit (`ulimit -n`), then run again",
+                            self.budget + RESERVED_FILES
+                        ),
+                    )
+                } else {
+                    e
+                }
+            })
         }
 
         /// Closes the folders used longest ago beyond [`FOLDER_PINS`]. The
-        /// ones used in the current call are the newest and stay.
+        /// ones used in the current call are the newest and stay, and so do
+        /// folders this run created that could not be recognized again.
         fn evict(&mut self) {
             while self.pins.len() > FOLDER_PINS {
-                let keep_created = !self.btime;
                 let oldest = self
                     .pins
                     .iter()
                     .filter(|(p, pin)| {
-                        pin.used < self.clock && !(keep_created && self.created.contains_key(*p))
+                        pin.used < self.clock && (pin.known || !self.created.contains_key(*p))
                     })
                     .min_by_key(|(_, pin)| pin.used)
                     .map(|(p, _)| p.clone());
                 match oldest {
                     Some(p) => {
                         self.pins.remove(&p);
+                        self.replace_evicted(&p);
                     }
                     // Everything left is in use or must stay; the raised
                     // descriptor limit carries it.
                     None => break,
                 }
+            }
+        }
+
+        /// A test knob: `HATCHZIP_PIPE_REPLACE_EVICTED=<folder>` moves that
+        /// folder aside once it is let go and makes a new, empty one in its
+        /// place.
+        fn replace_evicted(&self, rel: &Path) {
+            if knob("HATCHZIP_PIPE_REPLACE_EVICTED").is_none_or(|v| Path::new(&v) != rel) {
+                return;
+            }
+            let (Ok(from), Ok(aside)) = (
+                cstr(rel.as_os_str()),
+                cstr(format!("{}.aside", rel.display()).as_ref()),
+            ) else {
+                return;
+            };
+            let root = self.root.as_raw_fd();
+            // SAFETY: test-only calls on terminated paths below the output.
+            unsafe {
+                libc::renameat(root, from.as_ptr(), root, aside.as_ptr());
+                libc::mkdirat(root, from.as_ptr(), 0o777);
             }
         }
     }
@@ -1033,7 +1177,7 @@ mod pipe {
         }
         let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
         // SAFETY: `dir` is open and `fs` is filled.
-        if unsafe { libc::fstatfs(dir, &mut fs) } != 0 || !ENFORCING.contains(&(fs.f_type as i64)) {
+        if unsafe { libc::fstatfs(dir, &mut fs) } != 0 || !LOCAL.contains(&(fs.f_type as i64)) {
             return false;
         }
         let path = proc_path(dir);
@@ -1056,13 +1200,31 @@ mod pipe {
         )
     }
 
-    /// Whether `dir` takes a file with no name. Only a plain "not supported"
-    /// answers no; anything else (no permission, no space) answers yes and
-    /// shows up again when a write needs it.
+    /// Whether `dir` takes a file with no name.
     fn takes_unnamed(dir: RawFd) -> bool {
-        match open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR) {
-            Ok(_) => true,
-            Err(e) => !matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)),
+        let errno = match open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR) {
+            Ok(_) => None,
+            Err(e) => e.raw_os_error(),
+        };
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `dir` is open and `fs` is filled.
+        let kind = (unsafe { libc::fstatfs(dir, &mut fs) } == 0).then_some(fs.f_type as i64);
+        unnamed_answer(errno, kind)
+    }
+
+    /// [`takes_unnamed`] once the probe's error and the file system's type
+    /// are known. A plain "not supported" answers no. The kernel checks for
+    /// write permission before it checks for support, so a folder this user
+    /// can't write to answers by its file system instead: a known local one
+    /// takes such files, anything else (NFS, CIFS, FUSE, FAT) may not, and
+    /// then the older path is the safe choice. Any other error (no space, a
+    /// read-only volume) answers yes and comes back when a write needs it.
+    pub(super) fn unnamed_answer(errno: Option<i32>, fs_type: Option<i64>) -> bool {
+        match errno {
+            None => true,
+            Some(libc::EOPNOTSUPP | libc::EISDIR) => false,
+            Some(libc::EACCES | libc::EPERM) => fs_type.is_some_and(|t| LOCAL.contains(&t)),
+            Some(_) => true,
         }
     }
 
@@ -1171,8 +1333,10 @@ mod pipe {
             return Err(io::Error::last_os_error());
         }
         let dev = (st.stx_dev_major, st.stx_dev_minor);
-        let btime = (st.stx_mask & libc::STATX_BTIME != 0)
-            .then_some((st.stx_btime.tv_sec, st.stx_btime.tv_nsec));
+        // Tests stand in for a file system without birth times.
+        let btime = (st.stx_mask & libc::STATX_BTIME != 0
+            && knob("HATCHZIP_PIPE_NO_BTIME").is_none())
+        .then_some((st.stx_btime.tv_sec, st.stx_btime.tv_nsec));
         let volume = if st.stx_mask & libc::STATX_MNT_ID != 0 {
             (true, st.stx_mnt_id, 0)
         } else {
@@ -1187,6 +1351,7 @@ mod pipe {
             volume,
             mode: u32::from(st.stx_mode),
             uid: st.stx_uid,
+            nlink: st.stx_nlink,
             size: st.stx_size,
             mtime: (st.stx_mtime.tv_sec, st.stx_mtime.tv_nsec),
         })
@@ -1203,6 +1368,28 @@ mod pipe {
 
 #[cfg(test)]
 mod tests {
+    /// Which answers to the `O_TMPFILE` check keep a run on files with no
+    /// name, and which send it to the part-file path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_unnamed_file_check_falls_back_only_where_it_must() {
+        use super::pipe::unnamed_answer;
+        const EXT4: i64 = 0xEF53;
+        const NFS: i64 = 0x6969;
+        assert!(unnamed_answer(None, Some(NFS)));
+        assert!(!unnamed_answer(Some(libc::EOPNOTSUPP), Some(EXT4)));
+        assert!(!unnamed_answer(Some(libc::EISDIR), Some(EXT4)));
+        // No write permission hides whether it is supported.
+        assert!(unnamed_answer(Some(libc::EACCES), Some(EXT4)));
+        assert!(unnamed_answer(Some(libc::EPERM), Some(0x794C_7630)));
+        assert!(!unnamed_answer(Some(libc::EACCES), Some(NFS)));
+        assert!(!unnamed_answer(Some(libc::EACCES), None));
+        // The writes that need room or a writable volume report those.
+        assert!(unnamed_answer(Some(libc::ENOSPC), Some(NFS)));
+        assert!(unnamed_answer(Some(libc::EDQUOT), Some(EXT4)));
+        assert!(unnamed_answer(Some(libc::EROFS), Some(EXT4)));
+    }
+
     /// The overlap is the block the next punch reaches back to free, so it has
     /// to be that block. The old 64 KiB margin passed every other test and
     /// punched up to 64 KiB of extra hole at every point.

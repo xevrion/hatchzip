@@ -251,8 +251,9 @@ pub enum Command {
             files go into the current folder. A ZIP or 7z keeps its index at its end, which \
             a pipe delivers last, so it is refused with nothing written: save it to a file \
             and extract that. A pipe cannot be resumed and nothing of it is journaled. Each \
-            file is written under its name plus .hatchzip-pipe, flushed, and only then \
-            renamed, so a file under its own name is always whole. Anything already at an \
+            file is flushed before it gets its own name, so a file under its own name is \
+            always whole: on Linux it has no name at all until then, elsewhere it is written \
+            under its name plus .hatchzip-pipe and renamed. Anything already at an \
             entry's path is kept as it is and listed at the end. A run that stops leaves the \
             files it finished, and running the same command again reads the whole stream \
             again and adds only what is missing. The size of a stream is not known before it \

@@ -2011,7 +2011,8 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (
             &done.copied,
             format!(
-                "Copied {} from their target, since this volume could not link them",
+                "Made {} as copies of their target, checked byte for byte, because this volume \
+                 could not link them",
                 count(done.copied.len() as u64, "hard link", "hard links")
             ),
         ),
