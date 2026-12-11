@@ -1,0 +1,146 @@
+package dev.hatchzip.app
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.hatchzip.app.ui.AboutScreen
+import dev.hatchzip.app.ui.CheckScreen
+import dev.hatchzip.app.ui.CheckViewModel
+import dev.hatchzip.app.ui.HatchZipTheme
+import dev.hatchzip.app.ui.HomeScreen
+import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.ProgressScreen
+import dev.hatchzip.app.ui.ProgressViewModel
+import dev.hatchzip.app.ui.StartedRun
+import kotlinx.coroutines.Dispatchers
+
+/** The archive types the picker offers; many providers report archives as octet-stream. */
+private val ARCHIVE_TYPES = arrayOf(
+    "application/zip",
+    "application/x-7z-compressed",
+    "application/x-tar",
+    "application/octet-stream",
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as HatchZipApp
+        setContent {
+            HatchZipTheme { App(app, packageManager.getPackageInfo(packageName, 0).versionName ?: "") }
+        }
+    }
+}
+
+private sealed interface Screen {
+    data object Home : Screen
+
+    data object About : Screen
+
+    data class Check(val picked: PickedArchive) : Screen
+
+    data class Progress(val run: StartedRun) : Screen
+}
+
+/** One screen on the stack, owning its view models; they are cleared when it is popped. */
+private class Entry(val screen: Screen) : ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
+}
+
+/** The back stack. A view model itself, so it survives rotation. */
+private class Navigation : ViewModel() {
+    val stack = mutableStateListOf(Entry(Screen.Home))
+
+    fun push(screen: Screen) {
+        stack.add(Entry(screen))
+    }
+
+    fun pop() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex).viewModelStore.clear()
+    }
+
+    fun replaceTop(screen: Screen) {
+        val old = stack.removeAt(stack.lastIndex)
+        stack.add(Entry(screen))
+        old.viewModelStore.clear()
+    }
+
+    fun home() {
+        while (stack.size > 1) pop()
+    }
+
+    override fun onCleared() {
+        stack.forEach { it.viewModelStore.clear() }
+    }
+}
+
+@Composable
+private fun App(app: HatchZipApp, version: String) {
+    val nav: Navigation = viewModel()
+    val home = nav.stack.first()
+    val homeVm: HomeViewModel = viewModel(home) { HomeViewModel(app.engine, app.grants, Dispatchers.IO) }
+    val top = nav.stack.last()
+
+    fun open(uri: Uri, takeGrant: Boolean, continuing: Boolean) {
+        try {
+            nav.push(Screen.Check(app.documents.open(uri, takeGrant, continuing)))
+        } catch (e: Exception) {
+            homeVm.showMessage(e.message ?: "The archive could not be opened.")
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) open(uri, takeGrant = true, continuing = false)
+    }
+
+    BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
+
+    when (val screen = top.screen) {
+        Screen.Home -> {
+            LaunchedEffect(top) { homeVm.refresh() }
+            val state by homeVm.state.collectAsStateWithLifecycle()
+            HomeScreen(
+                state = state,
+                onPick = { picker.launch(ARCHIVE_TYPES) },
+                onContinue = { open(Uri.parse(it.documentUri), takeGrant = false, continuing = true) },
+                onRestore = homeVm::restore,
+                onAbout = { nav.push(Screen.About) },
+                onMessageShown = homeVm::messageShown,
+            )
+        }
+        Screen.About -> AboutScreen(version, onBack = nav::pop)
+        is Screen.Check -> {
+            val vm: CheckViewModel = viewModel(top) {
+                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, outputParent())
+            }
+            val state by vm.state.collectAsStateWithLifecycle()
+            CheckScreen(
+                state = state,
+                onExtract = { vm.extract { started -> nav.replaceTop(Screen.Progress(started)) } },
+                onBack = nav::pop,
+            )
+        }
+        is Screen.Progress -> {
+            val vm: ProgressViewModel = viewModel(top) {
+                ProgressViewModel(app.engine, app.grants, Dispatchers.IO, screen.run)
+            }
+            val state by vm.state.collectAsStateWithLifecycle()
+            ProgressScreen(state = state, onPause = vm::pause, onDone = nav::home)
+        }
+    }
+}
