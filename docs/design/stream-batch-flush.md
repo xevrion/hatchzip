@@ -1,136 +1,131 @@
 # Batched flushes for `extract -`
 
-Status: design for review, third revision. No code yet.
+Status: design for review, fourth revision. No code yet. Section 7 scopes the first code change.
 
-`hatchzip extract -` (`crates/core/src/stream.rs`) writes each tar entry to `NAME.hatchzip-pipe`, calls `sync_all` on it, then renames it with no-replace. On macOS `sync_all` is `F_FULLFSYNC`, so 2,000 files of 100 B take about 8.5 s. Batching the flush took that to 0.43 to 0.87 s with identical output, measured in #351's history (release builds, macOS 27.0, `.verify-artifacts/2026-12-11-pipe-bench/measurements.txt`, sections 5 to 7). #351 shipped without batching because each concurrency design tried there opened new holes. This document picks a model first. Only the command line calls `extract -`; the Android app does not.
+`hatchzip extract -` (`crates/core/src/stream.rs`) writes each tar entry to `NAME.hatchzip-pipe`, calls `sync_all` on it, then renames it with no-replace. On macOS `sync_all` is `F_FULLFSYNC`, so 2,000 files of 100 B take about 8.5 s. Batching the flush took that to 0.43 to 0.87 s with identical output, measured in #351's history (release builds, macOS 27.0, `.verify-artifacts/2026-12-11-pipe-bench/measurements.txt`, sections 5 to 7). #351 shipped without batching because each concurrency design tried there opened new holes. This document fixes the model first and adds batching last. Only the command line calls `extract -`; the Android app does not.
 
 ## 1. The guarantee
 
 1. **Whole under its final name.** After a crash, a kill or a power cut, every file under an entry's final name has all of its bytes and the mode and time the archive gives it.
-2. **Nothing a person has is removed or replaced.** A run removes or renames only what it created itself during that run, or what a dead run of HatchZip provably left in its own staging folder (section 4). Anything else at a path the run needs is kept and listed, as `extract -` does today.
-3. **No unbounded leftovers.** Where the system allows it, a killed run leaves nothing. Elsewhere its leftovers are confined to a staging folder of its own, which the next run into that folder removes once it can prove the folder is HatchZip's and its run is dead. Anything it cannot prove is listed and never removed.
+2. **Nothing a person has is removed or replaced.** A run removes or renames only files it created itself during that run, and only where nothing else can have replaced them (the trust boundary in section 2). It never removes anything another run left. Anything else at a path it needs is kept and listed, as `extract -` does today.
+3. **Bounded, visible leftovers.** Where the system allows it, a killed run leaves nothing. Elsewhere its leftovers are confined to a staging folder of its own. Later runs list them with their size and never remove them.
 
 **States after a crash.** For each entry the run had reached, exactly one of these holds:
 - the final name is absent;
 - the final name holds the whole file.
 
-In addition, leftovers may remain in the run's staging folders (section 4). Which final names survive is not a prefix of the batch or of the stream. A power cut can keep any subset of the names a batch published, because names are not flushed in order and folders are not flushed at all. No name has to be durable for guarantees 1 and 2, so no folder is flushed. The one exception is Windows, which flushes a new name as main does (section 3). A rerun handles any subset: it keeps every whole file already there and writes the rest.
+Leftovers may also remain in the run's staging folders. Which final names survive is not a prefix of the batch or of the stream: a power cut can keep any subset of the names a run published, since folders are not flushed. No name has to be durable for guarantees 1 and 2. The exception is Windows, which flushes each new name as main does (section 3). A rerun handles any subset: it keeps every whole file already there and writes the rest. Hard links are weaker; see section 5.
 
-**FAT and exFAT** have no journal. After a power cut, the guarantee covers what the file system's own repair (`fsck`, `chkdsk`) restores. A file is flushed in full before its name exists, so a repaired volume cannot show a short file under a final name, but the repair itself may drop names.
+**FAT32** has no journal. After a power cut, the guarantee covers what the file system's own repair (`fsck`, `chkdsk`) restores. A file is flushed in full before its name exists, so a repaired volume cannot show a short file under a final name, but the repair may drop names.
 
-## 2. Concurrency model: nothing shared, publish through the file
+## 2. Model: nothing shared, publish through the file
 
-Concurrent runs into one folder are allowed on volumes where a run can publish without replacing, atomically. A run that cannot do that on a volume refuses that volume (rule R0). No run can reach another run's work in progress, so nothing is detected and no lock is needed for correctness.
+Concurrent runs into one folder are allowed on volumes where a run can publish without replacing, atomically. A run that cannot do that on a volume refuses that volume (R0). No run can reach another run's work in progress, so correctness needs neither detection nor a lock.
 
-**Pinned folders.** At start the run opens the output folder once (`O_DIRECTORY | O_NOFOLLOW`; on Windows, a handle with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`). It reaches every folder below it one component at a time from that descriptor (`openat` or `mkdirat`, each with `O_NOFOLLOW`; `NtCreateFile` with `RootDirectory` on Windows), and keeps the descriptors of folders it writes into. Every create, publish, link and removal is relative to a pinned folder, never to a path. A folder retargeted, renamed or replaced after it was opened does not redirect the run. This replaces `link_on_the_way` for `extract -`.
+**The output folder.** The path the person gives is resolved once, at start, following any symlinks in it, as `extract -` does today. The folder it names is opened and kept:
+- Linux: `O_PATH | O_DIRECTORY`, which needs only search permission, so a 0300 output works;
+- macOS: `O_SEARCH | O_DIRECTORY` where the SDK defines it, otherwise `O_RDONLY | O_DIRECTORY`, in which case a folder without read permission is refused with a message (a 0300 test confirms which case applies);
+- Windows: a handle with `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`.
 
-**R0. Strict no-replace publish, or refuse.** `extract -` never uses `rename_no_replace_fallback` (`unix.rs`): no check followed by a rename, and no falling through on a failed `link()`. The first file on a volume selects a publisher below. If none is available, the run stops with an error before publishing anything on that volume. The error says the volume cannot refuse an existing name atomically and asks for an output on another volume. That is a behavior change from main.
-- Measured on macOS 27.0 with throwaway images: exFAT returns `ENOTSUP` for `RENAME_EXCL` and has no hard links or clones, so `extract -` into exFAT on macOS is refused.
-- FAT32 (`msdos`) honors `RENAME_EXCL` and is served by P3.
-- A FUSE server without `rename2` or `link` is refused likewise.
+Nothing below that folder is ever followed through a link.
 
-**Publishers**, in order of preference:
+**Pinned folders.** Every folder below the output is reached one component at a time from the output's descriptor (`openat` or `mkdirat` with `O_NOFOLLOW`, using the same flags as above; `NtCreateFile` with `RootDirectory` on Windows). Every create, publish and link is relative to a pinned folder, never to a path, so a folder retargeted, renamed or replaced later does not redirect the run. This replaces `link_on_the_way` for `extract -`.
+- The run keeps at most 64 folder descriptors, evicting the least recently used.
+- A folder opened again is walked again from the output's descriptor. Its device and inode must match what was recorded; otherwise the run stops with an error.
 
-- **P1. Anonymous file, linked through its descriptor (Linux, Android where the probe confirms it).**
-  - The file is created with `openat(dir_fd, ".", O_TMPFILE | O_RDWR, 0600)`. It is written, gets its mode and time through the descriptor, and is flushed with its batch (section 3).
-  - It is published with `linkat(AT_FDCWD, "/proc/self/fd/N", dir_fd, name, AT_SYMLINK_FOLLOW)`. The source is the inode the run holds, the destination is the pinned folder, and `EEXIST` makes it an atomic no-replace.
+**R0. Strict no-replace publish, or refuse.** `extract -` never uses `rename_no_replace_fallback` (`unix.rs`): no check followed by a rename, and no falling through on a failed `link()`. The first file on a volume selects a publisher. If none is available, the run stops before publishing anything there, with: `<folder> is on a volume that cannot refuse an existing name when a file is renamed into place (exFAT on macOS, for example), so extracting a stream into it could replace a file of yours. Extract into a folder on another volume.` Exit status 1.
+- **Decided (Yash, 2026-12-12):** `extract -` refuses exFAT on macOS. Measured on macOS 27.0 with throwaway images: exFAT returns `ENOTSUP` for `RENAME_EXCL` and has no hard links or clones. FAT32 (`msdos`) honors `RENAME_EXCL`.
+- A FUSE server without `rename2` or `link` is refused the same way.
+
+**Publishers:**
+
+- **P1. Anonymous file, linked through its descriptor (Linux; Android where the probe confirms it).**
+  - The file is created with `openat(dir_fd, ".", O_TMPFILE | O_RDWR, 0600)`, written, given its mode and time through the descriptor, and flushed (section 3).
+  - It is published with `linkat(AT_FDCWD, "/proc/self/fd/N", dir_fd, name, AT_SYMLINK_FOLLOW)`. The source is the inode the run holds and the destination is the pinned folder. `EEXIST` makes it an atomic no-replace.
   - A killed run leaves nothing.
-  - The first real publish on a volume is the probe. If `linkat` fails with anything but `EEXIST` (no `/proc`, `EPERM`, `EOPNOTSUPP`), the file's bytes are copied from its descriptor into a P3 file, and the rest of that volume uses P3. Nothing is lost and no probe name is ever created.
   - If `O_TMPFILE` fails (`EOPNOTSUPP`, `EISDIR`, `EINVAL`), the volume uses P3.
-- **PM. Unnamed file, cloned through its descriptor (macOS, APFS).**
-  - The file is created in the run's staging folder, then immediately unlinked, so it has no name while it is written. It gets its mode and time through the descriptor and is flushed with its batch.
-  - It is published with `fclonefileat(fd, dir_fd, name, 0)`.
-  - Checked for this document on APFS, macOS 27.0:
-    - a clone from a descriptor whose file has no name (link count 0) succeeds, with identical content;
+  - The first real publish is the probe. If `linkat` fails with anything but `EEXIST`, the bytes are read back from the descriptor into a new P3 file, which gets its mode and time and its own full flush before it is published. The rest of that volume uses P3.
+- **P2. Staged handle, renamed through the handle (Windows; step 2).**
+  - Baseline: the part is created in the run's staging folder with `CREATE_NEW`, `DELETE` and write access, and share mode `FILE_SHARE_READ`. That denies other writers, deleters and renamers while the run holds it.
+  - It is flushed with `FlushFileBuffers` on that handle, then renamed with `NtSetInformationFile(FileRenameInformation)`, `RootDirectory` = the pinned destination folder, `ReplaceIfExists = FALSE`. The native call is used because `SetFileInformationByHandle`'s documentation does not promise to honour `RootDirectory`; a test proves the native call does.
+  - The new name is then flushed with `FlushFileBuffers` on the same handle. A failure there is reported as an error and never deletes the final name: the handle carries no delete disposition after the rename.
+  - If the name is taken, the run sets `FileDispositionInformation` (delete) on its own handle and closes it.
+  - Delete-on-close, so a killed process leaves nothing, is a later addition, validated on each Windows file system first. Its extra states are a death between clearing delete-on-close and the rename, or between a failed rename and re-arming the delete. Both leave a named part in the staging folder, which counts as a staging leftover.
+  - Until step 2, Windows keeps main's behavior unchanged (section 7).
+- **PM. Unnamed file, cloned through its descriptor (macOS, APFS; step 2, after evidence).**
+  - The file is created in the staging folder, unlinked at once, written, given its mode and time, and flushed. It is then published with `fclonefileat(fd, dir_fd, name, 0)`.
+  - Checked on APFS, macOS 27.0:
+    - a clone of a file with no name (link count 0) succeeds, with identical content;
     - `EEXIST` leaves an existing name untouched;
-    - the mode (0444) and modified time set through the descriptor carry over.
-  - The clone shares the flushed blocks, so it costs no space and no second write.
-  - A killed run leaves nothing.
-  - Open for review: that APFS commits a clone's name, inode and extents in one transaction, so a power cut cannot show the name without its extents. A test on a disk image detached mid-run covers what can be tested.
-- **P2. Delete-on-close part, renamed through its handle (Windows).**
-  - The part is created in the run's staging folder with `CREATE_NEW` and `FILE_FLAG_DELETE_ON_CLOSE` from the start. It has `DELETE` and write access, and share mode `FILE_SHARE_READ` only.
-  - To publish, the run clears delete-on-close (`FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_ON_CLOSE` and not `FILE_DISPOSITION_FLAG_DELETE`). It then renames through the handle (`FileRenameInfo`, `RootDirectory` = the pinned destination folder, `ReplaceIfExists = FALSE`), and flushes the new name with `FlushFileBuffers` on the same handle (section 3).
-  - If the rename finds the name taken, the run sets an ordinary delete disposition (`FileDispositionInfo`, `DeleteFile = TRUE`) and closes the handle.
-  - A killed process's parts are deleted when the system closes its handles.
-  - After a power cut no handle is closed, so parts stay in the staging folder, which the next run removes (section 4).
-  - Before this is relied on, Windows CI checks on NTFS, ReFS, FAT32 and exFAT that clearing delete-on-close works. Where it does not, the part is created without the flag, and only the staging folder bounds the leftovers.
-  - Nothing else can write, delete or rename the part while the run holds it.
-- **P3. Private staged rename (HFS+, FAT32 on macOS, Linux without `O_TMPFILE`, Android shared storage).**
-  - The part is created with `openat(stage_fd, n, O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0600)` in the run's staging folder (mode `0700`). It gets its mode and time through the descriptor and is flushed with its batch.
-  - It is published with `renameat2(stage_fd, n, dir_fd, name, RENAME_NOREPLACE)` on Linux, or `renameatx_np(..., RENAME_EXCL)` on macOS.
-  - Where neither is supported but `linkat` is, the run uses `linkat(stage_fd, n, dir_fd, name, 0)` and then `unlinkat(stage_fd, n)`.
-  - Otherwise, R0 applies.
-  - **The one window left.** The rename goes by name inside the staging folder. A process running as the same user that replaces an entry inside that `0700` folder, between the run's `fstatat(stage_fd, n)` check against `fstat(fd)` and the rename, gets its file published. The run then sees the mismatch on `fstatat(dir_fd, name)` and stops with an error naming the path.
-    - Deleting the part (`rm`, `find -delete`) only makes the rename fail with `ENOENT`, so nothing is published.
-    - No other user can enter the folder.
-    - P1, PM and P2 have no such window, so P3 is used only where none of them is available.
-  - On FAT-family volumes `st_ino` is only meaningful while the file is open, which it is.
+    - mode 0444 and the modified time carry over;
+    - **mode `000` fails with `EACCES`**, so a file whose mode lacks owner read goes through P3.
+  - Not yet proven: that a power cut cannot keep the clone's name without durable metadata, since the full flush covered the source before the clone existed. Until there is evidence, PM is not used. Evidence means Apple's documented crash protection for APFS metadata plus a power-loss test on real hardware: a USB SSD unplugged mid-run, many rounds, no short final file. Without it, macOS uses P3, which flushes the file itself before its name exists.
+- **P3. Private staged rename (macOS, Linux without `O_TMPFILE`).**
+  - The part is created with `openat(stage_fd, n, O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0600)` in the run's staging folder, given its mode and time through the descriptor, and flushed.
+  - It is published with `renameat2(stage_fd, n, dir_fd, name, RENAME_NOREPLACE)` on Linux, or `renameatx_np(stage_fd, n, dir_fd, name, RENAME_EXCL)` on macOS. Where only `linkat(stage_fd, n, dir_fd, name, 0)` exists, the run links and then unlinks its staged name.
+  - **Trust boundary.** P3 renames by name inside the staging folder, so it is correct only if nothing but this run modifies that folder while it runs. This is enforced against other users by mode `0700`, on volumes that enforce POSIX permissions per folder: APFS, HFS+, ext4, xfs, btrfs, f2fs, tmpfs. It is assumed against the person's own processes: HatchZip's staging folders are its private working space, like any program's temporary files. If one of those processes writes inside the folder anyway, the run's identity checks (`fstatat` against `fstat`, before and after the rename) stop it with an error. They cannot stop the replacement from being published.
+  - **Volumes that do not enforce it** are refused for P3 under R0, with the same kind of message: FAT32 and VFAT, where permissions come from mount options, and Android FUSE, where they are synthetic. Proof for those (a test that another account cannot enter a `0700` folder there) would lift this per volume type. The effect is that `extract -` into a FAT32 USB drive on macOS is refused, an open question for Yash.
 
 **Rules for every publisher**
 
-- **R1. A run touches only what it created,** plus dead staging folders it can prove are HatchZip's (section 4). Files, staging folders and descriptors are tracked in memory. Nothing is matched by pattern outside staging folders.
-- **R2. Durable, then named.** A file is published only after a flush that started after its last write has returned (section 3).
+- **R1. A run touches only what it created,** and removes by name only inside its own staging folder, under the trust boundary. P1 and PM files are discarded by closing them; P2 parts by a disposition on their own handle.
+- **R2. Durable, then named.** A file is published only after a flush that started after its last write has returned. Every fallback copy (P1 to P3, the hard-link copy) is a new inode and gets its own mode, time and full flush.
 - **R3. Taken means kept.** If the final name exists at publish time, the existing file stays, the run discards its own copy, and the path is listed as kept. Any other failure is an error.
-- **R4. Counted when published.** `files` and `bytes` grow when a file is published, not when it is staged. A file that ends up kept is counted only as kept. A batch whose flush failed adds nothing.
-- **R5. Archive names.** Entries whose component ends in `.hatchzip-pipe` (any case) stay refused, as now.
-  - An entry or hard-link target with a component matching the staging pattern `.hatchzip-pipe-<16 hex>` (compared case-insensitively) is read past and listed as "skipped, HatchZip working files". So a folder archived with a dead staging folder in it still extracts, and an archive can never create something that looks like a staging folder.
-  - `engine::writing_suffix` is not changed, so in-place extraction (`check_layout`) and `pack` behave as now.
-- **R6. Nothing outside the files.** No lock file and no state folder. Staging folders are created only in folders the archive already writes into, never in the output root unless an entry is there.
+- **R4. Counted when published.** `files` and `bytes` grow at publish, not at staging. A kept file is counted only as kept. A failed flush adds nothing.
+- **R5. Archive names.** Entries whose component ends in `.hatchzip-pipe` (any case) stay refused, as now. An entry or hard-link source with a component matching the staging pattern `.hatchzip-pipe-<16 hex>` (any case) is read past and listed as skipped. `engine::writing_suffix` is not changed, so in-place extraction and `pack` behave as now.
+- **R6. No lock file and no state folder.** Staging folders go only in folders the archive writes into.
 
 **Two runs into one folder**
 
-- They extract the same name: each has its own unnamed, delete-on-close or staged file, and whichever publishes first wins. The other gets `EEXIST` (or `ERROR_ALREADY_EXISTS`) and keeps the winner's file, which is whole by R2.
-- A is killed: under P1, PM and P2 nothing of A's is left. Under P3, A's parts stay in A's staging folder. B never enters it unless B can prove A is dead (section 4).
-- B starts while A has a file waiting for its batch flush: B cannot reach it.
-
-This closes a hole main has today. On main, B's leftover cleanup can unlink A's `NAME.hatchzip-pipe` while A is writing it, and A's rename by path then publishes B's partial file.
+- They extract the same name: whichever publishes first wins. The other gets `EEXIST` (or `ERROR_ALREADY_EXISTS`) and keeps the winner's file, which is whole by R2.
+- A run is killed: P1 and PM leave nothing; P2 and P3 leave a staging folder no other run enters.
+- This closes a hole main has today. On main, a rerun's leftover cleanup can unlink a live `NAME.hatchzip-pipe`, and the other run's rename by path then publishes a partial file.
 
 **Each #351 finding against this model**
 
 | Finding | Why it cannot happen here |
 |---|---|
-| Lock file in the output deleted a person's file at that name | No lock file (R6). Removal happens only inside a staging folder proven to be HatchZip's (section 4). |
-| Symlinked output retargeted mid-run splits writes from cleanup | Every operation is relative to folders pinned at start. |
-| Android `File::try_lock` returns `Unsupported` | Correctness needs no lock. Without `flock`, dead staging folders are listed, never removed. |
-| A tar hard link to the lock name or to a live part | No lock. P1 and PM files have no name, P2 parts deny sharing, P3 parts sit in a `0700` folder, and R5 skips links into the staging pattern. Link sources are opened beneath pinned folders and verified (section 5). |
-| 0555 output root with a writable subfolder | Staging folders go in the entry's own folder. |
-| Different state folders; `$HOME` default; Windows legacy file index | No state folder. Windows never compares identities: it renames and links through handles. |
-| `report.hatchzip-pipe-backup` deleted by pattern cleanup | Nothing outside a proven staging folder is ever removed. |
-| Races between the locked file and the path renamed or unlinked | Publishing goes through the descriptor or handle (P1, PM, P2), or within pinned folders with a stated window (P3). |
+| Lock file in the output deleted a person's file at that name | No lock file, and nothing another run left is ever removed. |
+| Symlinked output retargeted mid-run splits writes from cleanup | The output is resolved once; everything is relative to pinned folders. |
+| Android `File::try_lock` returns `Unsupported` | Correctness needs no lock. |
+| A tar hard link to the lock name or to a live part | No lock. P1 and PM files have no name, P2 parts deny sharing, P3 parts sit in a `0700` folder, and R5 skips sources in the staging pattern. Sources are opened beneath pinned folders and verified (section 5). |
+| 0555 output root with a writable subfolder | Staging folders go in the entry's own folder; the root is opened with search permission only. |
+| Different state folders; `$HOME` default; Windows legacy file index | No state folder. Windows renames and links through handles. |
+| `report.hatchzip-pipe-backup` deleted by pattern cleanup | No run removes anything another run left. |
+| Races between the locked file and the path renamed or unlinked | Publishing goes through the descriptor or handle (P1, P2, PM), or by name inside a folder under the stated trust boundary (P3). |
 | Unix rename fallback replaces a late arrival | Not used by `extract -` (R0). |
 | Hard-link copy fallback and Windows symlink text share `NAME.hatchzip-part` | Both go through the volume's publisher (section 5). |
-| 0444 copies and leftovers | Files are created `0600` and get their mode through the descriptor. Leftovers sit in a `0700` staging folder, and removal is a folder operation. |
-| A longer suffix broke 240-byte names | Staged files have short counter names. `check_name` checks `len(folder) + 1 + 31 + 1 + 20` against `MAX_PATH_LEN`. |
+| 0444 copies and leftovers | Files are created `0600` and get their mode through the descriptor; leftovers stay in a `0700` folder and are never removed by a later run. |
+| A longer suffix broke 240-byte names | Staged files have counter names. `check_name` checks `len(folder) + 1 + 31 + 1 + 20` against `MAX_PATH_LEN`. |
 
-## 3. Making a batch durable
+## 3. Making a batch durable (step 3)
 
-A batch holds at most 64 files, the size measured in #351, and a byte limit to be set from measurement. A file over a size threshold is flushed on its own. If opening a file fails with `EMFILE` or `ENFILE`, the batch is committed early and the limit halves for the rest of the run; it is not an error.
+Until step 3, every file is flushed on its own before it is published, as on main. Batching is added only where a measurement shows a gain. Linux stays per file by default, and f2fs stays off its allowlist.
 
-**Committer thread.** The stream thread hands each finished file to a committer thread and goes on reading. The committer commits a batch:
-- when it is full;
-- when its oldest file has waited longer than a set time;
-- when the stream thread reports the end or an error;
-- when a stop signal arrives.
+A batch holds at most 64 files, the size measured in #351, and a byte limit to be set from measurement. A file over a size threshold is flushed on its own. If opening a file fails with `EMFILE` or `ENFILE`, the batch is committed early and the limit halves; it is not an error.
 
-A read blocked on the pipe therefore never delays a commit, and a file finished before a stall is published within the time limit. The stream thread only blocks when the batch is full and the commit is still running.
+**Committer and cancellation.** `stream::extract` takes any `Read`, so it cannot cancel a read itself; cancellation belongs to the CLI.
+- The CLI reads stdin on its own thread into a bounded channel of 1 MiB chunks. It hands core a reader that waits on the channel with a timeout and checks a stop flag; when the flag is set, the read returns a "stopped" error.
+- Core's stream thread owns the file it is writing. When the file is finished, the stream thread hands it to the committer thread, which owns it until it is published or discarded.
+- The committer commits when the batch is full, when its oldest file has waited longer than a set time, at the end, on an error, and on stop.
+- On stop, the stream thread discards its unfinished file and the committer publishes what is whole. Core then returns, and the CLI exits without waiting for its blocked stdin thread.
+- `SIGINT`, `SIGTERM`, `SIGHUP` and the Windows console close set the flag; a second signal exits at once. On Windows a console close allows only a few seconds, so cleanup there is best effort.
 
-**The anchor** is the first file in the batch that the batch flush covers: on macOS, a file on APFS or HFS+; on Linux, a file on an allowlisted file system. Its descriptor stays open until the batch is published. A file the anchor's flush does not cover is flushed in full on its own when it is finished: another device, another file system type, or a mount below the output. A batch where no file is covered has no anchor and no batch flush.
+**The anchor** is the first file in the batch that the batch flush covers: on macOS, a file on APFS or HFS+; on Linux, a file on an allowlisted file system. Its descriptor stays open until the batch is published. A file the anchor's flush does not cover is flushed in full on its own. A batch where no file is covered has no batch flush.
 
 Commit, in order:
-1. Each file was written, got its mode and time through its descriptor, and was staged.
-2. The batch flush runs through the anchor. If it fails, the batch is discarded: P1 and PM descriptors are closed, P2 parts are closed with delete-on-close still set, and P3 parts are removed from the run's staging folder. The run stops with an error.
+1. Each file was written, got its mode and time, and was staged.
+2. The batch flush runs through the anchor. If it fails, the batch is discarded (R1) and the run stops.
 3. Each file is published.
 
-Folders are never flushed and never opened for reading, so a 0300 (write and search only) output works, and so does a 0555 root with writable subfolders. Windows flushes each new name, as main's `rename_no_replace` does through `flush_renamed`. Under P2 that flush is `FlushFileBuffers` on the run's own writable handle after the rename. `flush_renamed` is not called, because it reopens the file for writing, which the part's share mode refuses.
+Folders are never flushed and never opened for reading. Windows flushes each new name through the run's own handle (P2).
 
 | System | Stage per file | Batch flush | Flushed alone instead |
 |---|---|---|---|
-| macOS | `fsync` | One `F_FULLFSYNC` on the anchor. Apple's `fcntl(2)`: "data that had been fsync'd on the same device before is guaranteed to be persisted when this call returns" | Not APFS or HFS+, or not the anchor's device (`macos.rs::covered`): FAT, FUSE, network, or a mount below the output |
-| Linux | Nothing | `syncfs` on the anchor, which was opened before any of the batch's writes, so writeback errors since then are reported (Linux 5.8 and later) | Not on the allowlist (ext4, xfs and btrfs; f2fs is an open question), not the anchor's device, or a kernel older than 5.8. Before this is turned on, the 2,000-file timing is measured on Linux. If `fsync` per file is close, Linux stays per file. `syncfs` also waits for unrelated dirty data on the same file system; the measurement includes a busy-disk case |
-| Windows | Nothing | `FlushFileBuffers` on each held handle, several at a time as `platform::flush_files` does | Per file in any case. The only gain is parallel flushes, measured before this is turned on |
-| Android | `sync_all` | None | Every file in shared storage, as now (`android.rs::SYNC_EACH_FILE`); see below |
-
-FUSE, exFAT and VFAT get a full flush per file on every system, which is today's behavior, through whichever publisher the volume allows.
+| macOS | `fsync` | One `F_FULLFSYNC` on the anchor. Apple's `fcntl(2)`: "data that had been fsync'd on the same device before is guaranteed to be persisted when this call returns" | Not APFS or HFS+, or not the anchor's device (`macos.rs::covered`) |
+| Linux | Nothing | `syncfs` on the anchor, opened before any of the batch's writes, so writeback errors since then are reported (Linux 5.8 and later) | Off by default. Turned on only for ext4, xfs and btrfs, on 5.8 or later, if the Linux 2,000-file timing, including a busy-disk case, shows a gain over `fsync` per file |
+| Windows | Nothing | `FlushFileBuffers` on each held handle, several at a time as `platform::flush_files` does | Per file in any case; parallel flushes only if measured faster |
+| Android | `sync_all` | None | Every file in shared storage; see below |
 
 **Measured on a phone.** The #355 flush bench ran on a OnePlus 15 (CPH2747, Android 16, build `08c4357`, on battery). Summary lines are in [comment 7627659152](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627659152) and the raw file in [comment 7627789278](https://github.com/xevrion/hatchzip/pull/355#issuecomment-7627789278). Numbers are files per second.
 
@@ -156,102 +151,111 @@ Both phones agree. On FUSE, flushing each file is fastest for small files. Paral
 
 - **Shared storage stays per file.** Deferring flushes there is slower: 212/s against 437/s for small files on the OnePlus. The time goes into creating each file (4.3 to 6.6 s for 2,000 files across modes, per the comment), not into the flush.
 - **`syncfs` cannot make a batch durable on Android FUSE.** It failed in every `end` run in shared storage on both phones (`syncfs_ok: false`, `ENOENT` or `EACCES`). This is measured.
-- **App-private storage** (ext4 or f2fs; the summary line does not say which) matches the Linux plan. One `syncfs` reached 25,993/s against 11,375/s for `each` on the OnePlus. Parallel flushes were slower for 1 MiB files: 534 against 871.
-- **The probe gains checks before P1 is used on Android:** `O_TMPFILE`, `linkat` through `/proc/self/fd`, and `renameat2` with `RENAME_NOREPLACE`, in shared and app-private storage. Until then, shared storage uses P3, and R0 refuses it if `renameat2` is missing.
+- **App-private storage** (ext4 or f2fs; the summary line does not say which) favors one `syncfs`: 25,993/s against 11,375/s for `each` on the OnePlus. Parallel flushes were slower for 1 MiB files: 534 against 871.
+- **The probe gains checks:** `O_TMPFILE`, `linkat` through `/proc/self/fd`, `renameat2` with `RENAME_NOREPLACE`, and whether a `0700` folder keeps another account out, in shared and app-private storage. Until then, Android shared storage has neither P1 nor P3 and is refused under R0.
 
-## 4. Staging folders, stops and leftovers
+## 4. Staging folders and leftovers
 
-**A staging folder** is `.hatchzip-pipe-<16 hex>`. The id is random per run, so a run creates one per destination folder it writes into, where P2 or P3 is used (PM uses one only to create and unlink).
-- It is made with `mkdirat(dir_fd, ..., 0700)` and opened `O_DIRECTORY | O_NOFOLLOW`. It holds a marker `.hatchzip-run`, a regular file containing the folder's own id.
-- The run holds `flock(LOCK_EX)` on the folder's descriptor for its whole life. On Windows it holds a handle to the folder without `FILE_SHARE_DELETE`.
-- At the end the run removes its staged files and the marker, then removes the folder (`unlinkat(dir_fd, ..., AT_REMOVEDIR)` after checking the folder's identity).
-- Staged files have counter names (`0`, `1`, ...), so name length never depends on the entry's name.
+**A staging folder** is `.hatchzip-pipe-<16 hex>`, with a random id per run. A run makes one in each destination folder it writes into with P2, P3 or PM:
+1. `mkdirat(dir_fd, ..., 0700)`.
+2. A separately opened descriptor (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, not `O_PATH`) on which the run takes `flock(LOCK_EX)`.
+3. The marker `.hatchzip-run`, created only after the lock is held, holding the folder's id.
 
-**Stops.** `SIGINT`, `SIGTERM`, `SIGHUP` and the Windows console close set a stop flag. The committer publishes what is whole and removes the run's staging folders, then the process exits without waiting for a read blocked on the pipe.
-- A second signal exits at once.
-- On Windows, a console close gives the process only a few seconds, so this cleanup is best effort. P2's delete-on-close and the next run cover what it misses.
-- `SIGKILL`, the OOM killer and power loss cannot be handled. P1 and PM leave nothing; P2 and P3 leave a staging folder.
+On Windows the run holds a handle to the folder opened without `FILE_SHARE_DELETE`. Staged files have counter names (`0`, `1`, ...).
 
-**Removing a dead run's staging folder.** This is automatic, but only when every one of these holds:
-- the folder is reached through a pinned descriptor with `O_NOFOLLOW`;
-- it is a folder owned by the current user with mode `0700`;
-- its marker is a regular file with one link whose content equals the folder's id;
-- `flock(LOCK_EX | LOCK_NB)` on the folder's descriptor succeeds, so no live run holds it;
-- the volume's type is on a list where `flock` is known to be local and dependable (APFS, HFS+, ext4, xfs, btrfs, f2fs, tmpfs; NTFS and ReFS through the folder handle's share mode).
+At the end the run removes its own staged files and the marker by name, under the trust boundary. It removes the folder with `unlinkat(dir_fd, name, AT_REMOVEDIR)`, which only succeeds on an empty folder.
 
-Then, while holding that lock, the next run into the folder removes the folder's regular files with `unlinkat(stage_fd, ...)`, whatever their link count. A second name a crash left there is HatchZip's own, and removing it does not touch the published name. It then removes the marker and the folder, and reports what it freed. `hatchzip clean DIR` does the same for a whole tree.
-
-**Listed only, never removed:** staging folders on any other volume type (Android FUSE, network, FUSE), folders that fail any check, and `NAME.hatchzip-pipe` files left by older releases. The run lists them with their total size:
-- on any error exit;
-- in a `NoSpace` message, so a space-tight rerun says why it is short;
-- in `hatchzip clean DIR`, which on those only lists.
-
-A person who copies a dead staging folder somewhere, marker and all, has made one that passes these checks; that is the one case where something a person made is removed.
+**Leftovers are listed, never removed,** by any later run or command. A marker and a lock show that a run is not active, not who made each file in the folder: a copied staging folder, or a file moved into a real one, would otherwise be deleted.
+- A run lists any staging folder it finds in the folders it writes into, with its total size and whether it is in use. On Unix, in use means the listing's own `flock(LOCK_EX | LOCK_NB)` on a separately opened descriptor fails. On Windows, it means a `DELETE` open of the folder fails with a sharing violation.
+- The same list goes in the error of any failed run and in a `NoSpace` message, so a space-tight rerun says why it is short.
+- `NAME.hatchzip-pipe` files left by older releases are listed the same way.
+- The person deletes what they choose. A `hatchzip clean DIR` that lists a whole tree is later work.
 
 `a_leftover_part_file_is_replaced` (`stdin.rs`) changes to `a_leftover_part_file_is_left_alone`. Its expectation changes, so it is flagged for approval.
 
 ## 5. Links
 
-- **Unix symbolic links:** `symlinkat(target, dir_fd, name)` refuses an existing name, and `EEXIST` means kept. There is no data to flush.
-- **Resolving a hard link's source.** The source is reached from the pinned output folder one component at a time with `O_NOFOLLOW`. Its last component is opened with `O_NOFOLLOW` (`O_PATH` on Linux; a handle with `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and must be a regular file by `fstat`. A source matching the staging pattern is skipped (R5). Links are made after the last batch is published, so a source this run wrote is already whole.
+- **Unix symbolic links:** `symlinkat(target, dir_fd, name)` refuses an existing name, and `EEXIST` means kept.
+- **Resolving a hard link's source:** from the pinned output folder one component at a time with `O_NOFOLLOW`. The last component is opened with `O_NOFOLLOW` and must be a regular file by `fstat`.
+  - On Linux it is opened `O_PATH` to link.
+  - On other systems, and for any copy, it is opened `O_RDONLY`, which needs read permission. A source whose mode denies that (mode `000`, for example) cannot be copied, and that link is refused with an error naming it.
+  - A source matching the staging pattern is skipped (R5).
+  - Links are made after every file is published.
 - **Linking the verified file:**
-  - On Linux: `linkat(AT_FDCWD, "/proc/self/fd/N", dir_fd, name, AT_SYMLINK_FOLLOW)`, which links exactly the inode that was verified.
-  - On Windows: `FileLinkInformation` on the verified handle, with `RootDirectory` = the pinned destination folder and `ReplaceIfExists = FALSE`.
-  - On macOS and other Unix, where no link by descriptor exists: `linkat(src_dir_fd, src_name, dir_fd, name, 0)`, then `fstatat(dir_fd, name)` is compared with the verified descriptor. On a mismatch the run removes the name it just made (`unlinkat(dir_fd, name)` after a second identity check) and stops with an error. A same-user process acting inside both checks is the window P3 also has.
-- **Copy fallback** (no hard links, or `EXDEV`): the bytes are copied from the verified descriptor into a new file published by the volume's publisher. It never uses `NAME.hatchzip-part`.
-- **Windows symlinks**, which are stored as a text file: the text is written as a file through P2. A new platform item returns the text Windows stores for a target, so the format stays in `platform/`. `create_symlink` in the in-place engine is unchanged.
-- **Leftovers from older releases** (`NAME.hatchzip-pipe`) are listed, never removed.
+  - On Linux: `linkat(AT_FDCWD, "/proc/self/fd/N", dir_fd, name, AT_SYMLINK_FOLLOW)`, which links exactly the verified inode.
+  - On Windows (step 2): `FileLinkInformation` on the verified handle through `NtSetInformationFile`, with `RootDirectory` = the pinned destination folder and `ReplaceIfExists = FALSE`.
+  - On macOS and other Unix, with no link by descriptor: **a copy, not a hard link.** The bytes are copied from the verified `O_RDONLY` descriptor into a new file published by the volume's publisher, with its own mode, time and full flush (R2), and the path is listed as "copied, not linked". Today's `extract -` makes real hard links on macOS, so this is a behavior change.
+- **Copy fallback** (no hard links, or `EXDEV`): the same descriptor-based copy.
+- **Topology after a power cut.** Names are not flushed, so a power cut after both names were published can keep alias `b` and lose source `a`. A rerun then writes `a` as a new file, and `a` and `b` are two files with identical content instead of one file with two names. Both are whole, and nothing is short. This weaker outcome is documented rather than paid for with folder flushes.
+- **Windows symlinks** (a text file): the text is written as a file through P2. A new platform item returns the text Windows stores for a target, so the format stays in `platform/`.
 
 ## 6. Proof
 
-Each test for a hole listed in sections 2 and 4 also runs against main and against #351's reverted heads (`fec8576`, `60a1753`, `0ae307f`), to show it catches what it is for.
+Each test for a hole in sections 2, 4 and 5 also runs against main and against #351's reverted heads (`fec8576`, `60a1753`, `0ae307f`), to show it catches what it is for.
 
-**Ordering, which a kill cannot test.** After a `SIGKILL` the page cache survives, so a run that published before flushing would still pass a kill test. In debug builds, publishers and flushes go through a commit layer that records events: write end of file i, flush start, flush end, publish i. A checker asserts that every publish i follows the end of a flush that started after write end i. Unit tests drive it with injected failures:
-- the batch flush fails, so nothing is published and the batch is gone;
-- `EEXIST` on publish, so that file is kept, not counted, and gone;
-- a later publish fails with another error, so the run stops and the files already published stay;
-- a stage `fsync` fails;
-- `EMFILE` on open, so the batch shrinks and the run continues.
+**Ordering, which a kill cannot test.** After a `SIGKILL` the page cache survives, so a publish before its flush would still pass a kill test. In debug builds, publishers and flushes go through a commit layer that records events: write end of file i, flush start, flush end, publish i. A checker asserts that every publish i follows the end of a flush that started after write end i, including fallback copies. Unit tests inject failures:
+- a flush fails;
+- `EEXIST` on publish;
+- a later publish fails;
+- a fallback copy is not flushed (the checker must catch it);
+- `EMFILE` (step 3).
 
-On Linux CI (root is available on GitHub's runners), an optional job replays the stream test on ext4 over `dm-log-writes` and checks every recorded crash state for no short final file. LazyFS is FUSE, so it only exercises the per-file path.
+On Linux CI, an optional job replays the stream test on ext4 over `dm-log-writes` and checks every recorded crash state for no short final file.
 
 **`crates/cli/tests/stdin.rs`:**
-1. **People's files survive:** `x.hatchzip-pipe`, `report.hatchzip-pipe-backup`, a person's own folder `.hatchzip-pipe-0123456789abcdef` (no marker, or mode `0755`), and its case variants. All are unchanged after an empty tar, a normal tar, and a tar killed mid-batch then rerun.
-2. **Two runs, one folder:** two slow pipes of the same archive, plus two archives sharing names. A knob pauses a run before its batch flush. Both exit 0, every final file equals one source whole, and `kept` lists exactly the names the other run won. Repeated 20 times on each publisher available to the runner: P1 and P3 on Linux (P1 disabled by a knob), PM and P3 on macOS, and P2 on Windows.
-3. **A live staging folder is untouched:** run A is paused with a staged batch, run B runs into the same folders and finishes, then A resumes and publishes. B neither removed nor listed-as-dead A's folder.
-4. **Swaps never reach a final name** (P1, PM, P2): a knob tries to replace the file between flush and publish. There is no name to replace under P1 and PM, and the share mode refuses it under P2; the final name holds the run's bytes. Under P3, the swap lands between the identity check and the rename. The test asserts the swapped file was published *and* the run stopped with an error naming it, which is the stated window. A swap by deletion asserts nothing was published.
-5. **Signals:** `SIGINT`, `SIGTERM` and `SIGHUP` mid-batch end with whole files published and no staging folder left. `SIGKILL` leaves no short final file and, under P3, one staging folder that the next run removes and reports.
-6. **Permissions:** while paused, a P3 staged file is `0600` inside a `0700` folder, and after staging it has the archive's mode, still inside the `0700` folder. A P1 or PM file has no name. A `0444` entry is `0444` once published.
-7. **R5:** an archive holding a dead staging folder, and a hard link into one, both extract, with those entries listed as skipped. `x.hatchzip-pipe` is still refused.
-8. **Counts:** an existing name is counted only as kept. A failed batch flush (knob) adds nothing.
-9. **Batch time limit:** a stream that stalls inside a header read still publishes the files already finished within the limit.
-10. **Hard links:** a knob replaces the source's parent folder with a link after it was resolved, and then the source with another file. Each case links the verified file or stops with nothing linked. The copy fallback (knob) and Windows symlink text (Windows CI) keep a taken name and leave nothing behind.
-11. **Folders:** a 0300 output, a 0555 root with a writable subfolder, and an output given as a symlink that is retargeted mid-run, on Linux and macOS.
+1. **People's files survive:** `x.hatchzip-pipe`, `report.hatchzip-pipe-backup`, a person's folder `.hatchzip-pipe-0123456789abcdef`, a copied staging folder with its marker, and case variants. All are unchanged after an empty tar, a normal tar, and a killed run rerun, and the copied staging folder is listed, not removed.
+2. **Two runs, one folder:** two slow pipes of the same archive, plus two archives sharing names. Both exit 0, every final file equals one source whole, and `kept` lists exactly the names the other run won. Repeated 20 times per publisher available to the runner.
+3. **A live staging folder is untouched,** and listed as in use, by a second run into the same folders.
+4. **Swaps.**
+   - P1, P2 and PM: a knob tries to replace the file between flush and publish, and the final name still holds the run's bytes.
+   - P3: the swap lands inside the trust boundary, between check and rename. The test asserts the stated outcome: the file is published and the run stops with an error naming it. A swap by deletion publishes nothing.
+5. **Signals (step 3):** `SIGINT`, `SIGTERM` and `SIGHUP` mid-batch end with whole files published. `SIGKILL` leaves no short final file.
+6. **Permissions:** a staged P3 file is `0600` in a `0700` folder while written, and has the archive's mode after staging, still in `0700`. Entries of mode `000` and `0444` publish with that mode (through P3 on macOS, since PM cannot clone `000`).
+7. **R0:** an exFAT image on macOS is refused with the decided message and nothing written. A FAT32 image follows the decision on the open question. A forced `ENOTSUP` from rename on Linux (knob) is refused.
+8. **R5:** an archive holding a staging folder, and a hard link into one, both extract with those entries skipped. `x.hatchzip-pipe` is still refused.
+9. **Counts:** a kept file is counted only as kept; a failed flush adds nothing.
+10. **Hard links:** a knob replaces the source's parent folder with a link after it was resolved, then the source with another file. Each case links or copies the verified file, or stops. On macOS the result is a copy, listed as such. A mode `000` source is refused there.
+11. **Folders:** a 0300 output, a 0555 root with a writable subfolder, and an output symlink retargeted mid-run.
 12. **Long names:** a 240-byte name extracts, and a path too long for its staged name is refused up front.
-13. **`hatchzip clean`:** it removes a dead staging folder that passes every check, lists one that fails any check or is on a lockless volume, never touches a live run's folder, and never lists a person's file.
+13. **Descriptor limit:** an archive with more than 64 folders evicts and reopens folders, and a folder replaced while evicted stops the run.
 
-**Platform unit tests (`platform::`):** `covered` on macOS; the Linux allowlist and the 5.8 gate; P1 selection and its copy-to-P3 fallback when `linkat` fails (knob); PM on APFS and its absence on HFS+; R0 on an exFAT image on macOS; the Windows delete-on-close flag set, cleared and replaced by a delete disposition, on each file system Windows CI can format; `syncfs` and `F_FULLFSYNC` errors returned through the anchor (knob).
+**Platform tests (`platform::`):** P1's copy-to-P3 fallback when `linkat` fails (knob); `flock` on a staging folder: held, contended, and released after the holder is killed, on Linux and macOS. On Windows, a `DELETE` open conflicting with the run's handle, and released after a kill. Also on Windows: `NtSetInformationFile` honouring `RootDirectory`, and a flush failing after the rename (knob) leaving the final name in place. On macOS: `covered`, and the `000` clone refusal.
 
 **Drive steps (`tar-stdin` in `.claude/skills/verify`):**
-- **Kill mid-file** (updated): `SIGKILL`, then a rerun. Every whole file and the planted file are unchanged. On macOS with PM, nothing was left. With P3 (a FAT32 image), the rerun removes the dead staging folder and reports its size.
-- **Two runs** (new): two `extract -` into one folder at once from slow pipes. Output is identical and nothing is left.
-- **exFAT on macOS** (new): refused with the R0 message and nothing published.
-- **Mount below the output:** a FAT32 image at a subfolder on macOS, and tmpfs on Linux CI. These check per-file flush and identical output.
-- **APFS power cut, approximated:** a disk image force-detached mid-batch, then attached again. No short final file.
-- **Timing:** 2,000 files of 100 B, release builds, main against the branch, three rounds each on macOS, which must stay near #351's 0.4 to 0.9 s. Numbers from Linux and Windows runners decide whether batching is turned on there.
+- **Kill mid-file:** `SIGKILL`, then a rerun. Every whole file and the planted file are unchanged. On Linux (P1) nothing was left. On macOS (P3) the dead staging folder is listed with its size and left in place.
+- **Two runs:** two `extract -` into one folder at once from slow pipes. Output is identical and nothing is left.
+- **exFAT on macOS:** refused with the R0 message and nothing written.
+- **Timing (step 3):** 2,000 files of 100 B, release builds, main against the branch, on macOS (near #351's 0.4 to 0.9 s). Linux and Windows runners decide whether batching is on there.
 
-Not provable here: a real power cut. The ordering checker, `dm-log-writes` crash states on Linux, the image detach on macOS and the flush order above are the evidence.
+Not provable here: a real power cut, except through the PM evidence test. The ordering checker, `dm-log-writes` crash states and the flush order are the evidence.
 
-## Open questions for review
+## 7. Steps
 
-- Is refusing `extract -` into volumes without an atomic no-replace (exFAT on macOS) acceptable? Main extracts there with a replace window.
-- That APFS clones are atomic with respect to a power cut (PM), and that Windows can clear delete-on-close on FAT32 and exFAT (P2).
-- Is P3's remaining window, a same-user process acting inside a private `0700` folder, acceptable where no descriptor-based publish exists?
-- Should Linux batch at all, and should f2fs be on its allowlist?
-- The byte cap, the large-file threshold and the waiting-batch time limit are left to measurement.
+**Step 1, the first code change: correctness without batching.**
+- On Linux and macOS, `extract -` gets:
+  - the output resolved once, with pinned traversal and the descriptor cap;
+  - R0 with its message;
+  - Linux P1 with its probe and copy fallback;
+  - P3 with staging folders, on volumes that enforce the trust boundary;
+  - R1 to R6, with leftovers listed and never removed;
+  - hard links as in section 5: Linux through `/proc`, macOS as copies;
+  - a flush per file before publishing, everywhere.
+- Windows and Android shared storage keep main's code path unchanged until step 2. Android app-private storage gets P1 if the probe passes.
+- Tests 1 to 4 (P1 and P3), 6 to 13, the ordering checker, and the kill and two-run drive steps.
+
+**Step 2.** Windows P2 baseline, then delete-on-close. PM on APFS once its power-loss evidence exists.
+
+**Step 3.** The committer, CLI cancellation and signal handling, then batching only where the measurements in section 3 show a gain.
+
+## Open questions
+
+- **FAT32 and VFAT.** P3 is refused there because `0700` is not enforced, so `extract -` into a FAT32 USB drive would be refused, including on macOS where main extracts there. The alternatives: accept that refusal; prove per volume that only the mounting user can write there and treat that as the boundary; or keep main's path on those volumes, outside the concurrency guarantee. Yash's call.
+- PM's power-loss evidence, and delete-on-close on each Windows file system.
+- The byte cap, large-file threshold and batch wait time (step 3).
 
 ## Later, not part of this change
 
-- **Parallel file writers on FUSE.** Four threads, each writing and flushing its own 1 MiB files, nearly doubled shared-storage throughput on both phones: 325/s against 168/s on the OnePlus, 472/s against 210/s on the S25 (#355). This is separate from batching. A stream decodes on one thread, so it would need entries handed to writer threads in order. It applies to the in-place engine first.
+- **Parallel file writers on FUSE.** Four threads, each writing and flushing its own 1 MiB files, nearly doubled shared-storage throughput on both phones: 325/s against 168/s on the OnePlus, 472/s against 210/s on the S25 (#355). It applies to the in-place engine first.
+- **`hatchzip clean DIR`,** listing leftovers across a tree.
 - **`pack` and staging folders.** `pack` could skip or warn about `.hatchzip-pipe-<hex>` folders in its sources.
 - **In-place extraction** uses the same `rename_no_replace_fallback`. Whether it should refuse such volumes the way R0 does is a separate question.
