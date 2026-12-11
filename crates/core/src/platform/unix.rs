@@ -18,6 +18,56 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the open `file` is on the file system that holds `path`.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev(),
+        _ => false,
+    }
+}
+
+/// Every write to a file opened for appending lands at its end, whatever
+/// offset it names, which would put a cut or a rebuilt index in the wrong
+/// place.
+pub(crate) fn refuse_append(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & libc::O_APPEND != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it was opened for appending; open it for reading and writing",
+        ));
+    }
+    Ok(())
+}
+
+/// Takes the lock [`open_exclusive`] takes, on an archive the caller already
+/// opened. `flock` itself rather than `File::try_lock`, which the standard
+/// library leaves unsupported on Android. A file system without locks
+/// answers `ENOSYS` or `EOPNOTSUPP`, which is passed on. A descriptor opened
+/// for appending is refused.
+#[cfg(not(target_os = "android"))]
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    use std::os::fd::AsRawFd;
+    refuse_append(&file)?;
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file.into());
+        }
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => Err(io::ErrorKind::WouldBlock.into()),
+            _ => Err(e),
+        };
+    }
+}
+
 /// Opens the archive for writing and makes sure no other HatchZip run has it.
 /// The lock is advisory, so it never gets in the way of our own readers.
 #[cfg(not(target_os = "android"))]

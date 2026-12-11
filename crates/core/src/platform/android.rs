@@ -22,6 +22,14 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
         .read(true)
         .write(true)
         .open(path)?;
+    hold_exclusive(file)
+}
+
+/// [`open_exclusive`] on an archive the caller already opened, such as a
+/// document picked through the system picker: `flock` where the storage has
+/// it, the stand-in lock in the state folder where it answers `ENOSYS`.
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    super::unix::refuse_append(&file)?;
     match lock(&file) {
         Ok(()) => Ok(file.into()),
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {

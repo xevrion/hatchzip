@@ -362,6 +362,78 @@ pub fn open(
     )
 }
 
+/// [`open`] for an archive of one file the caller already opened, as Android
+/// hands over a picked document. `name` is only what the archive is called
+/// in messages and in the journal: nothing opens, reads or deletes a file by
+/// it, so the file may have been renamed or have no path at all. `file`
+/// stays the caller's; the run uses a copy of the descriptor, which a
+/// writable open locks.
+///
+/// Until the journal can tell that a file handed over is the one a run
+/// began on, a held archive is only ever opened fresh, and only extracted
+/// while it is kept ([`begin`] refuses an extraction in place). So it is
+/// refused here, before anything is read:
+///
+/// - when `paths` already holds progress, which can't be continued yet;
+/// - for a writable open, when `paths` is where a run by path would look for
+///   progress: next to `name`, or a journal named like one (`.hatchzip`),
+///   so no extraction by path ever takes up a held run's journal;
+/// - for a writable open, without a folder to extract to: the folder next to
+///   `name` ([`Output::Default`]) means nothing for a file with no path;
+/// - when `name` names a volume of a split set, which is only opened by path.
+#[allow(clippy::too_many_arguments)]
+pub fn open_held(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    if paths.exists() {
+        bail!(
+            "{} has an extraction under way, and HatchZip cannot yet continue one of an archive \
+             it was handed open. Nothing was modified",
+            name.display()
+        );
+    }
+    if storage::names_a_volume(name) {
+        bail!(
+            "{} is part of a split archive, whose parts are only opened by their paths. Nothing \
+             was modified",
+            name.display()
+        );
+    }
+    if writable {
+        let path_like = paths
+            .journal
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("hatchzip"));
+        if paths.beside_archive() || path_like {
+            bail!(
+                "the progress files of an archive handed over open must be kept apart from \
+                 those of an extraction by path. Nothing was modified"
+            );
+        }
+        if output == Output::Default {
+            bail!(
+                "name the folder to extract {} to. Nothing was modified",
+                name.display()
+            );
+        }
+    }
+    let job = Job::open_held(file, name, writable, password, None, reads.clone())?;
+    match open_fresh(job, paths, output, only, writable)? {
+        State::Fresh(mut job, out) => {
+            job.probe_punching_in(&out);
+            Ok(State::Fresh(job, out))
+        }
+        _ => unreachable!("a fresh open is fresh"),
+    }
+}
+
 /// [`open`] for `pack --restore`, the only caller that goes on with an
 /// extraction into a folder in use; see [`Journal::shared`].
 pub(crate) fn open_shared(
@@ -1434,12 +1506,12 @@ pub fn plan(
     let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
         (
             (normal_needs, normal_end),
-            !selected_volumes && fsutil::same_filesystem(job.storage.primary(), out),
+            !selected_volumes && job.storage.on_filesystem_of(out),
         )
     } else if selected_volumes {
         job.selected_volumes_space(out, !resuming)
     } else {
-        let reclaims = fsutil::same_filesystem(job.storage.primary(), out);
+        let reclaims = job.storage.on_filesystem_of(out);
         (job.space_needed(!resuming, reclaims), reclaims)
     };
     // The saved index is deleted at the end, when the archive is kept too.
@@ -1637,6 +1709,14 @@ fn begin_with(
     replace: Option<&crate::replace::Choices>,
     shared: bool,
 ) -> Result<Journal> {
+    // Nothing could continue it after a crash yet: see [`open_held`].
+    if job.storage.is_held() && !keep_archive {
+        bail!(
+            "{} was handed over open, and HatchZip can only extract such an archive while \
+             keeping it for now. Nothing was modified",
+            job.storage.primary().display()
+        );
+    }
     // Front ends ask earlier; the folder may have changed since.
     job.check_case(&output)?;
     check_destination(&output, false)?;

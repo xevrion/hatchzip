@@ -34,8 +34,9 @@ pub struct Storage {
     /// The first part stays open and locked for the whole run, so two runs
     /// can't eat the same archive. Its reads, writes, cuts and punches go
     /// through this handle rather than its path, because an archive handed
-    /// over as an open file may have no path that opens it again. RAR is the
-    /// exception: its volume checks still open the first volume by name.
+    /// over as an open file ([`Self::open_held`]) may have no path that opens
+    /// it again. RAR is the exception: its volume checks still open the first
+    /// volume by name.
     /// Readers share it; a change takes it alone, since cutting on Windows
     /// moves the handle's position and so do reads there.
     first: Arc<RwLock<platform::Exclusive>>,
@@ -51,6 +52,40 @@ pub struct Storage {
     /// A scan made from it can be reused only by an open that finds the
     /// file exactly so.
     identity: Option<platform::Identity>,
+    /// Handed over open ([`Self::open_held`]). Its name is only what to call
+    /// it: nothing opens or deletes a file by that name, and the end of an
+    /// extraction empties it through the handle instead of deleting it.
+    held: bool,
+    /// For an archive handed over open for writing: see [`HeldClaim`].
+    _claim: Option<HeldClaim>,
+}
+
+/// The files this process holds open for writing as handed-over archives,
+/// by volume and file number. `flock` belongs to an open file, which every
+/// copy of its descriptor shares, so a second run handed a copy of the same
+/// one would take the lock again; this refuses it instead.
+struct HeldClaim(u64, u64);
+
+static HELD: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+impl HeldClaim {
+    fn take(file: &File) -> io::Result<Self> {
+        let id = platform::file_identity(file)?;
+        let key = (id.volume, id.file);
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.contains(&key) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        held.push(key);
+        Ok(Self(key.0, key.1))
+    }
+}
+
+impl Drop for HeldClaim {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|k| *k != (self.0, self.1));
+    }
 }
 
 /// How much of the archive its readers have read. Opening a compressed tar
@@ -164,6 +199,51 @@ impl Storage {
     /// Opens `path`, plus its sibling volumes if it is part of a split set.
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
         Self::open_paths(volume_set(path)?, writable)
+    }
+
+    /// An archive of one file that the caller already opened, called `name`
+    /// in messages and in the journal. Nothing is opened by that name, so
+    /// the file may have been renamed or have no path at all. `writable`
+    /// needs `file` opened for reading and writing, and takes the same lock a
+    /// run by path takes; split sets are only opened by path.
+    pub fn open_held(file: &File, name: &Path, writable: bool) -> Result<Self> {
+        let len = held_len(file, name)?;
+        Self::held(file, name, len, writable)
+    }
+
+    fn held(file: &File, name: &Path, len: u64, writable: bool) -> Result<Self> {
+        // The run gets its own descriptor of the same open file, so the
+        // caller's stays theirs to close, and a lock taken on one is held
+        // by both.
+        let own = file
+            .try_clone()
+            .with_context(|| format!("opening {}", name.display()))?;
+        let (first, claim) = if writable {
+            // Another descriptor of one open file shares its `flock`, so two
+            // runs handed the same file in this process are told apart here.
+            let claim = HeldClaim::take(&own).map_err(|e| in_use(e, name))?;
+            // Locked first: until then another run may be cutting it.
+            let first = platform::hold_exclusive(own).map_err(|e| in_use(e, name))?;
+            // Truncating to the length it has changes nothing, and fails on
+            // a handle that can't write, before anything is touched.
+            first.set_len(first.metadata()?.len()).map_err(|e| {
+                anyhow!(e).context(format!(
+                    "{} was not opened for reading and writing. Nothing was modified",
+                    name.display()
+                ))
+            })?;
+            (first, Some(claim))
+        } else {
+            (own.into(), None)
+        };
+        let parts = vec![Part {
+            path: name.to_path_buf(),
+            start: 0,
+            len,
+        }];
+        let mut storage = Self::assemble(parts, first, true);
+        storage._claim = claim;
+        Ok(storage)
     }
 
     /// Opens a split set whose volumes need not all be next to the first
@@ -458,29 +538,24 @@ impl Storage {
         }
         let path = &parts[0].path;
         let first = if writable {
-            platform::open_exclusive(path).map_err(|e| match e.kind() {
-                io::ErrorKind::WouldBlock => {
-                    anyhow!(
-                        "{} is in use by another program or HatchZip process",
-                        path.display()
-                    )
-                }
-                _ => anyhow!(e).context(format!(
-                    "opening {} for reading and writing",
-                    path.display()
-                )),
-            })?
+            platform::open_exclusive(path).map_err(|e| in_use(e, path))?
         } else {
             File::open(path)
                 .with_context(|| format!("opening {}", path.display()))?
                 .into()
         };
+        Ok(Self::assemble(parts, first, false))
+    }
+
+    /// From here on an archive opened by path and one handed over open are
+    /// the same: everything on the first volume goes through `first`.
+    fn assemble(parts: Vec<Part>, first: platform::Exclusive, held: bool) -> Self {
         let identity = if parts.len() == 1 {
             platform::file_identity(&first).ok()
         } else {
             None
         };
-        Ok(Self {
+        Self {
             parts: parts.into(),
             first: Arc::new(RwLock::new(first)),
             whole: AtomicBool::new(false),
@@ -489,7 +564,25 @@ impl Storage {
             selected_volumes: false,
             volume_bindings: None,
             identity,
-        })
+            held,
+            _claim: None,
+        }
+    }
+
+    /// Whether the archive was handed over open ([`Self::open_held`]).
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// Whether the first volume is on the file system that holds `path`,
+    /// asked of the open handle for an archive handed over open, which may
+    /// have no path to ask about.
+    pub fn on_filesystem_of(&self, path: &Path) -> bool {
+        if self.held {
+            platform::file_on_filesystem_of(&self.first(), &crate::fsutil::existing_ancestor(path))
+        } else {
+            crate::fsutil::same_filesystem(self.primary(), path)
+        }
     }
 
     /// The file's identity from when it was opened, if it is one file.
@@ -790,9 +883,18 @@ impl Storage {
         )
     }
 
-    /// Deletes whatever is left of every part.
+    /// Deletes whatever is left of every part. An archive handed over open
+    /// is emptied through its handle instead: the name it was given may now
+    /// be another file's, and whoever handed it over deletes it.
     pub fn remove(self) -> Result<()> {
         self.may_change()?;
+        if self.held {
+            let first = self.first_alone();
+            platform::set_len_now(&first, 0)
+                .and_then(|()| first.sync_all())
+                .with_context(|| format!("emptying {}", self.primary().display()))?;
+            return Ok(());
+        }
         if let Some(ids) = self.volume_bindings.clone() {
             let recorded = self.record();
             drop(self);
@@ -879,6 +981,35 @@ impl Read for VolumeReader<'_> {
             Self::Later(file) => file.read(buf),
         }
     }
+}
+
+fn in_use(e: io::Error, path: &Path) -> anyhow::Error {
+    match e.kind() {
+        io::ErrorKind::WouldBlock => anyhow!(
+            "{} is in use by another program or HatchZip process",
+            path.display()
+        ),
+        _ => anyhow!(e).context(format!(
+            "opening {} for reading and writing",
+            path.display()
+        )),
+    }
+}
+
+/// The length of an archive handed over open, which must be a regular file:
+/// a pipe or a socket can't be cut or read twice.
+fn held_len(file: &File, name: &Path) -> Result<u64> {
+    let meta = file
+        .metadata()
+        .with_context(|| format!("reading {}", name.display()))?;
+    if !meta.is_file() {
+        bail!(
+            "{} is not a regular file. Copy the archive to this device first. Nothing was \
+             modified",
+            name.display()
+        );
+    }
+    Ok(meta.len())
 }
 
 fn check_volume_binding(file: &File, binding: &VolumeBinding, stable: u64) -> io::Result<()> {
@@ -1023,6 +1154,17 @@ pub fn volume_path_in(primary: &Path, index: usize, count: usize) -> Option<Path
 /// other volumes are: `.001`, `.z01`, `.part1.rar` or a `.rar`.
 pub fn names_first_volume(path: &Path) -> bool {
     VolumeNaming::of_first(path).is_some()
+}
+
+/// Whether the name alone says `path` is a volume of a split set, any of
+/// them: `.001`, `.002`, `.z01`, `.part2.rar`, `.r00`. Nothing on disk is
+/// looked at, so it holds for a name that is all a caller has. A plain
+/// `.rar` or `.zip`, which may be a set's first or last volume or a whole
+/// archive, is not counted.
+pub fn names_a_volume(path: &Path) -> bool {
+    split_suffix(path).is_some()
+        || zip_naming(path).is_some_and(|z| z.disk.is_some())
+        || rar_spelling(path).is_some_and(|r| !(matches!(r.style, RarStyle::Old) && r.index == 0))
 }
 
 /// Whether `primary` is the first segment of a native split ZIP by its name,

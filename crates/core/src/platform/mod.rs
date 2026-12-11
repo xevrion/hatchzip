@@ -66,6 +66,9 @@ pub(crate) fn android_rules_forced() -> bool {
 pub struct Exclusive {
     file: fs::File,
     _stand_in: Option<fs::File>,
+    /// Lets go of a lock that closing this handle alone would not, where
+    /// another handle to the same open file stays with the caller.
+    release: Option<fn(&fs::File)>,
 }
 
 impl Exclusive {
@@ -73,6 +76,21 @@ impl Exclusive {
         Self {
             file,
             _stand_in: stand_in,
+            release: None,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn released_by(mut self, release: fn(&fs::File)) -> Self {
+        self.release = Some(release);
+        self
+    }
+}
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            release(&self.file);
         }
     }
 }
