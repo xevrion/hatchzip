@@ -522,9 +522,11 @@ impl Storage {
     /// opens the volumes itself, as UnRAR does, reads through the cache, so
     /// after this its reads of those bytes return what the disk holds.
     /// Where the bytes differ, the cache held something else, and where a
-    /// read could not go past it, nothing says it did not.
+    /// read could not go past it, nothing says it did not. A read that
+    /// fails, or comes back short the second time, is an error: the volume
+    /// changed or can't be read, which is not the cache's doing.
     #[cfg(feature = "rar")]
-    pub(super) fn cache_agrees(&self, at: u64, len: u64) -> bool {
+    pub(super) fn cache_agrees(&self, at: u64, len: u64) -> io::Result<bool> {
         let mut cached = self.reader(None);
         let mut disk = self.reader(None);
         let (mut a, mut b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
@@ -534,22 +536,24 @@ impl Storage {
         while cached.pos < end {
             let from = cached.pos;
             let want = (end - from).min(a.len() as u64) as usize;
-            let Ok((n, through)) = cached.read_at_pos(&mut a[..want], false) else {
-                return false;
-            };
+            let (n, through) = cached.read_at_pos(&mut a[..want], false)?;
             if through {
                 misread_cached(from, &mut a[..n]);
             }
             // Second, so that on the systems where it drops the cached
             // pages first, what is cached after it was read from the disk.
-            let Ok((m, kept)) = disk.read_at_pos(&mut b[..n], true) else {
-                return false;
-            };
-            if n == 0 || kept || m != n || a[..n] != b[..n] {
-                return false;
+            let (m, kept) = disk.read_at_pos(&mut b[..n], true)?;
+            if n == 0 || m != n {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "a volume ended early",
+                ));
+            }
+            if kept || a[..n] != b[..n] {
+                return Ok(false);
             }
         }
-        true
+        Ok(true)
     }
 
     fn first(&self) -> RwLockReadGuard<'_, platform::Exclusive> {

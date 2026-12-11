@@ -1230,6 +1230,32 @@ fn a_volume_replaced_while_the_set_is_opened_is_refused_untouched() {
     assert_eq!(snapshot_dir(tmp.path()), before);
 }
 
+/// Commands that only read the archive take it through a link: the name
+/// leads to the file the run holds open, so it is not taken for a volume
+/// that was replaced.
+#[cfg(unix)]
+#[test]
+fn a_rar_read_through_a_link_is_not_taken_for_a_replaced_volume() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample();
+    let archive = write_rar(
+        tmp.path(),
+        Version::Five,
+        &entries_of(&files),
+        None,
+        Naming::Old,
+    );
+    let link = tmp.path().join("link.rar");
+    std::os::unix::fs::symlink(&archive, &link).unwrap();
+    let before = snapshot_dir(tmp.path());
+    for command in ["check", "list", "test"] {
+        let run = hatchzip(&[command, link.to_str().unwrap()], &[]);
+        assert_ok(&run);
+        assert!(!text(&run).contains("was replaced"), "{}", text(&run));
+    }
+    assert_eq!(snapshot_dir(tmp.path()), before);
+}
+
 /// The test knob that changes a volume after it was checked never touches
 /// an archive the extraction keeps.
 #[test]

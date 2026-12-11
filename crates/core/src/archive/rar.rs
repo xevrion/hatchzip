@@ -314,15 +314,19 @@ fn file_at(path: &Path) -> Option<(u64, u64)> {
         .map(|i| (i.file, i.volume))
 }
 
-/// [`file_at`] for every volume of the set. The first volume's name must
-/// name the file the run holds open, whose identity it takes.
+/// [`file_at`] for every volume of the set, refused if the first volume's
+/// name no longer leads to the file the run holds open. Followed through a
+/// link, which a command that only reads the archive may be given.
 fn volume_ids(storage: &Storage) -> Result<Vec<Option<(u64, u64)>>> {
-    let mut ids: Vec<_> = storage.parts().iter().map(|p| file_at(&p.path)).collect();
-    let held = storage.first_identity().ok().map(|i| (i.file, i.volume));
-    if held.is_none() || ids.first() != Some(&held) {
-        bail!(replaced(storage.primary()));
+    let parts = storage.parts();
+    let ids = parts.iter().map(|p| file_at(&p.path)).collect();
+    // A system that can't say which file a handle is says nothing here.
+    if let Ok(held) = storage.first_identity() {
+        let named = std::fs::File::open(&parts[0].path).and_then(|f| platform::file_identity(&f));
+        if !named.is_ok_and(|n| (n.file, n.volume) == (held.file, held.volume)) {
+            bail!(replaced(storage.primary()));
+        }
     }
-    ids[0] = held;
     Ok(ids)
 }
 
@@ -1639,11 +1643,13 @@ impl Rar {
     /// Whether every piece of `files[index]` reads the same through the
     /// system's cache as past it ([`Storage::cache_agrees`]). Its headers
     /// are read past the cache by [`Self::headers_hold`].
-    fn cache_agrees(&self, index: usize) -> bool {
-        let f = &self.files[index];
-        f.pieces
-            .iter()
-            .all(|&(at, len)| self.storage.cache_agrees(at, len))
+    fn cache_agrees(&self, index: usize) -> io::Result<bool> {
+        for &(at, len) in &self.files[index].pieces {
+            if !self.storage.cache_agrees(at, len)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn headers_hold(&self, f: &File) -> bool {
@@ -1726,16 +1732,26 @@ impl RarWorker<'_> {
         // UnRAR reads what the disk holds. Where they don't, or a read
         // can't go past the cache, the decoding proves nothing.
         let reads = fmt.storage.reads();
-        if reads.to_disk() && !fmt.cache_agrees(index) {
-            reads.count_cache_answered();
+        if reads.to_disk() {
+            let agrees = fmt.cache_agrees(index).with_context(|| {
+                format!(
+                    "reading '{}' from its volumes before decoding it a second time, so \
+                     nothing was saved as damaged. Check that every volume is there and can be \
+                     read, then run the command again",
+                    item.path.display()
+                )
+            })?;
+            if !agrees {
+                reads.count_cache_answered();
+            }
         }
-        let misread = misread_by_unrar(&fmt.storage, &fmt.files[index]);
-        if misread.is_some() {
-            // Opened again after the byte changed, and closed before it is
-            // changed back: UnRAR may hold a volume open in a way that
-            // keeps others from writing to it.
+        if super::storage::misread_cached_at().is_some() {
+            // Closed before the test knob writes the byte, and opened again
+            // after: UnRAR may hold a volume open in a way that keeps others
+            // from writing to it.
             self.session = None;
         }
+        let misread = misread_by_unrar(&fmt.storage, &fmt.files[index]);
         if self.session.as_ref().is_none_or(|s| s.next > index) {
             // Dropped first: only one handle may be open at a time.
             self.session = None;
