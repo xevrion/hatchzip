@@ -55,23 +55,23 @@ class FakeEngine(
         }
     }
 
-    override fun plan(archive: ArchiveHandle, outputParent: String): EngineResult<SpacePlan> {
+    override fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan> {
         val a = synchronized(lock) { archives[archive.id] } ?: return unknownArchive()
         val done = synchronized(lock) { runFor(a.uri)?.let(::doneOf) } ?: 0L
         val remaining = a.size - done
         return EngineResult.Ok(
             SpacePlan(
-                outputDir = outputDirFor(a, outputParent),
+                outputDir = outputDirFor(a, outputDir),
                 // In place, the run needs room for about one batch plus the reserve.
                 neededBytes = RESERVE + remaining / 8,
-                freeBytes = freeBytes(outputParent),
+                freeBytes = freeBytes(outputDir),
             ),
         )
     }
 
-    override fun start(archive: ArchiveHandle, outputParent: String): EngineResult<RunId> = synchronized(lock) {
+    override fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId> = synchronized(lock) {
         val a = archives[archive.id] ?: return unknownArchive()
-        val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputParent), a.size)
+        val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputDir), a.size)
             .also { runs[it.id.id] = it }
         if (run.state == RunState.Running) return err(ErrorKind.Internal, "This run is already going")
         run.state = RunState.Running
@@ -154,7 +154,7 @@ class FakeEngine(
 
     private fun runFor(uri: String): Run? = runs.values.firstOrNull { it.uri == uri && it.state != RunState.Finished }
 
-    private fun outputDirFor(a: Archive, parent: String) = runFor(a.uri)?.outputDir ?: "$parent/${stem(a.name)}"
+    private fun outputDirFor(a: Archive, given: String) = runFor(a.uri)?.outputDir ?: given
 
     private fun filesFor(total: Long) = (total / (1 shl 20)).coerceAtLeast(1)
 
@@ -164,16 +164,5 @@ class FakeEngine(
 
     companion object {
         const val RESERVE = 64L shl 20
-
-        private val SUFFIXES = listOf(
-            ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2",
-            ".zip", ".7z", ".tar",
-        )
-
-        /** The folder name for an archive: its name without the archive suffix. */
-        fun stem(name: String): String {
-            val suffix = SUFFIXES.firstOrNull { name.endsWith(it, ignoreCase = true) && name.length > it.length }
-            return if (suffix == null) name else name.dropLast(suffix.length)
-        }
     }
 }

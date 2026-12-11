@@ -1,6 +1,5 @@
 package dev.hatchzip.app
 
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -13,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -26,10 +26,7 @@ import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.ProgressScreen
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** The archive types the picker offers; many providers report archives as octet-stream. */
 private val ARCHIVE_TYPES = arrayOf(
@@ -42,12 +39,19 @@ private val ARCHIVE_TYPES = arrayOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyDebugIntent(intent)
         enableEdgeToEdge()
         val app = application as HatchZipApp
         setContent {
             HatchZipTheme { App(app, packageManager.getPackageInfo(packageName, 0).versionName ?: "") }
         }
     }
+}
+
+/** A factory for one view model, built without reflection like [App]'s. */
+private inline fun <reified T : ViewModel> factory(crossinline make: () -> T) = object : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <V : ViewModel> create(modelClass: Class<V>): V = make() as V
 }
 
 private sealed interface Screen {
@@ -69,9 +73,7 @@ private class Entry(val screen: Screen) : ViewModelStoreOwner {
 private class Navigation : ViewModel() {
     val stack = mutableStateListOf(Entry(Screen.Home))
 
-    fun push(screen: Screen) {
-        stack.add(Entry(screen))
-    }
+    fun push(screen: Screen): Entry = Entry(screen).also { stack.add(it) }
 
     fun pop() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex).viewModelStore.clear()
@@ -98,25 +100,23 @@ private fun App(app: HatchZipApp, version: String) {
     // cannot reach a private class and crashed the app on launch.
     val nav: Navigation = viewModel { Navigation() }
     val home = nav.stack.first()
-    val homeVm: HomeViewModel = viewModel(home) { HomeViewModel(app.engine, app.grants, Dispatchers.IO) }
+    val homeVm: HomeViewModel = viewModel(home) {
+        HomeViewModel(app.engine, app.grants, app.documents, app.orphanGrants, Dispatchers.IO)
+    }
     val top = nav.stack.last()
 
-    val scope = rememberCoroutineScope()
-
-    // Providers can be slow (a cloud one fetches first), so off the main thread.
-    fun open(uri: Uri, takeGrant: Boolean, continuing: Boolean) {
-        scope.launch {
-            try {
-                val picked = withContext(Dispatchers.IO) { app.documents.open(uri, takeGrant, continuing) }
-                nav.push(Screen.Check(picked))
-            } catch (e: Exception) {
-                homeVm.showMessage(e.message ?: "The archive could not be opened.")
-            }
-        }
+    // The Check screen's view model is made as its entry is pushed, so the
+    // descriptor has an owner from that moment, composed or not.
+    val homeState by homeVm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(homeState.opened) {
+        if (homeState.opened == null) return@LaunchedEffect
+        val picked = homeVm.takeOpened() ?: return@LaunchedEffect
+        val entry = nav.push(Screen.Check(picked))
+        ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs) })[CheckViewModel::class.java]
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) open(uri, takeGrant = true, continuing = false)
+        if (uri != null) homeVm.open(uri.toString(), takeGrant = true, continuing = false)
     }
 
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
@@ -124,11 +124,10 @@ private fun App(app: HatchZipApp, version: String) {
     when (val screen = top.screen) {
         Screen.Home -> {
             LaunchedEffect(top) { homeVm.refresh() }
-            val state by homeVm.state.collectAsStateWithLifecycle()
             HomeScreen(
-                state = state,
+                state = homeState,
                 onPick = { picker.launch(ARCHIVE_TYPES) },
-                onContinue = { open(Uri.parse(it.documentUri), takeGrant = false, continuing = true) },
+                onContinue = { homeVm.open(it.documentUri, takeGrant = false, continuing = true) },
                 onRestore = homeVm::restore,
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
@@ -137,7 +136,7 @@ private fun App(app: HatchZipApp, version: String) {
         Screen.About -> AboutScreen(version, onBack = nav::pop)
         is Screen.Check -> {
             val vm: CheckViewModel = viewModel(top) {
-                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, outputParent())
+                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs)
             }
             val state by vm.state.collectAsStateWithLifecycle()
             CheckScreen(
