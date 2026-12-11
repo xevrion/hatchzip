@@ -364,17 +364,20 @@ impl Storage {
 
     pub(crate) fn open_paths(paths: Vec<PathBuf>, writable: bool) -> Result<Self> {
         let mut parts = Vec::with_capacity(paths.len());
-        let mut start = 0;
+        let mut start = 0u64;
         for p in paths {
             let len = fs::metadata(&p)
                 .with_context(|| format!("reading {}", p.display()))?
                 .len();
+            let next = start.checked_add(len).with_context(|| {
+                format!("The combined archive size is too large at {}", p.display())
+            })?;
             parts.push(Part {
                 path: p,
                 start,
                 len,
             });
-            start += len;
+            start = next;
         }
         Self::with_parts(parts, writable)
     }
@@ -382,14 +385,20 @@ impl Storage {
     /// Reopens a set whose original layout was recorded in the journal.
     pub fn from_parts(recorded: &[(PathBuf, u64)], writable: bool) -> Result<Self> {
         let mut parts = Vec::with_capacity(recorded.len());
-        let mut start = 0;
+        let mut start = 0u64;
         for (path, len) in recorded {
+            let next = start.checked_add(*len).with_context(|| {
+                format!(
+                    "The combined archive size is too large at {}",
+                    path.display()
+                )
+            })?;
             parts.push(Part {
                 path: path.clone(),
                 start,
                 len: *len,
             });
-            start += len;
+            start = next;
         }
         Self::with_parts(parts, writable)
     }
@@ -1440,6 +1449,29 @@ fn zip_volume(path: &Path) -> Option<ZipSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_split_offsets_must_fit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = dir.path().join("example.zip.001");
+        let second = dir.path().join("example.zip.002");
+        fs::write(&first, b"a")?;
+        let storage =
+            Storage::from_parts(&[(first.clone(), u64::MAX - 1), (second.clone(), 1)], false)?;
+        assert_eq!(storage.parts()[1].start, u64::MAX - 1);
+        assert_eq!(storage.original_len(), u64::MAX);
+        drop(storage);
+
+        let error = Storage::from_parts(&[(first, u64::MAX - 1), (second, 2)], false)
+            .err()
+            .expect("a joined length above u64::MAX must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("combined archive size is too large")
+        );
+        Ok(())
+    }
 
     /// A read answered with zeros because a volume is gone is counted, so
     /// nothing decoded from it is ever taken for the archive's own bytes.
