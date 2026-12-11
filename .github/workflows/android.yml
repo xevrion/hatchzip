@@ -146,4 +146,6 @@ jobs:
             android/app/build/emulator
             .verify-artifacts/android
           if-no-files-found: warn
+          # The driver's evidence is under .verify-artifacts, a hidden folder.
+          include-hidden-files: true
           retention-days: 30

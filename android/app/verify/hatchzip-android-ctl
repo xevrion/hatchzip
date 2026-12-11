@@ -16,7 +16,8 @@ Subcommands:
   doctor    what is connected and installed
   generate  make archives on the host and push them to Download/hatchzip-verify
   drive     generate, open each in the app, extract, pull the output, compare
-  cleanup   remove what this tool put on the device and the host
+  cleanup   remove what this tool put on the device (only paths in its
+            ledger) and its scratch folder on the host
 
 The comparison is pluggable (--engine): "fake" for the app on FakeEngine,
 which writes nothing and leaves the archive alone; "real" for the engine
@@ -29,6 +30,8 @@ import datetime
 import importlib.util
 import json
 import os
+import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -44,6 +47,8 @@ DEVICE_DIR = "/sdcard/Download/hatchzip-verify"
 # FakeEngine and the real engine both put a run's output here.
 OUTPUT_PARENT = "/storage/emulated/0/Download/HatchZip"
 PREFIX = "ctl-"
+# The archive suffixes the app strips to name the output folder (FakeEngine.stem).
+SUFFIXES = (".zip", ".7z", ".tar")
 
 
 def load_desktop_ctl():
@@ -84,7 +89,56 @@ def adb(*args: str, check: bool = True) -> str:
 
 
 def device_exists(path: str) -> bool:
-    return adb("shell", f"ls -d '{path}' >/dev/null 2>&1 && echo yes", check=False).strip() == "yes"
+    """Whether a path exists on the device. Raises when adb cannot tell, rather than answering no."""
+    answer = adb("shell", f"if [ -e {shlex.quote(path)} ]; then echo yes; else echo no; fi").strip()
+    if answer not in ("yes", "no"):
+        raise RuntimeError(f"could not tell whether {path} exists on the device: {answer!r}")
+    return answer == "yes"
+
+
+# ---------------------------------------------------------------- what this tool made
+#
+# Every path this tool puts on the device, or makes the app create, goes in a
+# ledger on the host. Cleanup removes those paths and nothing else, so a file
+# a person keeps in Download is never touched, whatever its name.
+
+
+def ledger_path() -> Path:
+    return scratch_root() / "device-ledger.json"
+
+
+def ledger() -> list:
+    try:
+        return json.loads(ledger_path().read_text())
+    except FileNotFoundError:
+        return []
+
+
+def remember(path: str) -> None:
+    paths = ledger()
+    if path not in paths:
+        paths.append(path)
+        ledger_path().parent.mkdir(parents=True, exist_ok=True)
+        ledger_path().write_text(json.dumps(paths, indent=2))
+
+
+def forget(path: str) -> None:
+    ledger_path().parent.mkdir(parents=True, exist_ok=True)
+    ledger_path().write_text(json.dumps([p for p in ledger() if p != path], indent=2))
+
+
+def remove_from_device(path: str) -> None:
+    """Removes a path this tool made. Anything not in the ledger is refused."""
+    if path not in ledger():
+        raise RuntimeError(f"refusing to remove {path}: this tool did not create it")
+    adb("shell", f"rm -rf {shlex.quote(path)}")
+    forget(path)
+
+
+def expected_output(name: str) -> str:
+    """The folder the app extracts [name] into: its name without the archive suffix."""
+    stem = next((name[: -len(s)] for s in SUFFIXES if name.endswith(s)), name)
+    return f"{OUTPUT_PARENT}/{stem}"
 
 
 # ---------------------------------------------------------------- archives
@@ -108,8 +162,14 @@ KINDS = {
 
 
 def generate(kinds: list, work: Path) -> list:
-    """Makes each archive from its own copy of the desktop driver's tree and pushes it."""
+    """
+    Makes each archive from its own copy of the desktop driver's tree and
+    pushes it. Names carry a fresh run id, so they cannot be a file the
+    picker would confuse them with, and a name already on the device is
+    refused rather than overwritten.
+    """
     adb("shell", f"mkdir -p {DEVICE_DIR}")
+    run_id = f"{PREFIX}{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
     made = []
     for kind in kinds:
         ext, writer = KINDS[kind]
@@ -118,10 +178,14 @@ def generate(kinds: list, work: Path) -> list:
             shutil.rmtree(src.parent)
         src.mkdir(parents=True)
         files = ctl.make_tree(src)
-        name = f"{PREFIX}{kind}.{ext}"
+        name = f"{run_id}-{kind}.{ext}"
         archive = work / kind / name
         how = writer(src, archive)
-        adb("push", str(archive), f"{DEVICE_DIR}/{name}")
+        target = f"{DEVICE_DIR}/{name}"
+        if device_exists(target) or device_exists(expected_output(name)):
+            raise RuntimeError(f"{target} or its output folder already exists on the device; not overwriting it")
+        remember(target)
+        adb("push", str(archive), target)
         log(f"generate: {name}, {archive.stat().st_size} bytes, {len(files)} files, {how}")
         made.append({
             "kind": kind,
@@ -141,11 +205,14 @@ def generate(kinds: list, work: Path) -> list:
 
 def walk(name: str, evidence: Path) -> dict:
     """Opens [name] in the app through the system picker and extracts it (WalkTest)."""
-    adb("logcat", "-c")
-    out = adb("shell", f"am instrument -w -e class {PACKAGE}.WalkTest -e archive {name} {RUNNER}", check=False)
+    command = f"am instrument -w -e class {PACKAGE}.WalkTest -e archive {shlex.quote(name)} {RUNNER}"
+    out = adb("shell", command, check=False)
     (evidence / f"instrument-{name}.txt").write_text(out)
-    lines = [json.loads(l) for l in adb("logcat", "-d", "-v", "raw", "-s", "HatchZipCtl:I").splitlines() if l.startswith("{")]
-    line = next((l for l in lines if l.get("check") == "walk" and l.get("archive") == name), None)
+    # The test's result lines, from its file in the app's storage (debug
+    # builds allow run-as); logcat would cut a long line in two.
+    results = adb("exec-out", "run-as", PACKAGE, "cat", "files/results.jsonl", check=False)
+    lines = [json.loads(l) for l in results.splitlines() if l.startswith("{")]
+    line = next((l for l in reversed(lines) if l.get("check") == "walk" and l.get("archive") == name), None)
     return {"instrument_ok": "\nOK (" in "\n" + out, "app": line}
 
 
@@ -179,13 +246,6 @@ def pull(device_path: str, dest: Path) -> Path:
         dest.mkdir(parents=True, exist_ok=True)
         adb("pull", device_path, str(dest))
     return target
-
-
-def remove_from_device(made: dict, output_dir) -> None:
-    adb("shell", f"rm -f '{DEVICE_DIR}/{made['name']}'", check=False)
-    # Only a folder this tool's archive could have produced.
-    if output_dir and output_dir.startswith(f"{OUTPUT_PARENT}/{PREFIX}"):
-        adb("shell", f"rm -rf '{output_dir}'", check=False)
 
 
 # ---------------------------------------------------------------- subcommands
@@ -240,40 +300,66 @@ def cmd_drive(args) -> None:
         made_all = generate(args.kinds, work)
     except ctl.Blocked as e:
         emit({"ok": False, "error": str(e), "next": "install 7-Zip, or pass --kinds without 7z"}, 2)
+    except RuntimeError as e:
+        emit({"ok": False, "error": str(e), "evidence": str(evidence)}, 1)
     for made in made_all:
-        log(f"drive: {made['name']}")
-        w = walk(made["name"], evidence)
-        app = w["app"] or {}
-        output_dir = app.get("output_dir")
-        pulled = work / made["kind"] / "pulled"
-        out = pull(output_dir, pulled / "out") if output_dir else pulled / "out" / "missing"
-        archive = pull(f"{DEVICE_DIR}/{made['name']}", pulled / "archive")
-        cmp = compare(made, out, archive)
-        ok = w["instrument_ok"] and bool(app.get("ok")) and app.get("grant_released") is True and cmp["ok"]
-        results.append({
-            "archive": made["name"],
-            "writer": made["writer"],
-            "bytes": made["bytes"],
-            "ok": ok,
-            "picked_by": app.get("picked_by"),
-            "output_dir": output_dir,
-            "grant_released": app.get("grant_released"),
-            "comparison": cmp,
-            "app": app,
-        })
-        if not args.keep:
-            remove_from_device(made, output_dir)
+        try:
+            results.append(drive_one(made, work, evidence, compare, args.keep))
+        except RuntimeError as e:
+            # One archive's adb failure is that archive's result, not the end of the run.
+            results.append({"archive": made["name"], "ok": False, "error": str(e)})
     ok = bool(results) and all(r["ok"] for r in results)
     summary = {"ok": ok, "engine": args.engine, "device": device_info(), "evidence": str(evidence), "results": results}
     (evidence / "result.json").write_text(json.dumps(summary, indent=2))
     emit(summary, 0 if ok else 1)
 
 
+def drive_one(made: dict, work: Path, evidence: Path, compare, keep: bool) -> dict:
+    log(f"drive: {made['name']}")
+    expected = expected_output(made["name"])
+    # generate checked it did not exist, so whatever is there now is the app's.
+    remember(expected)
+    w = walk(made["name"], evidence)
+    app = w["app"] or {}
+    output_dir = app.get("output_dir")
+    pulled = work / made["kind"] / "pulled"
+    # The comparison reads the folder the app should have used, not the
+    # one it reported, and a missing or different report fails the run.
+    out = pull(expected, pulled / "out")
+    archive = pull(f"{DEVICE_DIR}/{made['name']}", pulled / "archive")
+    cmp = compare(made, out, archive)
+    ok = (
+        w["instrument_ok"]
+        and bool(app.get("ok"))
+        and app.get("grant_released") is True
+        and output_dir == expected
+        and cmp["ok"]
+    )
+    result = {
+        "archive": made["name"],
+        "writer": made["writer"],
+        "bytes": made["bytes"],
+        "ok": ok,
+        "picked_by": app.get("picked_by"),
+        "output_dir": output_dir,
+        "output_dir_expected": expected,
+        "grant_released": app.get("grant_released"),
+        "comparison": cmp,
+        "app": app,
+    }
+    if not keep:
+        remove_from_device(f"{DEVICE_DIR}/{made['name']}")
+        remove_from_device(expected)
+    return result
+
+
 def cmd_cleanup(args) -> None:
-    adb("shell", f"rm -rf {DEVICE_DIR}", check=False)
-    adb("shell", f"rm -rf {OUTPUT_PARENT}/{PREFIX}*", check=False)
+    removed = []
+    for path in ledger():
+        remove_from_device(path)
+        removed.append(path)
     shutil.rmtree(scratch_root(), ignore_errors=True)
-    emit({"ok": True, "removed": [DEVICE_DIR, f"{OUTPUT_PARENT}/{PREFIX}*", str(scratch_root())]})
+    emit({"ok": True, "removed_from_device": removed, "removed_on_host": str(scratch_root())})
 
 
 def main() -> None:
