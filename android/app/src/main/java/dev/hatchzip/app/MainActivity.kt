@@ -26,7 +26,10 @@ import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.ProgressScreen
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The archive types the picker offers; many providers report archives as octet-stream. */
 private val ARCHIVE_TYPES = arrayOf(
@@ -96,11 +99,17 @@ private fun App(app: HatchZipApp, version: String) {
     val homeVm: HomeViewModel = viewModel(home) { HomeViewModel(app.engine, app.grants, Dispatchers.IO) }
     val top = nav.stack.last()
 
+    val scope = rememberCoroutineScope()
+
+    // Providers can be slow (a cloud one fetches first), so off the main thread.
     fun open(uri: Uri, takeGrant: Boolean, continuing: Boolean) {
-        try {
-            nav.push(Screen.Check(app.documents.open(uri, takeGrant, continuing)))
-        } catch (e: Exception) {
-            homeVm.showMessage(e.message ?: "The archive could not be opened.")
+        scope.launch {
+            try {
+                val picked = withContext(Dispatchers.IO) { app.documents.open(uri, takeGrant, continuing) }
+                nav.push(Screen.Check(picked))
+            } catch (e: Exception) {
+                homeVm.showMessage(e.message ?: "The archive could not be opened.")
+            }
         }
     }
 

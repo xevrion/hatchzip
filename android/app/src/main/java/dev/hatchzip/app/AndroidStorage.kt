@@ -37,6 +37,7 @@ class Documents(private val resolver: ContentResolver) {
      * message the person can act on when the provider gives less than that.
      */
     fun open(uri: Uri, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+        val name = displayName(uri)
         if (takeGrant) {
             try {
                 resolver.takePersistableUriPermission(uri, READ_WRITE)
@@ -44,9 +45,26 @@ class Documents(private val resolver: ContentResolver) {
                 throw IllegalStateException("This app can't change that file. Copy the archive to this phone first.", e)
             }
         }
-        val pfd = resolver.openFileDescriptor(uri, "rw")
-            ?: throw IllegalStateException("The archive could not be opened.")
-        return PickedArchive(pfd.detachFd(), uri.toString(), displayName(uri), continuing)
+        val pfd = try {
+            resolver.openFileDescriptor(uri, "rw")
+        } catch (e: Exception) {
+            if (takeGrant) releaseQuietly(uri)
+            throw IllegalStateException("The archive could not be opened.", e)
+        }
+        if (pfd == null) {
+            if (takeGrant) releaseQuietly(uri)
+            throw IllegalStateException("The archive could not be opened.")
+        }
+        // Nothing can fail after this, so the descriptor always reaches the engine.
+        return PickedArchive(pfd.detachFd(), uri.toString(), name, continuing)
+    }
+
+    private fun releaseQuietly(uri: Uri) {
+        try {
+            resolver.releasePersistableUriPermission(uri, READ_WRITE)
+        } catch (_: SecurityException) {
+            // Never held; nothing to give back.
+        }
     }
 
     private fun displayName(uri: Uri): String =

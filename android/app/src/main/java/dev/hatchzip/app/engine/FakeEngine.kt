@@ -101,8 +101,9 @@ class FakeEngine(
     override fun cancel(run: RunId) {
         synchronized(lock) {
             val r = runs[run.id] ?: return
-            if (r.state != RunState.Running) return
+            // Settle first: a run that already ended stays finished or failed.
             r.base = doneOf(r)
+            if (r.state != RunState.Running) return
             r.state = RunState.Paused
         }
     }

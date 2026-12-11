@@ -137,6 +137,83 @@ class ViewModelTest {
     }
 
     @Test
+    fun leavingCheckBeforeTheArchiveOpensStillClosesIt() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        check(picked(3, "photos.zip", 100 * MB), grants)
+
+        // Back before the engine has even been asked to open the archive.
+        store.clear()
+        runCurrent()
+
+        assertEquals(listOf(3), descriptors.closed)
+        assertTrue(grants.held.isEmpty())
+    }
+
+    @Test
+    fun leavingCheckWhileTheRunStartsPausesItAndKeepsItsGrant() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val vm = check(picked(3, "photos.zip", 100 * MB), grants)
+        runCurrent()
+        var handedOver = false
+        vm.extract { handedOver = true }
+
+        // Back after Extract, before start has returned.
+        store.clear()
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+
+        assertFalse(handedOver)
+        val run = engine.listRuns().single()
+        assertEquals(RunState.Paused, engine.progress(run.run).state)
+        assertEquals(listOf(3), descriptors.closed)
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun pickingAnUnfinishedRunsArchiveAgainKeepsItsGrantOnLeaving() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val first = started(picked(3, "photos.zip", 100 * MB), grants)
+        engine.cancel(first.run)
+        engine.release(first.archive)
+
+        // Picked through the picker rather than Continue, then left.
+        val other = ViewModelStore()
+        other.create { CheckViewModel(engine, grants, dispatcher, picked(4, "photos.zip", 100 * MB), PARENT) }
+        runCurrent()
+        other.clear()
+
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun cancellingARunThatAlreadyEndedLeavesItFinished() = runTest(dispatcher) {
+        val run = started(picked(3, "photos.zip", 100 * MB), TestGrants())
+        advanceTimeBy(5_000)
+
+        engine.cancel(run.run)
+
+        assertEquals(RunState.Finished, engine.progress(run.run).state)
+        assertTrue(engine.listRuns().isEmpty())
+    }
+
+    @Test
+    fun leavingProgressPausesTheRun() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val run = started(picked(3, "photos.zip", 100 * MB), grants)
+        val progress = ViewModelStore()
+        progress.create { ProgressViewModel(engine, grants, dispatcher, run) }
+        advanceTimeBy(500)
+        runCurrent()
+
+        progress.clear()
+
+        assertEquals(RunState.Paused, engine.progress(run.run).state)
+        assertEquals(listOf(3), descriptors.closed)
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
     fun progressRunsToTheEndThenReleasesEverything() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/photos.zip")
         val run = started(picked(3, "photos.zip", 100 * MB), grants)
@@ -189,7 +266,7 @@ class ViewModelTest {
     }
 
     @Test
-    fun aFailedRunShowsTheErrorAndCanBeContinuedLater() = runTest(dispatcher) {
+    fun aFailedRunShowsTheErrorAndStaysListed() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/broken.zip")
         val run = started(picked(3, "broken.zip", 100 * MB), grants)
         val vm = store.create { ProgressViewModel(engine, grants, dispatcher, run) }

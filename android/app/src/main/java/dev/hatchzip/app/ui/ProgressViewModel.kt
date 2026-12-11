@@ -9,6 +9,7 @@ import dev.hatchzip.app.engine.Progress
 import dev.hatchzip.app.engine.RunState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ProgressState(
     val displayName: String,
@@ -43,7 +45,8 @@ class ProgressViewModel(
     val state: StateFlow<ProgressState> = _state.asStateFlow()
 
     private var polling: Job? = null
-    private var released = false
+    private val released = AtomicBoolean(false)
+    private val settled = AtomicBoolean(false)
 
     init {
         poll()
@@ -64,9 +67,14 @@ class ProgressViewModel(
         }
     }
 
-    private suspend fun settle(state: RunState) {
+    // NonCancellable: once the run has stopped, its end is recorded even if
+    // the person leaves the screen at that moment.
+    private suspend fun settle(state: RunState) = withContext(io + NonCancellable) { settleNow(state) }
+
+    private fun settleNow(state: RunState) {
         when (state) {
-            RunState.Finished -> withContext(io) {
+            RunState.Finished -> {
+                if (!settled.compareAndSet(false, true)) return
                 val r = engine.finish(run.run)
                 if (r is EngineResult.Err) _state.update { it.copy(message = r.error.message) }
                 releaseArchive()
@@ -75,15 +83,13 @@ class ProgressViewModel(
             }
             // A failed or paused run keeps its journal and its grant, so it
             // can be continued or restored from the Start screen.
-            RunState.Failed, RunState.Paused -> withContext(io) { releaseArchive() }
+            RunState.Failed, RunState.Paused -> releaseArchive()
             RunState.Running -> Unit
         }
     }
 
     private fun releaseArchive() {
-        if (released) return
-        released = true
-        engine.release(run.archive)
+        if (released.compareAndSet(false, true)) engine.release(run.archive)
     }
 
     fun pause() {
@@ -96,7 +102,11 @@ class ProgressViewModel(
         // Leaving the screen does not stop the run in the final design (the
         // service owns it). Until then, leaving pauses it so nothing runs
         // unwatched.
-        if (_state.value.progress.state == RunState.Running) engine.cancel(run.run)
+        // The cancel is a flag the engine reads at its next batch boundary,
+        // cheap enough for the main thread. Asked of the engine, not of the
+        // last poll, which can be 250 ms old.
+        engine.cancel(run.run)
+        settleNow(engine.progress(run.run).state)
         releaseArchive()
     }
 }
