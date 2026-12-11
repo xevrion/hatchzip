@@ -4686,9 +4686,11 @@ impl Run<'_> {
         let storage = Arc::try_unwrap(storage)
             .map_err(|_| anyhow!("archive still in use at the end of extraction"))?;
         if journal.leave_archive {
-            // The front end deletes it; what is left of it goes now, so the
-            // journal's word that it holds nothing is true.
-            storage.set_len(0).context("emptying the archive")?;
+            // The front end deletes it; what is left of it goes now, and is
+            // flushed, so the journal's word that it holds nothing is true.
+            // It is one file (see `Journal::create`), which `cut_to` cuts
+            // through the handle the run holds.
+            storage.cut_to(0).context("emptying the archive")?;
             drop(storage);
             return mark_emptied(&mut journal, &paths).map(|()| done);
         }
@@ -5381,21 +5383,18 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
-        for (i, (part, _)) in journal.parts.iter().enumerate() {
-            let emptied = if i == 0 {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(part)
-                    .and_then(|file| file.set_len(0).and_then(|()| file.sync_all()))
-            } else {
-                fs::remove_file(part)
-            };
-            match emptied {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("emptying {}", part.display()));
-                }
-                _ => {}
+        // It is one file (see `Journal::create`). A link put at its name
+        // since is not followed: what it points to was never the archive.
+        let part = &journal.parts[0].0;
+        let emptied = platform::open_existing_no_follow(part).and_then(|file| {
+            platform::set_len_now(&file, 0)?;
+            file.sync_all()
+        });
+        match emptied {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("emptying {}", part.display()));
             }
+            _ => {}
         }
         mark_emptied(journal, paths)?;
         return Ok(done);

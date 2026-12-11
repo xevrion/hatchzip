@@ -1066,12 +1066,13 @@ impl Journal {
     pub fn create(paths: &Paths, storage: &Storage, plan: Plan) -> Result<Self> {
         let parts = storage.record();
         let names = names_to_record(plan.names);
-        // A kept archive is never emptied, a pack's restore deletes its own,
-        // and selected volumes keep a version of their own.
-        if plan.leave_archive && (plan.keep || plan.shared || storage.selected_volumes()) {
+        // A kept archive is never emptied and a pack's restore deletes its
+        // own. A front end that deletes the archive holds one file, so a set
+        // of volumes is never left to it.
+        if plan.leave_archive && (plan.keep || plan.shared || parts.len() > 1) {
             bail!(
-                "an archive that is kept, put back by a pack or in several folders cannot be \
-                 left for the caller to delete. Nothing was modified"
+                "only a whole archive in one file, extracted in place, can be left for the \
+                 caller to delete. Nothing was modified"
             );
         }
         let version = if storage.selected_volumes() {
@@ -1233,7 +1234,7 @@ impl Journal {
         if journal.emptied != emptied
             || (emptied && (!journal.done || !journal.leave_archive || sevenz_point))
             || (journal.leave_archive
-                && (journal.keep || journal.shared || journal.selected_volumes()))
+                && (journal.keep || journal.shared || journal.parts.len() > 1))
         {
             bail!("{} is damaged", paths.journal.display());
         }
@@ -1790,7 +1791,8 @@ mod tests {
             // A kept archive is never emptied.
             write_with(dir, KEEP_VERSION, r#","keep":true,"leave_archive":true"#),
         ] {
-            assert!(Journal::load(&refused).is_err());
+            let err = Journal::load(&refused).err().unwrap();
+            assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
         }
     }
 

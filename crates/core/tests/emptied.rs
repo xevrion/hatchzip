@@ -278,9 +278,57 @@ fn finishing_refuses_a_run_that_is_not_emptied() {
     crashes(root, "start", "after-extract");
     let out = spawn(root, "finish", None);
     assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("is not emptied"), "{said}");
     let (_, paths) = session::locate(&archive(root)).unwrap();
     assert!(paths.journal.exists());
     assert!(fs::metadata(archive(root)).unwrap().len() > 0);
+}
+
+/// Killed after the front end deleted the file, before it finished: the
+/// next start finds the archive gone and still only finishes.
+#[test]
+fn a_kill_after_the_deletion_resumes_into_finishing() {
+    let dir = setup();
+    let root = dir.path();
+    succeeds(root, "start");
+    fs::remove_file(archive(root)).unwrap();
+    succeeds(root, "reopen");
+    assert_eq!(journal_json(root)["emptied"], true);
+    assert_eq!(extracted(&output(root)), sources());
+    succeeds(root, "finish");
+    no_progress_files(root);
+}
+
+/// A front end that deletes the archive holds one file, so a set of
+/// volumes is refused before anything is touched.
+#[test]
+fn a_set_of_volumes_is_not_left_to_the_front_end() {
+    let dir = setup();
+    let root = dir.path();
+    let whole = archive(root);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    let cut = bytes.len() / 2;
+    fs::write(root.join("in").join("data.zip.001"), &bytes[..cut]).unwrap();
+    fs::write(root.join("in").join("data.zip.002"), &bytes[cut..]).unwrap();
+    let out = spawn(root, "split", None);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read(root.join("in").join("data.zip.001")).unwrap(),
+        &bytes[..cut]
+    );
+    assert_eq!(
+        fs::read(root.join("in").join("data.zip.002")).unwrap(),
+        &bytes[cut..]
+    );
+    let left: Vec<_> = fs::read_dir(root.join("in")).unwrap().collect();
+    assert_eq!(left.len(), 2, "only the two parts are there");
 }
 
 /// The entry point of every child process; does nothing in the parent.
@@ -290,6 +338,21 @@ fn child() {
         return;
     };
     let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+    if action == "split" {
+        let (primary, paths) = session::locate(&root.join("in").join("data.zip.001")).unwrap();
+        let reads = Default::default();
+        let destination = Destination::Named(output(&root));
+        let state = session::open(&primary, &paths, destination, None, true, None, &reads);
+        let State::Fresh(job, out) = state.unwrap() else {
+            panic!("a new set opens fresh");
+        };
+        let err = session::begin_leaving_archive(&job, &paths, out, None)
+            .err()
+            .expect("a set is refused");
+        assert!(format!("{err:#}").contains("one file"), "{err:#}");
+        assert!(!paths.any_exist());
+        return;
+    }
     let (primary, paths) = session::locate(&archive(&root)).unwrap();
     if action == "finish" {
         if let Err(e) = engine::finish_emptied(&paths) {
