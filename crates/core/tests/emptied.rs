@@ -17,10 +17,13 @@ use hatchzip_core::session::{self, Output as Destination, State};
 const CHILD: &str = "HATCHZIP_EMPTIED_CHILD";
 const ROOT: &str = "HATCHZIP_EMPTIED_ROOT";
 
-/// What the archive holds: a few files of different sizes, in folders, and
-/// an empty one.
-fn sources() -> BTreeMap<PathBuf, Vec<u8>> {
+/// What the archive in `root` holds: a few files of different sizes, in
+/// folders, and an empty one, unless the archive is empty.
+fn sources(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
+    if kind(root) == "empty" {
+        return files;
+    }
     let mut seed = 0x9e37_79b9_u32;
     for (i, size) in [70_000usize, 1, 4096, 300_000, 0, 12_345, 65_536, 999]
         .into_iter()
@@ -45,14 +48,18 @@ fn sources() -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-fn write_zip(path: &Path) {
-    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+fn write_zip(root: &Path) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(archive(root)).unwrap());
+    if kind(root) == "empty" {
+        zip.finish().unwrap();
+        return;
+    }
     // Folder entries with a mode, which are set at the very end.
     for dir in ["a/", "a/b/", "c/"] {
         let options = zip::write::SimpleFileOptions::default().unix_permissions(0o750);
         zip.add_directory(dir, options).unwrap();
     }
-    for (i, (name, bytes)) in sources().iter().enumerate() {
+    for (i, (name, bytes)) in sources(root).iter().enumerate() {
         let method = if i % 2 == 0 {
             zip::CompressionMethod::Stored
         } else {
@@ -65,8 +72,36 @@ fn write_zip(path: &Path) {
     zip.finish().unwrap();
 }
 
+fn write_tar(root: &Path) {
+    let mut tar = tar::Builder::new(fs::File::create(archive(root)).unwrap());
+    for dir in ["a/", "a/b/", "c/"] {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(0o750);
+        header.set_mtime(1_700_000_000);
+        header.set_size(0);
+        tar.append_data(&mut header, dir, std::io::empty()).unwrap();
+    }
+    for (name, bytes) in sources(root) {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_mtime(1_700_000_000);
+        header.set_size(bytes.len() as u64);
+        tar.append_data(&mut header, name, bytes.as_slice())
+            .unwrap();
+    }
+    tar.finish().unwrap();
+}
+
+/// What the test in `root` extracts: `zip`, `tar` or `empty`, a ZIP with
+/// no entries.
+fn kind(root: &Path) -> String {
+    fs::read_to_string(root.join("kind")).unwrap()
+}
+
 fn archive(root: &Path) -> PathBuf {
-    root.join("in").join("data.zip")
+    let ext = if kind(root) == "tar" { "tar" } else { "zip" };
+    root.join("in").join(format!("data.{ext}"))
 }
 
 fn output(root: &Path) -> PathBuf {
@@ -74,9 +109,18 @@ fn output(root: &Path) -> PathBuf {
 }
 
 fn setup() -> tempfile::TempDir {
+    setup_kind("zip")
+}
+
+fn setup_kind(kind: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("in")).unwrap();
-    write_zip(&archive(dir.path()));
+    fs::write(dir.path().join("kind"), kind).unwrap();
+    if kind == "tar" {
+        write_tar(dir.path());
+    } else {
+        write_zip(dir.path());
+    }
     dir
 }
 
@@ -93,7 +137,9 @@ fn extracted(out: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     let mut found = BTreeMap::new();
-    visit(out, out, &mut found);
+    if out.exists() {
+        visit(out, out, &mut found);
+    }
     found
 }
 
@@ -159,7 +205,7 @@ fn no_progress_files(root: &Path) {
 /// name with no byte in it, and a journal saying exactly that, in a version
 /// older builds refuse.
 fn assert_emptied(root: &Path) {
-    assert_eq!(extracted(&output(root)), sources());
+    assert_eq!(extracted(&output(root)), sources(root));
     let archive = archive(root);
     assert_eq!(
         fs::metadata(&archive)
@@ -181,19 +227,59 @@ fn delete_and_finish(root: &Path) {
     fs::remove_file(archive(root)).unwrap();
     succeeds(root, "finish");
     no_progress_files(root);
-    assert_eq!(extracted(&output(root)), sources());
+    assert_eq!(extracted(&output(root)), sources(root));
 }
 
 #[test]
 fn a_run_left_to_its_front_end_stops_at_emptied() {
+    for kind in ["zip", "tar", "empty"] {
+        let dir = setup_kind(kind);
+        let root = dir.path();
+        succeeds(root, "start");
+        assert_emptied(root);
+        // Opening it again finds nothing to do but finish, and changes
+        // nothing.
+        succeeds(root, "reopen");
+        assert_emptied(root);
+        delete_and_finish(root);
+    }
+}
+
+/// From its first journal on, a run left to its front end is version 16,
+/// so no older build ever finishes it by deleting the archive by its path.
+#[test]
+fn a_run_left_to_its_front_end_is_version_16_throughout() {
+    for kind in ["zip", "tar"] {
+        for point in ["after-extract", "after-journal"] {
+            let dir = setup_kind(kind);
+            let root = dir.path();
+            crashes(root, "start", point);
+            let journal = journal_json(root);
+            assert_eq!(journal["version"], 16, "{kind} {point}: {journal}");
+            assert_eq!(journal["leave_archive"], true, "{kind} {point}: {journal}");
+            assert!(
+                journal.get("emptied").is_none(),
+                "{kind} {point}: {journal}"
+            );
+        }
+    }
+}
+
+/// A run without the option writes the journal it always did.
+#[test]
+fn a_run_without_the_option_writes_no_new_field() {
     let dir = setup();
     let root = dir.path();
-    succeeds(root, "start");
-    assert_emptied(root);
-    // Opening it again finds nothing to do but finish, and changes nothing.
-    succeeds(root, "reopen");
-    assert_emptied(root);
-    delete_and_finish(root);
+    crashes(root, "desktop", "after-extract");
+    let journal = journal_json(root);
+    assert!(journal["version"].as_u64().unwrap() < 16, "{journal}");
+    for field in ["leave_archive", "emptied"] {
+        assert!(journal.get(field).is_none(), "{field}: {journal}");
+    }
+    succeeds(root, "desktop-resume");
+    assert!(!archive(root).exists());
+    no_progress_files(root);
+    assert_eq!(extracted(&output(root)), sources(root));
 }
 
 #[test]
@@ -239,11 +325,35 @@ fn a_kill_after_the_last_commit_resumes_into_emptied() {
     crashes(root, "start", "after-journal");
     let journal = journal_json(root);
     assert_eq!(journal["done"], true, "{journal}");
+    assert_eq!(journal["version"], 16, "{journal}");
     assert!(journal.get("emptied").is_none(), "{journal}");
     assert!(fs::metadata(archive(root)).unwrap().len() > 0);
     succeeds(root, "reopen");
     assert_emptied(root);
     delete_and_finish(root);
+}
+
+/// Killed after the last commit, then a hard link to another file put at
+/// the archive's name: that file is not cut.
+#[test]
+fn a_resume_does_not_empty_a_file_with_another_name() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "after-journal");
+    let other = root.join("other.bin");
+    fs::write(&other, b"not the archive").unwrap();
+    fs::remove_file(archive(root)).unwrap();
+    fs::hard_link(&other, archive(root)).unwrap();
+    let out = spawn(root, "reopen", None);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("has another name"), "{said}");
+    assert_eq!(fs::read(&other).unwrap(), b"not the archive");
+    assert!(journal_json(root).get("emptied").is_none());
 }
 
 /// Killed while the folders and links are made at the end, which a resume
@@ -267,7 +377,7 @@ fn a_run_without_the_option_deletes_the_archive() {
     succeeds(root, "desktop");
     assert!(!archive(root).exists());
     no_progress_files(root);
-    assert_eq!(extracted(&output(root)), sources());
+    assert_eq!(extracted(&output(root)), sources(root));
 }
 
 /// Only an emptied run is finished this way.
@@ -295,7 +405,7 @@ fn a_kill_after_the_deletion_resumes_into_finishing() {
     fs::remove_file(archive(root)).unwrap();
     succeeds(root, "reopen");
     assert_eq!(journal_json(root)["emptied"], true);
-    assert_eq!(extracted(&output(root)), sources());
+    assert_eq!(extracted(&output(root)), sources(root));
     succeeds(root, "finish");
     no_progress_files(root);
 }
@@ -383,12 +493,25 @@ fn child() {
             (job, journal)
         }
         State::Resume(job, journal) => {
-            assert_eq!(action, "reopen");
+            assert!(
+                matches!(action.as_str(), "reopen" | "desktop-resume"),
+                "{action}"
+            );
             session::clear_uncommitted(&job, &journal.output).unwrap();
             (job, journal)
         }
         State::Orphan(mut journal) => {
             assert_eq!(action, "reopen");
+            if journal.emptied {
+                // The front end's part: anything else that opens it, as the
+                // command line and the desktop app do, is told whose it is
+                // instead of reporting an extraction that finished.
+                let err = engine::finish_orphaned(&mut journal, &paths)
+                    .err()
+                    .expect("an emptied run is not finished here");
+                assert!(format!("{err:#}").contains("left for the app"), "{err:#}");
+                return;
+            }
             engine::finish_orphaned(&mut journal, &paths).unwrap();
             assert!(journal.emptied);
             return;
