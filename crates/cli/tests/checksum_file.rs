@@ -145,6 +145,45 @@ fn binary_mode_lines_are_read() {
     assert_tree(&out, &files());
 }
 
+/// Windows PowerShell 5.1 saves `"<hash>  game.tar" > game.tar.sha256` as
+/// UTF-16. Read as UTF-8 it listed nothing, and the run went on unchecked.
+#[test]
+fn a_file_saved_as_utf16_is_read() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let before = snapshot(&archive);
+    let sums = tmp.path().join("game.tar.sha256");
+    let out = tmp.path().join("out");
+    let utf16 = |line: String| -> Vec<u8> {
+        [0xff, 0xfe]
+            .into_iter()
+            .chain(line.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect()
+    };
+
+    fs::write(
+        &sums,
+        utf16(format!("{}  game.tar\r\n", hex(b"something else"))),
+    )
+    .unwrap();
+    assert_refused(
+        &run(&archive, &out, &[], &[]),
+        &before,
+        &out,
+        &["game.tar.sha256"],
+    );
+
+    fs::write(&sums, utf16(format!("{}  game.tar\r\n", hex(&before[0].1)))).unwrap();
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(
+        stdout(&done).contains("SHA-256 matches"),
+        "{}",
+        stdout(&done)
+    );
+    assert_tree(&out, &files());
+}
+
 #[test]
 fn a_file_that_does_not_list_the_archive_is_not_used() {
     let tmp = TempDir::new().unwrap();

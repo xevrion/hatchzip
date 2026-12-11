@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::archive::storage::{Reads, Storage, split_zip_last};
+use crate::fsutil::text_of;
 
 /// An entry parsed from an `.sfv` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +115,7 @@ pub(crate) fn find_sfv(storage: &Storage) -> Option<(PathBuf, Vec<SfvEntry>)> {
         if path.is_file()
             && let Ok(bytes) = fs::read(path)
         {
-            let content = String::from_utf8_lossy(&bytes);
+            let content = text_of(&bytes);
             let entries = parse_sfv(&content);
             if entries_match_archive(&entries, parts) {
                 return Some((path.clone(), entries));
@@ -575,6 +576,30 @@ valid.zip 0A1B2C3D
         let archive = dir.path().join("lone.zip");
         fs::write(&archive, b"damaged").unwrap();
         fs::write(dir.path().join("lone.sfv"), "\u{feff}lone.zip 00000000\r\n").unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        let error = check_volumes(&storage).unwrap_err().to_string();
+        assert!(
+            error.contains("lone.zip does not match its CRC-32"),
+            "{error}"
+        );
+    }
+
+    /// Windows PowerShell 5.1 saves `>` and `Out-File` output as UTF-16.
+    /// Read as UTF-8 nothing in it matched, so the volumes went unchecked.
+    #[test]
+    fn a_utf16_sfv_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("lone.zip");
+        fs::write(&archive, b"damaged").unwrap();
+        let bytes: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain(
+                "lone.zip 00000000\r\n"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
+        fs::write(dir.path().join("lone.sfv"), bytes).unwrap();
         let storage = Storage::open(&archive, false).unwrap();
         let error = check_volumes(&storage).unwrap_err().to_string();
         assert!(
