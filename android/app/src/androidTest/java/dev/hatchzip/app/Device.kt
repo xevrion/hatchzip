@@ -10,6 +10,8 @@ import android.provider.DocumentsContract
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.json.JSONObject
@@ -101,6 +103,29 @@ object Device {
     fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+
+    /**
+     * Clicks the first match within [timeoutMs]. The picker redraws its lists
+     * as they load, so a match found a moment ago can be gone by the click;
+     * that is retried with a fresh match, not treated as a failure.
+     */
+    fun click(selector: BySelector, timeoutMs: Long = 10_000): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val found = ui.wait(Until.findObject(selector), 1_000) ?: continue
+            try {
+                found.click()
+                return true
+            } catch (_: StaleObjectException) {
+                // Redrawn between finding and clicking: look again.
+            }
+        }
+        return false
+    }
+
+    /** URI grants Android holds that mention the app's package, from `dumpsys activity permissions`. */
+    fun grantDump(): String =
+        shell("dumpsys activity permissions").lines().filter { PACKAGE in it || "hatchzip" in it }.joinToString("\n").take(1500)
 
     /** Starts the app on its Start screen, as a fresh task. */
     fun launchApp() {

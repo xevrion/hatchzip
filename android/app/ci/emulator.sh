@@ -47,6 +47,8 @@ status=0
 adb logcat -c
 instrument GrantRoutesTest grant-routes || status=1
 lines | tee "$out/grant-routes.jsonl"
+# The whole log, for why a route was refused (ActivityManager, UriGrantsManager).
+adb logcat -d >"$out/logcat-grant-routes.txt"
 {
     echo "### Grant routes, API $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
     echo
@@ -58,6 +60,7 @@ lines | tee "$out/grant-routes.jsonl"
 adb logcat -c
 instrument WalkTest walk || status=1
 lines | tee "$out/walk.jsonl"
+adb logcat -d >"$out/logcat-walk.txt"
 
 # The driver, once, on archives it generates. FakeEngine writes nothing, so
 # the fake comparison checks that and that the archive is untouched.

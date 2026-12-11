@@ -26,7 +26,7 @@ object SystemPicker {
             error("$name is not in the picker")
         }
         repeat(2) {
-            ui.findObject(By.text(name))?.click()
+            Device.click(By.text(name), 3_000)
             if (ui.wait(Until.gone(PICKER), 3_000)) return "tap"
         }
         repeat(40) {
@@ -46,17 +46,14 @@ object SystemPicker {
     private fun showFile(name: String): Boolean {
         val ui = Device.ui
         if (ui.wait(Until.hasObject(By.text(name)), 4_000)) return true
-        if (openFolder()) return ui.wait(Until.hasObject(By.text(name)), 5_000)
-        // The list of places: a drawer on a phone-sized screen.
-        ui.findObject(By.desc("Show roots"))?.click()
-        ui.wait(Until.findObject(By.text("Downloads")), 5_000)?.click() ?: return false
-        if (!openFolder()) return false
-        return ui.wait(Until.hasObject(By.text(name)), 5_000)
+        if (Device.click(By.text(Device.FOLDER), 3_000)) return ui.wait(Until.hasObject(By.text(name)), 5_000)
+        // A file the shell made is often not in Recent: go to Downloads in
+        // the list of places, a drawer on a phone-sized screen.
+        if (!ui.hasObject(DOWNLOADS_ROOT)) Device.click(By.desc("Show roots"), 3_000)
+        if (!Device.click(DOWNLOADS_ROOT, 5_000)) return false
+        if (!Device.click(By.text(Device.FOLDER), 10_000)) return false
+        return ui.wait(Until.hasObject(By.text(name)), 10_000)
     }
 
-    private fun openFolder(): Boolean {
-        val folder = Device.ui.wait(Until.findObject(By.text(Device.FOLDER)), 3_000) ?: return false
-        folder.click()
-        return true
-    }
+    private val DOWNLOADS_ROOT: BySelector = By.res("android:id/title").text("Downloads")
 }

@@ -35,7 +35,7 @@ class WalkTest {
             Device.screenshot("walk-1-start")
 
             step = "pick"
-            ui.findObject(By.text("Pick an archive")).click()
+            assertTrue("No Pick an archive button", Device.click(By.text("Pick an archive")))
             result["picked_by"] = SystemPicker.pick(name)
 
             step = "check"
@@ -44,7 +44,7 @@ class WalkTest {
             Device.screenshot("walk-2-check")
 
             step = "extract"
-            ui.findObject(By.text("Extract")).click()
+            assertTrue("No Extract button", Device.click(By.text("Extract")))
             val finished = ui.wait(Until.findObject(By.text("Finished")), 120_000)
             Device.screenshot("walk-3-progress")
             assertNotNull("The run did not finish", finished)
@@ -52,7 +52,7 @@ class WalkTest {
             result["state"] = "Finished"
 
             step = "done"
-            ui.findObject(By.text("Done")).click()
+            assertTrue("No Done button", Device.click(By.text("Done")))
             assertNotNull("Done did not go back to the Start screen", ui.wait(Until.findObject(By.text("Pick an archive")), 10_000))
             Device.screenshot("walk-4-done")
             val released = !Device.hasPersistedGrant(uri)

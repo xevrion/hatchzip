@@ -34,6 +34,7 @@ class GrantRoutesTest {
         val name = "route-a-shell.bin"
         val sha = Device.makeShared(name, 64)
         val uri = Device.sharedDocument(name)
+        Device.launchApp()
         val out = Device.shell(viewCommand(uri))
         record("a-shell", uri, sha, out)
     }
@@ -43,6 +44,7 @@ class GrantRoutesTest {
         val name = "route-a-root.bin"
         val sha = Device.makeShared(name, 64)
         val uri = Device.sharedDocument(name)
+        Device.launchApp()
         val out = Device.shell("su 0 " + viewCommand(uri))
         record("a-root", uri, sha, out)
     }
@@ -51,6 +53,7 @@ class GrantRoutesTest {
     fun testPackageProvider() {
         val name = "route-b.bin"
         val uri = TestDocuments.uri(name)
+        Device.launchApp()
         val out = Device.shell("am start -W -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name")
         record("b-test-provider", uri, Device.sha256(TestDocuments.content(name)), out)
     }
@@ -61,7 +64,7 @@ class GrantRoutesTest {
         val sha = Device.makeShared(name, 64)
         val uri = Device.sharedDocument(name)
         Device.launchApp()
-        Device.ui.findObject(By.text("Pick an archive")).click()
+        Device.click(By.text("Pick an archive"))
         val how = runCatching { SystemPicker.pick(name) }
         // The app takes the grant itself when it gets the document back.
         Device.ui.wait(Until.findObject(By.text("Extract")), 15_000)
@@ -76,9 +79,14 @@ class GrantRoutesTest {
     /**
      * Follows the grant as far as it goes: was it given, can the app persist
      * it, can it open the document "rw", and are the bytes the ones written.
+     *
+     * The app was started before the command, and the command opens it again:
+     * the Start screen's refresh releases persisted grants no run holds, so
+     * the grant is persisted only after that refresh has had its turn.
      */
     private fun record(route: String, uri: Uri, expectedSha: String, how: String, appTookGrant: Boolean = false) {
-        if (!appTookGrant) Device.waitForStart()
+        if (!appTookGrant) Thread.sleep(3_000)
+        val grantsHeld = Device.grantDump()
         var granted = false
         val deadline = System.currentTimeMillis() + 10_000
         while (!granted && System.currentTimeMillis() < deadline) {
@@ -106,6 +114,7 @@ class GrantRoutesTest {
                 "bytes_match" to (sha == expectedSha),
                 "problem" to problem,
                 "command_output" to how.take(600),
+                "uri_grants" to grantsHeld,
             ),
         )
     }
