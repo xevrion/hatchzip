@@ -60,11 +60,13 @@ fn main() -> ExitCode {
     };
     let ui = main_window::build(None, &drops, settings, None).expect("building the main window");
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
-    let stem = archive
+    let Some(stem) = archive
         .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        eprintln!("usage: names_drive <archive> <shots> [encoding]");
+        return ExitCode::from(2);
+    };
     (drops
         .on_drop
         .borrow()
@@ -92,7 +94,7 @@ fn main() -> ExitCode {
         });
         // The list is a popup drawn at its own place, so the click goes to
         // the entry where the popup puts it.
-        let _ = ui.window().take_snapshot();
+        draw(&ui);
         let Some(entry) = ElementHandle::find_by_accessible_label(&ui, label).next() else {
             return report.print(&ui, "no such entry in the list");
         };
@@ -160,7 +162,7 @@ impl Report {
 
 /// What the encoding list shows, or `None` when there is no list.
 fn shown(ui: &MainWindow) -> Option<String> {
-    let _ = ui.window().take_snapshot();
+    draw(ui);
     ElementHandle::find_by_accessible_label(ui, LIST)
         .next()
         .and_then(|e| e.accessible_value())
@@ -219,11 +221,10 @@ fn wait_until(limit: Duration, done: impl Fn() -> bool + 'static) -> bool {
     let timer = Timer::default();
     let o = ok.clone();
     timer.start(TimerMode::Repeated, Duration::from_millis(5), move || {
-        if done() {
-            o.set(true);
-            let _ = slint::quit_event_loop();
-        } else if start.elapsed() > limit {
-            let _ = slint::quit_event_loop();
+        let finished = done();
+        if finished || start.elapsed() > limit {
+            o.set(finished);
+            slint::quit_event_loop().expect("stopping the event loop");
         }
     });
     while !ok.get() && start.elapsed() <= limit {
@@ -234,7 +235,7 @@ fn wait_until(limit: Duration, done: impl Fn() -> bool + 'static) -> bool {
 
 /// Clicks the middle of the control with this accessible label.
 fn click(ui: &MainWindow, label: &str) {
-    let _ = ui.window().take_snapshot();
+    draw(ui);
     let Some(element) = ElementHandle::find_by_accessible_label(ui, label).next() else {
         panic!("no control labelled {label:?}");
     };
@@ -251,5 +252,11 @@ fn click(ui: &MainWindow, label: &str) {
         position,
         button: PointerEventButton::Left,
     });
-    let _ = ui.window().take_snapshot();
+    draw(ui);
+}
+
+/// Draws the window, which lays it out, popups included, so a search by
+/// label finds what a person would see.
+fn draw(ui: &MainWindow) {
+    ui.window().take_snapshot().expect("drawing the window");
 }

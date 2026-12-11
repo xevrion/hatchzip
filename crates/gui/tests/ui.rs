@@ -2948,7 +2948,8 @@ fn pick_encoding(ui: &MainWindow, label: &str) {
     });
     // The list is a popup drawn at its own place, so the click goes to the
     // entry where the popup puts it, not to its position in the layout.
-    let _ = ui.window().take_snapshot();
+    // Drawing lays the popup out first.
+    ui.window().take_snapshot().unwrap();
     let entry = ElementHandle::find_by_accessible_label(ui, label)
         .next()
         .unwrap_or_else(|| panic!("no entry {label} in the list"));
@@ -3047,10 +3048,21 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 
     // Names marked as UTF-8 say their encoding; there is nothing to pick.
-    let flagged = make_zip(dir.path());
+    // The zip crate sets the flag for any name that isn't ASCII.
+    let flagged = dir.path().join("flagged.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&flagged).unwrap());
+    w.start_file(
+        "日本語ファイル.txt",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    w.write_all(b"flagged").unwrap();
+    w.finish().unwrap();
     let ui = open_in_window(&flagged);
+    assert_eq!(row_names(&ui), ["日本語ファイル.txt"]);
     assert_eq!(ui.get_names_index(), -1);
-    let _ = ui.window().take_snapshot().unwrap();
+    // Drawn, so the search sees the laid-out window.
+    ui.window().take_snapshot().unwrap();
     assert!(
         ElementHandle::find_by_accessible_label(&ui, "File name encoding")
             .next()
