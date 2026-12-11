@@ -145,6 +145,11 @@ fn extracted(out: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// Runs `action` in a child process, aborted at `crash` if given.
 fn spawn(root: &Path, action: &str, crash: Option<&str>) -> Output {
+    spawn_with(root, action, crash, &[])
+}
+
+/// [`spawn`] with more knobs, which win over the defaults.
+fn spawn_with(root: &Path, action: &str, crash: Option<&str>, env: &[(&str, &str)]) -> Output {
     let mut run = Command::new(std::env::current_exe().unwrap());
     run.args(["--exact", "child", "--nocapture"])
         .env(CHILD, action)
@@ -157,6 +162,7 @@ fn spawn(root: &Path, action: &str, crash: Option<&str>) -> Output {
     if let Some(point) = crash {
         run.env("HATCHZIP_CRASH_AT", point);
     }
+    run.envs(env.iter().copied());
     run.output().unwrap()
 }
 
@@ -292,7 +298,7 @@ fn finishing_refuses_while_the_archive_holds_bytes() {
     let out = spawn(root, "finish", None);
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("still holds"),
+        String::from_utf8_lossy(&out.stdout).contains("is still there"),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
@@ -439,6 +445,135 @@ fn a_set_of_volumes_is_not_left_to_the_front_end() {
     );
     let left: Vec<_> = fs::read_dir(root.join("in")).unwrap().collect();
     assert_eq!(left.len(), 2, "only the two parts are there");
+    no_record(root);
+}
+
+/// Nothing in the profile records a run that never began.
+fn no_record(root: &Path) {
+    let records: Vec<_> = fs::read_dir(root.join("state"))
+        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(records.is_empty(), "recorded: {records:?}");
+}
+
+/// What a child that failed said.
+fn fails(out: &Output) -> String {
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
+    said
+}
+
+/// A front end that has not said it deletes archives itself never starts
+/// such a run.
+#[test]
+fn a_front_end_must_say_it_deletes_archives() {
+    let dir = setup();
+    let root = dir.path();
+    let before = fs::read(archive(root)).unwrap();
+    let said = fails(&spawn(root, "start-no-opt-in", None));
+    assert!(said.contains("front_end_deletes_archives"), "{said}");
+    assert_eq!(fs::read(archive(root)).unwrap(), before);
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    assert!(!paths.any_exist(), "progress files were written");
+    no_record(root);
+}
+
+/// The command line and the desktop app, which never said they delete
+/// archives themselves, refuse such a run at every stage, looking or
+/// extracting, and change nothing; the app that started it then goes on.
+#[test]
+fn other_front_ends_refuse_a_run_left_to_its_app() {
+    for point in ["after-extract", "after-journal", "after-emptied"] {
+        let dir = setup();
+        let root = dir.path();
+        crashes(root, "start", point);
+        let (_, paths) = session::locate(&archive(root)).unwrap();
+        let archive_before = fs::read(archive(root)).unwrap();
+        let journal_before = fs::read(&paths.journal).unwrap();
+        for action in ["desktop-open", "desktop-check"] {
+            let said = fails(&spawn(root, action, None));
+            assert!(
+                said.contains("app that started it"),
+                "{point} {action}: {said}"
+            );
+            assert_eq!(
+                fs::read(archive(root)).unwrap(),
+                archive_before,
+                "{point} {action}"
+            );
+            assert_eq!(
+                fs::read(&paths.journal).unwrap(),
+                journal_before,
+                "{point} {action}"
+            );
+        }
+        succeeds(root, "reopen");
+        assert_emptied(root);
+        delete_and_finish(root);
+    }
+}
+
+/// Only a deleted archive, or an empty file at its name, is finished.
+#[test]
+fn finishing_refuses_what_is_not_a_deleted_archive() {
+    let dir = setup();
+    let root = dir.path();
+    succeeds(root, "start");
+    fs::remove_file(archive(root)).unwrap();
+    fs::create_dir(archive(root)).unwrap();
+    let said = fails(&spawn(root, "finish", None));
+    assert!(said.contains("is still there"), "{said}");
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    assert!(paths.journal.exists());
+    fs::remove_dir(archive(root)).unwrap();
+    succeeds(root, "finish");
+    no_progress_files(root);
+}
+
+/// A hard link made to the archive while the run goes on: the end of the
+/// run refuses before it cuts anything, so the other name keeps what is
+/// left, and the run can go on once it is gone.
+#[test]
+fn a_hard_link_made_during_the_run_is_not_emptied() {
+    let dir = setup();
+    let root = dir.path();
+    // A stub in front of the first entry, as a self-extractor has, is what
+    // the last commit leaves and only the end of the run cuts.
+    let mut bytes = b"MZ pretend this is a self-extracting exe stub".repeat(30);
+    let stub = bytes.len() as u64;
+    bytes.extend(fs::read(archive(root)).unwrap());
+    fs::write(archive(root), bytes).unwrap();
+    let first = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+    ];
+    let out = spawn_with(root, "start", Some("after-journal"), &first);
+    assert!(!out.status.success() && out.status.code() != Some(101));
+    assert!(
+        journal_json(root).get("done").is_none(),
+        "more than one commit"
+    );
+    let other = root.join("other-name.zip");
+    fs::hard_link(archive(root), &other).unwrap();
+    let left = fs::metadata(&other).unwrap().len();
+    assert!(left > 0);
+    let said = fails(&spawn(root, "reopen", None));
+    assert!(said.contains("another hard link"), "{said}");
+    assert_eq!(
+        fs::metadata(&other).unwrap().len(),
+        stub,
+        "the other name was emptied"
+    );
+    assert!(journal_json(root).get("emptied").is_none());
+    fs::remove_file(&other).unwrap();
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
 }
 
 /// The entry point of every child process; does nothing in the parent.
@@ -448,6 +583,11 @@ fn child() {
         return;
     };
     let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+    // Only the front end that starts such runs says so; the command line
+    // and the desktop app never do.
+    if !action.starts_with("desktop") && action != "start-no-opt-in" {
+        session::front_end_deletes_archives();
+    }
     if action == "split" {
         let (primary, paths) = session::locate(&root.join("in").join("data.zip.001")).unwrap();
         let reads = Default::default();
@@ -472,25 +612,36 @@ fn child() {
         return;
     }
     let reads = Default::default();
+    // An error a front end would show ends the child the same way.
+    let refused = |e: anyhow::Error| -> ! {
+        println!("{e:#}");
+        std::process::exit(1)
+    };
     let state = session::open(
         &primary,
         &paths,
         Destination::Named(output(&root)),
         None,
-        true,
+        action != "desktop-check",
         None,
         &reads,
     )
-    .unwrap();
+    .unwrap_or_else(|e| refused(e));
+    if action == "desktop-check" {
+        return;
+    }
     let (job, journal) = match state {
         State::Fresh(job, out) => {
-            assert!(matches!(action.as_str(), "start" | "desktop"), "{action}");
+            assert!(
+                matches!(action.as_str(), "start" | "desktop" | "start-no-opt-in"),
+                "{action}"
+            );
             let journal = if action == "desktop" {
-                session::begin(&job, &paths, out, false, None).unwrap()
+                session::begin(&job, &paths, out, false, None)
             } else {
-                session::begin_leaving_archive(&job, &paths, out, None).unwrap()
+                session::begin_leaving_archive(&job, &paths, out, None)
             };
-            (job, journal)
+            (job, journal.unwrap_or_else(|e| refused(e)))
         }
         State::Resume(job, journal) => {
             assert!(
@@ -512,7 +663,7 @@ fn child() {
                 assert!(format!("{err:#}").contains("left for the app"), "{err:#}");
                 return;
             }
-            engine::finish_orphaned(&mut journal, &paths).unwrap();
+            engine::finish_orphaned(&mut journal, &paths).unwrap_or_else(|e| refused(e));
             assert!(journal.emptied);
             return;
         }
@@ -529,6 +680,6 @@ fn child() {
         keep_free: 0,
     }
     .execute()
-    .unwrap();
+    .unwrap_or_else(|e| refused(e));
     assert!(matches!(outcome, Outcome::Finished(_)));
 }
