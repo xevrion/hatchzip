@@ -176,6 +176,10 @@ impl ChecksumFile {
     /// the name its volumes join to (`game.7z` for `game.7z.001`), or for
     /// single volumes.
     pub fn find(storage: &Storage) -> Option<Self> {
+        // An archive handed over open has a name, not a folder to look in.
+        if storage.is_held() {
+            return None;
+        }
         let primary = storage.primary();
         let dir = primary.parent().unwrap_or(Path::new(""));
         let parts: Vec<String> = storage
