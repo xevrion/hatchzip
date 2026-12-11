@@ -961,45 +961,208 @@ fn assert_stopped_not_damaged(run: &Output, archive: &Path, out: &Path) {
     assert!(archive.exists(), "the archive was removed");
 }
 
-/// A RAR 5 file without a CRC-32 whose data ends before its recorded size,
-/// as a volume cut short during the run leaves it: UnRAR has no checksum to
-/// fail and hands out the short data without an error. That is never taken
-/// for damage, with or without the flag.
+/// A RAR 5 file whose data ends before its recorded size, as a volume cut
+/// short during the run leaves it, without a CRC-32 or with one that
+/// matches what is left: UnRAR has no checksum to fail and hands out the
+/// short data without an error. That is never taken for damage.
 #[test]
-fn a_file_without_a_checksum_that_ends_early_is_never_damage() {
-    let tmp = TempDir::new().unwrap();
-    let data = noise(2_000, 3);
-    // A file header as `file_piece` writes it, without the CRC-32 and with
-    // a recorded size larger than the data stored.
+fn a_file_that_ends_early_without_an_error_is_never_damage() {
+    for crc in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let data = noise(2_000, 3);
+        // A file header as `file_piece` writes it, with a recorded size
+        // larger than the data stored.
+        let mut body = Vec::new();
+        vint(2, &mut body); // file header
+        vint(0x02, &mut body); // with data
+        vint(data.len() as u64, &mut body);
+        vint(if crc { 0x04 } else { 0 }, &mut body);
+        vint(data.len() as u64 + 1_000, &mut body);
+        vint(0x20, &mut body);
+        if crc {
+            body.extend(crc32fast::hash(&data).to_le_bytes());
+        }
+        vint(0, &mut body); // stored
+        vint(0, &mut body); // Windows
+        vint(5, &mut body);
+        body.extend(b"b.bin");
+        let mut file = b"Rar!\x1A\x07\x01\x00".to_vec();
+        file.extend(block5(&[1, 0, 0]));
+        let a = noise(3_000, 1);
+        file.extend(file_piece(
+            Version::Five,
+            &entry("a.bin", a.clone()),
+            &a,
+            false,
+            false,
+        ));
+        file.extend(block5(&body));
+        file.extend(&data);
+        file.extend(block5(&[5, 0, 0]));
+        let archive = tmp.path().join("set.rar");
+        fs::write(&archive, &file).unwrap();
+        let out = tmp.path().join("out");
+        let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+        assert_stopped_not_damaged(&run, &archive, &out);
+        assert!(
+            text(&run).contains("b.bin") && text(&run).contains("without an error"),
+            "crc {crc}: {}",
+            text(&run)
+        );
+    }
+}
+
+/// Reads a RAR 5 number in a test, as `vint` writes it.
+fn read_vint(b: &[u8], at: &mut usize) -> u64 {
+    let mut v = 0;
+    for shift in (0..).step_by(7) {
+        let byte = b[*at];
+        *at += 1;
+        v |= u64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return v;
+        }
+    }
+    unreachable!()
+}
+
+/// Where the CRC-32 field of the RAR 5 file header at `at` is, and where
+/// the header ends, as `file_piece` writes it: no extra area, no time.
+fn crc_field5(vol: &[u8], at: usize) -> (Option<usize>, usize) {
+    let mut p = at + 4;
+    let size = read_vint(vol, &mut p);
+    let end = p + size as usize;
+    read_vint(vol, &mut p); // type
+    read_vint(vol, &mut p); // flags
+    read_vint(vol, &mut p); // data size
+    let flags = read_vint(vol, &mut p);
+    read_vint(vol, &mut p); // unpacked size
+    read_vint(vol, &mut p); // attributes
+    ((flags & 0x04 != 0).then_some(p), end)
+}
+
+/// `a.bin` in the first volume, `b.bin` from there into the second, whose
+/// only header, after the signature and the main header, is `b.bin`'s.
+fn spanning_set(dir: &Path) -> (Files, PathBuf) {
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(dir, Version::Five, &entries, Some(16_384), Naming::Part);
+    assert_eq!(volumes(dir).len(), 2);
+    (files, archive)
+}
+
+/// Where `b.bin`'s continuation header begins in the second volume.
+const CONTINUATION: usize = 17;
+
+/// The RAR 5 file header at `at` in `vol`, as `file_piece` writes it,
+/// written anew with `more` added to the size it records and, unless
+/// `crc`, without its CRC-32. Returns the volume.
+fn rewrite_header5(vol: &[u8], at: usize, more: u64, crc: bool) -> Vec<u8> {
+    let (crc_at, end) = crc_field5(vol, at);
+    let mut p = at + 4;
+    read_vint(vol, &mut p);
+    let mut fields = Vec::new();
+    for _ in 0..6 {
+        let from = p;
+        let v = read_vint(vol, &mut p);
+        fields.push((from, v));
+    }
     let mut body = Vec::new();
-    vint(2, &mut body); // file header
-    vint(0x02, &mut body); // with data
-    vint(data.len() as u64, &mut body);
-    vint(0, &mut body); // no CRC-32
-    vint(data.len() as u64 + 1_000, &mut body);
-    vint(0x20, &mut body);
-    vint(0, &mut body); // stored
-    vint(0, &mut body); // Windows
-    vint(5, &mut body);
-    body.extend(b"b.bin");
-    let mut file = b"Rar!\x1A\x07\x01\x00".to_vec();
-    file.extend(block5(&[1, 0, 0]));
-    file.extend(file_piece(
-        Version::Five,
-        &entry("a.bin", noise(3_000, 1)),
-        &noise(3_000, 1),
-        false,
-        false,
-    ));
-    file.extend(block5(&body));
-    file.extend(&data);
-    file.extend(block5(&[5, 0, 0]));
-    let archive = tmp.path().join("set.rar");
-    fs::write(&archive, &file).unwrap();
+    vint(fields[0].1, &mut body); // type
+    vint(fields[1].1, &mut body); // flags
+    vint(fields[2].1, &mut body); // data size
+    vint(
+        if crc {
+            fields[3].1
+        } else {
+            fields[3].1 & !0x04
+        },
+        &mut body,
+    );
+    vint(fields[4].1 + more, &mut body); // unpacked size
+    vint(fields[5].1, &mut body); // attributes
+    let rest = match crc_at {
+        Some(c) if crc => c,
+        Some(c) => c + 4,
+        None => p,
+    };
+    body.extend(&vol[rest..end]);
+    let mut out = vol[..at].to_vec();
+    out.extend(block5(&body));
+    out.extend(&vol[end..]);
+    out
+}
+
+/// A file split over two volumes whose data ends before the size its
+/// headers record, with a CRC-32 on its first piece and none on its last:
+/// UnRAR checks no checksum that is not there and hands out the short data
+/// without an error. That is never taken for damage.
+#[test]
+fn a_split_file_that_ends_early_without_an_error_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = spanning_set(tmp.path());
+    let first = fs::read(&archive).unwrap();
+    // After the signature and the main header, all of `a.bin`.
+    let a = &files["a.bin"];
+    let start =
+        CONTINUATION + file_piece(Version::Five, &entry("a.bin", a.clone()), a, false, false).len();
+    let (_, end) = crc_field5(&first, start);
+    assert_eq!(&first[end - 5..end], b"b.bin", "b.bin's header");
+    fs::write(&archive, rewrite_header5(&first, start, 1_000, true)).unwrap();
+    let second = tmp.path().join("set.part2.rar");
+    let vol = fs::read(&second).unwrap();
+    fs::write(&second, rewrite_header5(&vol, CONTINUATION, 1_000, false)).unwrap();
     let out = tmp.path().join("out");
     let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
     assert_stopped_not_damaged(&run, &archive, &out);
-    assert!(text(&run).contains("b.bin"), "{}", text(&run));
+    assert!(
+        text(&run).contains("b.bin") && text(&run).contains("without an error"),
+        "{}",
+        text(&run)
+    );
+}
+
+/// The test knob that changes a volume after it was checked never touches
+/// an archive the extraction keeps.
+#[test]
+fn the_flip_knob_never_touches_a_kept_archive() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = spanning_set(tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let knob = [("HATCHZIP_RAR_FLIP", "set.part2.rar:23")];
+    let run = skip_with(&archive, &out, &["--keep-archive"], &knob);
+    assert_ok(&run);
+    assert_eq!(snapshot_dir(tmp.path()), before);
+    for (name, data) in &files {
+        assert!(fs::read(out.join(name)).unwrap() == *data, "{name}");
+    }
+}
+
+/// A continuation header that still reads once the run is under way but
+/// records another CRC-32, its own checksum written anew: UnRAR fails data
+/// that is fine against it. The headers no longer say what they said when
+/// the archive was checked, so that is never taken for damage.
+#[test]
+fn a_changed_continuation_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let (_, archive) = spanning_set(tmp.path());
+    let second = tmp.path().join("set.part2.rar");
+    let vol = fs::read(&second).unwrap();
+    let (Some(crc), _) = crc_field5(&vol, CONTINUATION) else {
+        panic!("the continuation records no CRC-32");
+    };
+    let out = tmp.path().join("out");
+    let knob = format!("set.part2.rar:{crc}:{CONTINUATION}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(fs::read(&second).unwrap(), vol, "the knob changed nothing");
 }
 
 /// A continuation header that no longer reads once the run is under way:

@@ -126,6 +126,7 @@ fn rar_password(password: &str) -> String {
 
 /// What the headers of one file say, in one volume. A file that spans
 /// volumes has one of these in each.
+#[derive(PartialEq)]
 struct Header {
     volume: usize,
     /// Where the header begins in the joined archive.
@@ -214,6 +215,8 @@ struct File {
     solid: bool,
     stored: bool,
     crc: Option<u32>,
+    /// Every one of its headers records a CRC-32, which UnRAR checks.
+    crc_each: bool,
     dict: u64,
     known: bool,
     mode: Option<u32>,
@@ -290,6 +293,9 @@ struct Rar {
     files: Vec<File>,
     solid: bool,
     rar4: bool,
+    /// Every file header as the archive was opened and checked, compared
+    /// with what the volumes hold before a failure is taken for damage.
+    headers: Vec<Header>,
 }
 
 pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> Result<Opened> {
@@ -312,6 +318,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                     files: Vec::new(),
                     solid: false,
                     rar4: false,
+                    headers: Vec::new(),
                 }),
                 units: Vec::new(),
                 tail_start: end,
@@ -400,6 +407,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             files,
             solid,
             rar4: parsed.rar4,
+            headers: parsed.headers,
         }),
         units,
         // There is no central index, and every volume carries its own
@@ -454,6 +462,7 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
             }
             f.last = h.volume;
             f.pieces.push((h.data, h.packed));
+            f.crc_each &= h.crc.is_some();
             if h.after {
                 open = Some(at);
             }
@@ -477,6 +486,7 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
             solid: h.solid,
             stored: h.stored,
             crc: h.crc,
+            crc_each: h.crc.is_some(),
             dict: h.dict,
             known: h.known,
             mode: h.mode,
@@ -1460,16 +1470,17 @@ impl Format for Rar {
     /// ([`Rar::file_holds`]). Not in a solid archive, where every file
     /// after a damaged one is lost too; not in an encrypted file without a
     /// check value for the password, where a wrong password fails the same
-    /// way; and not in a file without a CRC-32, such as a RAR 5 file with a
-    /// BLAKE2 hash or none: UnRAR checks no checksum it does not have, so
-    /// such a file whose data ended early, a volume cut short while the run
-    /// was under way, comes out short with no error at all, and nothing
-    /// tells that from damage.
+    /// way; and not in a file any of whose headers lacks a CRC-32, such as
+    /// a RAR 5 file with a BLAKE2 hash or none: UnRAR checks no checksum it
+    /// does not have, so such a file whose data ended early, a volume cut
+    /// short while the run was under way, can come out short with no error
+    /// at all, and nothing tells that from damage. A file that comes out
+    /// short without an error is never damage either ([`Chunks`]).
     fn damage_proof(&self, unit: &Unit) -> Option<Proof> {
         let f = self.files.get(unit.key)?;
         let proven = !f.encrypted || self.proves_password(f);
         // UnRAR reports data that ends early the same way as any other.
-        (!self.solid && proven && f.crc.is_some()).then_some(Proof { end: false })
+        (!self.solid && proven && f.crc_each).then_some(Proof { end: false })
     }
 
     fn skip_refusal(&self) -> Option<&'static str> {
@@ -1551,13 +1562,25 @@ impl Rar {
                 return false;
             }
         }
-        let pieces: Vec<(u64, u64)> = parsed
-            .headers
-            .iter()
-            .filter(|h| h.name == f.name)
-            .map(|h| (h.data, h.packed))
-            .collect();
-        pieces == f.pieces
+        // Field for field, every header of the file as it was checked when
+        // the archive was opened: a header that still reads but says
+        // something else, another CRC-32 for one, makes UnRAR fail data
+        // that is fine.
+        let theirs = |hs: &[Header]| -> Vec<u64> {
+            hs.iter()
+                .filter(|h| (f.first..=f.last).contains(&h.volume))
+                .filter(|h| f.pieces.contains(&(h.data, h.packed)) && h.name == f.name)
+                .map(|h| h.start)
+                .collect()
+        };
+        let checked = theirs(&self.headers);
+        checked.len() == f.pieces.len()
+            && checked == theirs(&parsed.headers)
+            && checked.iter().all(|&start| {
+                let ours = self.headers.iter().find(|h| h.start == start);
+                let now = parsed.headers.iter().find(|h| h.start == start);
+                matches!((ours, now), (Some(a), Some(b)) if a == b)
+            })
     }
 }
 
@@ -1590,7 +1613,7 @@ impl Worker for RarWorker<'_> {
 impl RarWorker<'_> {
     fn extract_one(&mut self, index: usize, item: &Item, sink: &mut dyn Sink) -> Result<()> {
         let fmt = self.fmt;
-        flip_after_open(fmt.storage.parts());
+        flip_after_open(&fmt.storage);
         if item.kind == Kind::Dir {
             // Nothing to decode; the walk steps over its header later.
             return sink.item(item, &mut io::empty());
@@ -1628,6 +1651,8 @@ impl RarWorker<'_> {
                 at: 0,
                 done: false,
                 failed: false,
+                size: fmt.files[index].size,
+                got: 0,
             };
             // The sink may stop short of the end of the data; the rest is
             // read so the decoder finishes and checks its checksum.
@@ -1659,44 +1684,62 @@ impl RarWorker<'_> {
 }
 
 /// Lets the test suite change one byte of a volume once the archive was
-/// opened and checked, as a failing disk might, in a debug build:
-/// `HATCHZIP_RAR_FLIP=<volume file name>:<offset>`, once per process.
-fn flip_after_open(parts: &[Part]) {
-    if !cfg!(debug_assertions) {
+/// opened and checked, as a failing disk, or another program, might:
+/// `HATCHZIP_RAR_FLIP=<volume file name>:<offset>[:<header>]`, once per
+/// process. With `<header>`, the offset of a RAR 5 header, that header's
+/// CRC-32 is written anew, so the header still reads and only says
+/// something else. Only in a debug build, never in an extraction that keeps
+/// the archive, and only to a volume in the system's temporary folder,
+/// where the tests make theirs, so it cannot reach an archive someone
+/// keeps anywhere else.
+fn flip_after_open(storage: &Storage) {
+    if !cfg!(debug_assertions) || storage.protected() {
         return;
     }
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(knob) = std::env::var("HATCHZIP_RAR_FLIP").ok() else {
         return;
     };
-    let Some((name, at)) = knob.rsplit_once(':') else {
+    let mut fields = knob.split(':');
+    let (Some(name), Some(Ok(at))) = (fields.next(), fields.next().map(str::parse::<usize>)) else {
         return;
     };
-    let (Ok(at), false) = (
-        at.parse::<u64>(),
-        DONE.swap(true, std::sync::atomic::Ordering::Relaxed),
-    ) else {
+    let header = fields.next().and_then(|h| h.parse::<usize>().ok());
+    if DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
-    };
-    let Some(part) = parts
+    }
+    let Some(part) = storage
+        .parts()
         .iter()
         .find(|p| p.path.file_name().is_some_and(|n| n == name))
     else {
         return;
     };
-    let Ok(mut f) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&part.path)
-    else {
+    let temp = std::env::temp_dir().canonicalize();
+    let at_path = part.path.canonicalize();
+    if !matches!((&temp, &at_path), (Ok(t), Ok(p)) if p.starts_with(t)) {
+        return;
+    }
+    let Ok(mut bytes) = std::fs::read(&part.path) else {
         return;
     };
-    let mut byte = [0];
-    if f.seek(SeekFrom::Start(at)).is_ok() && f.read_exact(&mut byte).is_ok() {
-        byte[0] ^= 0x55;
-        let _ = f
-            .seek(SeekFrom::Start(at))
-            .and_then(|_| io::Write::write_all(&mut f, &byte));
+    let Some(byte) = bytes.get_mut(at) else {
+        return;
+    };
+    *byte ^= 0x55;
+    if let Some(h) = header {
+        let mut p = h + 4;
+        let Ok(size) = vint(&bytes, &mut p) else {
+            return;
+        };
+        let Some(sized) = bytes.get(h + 4..p + size as usize) else {
+            return;
+        };
+        let crc = crc32fast::hash(sized).to_le_bytes();
+        bytes[h..h + 4].copy_from_slice(&crc);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&part.path) {
+        let _ = io::Write::write_all(&mut f, &bytes);
     }
 }
 
@@ -1723,6 +1766,12 @@ struct Chunks {
     done: bool,
     /// The decoder reported an error.
     failed: bool,
+    /// The size the headers record, and how much came so far. UnRAR checks
+    /// no checksum a file does not have, so a file whose data ended early
+    /// can end without an error. That is a failed read, never damage: no
+    /// checksum says the data is wrong.
+    size: u64,
+    got: u64,
 }
 
 impl Read for Chunks {
@@ -1733,8 +1782,20 @@ impl Read for Chunks {
             }
             match self.rx.recv() {
                 Ok(Msg::Data(d)) => {
+                    self.got += d.len() as u64;
                     self.buf = d;
                     self.at = 0;
+                }
+                Ok(Msg::End(Ok(()))) if self.got != self.size => {
+                    self.done = true;
+                    self.failed = true;
+                    return Err(io::Error::other(format!(
+                        "UnRAR ended the file after {} of the {} bytes its header records, \
+                         without an error, so part of it could not be read. Nothing was saved \
+                         as damaged. Check that every volume is there and can be read, then \
+                         run the command again",
+                        self.got, self.size
+                    )));
                 }
                 Ok(Msg::End(Ok(()))) => {
                     self.done = true;
@@ -2286,6 +2347,8 @@ mod tests {
             at: 0,
             done: false,
             failed: false,
+            size: 3,
+            got: 0,
         };
         let mut got = [0; 8];
         assert_eq!(
@@ -2328,6 +2391,53 @@ mod tests {
         }
     }
 
+    fn piece(volume: usize, data: u64, before: bool, after: bool, crc: Option<u32>) -> Header {
+        Header {
+            volume,
+            start: data - 10,
+            data,
+            packed: 5,
+            name: "a".into(),
+            rar5: true,
+            dir: false,
+            size: 10,
+            before,
+            after,
+            encrypted: false,
+            check: None,
+            link: false,
+            solid: false,
+            stored: true,
+            crc,
+            dict: 0,
+            known: true,
+            mode: None,
+            mtime: None,
+        }
+    }
+
+    /// A file is only as checked as its least checked header: one piece
+    /// without a CRC-32 and UnRAR checks nothing there.
+    #[test]
+    fn every_piece_must_record_a_crc() {
+        let both = [
+            piece(0, 20, false, true, Some(1)),
+            piece(1, 120, true, false, Some(1)),
+        ];
+        assert!(files(&both, false).unwrap()[0].crc_each);
+        for missing in [0, 1] {
+            let mut headers = [
+                piece(0, 20, false, true, Some(1)),
+                piece(1, 120, true, false, Some(1)),
+            ];
+            headers[missing].crc = None;
+            assert!(
+                !files(&headers, false).unwrap()[0].crc_each,
+                "piece {missing}"
+            );
+        }
+    }
+
     fn spanning(first: usize, last: usize, pieces: Vec<(u64, u64)>) -> File {
         File {
             first,
@@ -2344,6 +2454,7 @@ mod tests {
             solid: false,
             stored: true,
             crc: None,
+            crc_each: false,
             dict: 0,
             known: true,
             mode: None,
