@@ -310,9 +310,7 @@ fn read_all(
     done: &mut Streamed,
     batch: &mut Batch,
 ) -> Result<(Vec<Link>, Vec<folders::Folder>)> {
-    let mut links = Vec::new();
-    let mut made = HashMap::new();
-    let mut seen = Seen::default();
+    let mut ahead = Ahead::default();
     let mut headers = Vec::new();
     let mut first = true;
     while next_header(input, &mut headers, first)? {
@@ -346,15 +344,24 @@ fn read_all(
                 bail!("reading the tar headers: a global pax record exceeds 1 MiB");
             }
             first = false;
-            entry(
-                &mut e, out, keep_free, done, batch, &mut links, &mut made, &mut seen,
-            )?;
+            entry(&mut e, out, keep_free, done, batch, &mut ahead)?;
             e.size()
         };
         let read = counted.read;
         skip_rest(input, size, read)?;
     }
-    Ok((links, made.into_values().flatten().collect()))
+    Ok((ahead.links, ahead.made.into_values().flatten().collect()))
+}
+
+/// What the entries so far leave for the end of the run, and the paths they
+/// took.
+#[derive(Default)]
+struct Ahead {
+    /// Links to make once every file is written.
+    links: Vec<Link>,
+    /// Folders the run created, with the metadata to set on them last.
+    made: HashMap<PathBuf, Option<folders::Folder>>,
+    seen: Seen,
 }
 
 /// Counts the bytes an entry's data took from the stream.
@@ -372,17 +379,15 @@ impl<R: Read> Read for Counted<R> {
 }
 
 /// Writes one entry, or notes what is to be made of it at the end.
-#[allow(clippy::too_many_arguments)]
 fn entry<R: Read>(
     e: &mut ::tar::Entry<'_, R>,
     out: &Path,
     keep_free: u64,
     done: &mut Streamed,
     batch: &mut Batch,
-    links: &mut Vec<Link>,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-    seen: &mut Seen,
+    ahead: &mut Ahead,
 ) -> Result<()> {
+    let Ahead { links, made, seen } = ahead;
     let Some((item, target)) = describe(e)? else {
         return Ok(());
     };
