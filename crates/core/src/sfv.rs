@@ -84,6 +84,10 @@ fn file_crc32(
 
 /// Locates a matching `.sfv` file next to the archive, if one exists.
 pub(crate) fn find_sfv(storage: &Storage) -> Option<(PathBuf, Vec<SfvEntry>)> {
+    // An archive handed over open has a name, not a folder to look in.
+    if storage.is_held() {
+        return None;
+    }
     let primary = storage.primary();
     let parts = storage.parts();
     let dir = primary.parent().unwrap_or(Path::new("."));

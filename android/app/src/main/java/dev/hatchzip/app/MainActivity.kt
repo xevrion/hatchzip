@@ -94,7 +94,9 @@ private class Navigation : ViewModel() {
 
 @Composable
 private fun App(app: HatchZipApp, version: String) {
-    val nav: Navigation = viewModel()
+    // Built here, not by the default factory: that one uses reflection, which
+    // cannot reach a private class and crashed the app on launch.
+    val nav: Navigation = viewModel { Navigation() }
     val home = nav.stack.first()
     val homeVm: HomeViewModel = viewModel(home) { HomeViewModel(app.engine, app.grants, Dispatchers.IO) }
     val top = nav.stack.last()

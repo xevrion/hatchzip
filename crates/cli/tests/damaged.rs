@@ -47,6 +47,15 @@ fn extract_with(archive: &Path, out: &Path, more: &[&str], env: &[(&str, &str)])
     hatchzip(&args, env)
 }
 
+/// A folder for a test's archive, in the build folder rather than the
+/// system's temporary one. Going past damage needs the second decoding to
+/// read past the system's cache, which HatchZip refuses to count on where a
+/// developer's or a container's `/tmp` is an overlay or FUSE mount; the
+/// build folder is on the disk the checkout is on.
+fn scratch() -> TempDir {
+    TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 fn skip(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
     extract_with(archive, out, &["--skip-damaged"], env)
 }
@@ -276,7 +285,7 @@ fn damaged_zip() -> Case {
 }
 
 fn damaged_zip_of(files: Files) -> Case {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let mut zip = zip_bytes(&files);
     let stored = damage_stored(&mut zip, &files);
     let deflated = damage_deflated(&mut zip, &files);
@@ -416,7 +425,7 @@ fn the_flag_is_confirmed_like_the_removal_of_the_archive() {
 
     // An archive with solid blocks: what is asked for includes that the
     // files after data that cannot be decoded are lost with nothing saved.
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
     let out = tmp.path().join("out");
     let solid_before = fs::read(&archive).unwrap();
@@ -658,7 +667,7 @@ fn a_resume_without_the_flag_stops_at_damage_again() {
 
 #[test]
 fn check_json_reports_empty_damage_list_when_resume_planning_fails() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = zip_of(tmp.path(), "clean.zip", &zip_files());
     let out = tmp.path().join("out");
     let crashed = extract(
@@ -848,7 +857,7 @@ fn verify_lists_the_damage_and_goes_on() {
 /// with the flag refuses the archive while it is whole.
 #[test]
 fn a_method_that_fails_for_other_reasons_is_never_skipped() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = zip_files();
     let mut zip = zip_bytes(&files);
     let (start, len) = data_of(&zip, BZIPPED);
@@ -908,7 +917,7 @@ fn a_taken_damaged_name_refuses_the_flag() {
     assert_eq!(fs::read(&case.archive).unwrap(), left);
 
     // An archive that holds the name itself.
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let mut files = zip_files();
     files.insert(
         format!("{STORED}.DAMAGED"),
@@ -931,7 +940,7 @@ fn a_taken_damaged_name_refuses_the_flag() {
     assert_ok(&extract(&archive, &out, &[]));
 
     // An archive that holds the name of the list, in any case.
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let mut files = zip_files();
     files.insert("Hatchzip-Damaged-Entries.txt".into(), b"an entry".to_vec());
     let zip = zip_bytes(&files);
@@ -1017,7 +1026,7 @@ fn the_flag_is_refused_where_it_cannot_be_sound() {
     assert!(!tree(&case.out).iter().any(|n| n.ends_with(".damaged")));
 
     // A compressed tar.
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = targz_of(tmp.path(), "game.tar.gz", &sample_files());
     let before = fs::read(&archive).unwrap();
     let out = tmp.path().join("out");
@@ -1040,7 +1049,7 @@ fn the_flag_is_refused_where_it_cannot_be_sound() {
 fn a_wrong_password_is_never_damage() {
     use zip::AesMode;
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = zip_files();
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in &files {
@@ -1098,7 +1107,7 @@ fn assert_tree_of(out: &Path, files: &Files) {
 /// is accepted and the extraction is the usual one.
 #[test]
 fn a_tar_extracts_as_usual_with_the_flag() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = sample_files();
     let archive = tar_of(tmp.path(), "game.tar", &files);
     let out = tmp.path().join("out");
@@ -1362,7 +1371,7 @@ fn a_damaged_7z_file_is_saved_and_the_rest_come_out() {
         assert_consumed(archive);
     };
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let (archive, files) = build(tmp.path());
     let out = tmp.path().join("out");
     let stopped = extract(&archive, &out, &[]);
@@ -1378,7 +1387,7 @@ fn a_damaged_7z_file_is_saved_and_the_rest_come_out() {
 
     for point in ["after-extract", "after-journal"] {
         for after in [0, 1, 3, 20, 40] {
-            let tmp = TempDir::new().unwrap();
+            let tmp = scratch();
             let (archive, files) = build(tmp.path());
             let out = tmp.path().join("out");
             let crashed = skip(
@@ -1453,7 +1462,7 @@ fn a_solid_block_goes_on_past_a_file_that_fails_its_checksum() {
         assert_consumed(archive);
     };
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let (archive, files) = build(tmp.path());
     let out = tmp.path().join("out");
     let stopped = extract(&archive, &out, &[]);
@@ -1464,7 +1473,7 @@ fn a_solid_block_goes_on_past_a_file_that_fails_its_checksum() {
 
     for point in ["after-extract", "after-journal"] {
         for after in 0..4 {
-            let tmp = TempDir::new().unwrap();
+            let tmp = scratch();
             let (archive, files) = build(tmp.path());
             let out = tmp.path().join("out");
             let crashed = skip(
@@ -1484,7 +1493,7 @@ fn a_solid_block_goes_on_past_a_file_that_fails_its_checksum() {
     }
 
     // Kept, the archive is byte for byte what it was.
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let (archive, files) = build(tmp.path());
     let out = tmp.path().join("out");
     let before_bytes = fs::read(&archive).unwrap();
@@ -1502,7 +1511,7 @@ fn a_solid_block_goes_on_past_a_file_that_fails_its_checksum() {
 /// ends as any other.
 #[test]
 fn a_selection_is_not_touched_by_a_checksum_failure_outside_it() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = sample_files();
     let archive = sevenz_of(tmp.path(), "game.7z", &files, true);
     let (start, len) = *sevenz_blocks(&archive)
@@ -1633,7 +1642,7 @@ mod at {
 #[test]
 fn the_solid_fixtures_extract_whole_when_nothing_is_damaged() {
     for name in ["solid-lzma2.7z", "solid-copy.7z"] {
-        let tmp = TempDir::new().unwrap();
+        let tmp = scratch();
         let archive = damaged_fixture(tmp.path(), name, 0, 0);
         let out = tmp.path().join("out");
         let run = skip(&archive, &out, &[]);
@@ -1660,7 +1669,7 @@ fn a_checksum_failure_in_a_7zip_solid_block_costs_that_file_only() {
         wrong[byte] ^= 0x01;
         let what = format!("{fixture} at {at}");
 
-        let tmp = TempDir::new().unwrap();
+        let tmp = scratch();
         let archive = damaged_fixture(tmp.path(), fixture, at, 0x01);
         let out = tmp.path().join("out");
         let stopped = extract(&archive, &out, &[]);
@@ -1692,7 +1701,7 @@ fn a_checksum_failure_in_a_7zip_solid_block_costs_that_file_only() {
         assert_consumed(&archive);
 
         // Kept, the archive is byte for byte what it was.
-        let tmp = TempDir::new().unwrap();
+        let tmp = scratch();
         let archive = damaged_fixture(tmp.path(), fixture, at, 0x01);
         let before = fs::read(&archive).unwrap();
         let out = tmp.path().join("out");
@@ -1776,7 +1785,7 @@ fn a_7zip_solid_block_ends_where_its_decoder_fails() {
     // being read, and has to read as damage all the same: tried with the
     // core counts of the CI machines and of more than one thread per unit.
     for cores in ["1", "2", "4", "8"] {
-        let tmp = TempDir::new().unwrap();
+        let tmp = scratch();
         let archive = build(tmp.path());
         let out = tmp.path().join("out");
         let stopped = extract(&archive, &out, &[("HATCHZIP_CORES", cores)]);
@@ -1791,7 +1800,7 @@ fn a_7zip_solid_block_ends_where_its_decoder_fails() {
         assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
         assert!(!out.join("game/d.txt").exists());
     }
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = build(tmp.path());
     let out = tmp.path().join("out");
     let stopped = extract(&archive, &out, &[("HATCHZIP_CORES", "4")]);
@@ -1802,7 +1811,7 @@ fn a_7zip_solid_block_ends_where_its_decoder_fails() {
 
     for point in ["after-extract", "after-journal"] {
         for after in 0..2 {
-            let tmp = TempDir::new().unwrap();
+            let tmp = scratch();
             let archive = build(tmp.path());
             let out = tmp.path().join("out");
             let crashed = skip(
@@ -1823,7 +1832,7 @@ fn a_7zip_solid_block_ends_where_its_decoder_fails() {
     }
 
     // Kept, the archive is byte for byte what it was.
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = build(tmp.path());
     let before = fs::read(&archive).unwrap();
     let out = tmp.path().join("out");
@@ -1837,7 +1846,7 @@ fn a_7zip_solid_block_ends_where_its_decoder_fails() {
 #[test]
 fn a_decoder_failure_in_the_last_file_of_a_7zip_block_costs_that_file_only() {
     let files = solid_files();
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_F, at::NO_CHUNK);
     let out = tmp.path().join("out");
     let run = skip(&archive, &out, &[]);
@@ -1880,7 +1889,7 @@ fn damage_at_the_end_of_a_7zip_stream_stops_the_run_with_nothing_cut() {
             &["--skip-damaged", "--keep-archive"],
         ] {
             let what = format!("{fixture} at {at} with {more:?}");
-            let tmp = TempDir::new().unwrap();
+            let tmp = scratch();
             let archive = damaged_fixture(tmp.path(), fixture, at, 0x01);
             let before = fs::read(&archive).unwrap();
             let out = tmp.path().join("out");
@@ -1907,7 +1916,7 @@ fn damage_at_the_end_of_a_7zip_stream_stops_the_run_with_nothing_cut() {
 #[test]
 fn a_selection_loses_what_follows_a_decoder_failure_in_its_block() {
     let files = solid_files();
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
     let before = fs::read(&archive).unwrap();
     let out = tmp.path().join("out");
@@ -1935,7 +1944,7 @@ fn a_selection_loses_what_follows_a_decoder_failure_in_its_block() {
 /// how many entries are lost behind it.
 #[test]
 fn verify_first_says_what_a_solid_block_loses() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_D, at::NO_CHUNK);
     let out = tmp.path().join("out");
     let run = extract_with(&archive, &out, &["--verify-first", "--skip-damaged"], &[]);
@@ -1951,7 +1960,7 @@ fn verify_first_says_what_a_solid_block_loses() {
         "{said}"
     );
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = damaged_fixture(tmp.path(), "solid-lzma2.7z", at::LZMA2_B, 0x01);
     let out = tmp.path().join("out");
     let run = extract_with(&archive, &out, &["--verify-first", "--skip-damaged"], &[]);
@@ -1969,7 +1978,7 @@ fn verify_first_says_what_a_solid_block_loses() {
 /// opened, flag or not, with nothing touched.
 #[test]
 fn an_unreadable_local_header_is_refused_before_anything_is_touched() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = zip_files();
     let mut zip = zip_bytes(&files);
     let name = "game/many/file05.txt";
@@ -1999,7 +2008,7 @@ fn an_unreadable_local_header_is_refused_before_anything_is_touched() {
 /// not told from damage this way, and nothing here claims it is.
 #[test]
 fn an_entry_that_decodes_when_read_again_is_not_damaged() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = zip_files();
     let zip = zip_bytes(&files);
     let archive = tmp.path().join("game.zip");
@@ -2034,7 +2043,7 @@ fn an_entry_that_decodes_when_read_again_is_not_damaged() {
 /// extracted like any other, in the same run.
 #[test]
 fn a_streamed_entry_that_decodes_when_read_again_is_extracted() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let files = zip_files_of(9_000_000, 11_000_000);
     let zip = zip_bytes(&files);
     let archive = tmp.path().join("game.zip");
@@ -2072,11 +2081,149 @@ fn a_streamed_entry_that_decodes_when_read_again_is_extracted() {
     assert_saved(&out, &files, &[]);
 }
 
+/// A wrong byte the system's cache keeps is read again by every read
+/// through the cache, so a second decoding that went through it would fail
+/// the same way and call a whole entry damaged. The second decoding reads
+/// from the disk, which holds the right byte, so the run stops as it does
+/// for a misread that does not repeat, with nothing saved as damaged.
+#[test]
+fn a_misread_the_cache_keeps_is_not_taken_for_damage() {
+    let tmp = scratch();
+    let files = zip_files();
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, STORED);
+    let misread = (start + len / 2).to_string();
+
+    let run = skip(&archive, &out, &[("HATCHZIP_MISREAD_CACHED", &misread)]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("decoded without a fault when it was decoded a second time")
+            && said.contains("nothing was saved as damaged"),
+        "{said}"
+    );
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+    assert!(!out.join(STORED).exists());
+    assert_eq!(fs::read(&archive).unwrap(), zip);
+
+    let run = skip(&archive, &out, &[]);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+}
+
+/// The same for an entry streamed while its archive bytes are freed: its
+/// second decoding, from the last resume point, reads from the disk, gets
+/// the right byte and the entry is extracted in the same run.
+#[test]
+fn a_streamed_entry_the_cache_misreads_is_extracted() {
+    let tmp = scratch();
+    let files = zip_files_of(9_000_000, 11_000_000);
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, DEFLATED);
+    let misread = (start + len - 200_000).to_string();
+    let env = [
+        ("HATCHZIP_STREAM_STEP", STEP),
+        ("HATCHZIP_MISREAD_CACHED", &*misread),
+    ];
+
+    let run = skip(&archive, &out, &env);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+
+    // Without the flag there is no second decoding, and the byte the cache
+    // keeps stops the run.
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("again");
+    let run = extract(&archive, &out, &env);
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+    assert!(text(&run).contains(DEFLATED), "{}", text(&run));
+}
+
+/// Where the second decoding can't read past the cache (a network share, a
+/// FUSE file system), a failure that repeats proves nothing: the cache may
+/// hold the same wrong byte both times. The run stops with nothing saved as
+/// damaged and nothing cut, and says why, rather than saving a whole entry
+/// as damaged.
+#[test]
+fn a_failure_read_again_through_the_cache_is_not_taken_for_damage() {
+    let tmp = scratch();
+    let files = zip_files();
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, STORED);
+    let misread = (start + len / 2).to_string();
+    let env = [
+        ("HATCHZIP_MISREAD_CACHED", &*misread),
+        ("HATCHZIP_CACHE_KEPT", "1"),
+    ];
+
+    let run = skip(&archive, &out, &env);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("could not be read past the system's cache")
+            && said.contains("nothing was saved as damaged")
+            && said.contains(STORED),
+        "{said}"
+    );
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+    assert!(!out.join(STORED).exists());
+    assert_eq!(fs::read(&archive).unwrap(), zip);
+
+    let run = skip(&archive, &out, &[]);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+}
+
+/// The same for an entry streamed while its archive bytes are freed.
+#[test]
+fn a_streamed_failure_read_again_through_the_cache_is_not_taken_for_damage() {
+    let tmp = scratch();
+    let files = zip_files_of(9_000_000, 11_000_000);
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, DEFLATED);
+    let misread = (start + len - 200_000).to_string();
+    let env = [
+        ("HATCHZIP_STREAM_STEP", STEP),
+        ("HATCHZIP_MISREAD_CACHED", &*misread),
+        ("HATCHZIP_CACHE_KEPT", "1"),
+    ];
+
+    let run = skip(&archive, &out, &env);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("could not be read past the system's cache") && said.contains(DEFLATED),
+        "{said}"
+    );
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+
+    // The next run, reading the byte as it is, completes.
+    let run = skip(&archive, &out, &[("HATCHZIP_STREAM_STEP", STEP)]);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+}
+
 #[test]
 fn folders_after_a_decoder_failure_in_a_7z_block_are_created() {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = scratch();
     let archive = tmp.path().join("solid-dir.7z");
     let files = Files::from([
         ("a-first.bin".into(), fixture_text(64 * 1024, 1)),
@@ -2127,7 +2274,7 @@ fn a_pending_link_at_a_damaged_name_refuses_the_flag_on_resume() {
         ("a.txt.DAMAGED/inner", "cannot be saved in this extraction"),
         ("Hatchzip-Damaged-Entries.txt", LIST),
     ] {
-        let tmp = TempDir::new().unwrap();
+        let tmp = scratch();
         let mut raw = Vec::new();
         {
             let mut z = ZipWriter::new(Cursor::new(&mut raw));

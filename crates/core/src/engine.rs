@@ -189,10 +189,10 @@ impl std::error::Error for InTheWay {}
 
 /// Whether an output rename must flush its new name: when the output is on
 /// another volume from the journal, or on a file system whose journal save
-/// does not order the rename.
-fn names_need_flush(job: &Job, out: &Path) -> bool {
-    !(fsutil::same_filesystem(job.storage.primary(), out)
-        && platform::journal_save_orders_renames(out))
+/// does not order the rename. The journal is next to the archive unless a
+/// front end keeps it elsewhere, as one handed the archive open must.
+fn names_need_flush(paths: &Paths, out: &Path) -> bool {
+    !(fsutil::same_filesystem(&paths.journal, out) && platform::journal_save_orders_renames(out))
 }
 
 /// Gives a finished file its name. In a shared folder nothing already at
@@ -748,6 +748,22 @@ impl Job {
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
+        let mut job = Self::open_storage(storage, password, names, reads)?;
+        job.case_clashes = Box::new(job.check_layout()?);
+        Ok(job)
+    }
+
+    /// [`Job::open_names`] for an archive of one file the caller already
+    /// opened, called `name` (see [`Storage::open_held`]).
+    pub fn open_held(
+        file: &fs::File,
+        name: &Path,
+        writable: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        let storage = Storage::open_held(file, name, writable)?;
         let mut job = Self::open_storage(storage, password, names, reads)?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
@@ -1337,6 +1353,12 @@ impl Job {
     pub fn punch_support(&self) -> Option<Punch> {
         *self.punch.get_or_init(|| {
             if test_knob("HATCHZIP_NO_PUNCH").is_some() {
+                return None;
+            }
+            // An archive handed over open is only ever kept for now, so it
+            // is never punched; and its name's folder may not be its own,
+            // so a probe there would say nothing about it.
+            if self.storage.is_held() {
                 return None;
             }
             let dir = match self.storage.primary().parent() {
@@ -2372,6 +2394,20 @@ fn unreliable(e: anyhow::Error) -> anyhow::Error {
     )
 }
 
+/// The second decoding of a unit failed as the one before did, but some of
+/// what it read could not be read past the system's cache, so the failure
+/// repeating proves nothing about the archive.
+fn not_past_the_cache(what: &str) -> anyhow::Error {
+    anyhow!(
+        "{what} failed to decode twice in the same way, but the second time the archive could \
+         not be read past the system's cache, which may still hold the wrong bytes of a bad \
+         read, so this is not taken for damage and nothing was saved as damaged. Nothing was \
+         cut. This happens on a network share and on FUSE or overlay file systems, Android's \
+         shared storage among them: copy the archive to a local drive and run the command \
+         there"
+    )
+}
+
 /// The second decoding of a unit did not fail the way the one before did.
 fn not_the_same(what: &str, clean: bool) -> anyhow::Error {
     let again = match clean {
@@ -2969,7 +3005,7 @@ impl Run<'_> {
         flush_created_folders(&created)?;
         // On one NTFS or ReFS volume the journal save that follows each
         // rename flushes the same log; anywhere else each rename is flushed.
-        let flush_names = names_need_flush(&self.job, &out);
+        let flush_names = names_need_flush(&self.paths, &out);
 
         // Keeping the archive frees nothing, which is exactly the case of an
         // output on another disk: nothing is streamed or punched.
@@ -2983,7 +3019,7 @@ impl Run<'_> {
         // volume's punching support says nothing about the others.
         let reclaims = !self.journal.keep
             && !self.job.storage.selected_volumes()
-            && fsutil::same_filesystem(self.job.storage.primary(), &out);
+            && self.job.storage.on_filesystem_of(&out);
         if self.journal.keep {
             self.job.storage.protect();
         }
@@ -3066,9 +3102,10 @@ impl Run<'_> {
     /// Before any of that stands, the unit is decoded a second time, writing
     /// nothing, and has to fail at the same entries, in the same way, after
     /// the same bytes. That catches a fault that does not repeat on a second
-    /// read. It does not catch one that does: the second pass reads through
-    /// the same system cache, which answers with whatever a bad read left in
-    /// it, and a drive may return the same wrong bytes every time.
+    /// read, including one the system's cache kept: the second pass reads
+    /// from the disk ([`Reads::from_disk`]), and where some of it could not
+    /// ([`Reads::cache_answered`]) the entry is not taken for damaged. It
+    /// does not catch a drive that returns the same wrong bytes every time.
     fn extract_unit(
         &self,
         worker: &mut dyn Worker,
@@ -3104,14 +3141,23 @@ impl Run<'_> {
             [one] => format!("'{}'", one.path.display()),
             items => format!("a block of {} entries", items.len()),
         };
-        let confirmed = match worker.extract(whole, &mut again) {
+        // From the disk: a bad read the system's cache kept would answer
+        // a second read through it with the same wrong bytes.
+        let reads = self.job.storage.reads();
+        let answered = reads.cache_answered();
+        let disk = reads.from_disk();
+        let second = worker.extract(whole, &mut again);
+        drop(disk);
+        let cached = reads.cache_answered() != answered;
+        let confirmed = match second {
             Err(e) if !is_skipped(&e) => Err(e),
             _ if !sink.watch.trusted() => Err(unreliable(anyhow!("{what} failed to decode"))),
             _ => {
                 let seen: Vec<Found> = again.found.into_iter().flatten().map(|f| f.0).collect();
-                match seen == sink.watch.found {
-                    true => Ok(()),
-                    false => Err(not_the_same(&what, seen.is_empty())),
+                match (seen == sink.watch.found, cached) {
+                    (true, false) => Ok(()),
+                    (true, true) => Err(not_past_the_cache(&what)),
+                    (false, _) => Err(not_the_same(&what, seen.is_empty())),
                 }
             }
         };
@@ -3426,7 +3472,13 @@ impl Run<'_> {
         // other entry.
         let failed = (stretch.len, stretch.crc.clone().finalize());
         let item = self.job.units[i].items[0].clone();
-        let again = match self.stream_once(i, stream, out, &mut stretch, true) {
+        let reads = self.job.storage.reads();
+        let answered = reads.cache_answered();
+        let disk = reads.from_disk();
+        let again = self.stream_once(i, stream, out, &mut stretch, true);
+        drop(disk);
+        let cached = reads.cache_answered() != answered;
+        let again = match again {
             Err(e) if is_damage(&e) => e,
             done => return done,
         };
@@ -3435,15 +3487,17 @@ impl Run<'_> {
         let part = part_path(&dest);
         let same = fault_of(&again) == Some(fault)
             && failed == (stretch.len, stretch.crc.clone().finalize());
-        if self.job.gaps() != gaps || !same {
+        if self.job.gaps() != gaps || !same || cached {
             if self.journal.resume.is_none() {
                 // Nothing was punched yet, so the next run starts this file
                 // over.
                 let _ = fs::remove_file(&part);
             }
-            return Err(match same {
-                true => unreliable(again),
-                false => not_the_same(&format!("'{}'", item.path.display()), false),
+            let name = format!("'{}'", item.path.display());
+            return Err(match (same, self.job.gaps() != gaps) {
+                (false, _) => not_the_same(&name, false),
+                (true, true) => unreliable(again),
+                (true, false) => not_past_the_cache(&name),
             });
         }
         // What decoded is in the part file, and the bytes it came from may
@@ -3534,7 +3588,7 @@ impl Run<'_> {
         stretch: &mut Stretch,
     ) -> Result<Option<Extracted>> {
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.job, out);
+        let flush_names = names_need_flush(&self.paths, out);
         *stretch = Stretch::after(&at);
         let window = match stream.codec {
             Codec::Stored => Vec::new(),
@@ -3744,7 +3798,7 @@ impl Run<'_> {
         let end = self.job.unit_end(i);
         let step = stream_step();
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.job, out);
+        let flush_names = names_need_flush(&self.paths, out);
         // Files finished since the last point, to read back at the next.
         let mut written = Vec::new();
         // With the output on another disk, freeing the archive's space
@@ -4160,7 +4214,7 @@ impl Run<'_> {
     fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Extracted>> {
         let on_bytes = &*self.progress.on_bytes;
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.job, out);
+        let flush_names = names_need_flush(&self.paths, out);
         if self.job.format.serial() {
             let mut sink = DiskSink {
                 out,

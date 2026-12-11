@@ -49,6 +49,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Pick the parts of a split archive from another drive in the app](./gui-split-parts.md) covers the app asking for a 7z `.001` part and a split ZIP's `.zip` kept on a second drive, a cancelled dialog, the per-drive plan, a stray part, and a run killed and resumed. Built with `launch --gui`.
 - [Free space inside one 7z solid block](./7z-solid-single-block.md) covers a default 7-Zip archive of one LZMA2 block, streamed, killed after the first punched point, resumed.
 - [Go past a damaged file in a RAR](./rar-skip-damaged.md) covers `--skip-damaged` on a RAR 5 file and volume set the helper writes, stopped without the flag, and crashes before and at the damaged file's commit. Built with `launch --features rar`.
+- [Extract an archive held open](./held-extract.md) covers `session::open_held`: an archive renamed away right after opening, extracted through the open file and kept; a stopped run and an extraction in place refused with nothing touched. Built with `launch --held`.
 
 ## Not mapped yet
 
