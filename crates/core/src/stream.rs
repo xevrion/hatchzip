@@ -481,8 +481,11 @@ struct Batch {
 }
 
 impl Batch {
-    /// Bounds on what waits for a name, so a slow stream or one of large
-    /// files still shows its files as they come.
+    /// Bounds on what waits for a name, so files of a slow stream or large
+    /// files get their names soon after they are written. The bounds are
+    /// checked as each file is written: while the stream stalls, the files
+    /// already written keep their part names, and a run killed then leaves
+    /// them for the rerun to write again.
     const FILES: usize = 256;
     const BYTES: u64 = 64 << 20;
     const WAIT: Duration = Duration::from_secs(1);
@@ -766,11 +769,17 @@ fn fill(
     platform::apply_mode(&file, item.mode)?;
     // A file only gets its name once its bytes are on disk, so a crash or a
     // power cut never leaves a short file a rerun would take for whole. The
-    // batch's flush ([`Batch::commit`]) finishes what this starts.
-    if platform::SYNC_EACH_FILE {
-        platform::stage_file(&file, out).with_context(|| format!("flushing {}", part.display()))?;
-    }
-    Ok(())
+    // batch's flush ([`Batch::commit`]) finishes what this starts. That
+    // flush covers the file system `out` is on, so a file below it on
+    // another one, under a mount point, is flushed whole here.
+    let flushed = if platform::SYNC_EACH_FILE {
+        platform::stage_file(&file, out)
+    } else if !platform::same_filesystem(part, out) {
+        file.sync_all()
+    } else {
+        Ok(())
+    };
+    flushed.with_context(|| format!("flushing {}", part.display()))
 }
 
 #[cfg(test)]

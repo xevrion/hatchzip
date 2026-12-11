@@ -117,7 +117,7 @@ pub(super) fn refuse_if_packing(archive: &Path) -> Result<()> {
                  {}). Run that command again to finish it, or `hatchzip pack --restore {}` to \
                  put the files back. Nothing was written",
                 platform::shown_path(archive),
-                p.display(),
+                platform::shown_path(p),
                 platform::shown_path(archive)
             );
         }
