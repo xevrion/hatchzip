@@ -258,7 +258,7 @@ Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZI
 ### Signing and distribution
 
 - Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.
-- The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: CI builds the unsigned release APK, the maintainer signs it with `apksigner` offline, and the signed APK and its checksum are attached to the release.
+- The release key is new, used only for Android, and held offline by the maintainer. `android-release.yml` builds the release APK and the AAB. It signs them only when the maintainer has put the key in the repo secrets; otherwise it leaves them unsigned for signing offline with `apksigner` (APK) and `jarsigner` (AAB). Pull requests sign with a throwaway key made in the job. On a tag, `release.yml` attaches the signed APK and its checksum to the release; that job is off until the app runs the real engine. [packaging/play/signing.md](../packaging/play/signing.md) has the steps.
 - **Google Play** later: Play App Signing with an upload key. The app needs no restricted permission, so no All files access review. The `dataSync` foreground service needs a declaration in the Play Console, and the Data safety form states that no data is collected.
 - **F-Droid** later: without RAR the app has no non-free dependency. The build is made reproducible, so F-Droid rebuilds it, checks it matches the maintainer-signed APK, and ships that signature. The GitHub and F-Droid APKs then carry the same signature and update each other. The Play build is signed by Play App Signing, so moving between it and the others still needs an uninstall.
 

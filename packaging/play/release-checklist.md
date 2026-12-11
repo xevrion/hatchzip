@@ -134,10 +134,9 @@ How this fits "Yash holds the key offline":
 
 Steps:
 
-- [ ] **Yash**: generate the upload key offline:
-  `keytool -genkeypair -v -keystore hatchzip-upload.jks -alias upload -keyalg RSA -keysize 4096 -validity 10000`.
-  Keep the keystore and its password with the Android release key, offline,
-  with a backup.
+- [ ] **Yash**: generate the upload key offline, as in
+  [signing.md](signing.md#1-make-the-keys). Keep the keystore and its
+  password with the Android release key, offline, with a backup.
 - [ ] Keep Google's default (Google-generated app signing key) when the
   console asks on the first upload.
 - [ ] After the first upload, copy the app signing key's SHA-256 from **Test
@@ -269,18 +268,19 @@ The compressed APKs Play generates to install the app "must be no more than
 
 What the CI build task (A5) needs:
 
-- [ ] `android.yml` builds an **unsigned release AAB** with
-  `./gradlew :app:bundleRelease` next to the unsigned release APK, and
-  uploads both as artifacts. Both ABIs (`arm64-v8a`, `x86_64`) go in the one
-  bundle; Play splits them per device.
-- [ ] The manifest permission check runs on the AAB too (`bundletool dump
-  manifest --bundle app-release.aab`), so the Play build can never gain a
-  permission the APK doesn't have.
-- [ ] Yash signs the AAB offline with the upload key. `apksigner` signs APKs;
-  an AAB is signed with `jarsigner`:
-  `jarsigner -keystore hatchzip-upload.jks app-release.aab upload`.
-  Check this against Android's signing docs when A5 is built.
-- [ ] The GitHub release keeps the APK signed with the Android release key,
+- [x] `android-release.yml` builds the release AAB with `bundleRelease`
+  next to the release APK, and uploads the unsigned pair as the
+  `android-unsigned` artifact. Both ABIs (`arm64-v8a`, `x86_64`) go in the
+  one bundle; Play splits them per device.
+- [x] The manifest permission check runs on the AAB too: bundletool turns it
+  into the universal APK Play would install, and that APK goes through the
+  same allowlist, so the Play build can never gain a permission the APK
+  doesn't have.
+- [x] The AAB is signed with `jarsigner`, not `apksigner`, which Android's
+  [command line build docs](https://developer.android.com/build/building-cmdline)
+  confirm. CI signs it when the `ANDROID_UPLOAD_*` secrets are set, otherwise
+  Yash signs it offline. [signing.md](signing.md) has both.
+- [x] The GitHub release gets the APK signed with the Android release key,
   as docs/android.md says. The AAB is only for Play and is not attached to
   the GitHub release.
 - [ ] Native debug symbols: upload the unstripped `.so` symbols to Play
