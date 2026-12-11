@@ -903,15 +903,14 @@ PIPE_PART = ".hatchzip-pipe"
 
 
 def pipe_parts(out: Path) -> list:
-    # NAME.hatchzip-pipe-<run id>, or NAME.hatchzip-pipe from older releases.
-    return sorted(str(p.relative_to(out)) for p in out.rglob(f"*{PIPE_PART}*")) if out.exists() else []
+    return sorted(str(p.relative_to(out)) for p in out.rglob(f"*{PIPE_PART}")) if out.exists() else []
 
 
 def file_states(out: Path) -> dict:
     """Identity and content of every whole file: a file left alone keeps all four."""
     states = {}
     for p in sorted(out.rglob("*")):
-        if p.is_file() and PIPE_PART not in p.name:
+        if p.is_file() and not p.name.endswith(PIPE_PART):
             st = p.stat()
             states[str(p.relative_to(out))] = {"inode": st.st_ino, "mtime_ns": st.st_mtime_ns, "size": st.st_size, "sha256": sha256_file(p)}
     return states

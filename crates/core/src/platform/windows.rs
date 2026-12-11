@@ -134,16 +134,6 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
         })
 }
 
-/// Locks `file` for this run without waiting: `WouldBlock` when another
-/// run holds it. The lock goes when the file is closed.
-pub fn try_lock_file(file: &File) -> io::Result<()> {
-    match file.try_lock() {
-        Ok(()) => Ok(()),
-        Err(fs::TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
-}
-
 /// Creates `path` for reading and writing, failing if anything is already
 /// there. With `FILE_FLAG_OPEN_REPARSE_POINT` a symbolic link or junction at
 /// `path` counts as something there, never as the way to its target.
@@ -846,11 +836,6 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Nothing to do, as for [`sync_batch`].
-pub fn sync_batch_file(_file: &File) -> io::Result<()> {
-    Ok(())
-}
-
 /// A folder cannot be flushed dependably on Windows. A rename flushes the
 /// renamed entry itself, except on an NTFS or ReFS volume with the journal,
 /// where the journal save orders it; the folder is only the fallback for an
@@ -1037,12 +1022,7 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     part.push(".hatchzip-part");
     let part = std::path::PathBuf::from(part);
     let _ = fs::remove_file(&part);
-    // Flushed before the rename: the link's text is data of its own, which
-    // `extract -` flushes no folder after.
-    let mut file = File::create(&part)?;
-    io::Write::write_all(&mut file, target.to_string_lossy().as_bytes())?;
-    file.sync_all()?;
-    drop(file);
+    fs::write(&part, target.to_string_lossy().as_bytes())?;
     fs::rename(&part, link)
 }
 

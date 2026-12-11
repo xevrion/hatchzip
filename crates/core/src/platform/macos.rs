@@ -16,8 +16,8 @@ pub use super::unix::{
     open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
     read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
     same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir,
-    try_lock_file, unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at,
-    zip_link_target, zip_mode,
+    unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target,
+    zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -331,13 +331,6 @@ pub fn stage_dir(dir: &Path, out: &Path) -> io::Result<()> {
 /// staged, it is one flush more than needed.
 pub fn sync_batch(out: &Path) -> io::Result<()> {
     File::open(out)?.sync_all()
-}
-
-/// [`sync_batch`] through a file of the batch on the output's volume
-/// instead of the folder: `F_FULLFSYNC` drains the whole device queue,
-/// whichever file on it is asked.
-pub fn sync_batch_file(file: &File) -> io::Result<()> {
-    file.sync_all()
 }
 
 /// Whether this system can treat different names as one file on a case-sensitive

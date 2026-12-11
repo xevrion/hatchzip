@@ -12,9 +12,6 @@ pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
 #[cfg(target_os = "linux")]
 pub use super::unix::open_exclusive;
-// Android has its own `flock`, in `android.rs`.
-#[cfg(target_os = "linux")]
-pub use super::unix::try_lock_file;
 // Android has its own, in `android.rs`.
 #[cfg(target_os = "linux")]
 pub use super::unix::{SYMLINKS, name_problem};
@@ -234,19 +231,6 @@ pub const DEFER_FILE_SYNC: bool = false;
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     let f = File::open(output)?;
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Makes durable everything written to the file system `file` is on, with
-/// one `syncfs` through `file`'s own descriptor. Since Linux 5.8 that call
-/// reports a write-back error from after the descriptor was opened, even
-/// one some other caller has seen already, so `file` should be opened
-/// before the writes it covers.
-#[cfg(target_os = "linux")]
-pub fn sync_batch_file(file: &File) -> io::Result<()> {
-    if unsafe { libc::syncfs(file.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

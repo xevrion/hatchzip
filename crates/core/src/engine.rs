@@ -577,10 +577,7 @@ pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
             crate::pack::remove::WORK_SUFFIX,
         ]
         .into_iter()
-        // `extract -` adds its run's id after its suffix.
-        .find(|s| {
-            name.ends_with(*s) || (*s == PIPE_PART_SUFFIX && name.contains(".hatchzip-pipe-"))
-        })
+        .find(|s| name.ends_with(*s))
     })
 }
 
@@ -5011,7 +5008,7 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// links so a resumed run can finish them.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
     let made = if shared {
-        make_each(links, out, &|link| make_new_link(link, out), true)
+        make_each(links, out, &|link| make_new_link(link, out))
     } else {
         make_links(links, out)
     };
@@ -5028,14 +5025,7 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, out, &|link| make_link(link, out), true)
-}
-
-/// [`make_links`] without flushing them, for `extract -`, which keeps no
-/// journal: a link a power cut takes away is made again by a rerun, and
-/// the flush would open folders that may be writable but not readable.
-pub(crate) fn make_links_unflushed(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, out, &|link| make_link(link, out), false)
+    make_each(links, out, &|link| make_link(link, out))
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -5093,29 +5083,18 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     Ok(todo)
 }
 
-fn make_each(
-    links: &[Link],
-    out: &Path,
-    make: &dyn Fn(&Link) -> Result<()>,
-    flush: bool,
-) -> Result<()> {
+fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
             make(link)
-                .and_then(|()| match flush {
-                    true => flush_link(&out.join(&link.path)),
-                    false => Ok(()),
-                })
+                .and_then(|()| flush_link(&out.join(&link.path)))
                 .err()
                 .map(|e| (link, e))
         })
         .collect();
     if failed.is_empty() {
-        return match flush {
-            true => flush_link_folders(links, out),
-            false => Ok(()),
-        };
+        return flush_link_folders(links, out);
     }
     let mut msg = match failed.len() {
         1 => "1 link could not be created or flushed:".to_string(),
@@ -5254,12 +5233,13 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                     }
                     _ => {}
                 }
-                // Flushed through its own handle before it gets the name: a
-                // copy has bytes of its own, and `extract -` flushes no
-                // folder after its links. Windows flushes only through a
-                // handle that can write.
-                let copied = fs::copy(&target, &part)
-                    .and_then(|_| fs::OpenOptions::new().write(true).open(&part)?.sync_all());
+                // Linux flushes the copy with its folder's `syncfs`.
+                let copied =
+                    fs::copy(&target, &part).and_then(|_| match platform::SYNC_EACH_FILE {
+                        // Windows flushes only through a handle that can write.
+                        true => fs::OpenOptions::new().write(true).open(&part)?.sync_all(),
+                        false => Ok(()),
+                    });
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
                 {
