@@ -1,0 +1,348 @@
+//! The "emptied" end state, for a front end that deletes the archive itself
+//! (`session::begin_leaving_archive`). Every run happens in a child process
+//! of this test binary, so a crash point can abort it and the record of the
+//! run stays in the test's own state folder.
+#![cfg(debug_assertions)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::AtomicBool;
+
+use hatchzip_core::engine::{self, Outcome, Progress, Run};
+use hatchzip_core::session::{self, Output as Destination, State};
+
+const CHILD: &str = "HATCHZIP_EMPTIED_CHILD";
+const ROOT: &str = "HATCHZIP_EMPTIED_ROOT";
+
+/// What the archive holds: a few files of different sizes, in folders, and
+/// an empty one.
+fn sources() -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut seed = 0x9e37_79b9_u32;
+    for (i, size) in [70_000usize, 1, 4096, 300_000, 0, 12_345, 65_536, 999]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = (0..size)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                // Half of them compress, half don't.
+                if i % 2 == 0 {
+                    seed as u8
+                } else {
+                    (seed % 7) as u8
+                }
+            })
+            .collect();
+        let dir = if i % 3 == 0 { "a/b" } else { "c" };
+        files.insert(PathBuf::from(format!("{dir}/file{i}.bin")), bytes);
+    }
+    files
+}
+
+fn write_zip(path: &Path) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    // Folder entries with a mode, which are set at the very end.
+    for dir in ["a/", "a/b/", "c/"] {
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o750);
+        zip.add_directory(dir, options).unwrap();
+    }
+    for (i, (name, bytes)) in sources().iter().enumerate() {
+        let method = if i % 2 == 0 {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
+        zip.start_file(name.to_str().unwrap(), options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn archive(root: &Path) -> PathBuf {
+    root.join("in").join("data.zip")
+}
+
+fn output(root: &Path) -> PathBuf {
+    root.join("out")
+}
+
+fn setup() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("in")).unwrap();
+    write_zip(&archive(dir.path()));
+    dir
+}
+
+fn extracted(out: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, found);
+            } else {
+                let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                found.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    visit(out, out, &mut found);
+    found
+}
+
+/// Runs `action` in a child process, aborted at `crash` if given.
+fn spawn(root: &Path, action: &str, crash: Option<&str>) -> Output {
+    let mut run = Command::new(std::env::current_exe().unwrap());
+    run.args(["--exact", "child", "--nocapture"])
+        .env(CHILD, action)
+        .env(ROOT, root)
+        .env("HATCHZIP_STATE_DIR", root.join("state"))
+        // One batch, so the first commit is the last.
+        .env("HATCHZIP_BATCH_ENTRIES", "1000")
+        .env_remove("HATCHZIP_CRASH_AT")
+        .env_remove("HATCHZIP_CRASH_AFTER");
+    if let Some(point) = crash {
+        run.env("HATCHZIP_CRASH_AT", point);
+    }
+    run.output().unwrap()
+}
+
+fn succeeds(root: &Path, action: &str) {
+    let out = spawn(root, action, None);
+    assert!(
+        out.status.success(),
+        "{action}: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn crashes(root: &Path, action: &str, point: &str) {
+    let out = spawn(root, action, Some(point));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Aborted at the point, not failed on the way there: a test that fails
+    // exits with 101 and says it panicked.
+    assert!(
+        !out.status.success() && out.status.code() != Some(101) && !said.contains("panicked"),
+        "{action} was to stop at {point}: {said}"
+    );
+}
+
+/// The journal as written on disk, read without the engine.
+fn journal_json(root: &Path) -> serde_json::Value {
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap()
+}
+
+fn no_progress_files(root: &Path) {
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    assert!(!paths.any_exist(), "progress files are left");
+    let left: Vec<_> = fs::read_dir(root.join("in"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left next to the archive: {left:?}");
+}
+
+/// The state a run must stop in: every file whole, the archive still at its
+/// name with no byte in it, and a journal saying exactly that, in a version
+/// older builds refuse.
+fn assert_emptied(root: &Path) {
+    assert_eq!(extracted(&output(root)), sources());
+    let archive = archive(root);
+    assert_eq!(
+        fs::metadata(&archive)
+            .expect("the archive is the front end's to delete")
+            .len(),
+        0
+    );
+    let journal = journal_json(root);
+    assert_eq!(journal["emptied"], true, "{journal}");
+    assert_eq!(journal["done"], true, "{journal}");
+    assert_eq!(journal["leave_archive"], true, "{journal}");
+    assert_eq!(journal["version"], 16, "{journal}");
+    let (_, paths) = session::locate(&archive).unwrap();
+    assert!(paths.tail.exists(), "the journal can still be loaded");
+}
+
+/// The front end's part, then the call that ends the run.
+fn delete_and_finish(root: &Path) {
+    fs::remove_file(archive(root)).unwrap();
+    succeeds(root, "finish");
+    no_progress_files(root);
+    assert_eq!(extracted(&output(root)), sources());
+}
+
+#[test]
+fn a_run_left_to_its_front_end_stops_at_emptied() {
+    let dir = setup();
+    let root = dir.path();
+    succeeds(root, "start");
+    assert_emptied(root);
+    // Opening it again finds nothing to do but finish, and changes nothing.
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
+}
+
+#[test]
+fn finishing_refuses_while_the_archive_holds_bytes() {
+    let dir = setup();
+    let root = dir.path();
+    succeeds(root, "start");
+    // Not deleted: an empty file is fine to leave, but not one with data.
+    fs::write(archive(root), b"PK\x03\x04 not deleted").unwrap();
+    let out = spawn(root, "finish", None);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("still holds"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    assert!(paths.journal.exists(), "the journal stays");
+    fs::remove_file(archive(root)).unwrap();
+    succeeds(root, "finish");
+    no_progress_files(root);
+}
+
+/// Killed once the journal says emptied, before the front end deleted the
+/// file: the next run only finishes.
+#[test]
+fn a_kill_between_emptied_and_deleted_resumes_into_finishing() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "after-emptied");
+    assert_emptied(root);
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
+}
+
+/// Killed after the last commit, before the archive was emptied: the next
+/// run empties it and stops at the same place, without deleting it.
+#[test]
+fn a_kill_after_the_last_commit_resumes_into_emptied() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "after-journal");
+    let journal = journal_json(root);
+    assert_eq!(journal["done"], true, "{journal}");
+    assert!(journal.get("emptied").is_none(), "{journal}");
+    assert!(fs::metadata(archive(root)).unwrap().len() > 0);
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
+}
+
+/// Killed while the folders and links are made at the end, which a resume
+/// does again before it empties the archive.
+#[test]
+fn a_kill_before_the_folders_resumes_into_emptied() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "before-folders");
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
+}
+
+/// Without the option nothing changes: the engine deletes the archive and
+/// every progress file itself.
+#[test]
+fn a_run_without_the_option_deletes_the_archive() {
+    let dir = setup();
+    let root = dir.path();
+    succeeds(root, "desktop");
+    assert!(!archive(root).exists());
+    no_progress_files(root);
+    assert_eq!(extracted(&output(root)), sources());
+}
+
+/// Only an emptied run is finished this way.
+#[test]
+fn finishing_refuses_a_run_that_is_not_emptied() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "after-extract");
+    let out = spawn(root, "finish", None);
+    assert!(!out.status.success());
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    assert!(paths.journal.exists());
+    assert!(fs::metadata(archive(root)).unwrap().len() > 0);
+}
+
+/// The entry point of every child process; does nothing in the parent.
+#[test]
+fn child() {
+    let Ok(action) = std::env::var(CHILD) else {
+        return;
+    };
+    let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+    let (primary, paths) = session::locate(&archive(&root)).unwrap();
+    if action == "finish" {
+        if let Err(e) = engine::finish_emptied(&paths) {
+            println!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let reads = Default::default();
+    let state = session::open(
+        &primary,
+        &paths,
+        Destination::Named(output(&root)),
+        None,
+        true,
+        None,
+        &reads,
+    )
+    .unwrap();
+    let (job, journal) = match state {
+        State::Fresh(job, out) => {
+            assert!(matches!(action.as_str(), "start" | "desktop"), "{action}");
+            let journal = if action == "desktop" {
+                session::begin(&job, &paths, out, false, None).unwrap()
+            } else {
+                session::begin_leaving_archive(&job, &paths, out, None).unwrap()
+            };
+            (job, journal)
+        }
+        State::Resume(job, journal) => {
+            assert_eq!(action, "reopen");
+            session::clear_uncommitted(&job, &journal.output).unwrap();
+            (job, journal)
+        }
+        State::Orphan(mut journal) => {
+            assert_eq!(action, "reopen");
+            engine::finish_orphaned(&mut journal, &paths).unwrap();
+            assert!(journal.emptied);
+            return;
+        }
+    };
+    let outcome = Run {
+        job,
+        journal,
+        paths,
+        stop: &AtomicBool::new(false),
+        progress: Progress {
+            on_bytes: Box::new(|_| {}),
+            on_commit: Box::new(|_| {}),
+        },
+        keep_free: 0,
+    }
+    .execute()
+    .unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)));
+}
