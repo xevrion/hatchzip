@@ -40,7 +40,7 @@ pub(super) const BUF: usize = 1024 * 1024;
 
 /// Long-name and pax records in front of one entry, together. GNU tar and
 /// pax write a few hundred bytes; anything this large is refused.
-pub(super) const MAX_HEADER: u64 = 1024 * 1024;
+pub(crate) const MAX_HEADER: u64 = 1024 * 1024;
 
 /// The decoder's and the tar parser's state at a resume point, beyond the
 /// bit position and output length the journal's [`Resume`] already holds.
@@ -451,7 +451,21 @@ impl<F: Feed> TarStream<F> {
     }
 }
 
-pub(super) enum Group {
+/// An entry's long-name, long-link and pax records together are over
+/// [`MAX_HEADER`]. A refusal rather than damage: the records may well be
+/// whole, there is just more of them than HatchZip holds in memory.
+#[derive(Debug)]
+pub(crate) struct HeaderTooLarge;
+
+impl std::fmt::Display for HeaderTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reading the tar headers: an entry's header records exceed 1 MiB")
+    }
+}
+
+impl std::error::Error for HeaderTooLarge {}
+
+pub(crate) enum Group {
     /// This many more bytes are needed to tell.
     Need(usize),
     /// The records end with an entry's own header.
@@ -463,7 +477,7 @@ pub(super) enum Group {
 /// Whether `held`, the records seen since the last entry ended, is a whole
 /// entry header: any GNU long-name and long-link records and a pax record,
 /// each with its data, then the entry's own header.
-pub(super) fn group(held: &[u8]) -> Result<Group> {
+pub(crate) fn group(held: &[u8]) -> Result<Group> {
     let mut at = 0usize;
     loop {
         if held.len() < at + 512 {
@@ -483,7 +497,7 @@ pub(super) fn group(held: &[u8]) -> Result<Group> {
                     .context("reading the tar headers")?;
                 let next = (at as u64 + 512).saturating_add(size.saturating_add(511) & !511);
                 if next > MAX_HEADER {
-                    bail!("reading the tar headers: an entry's header records exceed 1 MiB");
+                    return Err(HeaderTooLarge.into());
                 }
                 at = next as usize;
             }

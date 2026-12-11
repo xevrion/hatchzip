@@ -1172,7 +1172,7 @@ fn check_own_files(job: &Job, out: &Path) -> Result<()> {
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
                  destination. Nothing was modified",
                 item.path.display(),
-                dest.display()
+                crate::platform::shown_path(&dest)
             );
         }
     }

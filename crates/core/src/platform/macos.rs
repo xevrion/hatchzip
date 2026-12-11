@@ -15,8 +15,9 @@ pub use super::unix::{
     name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
     open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
     read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
-    same_filesystem, set_len_now, set_mode_no_follow, symlink_is_ours, sync_dir, unlock_file,
-    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
+    same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir,
+    unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target,
+    zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -343,9 +344,10 @@ pub const IGNORES_NAME_CASE: bool = true;
 
 /// Whether `dir` is known to keep apart names that differ only in case. Only
 /// APFS and HFS+ are taken at their word: a network or FUSE volume reports
-/// what its server claims.
+/// what its server claims. A debug build told to apply Android's rules
+/// answers no, as Android does.
 pub fn case_sensitive(dir: &Path) -> bool {
-    dir_case_sensitive(dir) == Some(true)
+    !super::android_rules_forced() && dir_case_sensitive(dir) == Some(true)
 }
 
 /// Whether `dir` is known to ignore case. Unknown volumes answer false.

@@ -802,6 +802,21 @@ pub fn path_len(path: &Path) -> usize {
     path.as_os_str().encode_wide().count()
 }
 
+/// A path as Explorer shows it, for messages. Canonical paths here come back
+/// verbatim, `\\?\C:\...` or `\\?\UNC\server\share\...`, which nobody types
+/// and other programs refuse; the prefix only tells Windows not to parse the
+/// rest, so the plain form names the same file.
+pub fn shown_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text,
+    }
+}
+
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
@@ -1630,6 +1645,24 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 mod tests {
     use std::fs::{self, File};
     use std::io::Write;
+
+    #[test]
+    fn shown_path_drops_the_verbatim_prefix() {
+        use std::path::Path;
+        let shown = |p: &str| super::shown_path(Path::new(p));
+        assert_eq!(shown(r"\\?\C:\Users\a\game.zip"), r"C:\Users\a\game.zip");
+        assert_eq!(
+            shown(r"\\?\UNC\server\share\game.zip"),
+            r"\\server\share\game.zip"
+        );
+        assert_eq!(shown(r"C:\plain\game.zip"), r"C:\plain\game.zip");
+        // A volume GUID path has no plain form to fall back to.
+        assert_eq!(shown(r"\\?\Volume{AAAA}\a"), r"\\?\Volume{AAAA}\a");
+        // The path a canonical folder really comes back as.
+        let canonical = fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+        assert!(!super::shown_path(&canonical).starts_with(r"\\?\"));
+    }
 
     #[test]
     fn ansi_bytes_only_differs_from_utf8_outside_ascii() {

@@ -115,6 +115,17 @@ impl Reads {
     }
 }
 
+/// The error for a volume whose start in the joined archive is past what a
+/// 64-bit offset holds. No real set gets there, so the parts are most likely
+/// from different sets, or a length is wrong.
+fn too_large(volume: &Path) -> String {
+    format!(
+        "the volumes up to {} add up to more than 16 EiB, which no archive reaches. Nothing \
+         was modified. Check that the parts belong to one set",
+        platform::shown_path(volume)
+    )
+}
+
 impl Storage {
     /// Opens `path`, plus its sibling volumes if it is part of a split set.
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
@@ -378,9 +389,7 @@ impl Storage {
             let len = fs::metadata(&p)
                 .with_context(|| format!("reading {}", p.display()))?
                 .len();
-            let next = start.checked_add(len).with_context(|| {
-                format!("The combined archive size is too large at {}", p.display())
-            })?;
+            let next = start.checked_add(len).with_context(|| too_large(&p))?;
             parts.push(Part {
                 path: p,
                 start,
@@ -396,12 +405,7 @@ impl Storage {
         let mut parts = Vec::with_capacity(recorded.len());
         let mut start = 0u64;
         for (path, len) in recorded {
-            let next = start.checked_add(*len).with_context(|| {
-                format!(
-                    "The combined archive size is too large at {}",
-                    path.display()
-                )
-            })?;
+            let next = start.checked_add(*len).with_context(|| too_large(path))?;
             parts.push(Part {
                 path: path.clone(),
                 start,
@@ -1555,13 +1559,16 @@ mod tests {
         assert_eq!(storage.original_len(), u64::MAX);
         drop(storage);
 
-        let error = Storage::from_parts(&[(first, u64::MAX - 1), (second, 2)], false)
+        let error = Storage::from_parts(&[(first, u64::MAX - 1), (second.clone(), 2)], false)
             .err()
             .expect("a joined length above u64::MAX must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("combined archive size is too large")
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "the volumes up to {} add up to more than 16 EiB, which no archive reaches. \
+                 Nothing was modified. Check that the parts belong to one set",
+                second.display()
+            )
         );
         Ok(())
     }
