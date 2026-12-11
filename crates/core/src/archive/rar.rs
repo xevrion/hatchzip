@@ -1930,8 +1930,11 @@ impl Session {
                     match volumes_hold(&files[index], parts) {
                         true => Err(BadData.into()),
                         false => Err(anyhow!(
-                            "{} (UnRAR error {}), and a volume it spans is no longer where it \
-                             was or no longer as long, so this says nothing about the file",
+                            "{} (UnRAR error {}), and part of the file could not be read from \
+                             its volumes: one is no longer where it was, is shorter, or failed \
+                             a read. So this says nothing about the file, and nothing was \
+                             saved as damaged. Check that every volume is there and can be \
+                             read, then run the command again",
                             describe(native::ERAR_BAD_DATA),
                             native::ERAR_BAD_DATA
                         )),
@@ -2082,23 +2085,44 @@ fn failure(code: c_int, encrypted: bool) -> anyhow::Error {
     }
 }
 
-/// Whether every volume `f` spans is still a file at its place, holding
-/// `f`'s pieces. UnRAR opens the next volume itself; one that is gone or
-/// replaced, by a folder for one, can read to it as a file whose data ends
-/// early and fails its checksum, which says nothing about the file.
+/// Whether every volume `f` spans is still a file at its place, and every
+/// byte of `f`'s pieces in it reads. UnRAR built as a library is silent: a
+/// read the system fails is ignored, the data ends there, and the file
+/// then fails its checksum as `ERAR_BAD_DATA`, just as damage does. So does
+/// a volume that is gone or replaced, by a folder for one, once UnRAR has
+/// opened the next volume itself. Neither says anything about the file, so
+/// its pieces are read here once more, outside UnRAR, before its failure
+/// is taken for damage.
 fn volumes_hold(f: &File, parts: &[Part]) -> bool {
-    parts.get(f.first..=f.last).is_some_and(|parts| {
-        parts.iter().all(|p| {
-            let Ok(m) = std::fs::metadata(&p.path) else {
-                return false;
-            };
-            let end = p.start + p.len;
-            m.is_file()
-                && f.pieces
-                    .iter()
-                    .filter(|(at, _)| (p.start..end).contains(at))
-                    .all(|(at, len)| m.len() >= at + len - p.start)
-        })
+    let Some(parts) = parts.get(f.first..=f.last) else {
+        return false;
+    };
+    let mut buf = vec![0; 1 << 20];
+    parts.iter().all(|p| {
+        let Ok(mut file) = std::fs::File::open(&p.path) else {
+            return false;
+        };
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        let end = p.start + p.len;
+        f.pieces
+            .iter()
+            .filter(|(at, _)| (p.start..end).contains(at))
+            .all(|&(at, len)| {
+                if file.seek(SeekFrom::Start(at - p.start)).is_err() {
+                    return false;
+                }
+                let mut left = len;
+                while left > 0 {
+                    let n = left.min(buf.len() as u64) as usize;
+                    if file.read_exact(&mut buf[..n]).is_err() {
+                        return false;
+                    }
+                    left -= n as u64;
+                }
+                true
+            })
     })
 }
 
