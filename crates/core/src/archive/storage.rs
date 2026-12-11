@@ -296,6 +296,7 @@ impl Storage {
             return Err(super::StrayVolume {
                 path: stray.path.clone(),
                 first: self.primary().to_path_buf(),
+                data_after_end: false,
             }
             .into());
         }

@@ -88,7 +88,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     }
     super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
     if resuming.is_none() {
-        refuse_parts_past(storage, end)?;
+        refuse_parts_after_the_end(storage, end)?;
     }
 
     Ok(Opened {
@@ -103,25 +103,30 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
 }
 
 /// After its last entry a tar holds only zeros: the two blocks that mark
-/// its end and the padding to a whole record. A numbered part that starts
-/// at or past `end` and is empty or holds anything else only has the set's
-/// name, like a leftover part of another download, and extracting would
-/// delete it with the rest.
-fn refuse_parts_past(storage: &Storage, end: u64) -> Result<()> {
+/// its end and the padding to a whole record, at most 1 MiB with the
+/// largest blocking factor tar writes. A numbered part that starts at or
+/// past `end` and holds anything else, or runs on further, only has the
+/// set's name, like a leftover part of another download, and extracting
+/// would delete it with the rest. An empty one holds nothing to lose.
+fn refuse_parts_after_the_end(storage: &Storage, end: u64) -> Result<()> {
+    const MOST_AFTER_END: u64 = (1 << 20) + 1024;
     for part in storage.parts().iter().skip(1).filter(|p| p.start >= end) {
+        let stray = |data_after_end| super::StrayVolume {
+            path: part.path.clone(),
+            first: storage.primary().to_path_buf(),
+            data_after_end,
+        };
+        if part.start + part.len - end > MOST_AFTER_END {
+            return Err(stray(false).into());
+        }
         let mut reader = storage.reader(None);
         reader
             .seek(SeekFrom::Start(part.start))
             .with_context(|| format!("reading {}", part.path.display()))?;
-        let zeros = part.len > 0
-            && only_zeros(reader.take(part.len))
-                .with_context(|| format!("reading {}", part.path.display()))?;
+        let zeros = only_zeros(reader.take(part.len))
+            .with_context(|| format!("reading {}", part.path.display()))?;
         if !zeros {
-            return Err(super::StrayVolume {
-                path: part.path.clone(),
-                first: storage.primary().to_path_buf(),
-            }
-            .into());
+            return Err(stray(true).into());
         }
     }
     Ok(())

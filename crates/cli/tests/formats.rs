@@ -556,12 +556,22 @@ fn split_into(dir: &Path, archive: PathBuf, parts: usize) -> PathBuf {
 #[test]
 fn a_stray_file_past_the_end_of_a_split_set_is_refused() {
     let files = sample_files();
-    let builds: [fn(&Path, &Files) -> PathBuf; 3] = [
-        |d, f| sevenz_of(d, "game.7z", f, true),
-        |d, f| zip_of(d, "game.zip", f),
-        |d, f| tar_of(d, "game.tar", f),
+    type Build = fn(&Path, &Files) -> PathBuf;
+    let builds: [(Build, &str); 3] = [
+        (
+            |d, f| sevenz_of(d, "game.7z", f, true),
+            "the archive ends before it",
+        ),
+        (
+            |d, f| zip_of(d, "game.zip", f),
+            "the archive ends before it",
+        ),
+        (
+            |d, f| tar_of(d, "game.tar", f),
+            "it holds data after the tar's end",
+        ),
     ];
-    for build in builds {
+    for (build, why) in builds {
         let tmp = TempDir::new().unwrap();
         let first = split_into(tmp.path(), build(tmp.path(), &files), 4);
         let base = first.to_str().unwrap().strip_suffix(".001").unwrap();
@@ -577,7 +587,7 @@ fn a_stray_file_past_the_end_of_a_split_set_is_refused() {
         ] {
             let stderr = String::from_utf8_lossy(&run.stderr);
             assert!(!run.status.success(), "should have been refused: {stderr}");
-            assert!(stderr.contains("the archive ends before it"), "{stderr}");
+            assert!(stderr.contains(why), "{stderr}");
             assert!(stderr.contains("Nothing was modified"), "{stderr}");
         }
         assert_unchanged(&before);
@@ -594,7 +604,9 @@ fn a_stray_file_past_the_end_of_a_split_set_is_refused() {
 
 /// A tar's last part can hold nothing but the zeros after its last entry:
 /// the end blocks and the padding to a whole record. That part belongs to
-/// the set and is extracted and removed with it.
+/// the set and is extracted and removed with it, and so is an empty part
+/// after it, which holds nothing to lose. More zeros than any record pads
+/// to are not the tar's.
 #[test]
 fn a_tar_part_of_only_end_zeros_belongs_to_the_set() {
     let files = sample_files();
@@ -605,11 +617,24 @@ fn a_tar_part_of_only_end_zeros_belongs_to_the_set() {
     let first = tmp.path().join("game.tar.001");
     fs::write(&first, &bytes[..cut]).unwrap();
     fs::write(tmp.path().join("game.tar.002"), &bytes[cut..]).unwrap();
+    fs::write(tmp.path().join("game.tar.003"), b"").unwrap();
+    let too_long = tmp.path().join("game.tar.004");
+    fs::write(&too_long, vec![0; (1 << 20) + 1]).unwrap();
     let out = tmp.path().join("out");
+    let run = extract(&first, &out, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("game.tar.004 is named as a part"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+
+    fs::remove_file(&too_long).unwrap();
     assert_ok(&extract(&first, &out, &[]));
     assert_tree(&out, &files);
     assert_consumed(&first);
     assert!(!tmp.path().join("game.tar.002").exists());
+    assert!(!tmp.path().join("game.tar.003").exists());
 }
 
 #[test]
