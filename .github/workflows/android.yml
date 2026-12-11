@@ -1,8 +1,8 @@
 name: android
 
 # Builds the Android app (android/app): its unit tests, the Paparazzi
-# screenshots of its screens, the debug and the unsigned release APK, and a
-# check that the merged manifest asks for no permission outside the
+# screenshots of its screens, the debug APK (there is no release build until
+# the engine bridge lands, see build.gradle.kts), and a check that the merged manifest asks for no permission outside the
 # allowlist. Then runs the app on emulators: its instrumented tests and
 # hatchzip-android-ctl. docs/android.md is the design.
 on:
@@ -49,12 +49,11 @@ jobs:
         # run recordPaparazziDebug and commit the new images.
         run: gradle --no-daemon --stacktrace verifyPaparazziDebug
       - name: Build the APKs
-        run: gradle --no-daemon --stacktrace assembleDebug assembleRelease assembleDebugAndroidTest
+        run: gradle --no-daemon --stacktrace assembleDebug assembleDebugAndroidTest
       - name: Collect the APKs
         run: |
           mkdir -p build/out
           cp build/outputs/apk/debug/*-debug.apk build/out/hatchzip-debug.apk
-          cp build/outputs/apk/release/*-release-unsigned.apk build/out/hatchzip-release-unsigned.apk
           (cd build/out && sha256sum ./*.apk >SHA256SUMS)
           # Kept apart from build/out: the test APK is not the app, and the
           # permission check below is about the app.

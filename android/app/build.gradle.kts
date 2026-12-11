@@ -60,6 +60,15 @@ android {
     }
 }
 
+// No release build until the engine bridge exists: the only engine so far
+// is FakeEngine in src/debug, which extracts nothing. The release build type
+// above stays configured for when the bridge lands.
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        variant.enable = false
+    }
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.05.01")
     implementation(composeBom)
