@@ -333,6 +333,74 @@ fn a_name_ending_in_a_backslash_byte_keeps_its_data() {
     }
 }
 
+/// Read as detected, `表` is a file even when it is empty: its trailing
+/// 0x5C is the second byte of the character, not a folder's mark.
+#[test]
+fn a_cp932_name_with_a_backslash_trail_byte_is_a_file() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        Entry::legacy(encoding_rs::SHIFT_JIS, "日本語ファイル.txt", b"j"),
+        Entry::legacy(encoding_rs::SHIFT_JIS, "資料/表", b""),
+        Entry::legacy(encoding_rs::SHIFT_JIS, "表", b"hyou"),
+    ];
+    let archive = write_zip(tmp.path(), "a.zip", &entries);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from([
+            "日本語ファイル.txt".to_string(),
+            "資料/表".to_string(),
+            "表".to_string()
+        ])
+    );
+    assert!(out.join("資料/表").is_file());
+    assert_eq!(fs::read(out.join("表")).unwrap(), b"hyou");
+    assert_consumed(&archive);
+}
+
+/// Some writers record a size for a folder entry. A name ending in `/` is
+/// a folder whatever its size, in UTF-8 and in a code page alike, so the
+/// files inside it still have it.
+#[test]
+fn a_folder_entry_with_a_size_stays_a_folder() {
+    for (folder, file) in [
+        (b"dir/".to_vec(), b"dir/x.txt".to_vec()),
+        (
+            encoding_rs::SHIFT_JIS.encode("資料/").0.into_owned(),
+            encoding_rs::SHIFT_JIS
+                .encode("資料/説明書.txt")
+                .0
+                .into_owned(),
+        ),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let entries = [
+            Entry {
+                name: folder.clone(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"stray bytes".to_vec(),
+            },
+            Entry {
+                name: file,
+                utf8: false,
+                extra: Vec::new(),
+                data: b"inside".to_vec(),
+            },
+        ];
+        let archive = write_zip(tmp.path(), "a.zip", &entries);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        let names = names_under(&out);
+        assert_eq!(names.len(), 1, "{names:?}");
+        let inside = names.iter().next().unwrap();
+        assert!(out.join(inside).parent().unwrap().is_dir(), "{names:?}");
+        assert_eq!(fs::read(out.join(inside)).unwrap(), b"inside");
+        assert_consumed(&archive);
+    }
+}
+
 /// A Unicode Path field whose checksum matches the raw name is the name,
 /// and the raw name plays no part in detection. One whose checksum does
 /// not match is ignored.

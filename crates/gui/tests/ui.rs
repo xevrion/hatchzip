@@ -2765,6 +2765,7 @@ fn windows_end_to_end() {
         minimum_layout_flow(scheme, tag);
         main_window_flow(scheme, tag);
         names_flow(scheme, tag);
+        names_guards_flow();
         tree_accessibility_edges(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
@@ -2869,9 +2870,17 @@ fn support_line_flow() {
 /// without the UTF-8 flag, as Windows Explorer writes names in the system's
 /// code page. Every entry is a stored file holding its own name.
 fn legacy_zip(path: &Path, names: &[Vec<u8>]) {
+    legacy_zip_padded(path, names, 0);
+}
+
+/// [`legacy_zip`], with `padding` zero bytes after each file's name, so
+/// a run takes long enough to be paused.
+fn legacy_zip_padded(path: &Path, names: &[Vec<u8>], padding: usize) {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for name in names {
+        let mut data = name.clone();
+        data.resize(name.len() + padding, 0);
         let offset = out.len() as u32;
         let mut fixed = Vec::new();
         fixed.extend_from_slice(&20u16.to_le_bytes()); // version needed
@@ -2879,15 +2888,15 @@ fn legacy_zip(path: &Path, names: &[Vec<u8>]) {
         fixed.extend_from_slice(&0u16.to_le_bytes()); // stored
         fixed.extend_from_slice(&0u16.to_le_bytes()); // time
         fixed.extend_from_slice(&0x21u16.to_le_bytes()); // 1980-01-01
-        fixed.extend_from_slice(&crc32fast::hash(name).to_le_bytes());
-        fixed.extend_from_slice(&(name.len() as u32).to_le_bytes());
-        fixed.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&crc32fast::hash(&data).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
         fixed.extend_from_slice(&(name.len() as u16).to_le_bytes());
         fixed.extend_from_slice(&0u16.to_le_bytes()); // extra
         out.extend_from_slice(b"PK\x03\x04");
         out.extend_from_slice(&fixed);
         out.extend_from_slice(name);
-        out.extend_from_slice(name);
+        out.extend_from_slice(&data);
         central.extend_from_slice(b"PK\x01\x02");
         central.extend_from_slice(&20u16.to_le_bytes()); // made by DOS
         central.extend_from_slice(&fixed);
@@ -3008,6 +3017,19 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
         .into_owned();
     assert!(row_names(&ui).contains(&gbk), "{:?}", row_names(&ui));
     shot(ui.window(), &format!("{tag}-names-2-gbk"));
+    // The row fits the smallest window in the languages whose words run
+    // longest or right to left.
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    for (language, label) in [
+        ("ru", "Кодировка имён файлов"),
+        ("hi", "फ़ाइल नामों की एन्कोडिंग"),
+        ("ar", "ترميز أسماء الملفات"),
+    ] {
+        slint::select_bundled_translation(language).unwrap();
+        inside_window(&ui, label);
+        shot(ui.window(), &format!("{tag}-names-minimum-{language}"));
+    }
+    slint::select_bundled_translation("en").unwrap();
     ui.hide().unwrap();
 
     // Too little to go on stays CP437; read as Japanese, the extraction
@@ -3180,4 +3202,225 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
     written.sort();
     assert_eq!(written, as_gbk);
     ui.hide().unwrap();
+}
+
+/// Presses Space on the row labelled `label`, which chooses it.
+fn choose_row(ui: &MainWindow, label: &str) {
+    click_control(ui, label);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+}
+
+/// Starts reading the names again as the list's `index` entry, without
+/// letting the event loop run, so the reading is still under way after.
+fn start_reading(ui: &MainWindow, index: i32) {
+    ui.set_names_index(index);
+    ui.invoke_names_chosen(index);
+}
+
+/// While a pick's reading of the names is under way, nothing runs on the
+/// tree's earlier reading: not Extract, Extract selected, a drag, nor a
+/// plan a setting asks for. Once shown, Extract selected writes the
+/// picked names. A folder answered after the names were read again under
+/// it does nothing. Back after a paused run reads the names as its
+/// journal says, not as picked.
+fn names_guards_flow() {
+    slint::select_bundled_translation("en").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one.zip");
+    legacy_zip(&one, &[b"\x82\xa0.txt".to_vec()]);
+    let before = std::fs::read(&one).unwrap();
+    let ui = open_in_window(&one);
+    assert_eq!(ui.get_names_index(), 0);
+    choose_row(&ui, "éá.txt");
+    assert_eq!(ui.get_selection_count(), 1);
+    let dragged = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
+    let d = dragged.clone();
+    main_window::watch_drags(move |paths| d.borrow_mut().push(paths));
+    ui.set_drag_out_available(true);
+    let picked = dir.path().join("picked");
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+
+    start_reading(&ui, 1);
+    assert!(!ui.get_plan().ready, "Extract waits for the new reading");
+    ui.invoke_keep_free_edited("1".into());
+    assert!(
+        !ui.get_plan().ready,
+        "a setting asks for no plan of the old one"
+    );
+    ui.invoke_extract();
+    ui.invoke_extract_selected();
+    drag_row(&ui, "éá.txt");
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    assert!(dragged.borrow().is_empty(), "no drag of the old names");
+    assert!(!picked.exists());
+    let w = ui.as_weak();
+    wait_until("the names read as Japanese", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && row_names(&ui) == ["あ.txt"]
+    });
+    assert_eq!(ui.get_task().phase, Phase::Idle, "nothing ran meanwhile");
+    assert_eq!(std::fs::read(&one).unwrap(), before);
+
+    // The folder comes back after the names were read again under the
+    // rows it was asked for: nothing is extracted.
+    choose_row(&ui, "あ.txt");
+    let w = ui.as_weak();
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || {
+        start_reading(&w.unwrap(), 0);
+        let w = w.clone();
+        wait_until("the names read as CP437", move || {
+            let ui = w.unwrap();
+            ui.get_plan().ready && row_names(&ui) == ["éá.txt"]
+        });
+        Some(answer.clone())
+    });
+    ui.invoke_extract_selected();
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    assert!(!picked.exists());
+
+    // Read as Japanese again, Extract selected writes the Japanese name.
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    start_reading(&ui, 1);
+    let w = ui.as_weak();
+    wait_until("the names read as Japanese", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && row_names(&ui) == ["あ.txt"]
+    });
+    choose_row(&ui, "あ.txt");
+    ui.invoke_extract_selected();
+    let w = ui.as_weak();
+    wait_until("the extraction of the selection", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        std::fs::read(picked.join("あ.txt")).unwrap(),
+        b"\x82\xa0.txt"
+    );
+    assert_eq!(std::fs::read(&one).unwrap(), before, "the archive is kept");
+    ui.set_drag_out_available(false);
+    ui.hide().unwrap();
+
+    // A run begun as GBK pauses. The journal is changed to say CP932, as
+    // a journal a pick doesn't match: Back reads the names as it says
+    // instead of refusing the pick.
+    let many = dir.path().join("many.zip");
+    let raw: Vec<Vec<u8>> = (0..200)
+        .map(|i| shift_jis(&format!("日本語ファイル{i:03}.txt")))
+        .collect();
+    legacy_zip_padded(&many, &raw, 256 * 1024);
+    let ui = open_in_window(&many);
+    assert_eq!(ui.get_names_index(), 1);
+    start_reading(&ui, 2);
+    let w = ui.as_weak();
+    wait_until("the names read as GBK", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && ui.get_names_index() == 2
+    });
+    // SAFETY: no run is going, so no other thread reads the environment.
+    unsafe { std::env::set_var("HATCHZIP_BATCH_ENTRIES", "1") };
+    ui.invoke_extract();
+    // A pause is taken once the run is writing, one entry a batch.
+    let w = ui.as_weak();
+    wait_until("the run to write", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Working | Phase::Done)
+    });
+    ui.invoke_pause();
+    let w = ui.as_weak();
+    wait_until("the pause", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Paused | Phase::Done)
+    });
+    // SAFETY: as above, the run has stopped.
+    unsafe { std::env::remove_var("HATCHZIP_BATCH_ENTRIES") };
+    assert_eq!(ui.get_task().phase, Phase::Paused);
+    let journal = session::locate(&many).unwrap().1.journal;
+    let text = std::fs::read_to_string(&journal).unwrap();
+    assert!(text.contains(r#""names":"gbk""#), "{text}");
+    std::fs::write(
+        &journal,
+        text.replace(r#""names":"gbk""#, r#""names":"cp932""#),
+    )
+    .unwrap();
+    ui.invoke_back();
+    let w = ui.as_weak();
+    wait_until("the half-extracted archive", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert_eq!(ui.get_mode(), hatchzip_gui::Mode::Resume);
+    assert_eq!(ui.get_names_index(), 1);
+    assert!(ui.get_names_locked());
+    ui.hide().unwrap();
+
+    // A reading that fails for another reason than the names says that
+    // reason: here the archive was replaced by one with another password,
+    // and the prompt for it is cancelled.
+    let locked = dir.path().join("locked.zip");
+    encrypted_legacy_zip(&locked, "first");
+    let drops = Drops::default();
+    let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    (drops.on_drop.borrow().as_ref().unwrap())(locked.clone());
+    let w = ui.as_weak();
+    wait_until("the prompt", move || w.unwrap().get_password_shown());
+    ui.invoke_password_ok("first".into());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 0);
+    let rows = row_names(&ui);
+    encrypted_legacy_zip(&locked, "second");
+    start_reading(&ui, 1);
+    let w = ui.as_weak();
+    wait_until("the prompt again", move || w.unwrap().get_password_shown());
+    ui.invoke_password_cancel();
+    let w = ui.as_weak();
+    wait_until("the notice", move || !w.unwrap().get_notice().is_empty());
+    assert_ne!(
+        ui.get_notice(),
+        "The file names can't be read in that encoding, so they are still shown as before."
+    );
+    assert!(
+        ui.get_notice().to_lowercase().contains("password"),
+        "{}",
+        ui.get_notice()
+    );
+    assert_eq!(ui.get_names_index(), 0);
+    assert_eq!(row_names(&ui), rows);
+    ui.hide().unwrap();
+}
+
+/// An AES-encrypted ZIP of one file named `あ.txt` in CP932, without the
+/// UTF-8 flag. The zip crate flags any name that isn't ASCII, so the file
+/// is written under a placeholder of the same length, which is then
+/// replaced in the local and central headers.
+fn encrypted_legacy_zip(path: &Path, password: &str) {
+    let placeholder = b"ab.txt";
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .with_aes_encryption(zip::AesMode::Aes256, password);
+    w.start_file(std::str::from_utf8(placeholder).unwrap(), opts)
+        .unwrap();
+    w.write_all(b"locked").unwrap();
+    let mut bytes = w.finish().unwrap().into_inner();
+    let mut found = 0;
+    let mut at = 0;
+    while let Some(i) = bytes[at..]
+        .windows(placeholder.len())
+        .position(|win| win == placeholder)
+    {
+        bytes[at + i..at + i + placeholder.len()].copy_from_slice(b"\x82\xa0.txt");
+        at += i + placeholder.len();
+        found += 1;
+    }
+    assert_eq!(found, 2, "the name is in the local and the central header");
+    std::fs::write(path, bytes).unwrap();
 }

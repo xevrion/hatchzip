@@ -394,6 +394,70 @@ mod tests {
         assert!(!recorded_in(dir.path()), "no folder is recorded as chosen");
     }
 
+    /// A stored ZIP holding one file whose name is `name` as given, without
+    /// the UTF-8 flag: `あ.txt` in CP932, which says too little to be
+    /// detected and reads as `éá.txt` in CP437.
+    fn legacy_zip(dir: &Path) -> PathBuf {
+        let (name, data) = (b"\x82\xa0.txt", b"hiragana");
+        let mut fixed = Vec::new();
+        for v in [20u16, 0, 0, 0, 0x21] {
+            fixed.extend_from_slice(&v.to_le_bytes());
+        }
+        fixed.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        fixed.extend_from_slice(&0u16.to_le_bytes());
+        let mut out = b"PK\x03\x04".to_vec();
+        out.extend_from_slice(&fixed);
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        let start = out.len() as u32;
+        let mut central = b"PK\x01\x02".to_vec();
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&fixed);
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&0x20u32.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(name);
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&start.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        let path = dir.join("legacy.zip");
+        fs::write(&path, out).unwrap();
+        path
+    }
+
+    /// The rows dragged are names as the window read them, so the drag
+    /// reads the archive's names the same way.
+    #[test]
+    fn a_drag_reads_names_in_the_encoding_picked() {
+        state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = legacy_zip(dir.path());
+        let picked = Source {
+            names: Some(NameEncoding::Cp932),
+            ..source(&archive)
+        };
+        let work = dir.path().join(format!("{PREFIX}picked"));
+        extract(&picked, &["あ.txt".into()], &work).unwrap();
+        assert_eq!(
+            fs::read(extracted(&work, Path::new("あ.txt"))).unwrap(),
+            b"hiragana"
+        );
+        // Detected, the same row is CP437, and the Japanese one is no entry.
+        let work = dir.path().join(format!("{PREFIX}detected"));
+        assert!(extract(&source(&archive), &["あ.txt".into()], &work).is_err());
+        let work = dir.path().join(format!("{PREFIX}detected-cp437"));
+        extract(&source(&archive), &["éá.txt".into()], &work).unwrap();
+        assert_eq!(
+            fs::read(extracted(&work, Path::new("éá.txt"))).unwrap(),
+            b"hiragana"
+        );
+    }
+
     #[test]
     fn a_journal_left_in_the_work_folder_is_not_resumed() {
         state_dir();

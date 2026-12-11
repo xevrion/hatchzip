@@ -208,16 +208,24 @@ fn units<R: Read + Seek>(
             None => e.name().map(|n| n.into_owned()).unwrap_or_default(),
         };
         // The crate tells a folder by a trailing `/` or `\` in the raw
-        // bytes, but in CP932 and Big5 `\` is also the second byte of
-        // characters such as `表`.
-        // Nor is `\` at the end a folder's mark in a name read in the wrong
-        // code page. An entry that holds data is a file whatever its name
-        // ends with: as a folder, its bytes would be dropped and the archive
-        // cut behind it.
-        let is_dir = match &decoded {
-            Some(name) => name.ends_with(['/', '\\']),
+        // bytes, as it does for every UTF-8 name here. A name in a code page
+        // is told by its raw bytes too, before any reading of them: `/`
+        // (0x2F) is never part of a character in these encodings, so a
+        // trailing one is always a folder's. `\` (0x5C) is also the second
+        // byte of characters such as `表` in CP932 and Big5, and a name read
+        // in another encoding than it was written in still ends with it. It
+        // marks a folder only when the reading ends in `\` and the entry
+        // holds nothing: as a folder, an entry's bytes would be dropped and
+        // the archive cut behind it.
+        let is_dir = match raw.as_deref() {
             None => e.is_dir(),
-        } && e.size() == 0;
+            Some(raw) => {
+                raw.ends_with(b"/")
+                    || (raw.ends_with(b"\\")
+                        && e.size() == 0
+                        && decoded.as_ref().is_none_or(|n| n.ends_with('\\')))
+            }
+        };
         // A name such as `dir/..` resolves to the destination folder itself,
         // where no file or link can be made. From zip 9.1 on, `enclosed_name`
         // also returns None for a component Windows cannot create (`CON.txt`,
@@ -238,14 +246,14 @@ fn units<R: Read + Seek>(
                         crate::platform::name_problem(&part.to_string_lossy())
                     })
                 });
-                match why {
+                anyhow::Error::new(super::NameRefused(match why {
                     Some(why) => anyhow!(
                         "'{name}' cannot be created at this location: {why}. The archive was not modified"
                     ),
                     None => anyhow!(
                         "'{name}' would be written outside the destination folder; extraction refused"
                     ),
-                }
+                }))
             })?;
         let kind = if is_dir {
             Kind::Dir

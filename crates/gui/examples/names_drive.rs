@@ -3,18 +3,21 @@
 //! (`hatchzip-ctl drive gui-name-encoding`):
 //!
 //! ```sh
-//! cargo run -p hatchzip-gui --example names_drive -- <archive> <shots> [encoding]
+//! cargo run -p hatchzip-gui --example names_drive -- <archive> <shots> [encoding|-] [folder]
 //! ```
 //!
 //! Drops the archive on the window and saves the opened contents view as
 //! `<shots>/<stem>-opened.png`. With an encoding, as the list labels it
 //! ("Japanese (Shift JIS / CP932)"), it opens the "File name encoding" list,
 //! clicks that entry, waits for the names to be read again and saves
-//! `<stem>-picked.png`. Then it presses Extract and waits for the end.
+//! `<stem>-picked.png`; `-` picks none. Then it presses Extract and waits
+//! for the end. With a folder, it instead drags the first row out, with the
+//! drag watched rather than handed to the system, chooses that row and
+//! extracts it into the folder with Extract selected….
 //! Prints one JSON line: the encoding the list showed when opened (`null`
 //! when there was no list), the one after the pick, the tree's top rows
-//! before and after, and the run's last phase. Exits 0 only when the
-//! extraction finished.
+//! before and after, the paths a drag would extract, and the run's last
+//! phase. Exits 0 only when the extraction finished.
 //!
 //! The reserve is 0 so a small scratch disk is not refused, and no settings
 //! file is read or written.
@@ -43,7 +46,11 @@ fn main() -> ExitCode {
         eprintln!("usage: names_drive <archive> <shots> [encoding]");
         return ExitCode::from(2);
     };
-    let pick = args.next().map(|a| a.to_string_lossy().into_owned());
+    let pick = args
+        .next()
+        .map(|a| a.to_string_lossy().into_owned())
+        .filter(|a| a != "-");
+    let selected = args.next().map(PathBuf::from);
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: false,
         threading: true,
@@ -119,7 +126,30 @@ fn main() -> ExitCode {
     }
     report.picked = shown(&ui);
     report.after = rows(&ui);
-    click(&ui, "Extract");
+    if let Some(folder) = selected {
+        let Some(first) = report.after.first().cloned() else {
+            return report.print(&ui, "no row to choose");
+        };
+        let dragged = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let d = dragged.clone();
+        main_window::watch_drags(move |paths| d.borrow_mut().extend(paths));
+        ui.set_drag_out_available(true);
+        drag(&ui, &first);
+        let w = ui.as_weak();
+        wait_until(Duration::from_secs(5), move || {
+            w.unwrap().get_drag_row() < 0
+        });
+        report.dragged = dragged.borrow().clone();
+        ui.set_drag_out_available(false);
+        click(&ui, &first);
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: slint::platform::Key::Space.into(),
+        });
+        main_window::answer_folder_picker(move || Some(folder.clone()));
+        click(&ui, "Extract selected…");
+    } else {
+        click(&ui, "Extract");
+    }
     let w = ui.as_weak();
     wait_until(Duration::from_secs(300), move || {
         matches!(
@@ -136,17 +166,19 @@ struct Report {
     picked: Option<String>,
     before: Vec<String>,
     after: Vec<String>,
+    dragged: Vec<String>,
 }
 
 impl Report {
     fn print(&self, ui: &MainWindow, problem: &str) -> ExitCode {
         let task = ui.get_task();
         let line = format!(
-            "{{\"detected\":{},\"picked\":{},\"before\":{},\"after\":{},\"phase\":{},\"message\":{},\"problem\":{}}}",
+            "{{\"detected\":{},\"picked\":{},\"before\":{},\"after\":{},\"dragged\":{},\"phase\":{},\"message\":{},\"problem\":{}}}",
             opt(&self.detected),
             opt(&self.picked),
             list(&self.before),
             list(&self.after),
+            list(&self.dragged),
             json(&format!("{:?}", task.phase)),
             json(&task.message),
             json(problem),
@@ -253,6 +285,29 @@ fn click(ui: &MainWindow, label: &str) {
         button: PointerEventButton::Left,
     });
     draw(ui);
+}
+
+/// Presses on the row labelled `label`, moves well past the drag threshold
+/// and releases, as a drag out of the tree starts.
+fn drag(ui: &MainWindow, label: &str) {
+    draw(ui);
+    let Some(row) = ElementHandle::find_by_accessible_label(ui, label).next() else {
+        panic!("no row labelled {label:?}");
+    };
+    let (p, s) = (row.absolute_position(), row.size());
+    let from = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    let to = slint::LogicalPosition::new(from.x + 30.0, from.y);
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position: from });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved { position: to });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button: PointerEventButton::Left,
+    });
 }
 
 /// Draws the window, which lays it out, popups included, so a search by

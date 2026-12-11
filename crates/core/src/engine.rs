@@ -544,17 +544,19 @@ pub(crate) fn check_units(
     for item in units.iter().flat_map(|u| &u.items) {
         for part in item.path.iter() {
             if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
-                bail!(
+                return Err(archive::NameRefused(anyhow!(
                     "'{}' cannot be created at this location: {why}. The archive was not modified",
                     item.path.display()
-                );
+                ))
+                .into());
             }
         }
         if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
-            bail!(
+            return Err(archive::NameRefused(anyhow!(
                 "'{}' appears more than once in the archive; extraction refused",
                 item.path.display()
-            );
+            ))
+            .into());
         }
     }
     Ok(())
@@ -1335,7 +1337,7 @@ impl Job {
     /// entries it has extracted, and one an older release started on has to
     /// stay resumable and restorable.
     fn check_layout(&self) -> Result<CaseClashes> {
-        check_layout(&self.units)
+        check_layout(&self.units).map_err(|e| archive::NameRefused(e).into())
     }
 
     /// `Some(punch)` if holes punched in the archive give its space back.

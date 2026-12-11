@@ -1152,6 +1152,27 @@ def drive_gui_names(r: Run) -> dict:
         r.check(f"{archive_name}: the archive is gone", not archive.exists())
         summary[archive_name] = screen
 
+    # A pick, then a drag and Extract selected… of the first row: both take
+    # the names as the tree shows them after the pick, and the archive is
+    # kept.
+    chosen = r.work / "chosen.zip"
+    data = b"chosen\n" * 500
+    raw_name_zip(chosen, [("あ.txt".encode("cp932"), data)])
+    sha_before = sha256_file(chosen)
+    folder = r.work / "selected-out"
+    proc = r.run("app: open chosen.zip, pick Japanese, drag the row, Extract selected… into a folder",
+                 [drv, chosen, shots, "Japanese (Shift JIS / CP932)", folder])
+    try:
+        screen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    r.check("chosen.zip: after the pick the tree reads あ.txt", screen.get("after") == ["あ.txt"], screen.get("after"))
+    r.check("chosen.zip: a drag takes the row as picked", screen.get("dragged") == ["あ.txt"], screen.get("dragged"))
+    r.check("chosen.zip: Extract selected… finished", screen.get("phase") == "Done", screen.get("message"))
+    r.check("chosen.zip: the selection is written with the picked name, byte for byte", files_under(folder) == {"あ.txt": data}, sorted(files_under(folder)))
+    r.check("chosen.zip: the archive is kept unchanged", chosen.exists() and sha256_file(chosen) == sha_before)
+    summary["chosen.zip"] = screen
+
     # Names flagged as UTF-8 say their encoding: no list to show.
     flagged = r.work / "flagged.zip"
     with zipfile.ZipFile(flagged, "w") as z:  # sets the UTF-8 flag for these names

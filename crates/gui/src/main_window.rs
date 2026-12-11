@@ -1066,16 +1066,31 @@ impl App {
             return;
         }
         self.reading_names.set(false);
-        if result.is_ok() {
-            self.loaded(generation, result);
-            return;
-        }
+        let error = match result {
+            Ok(loaded) => {
+                self.loaded(generation, Ok(loaded));
+                return;
+            }
+            Err(e) => e,
+        };
         // Back to the reading the tree shows, not to an earlier pick whose
         // own reading this one overtook before it was shown.
         self.names.set(self.shown_names.get());
         let ui = self.ui();
         ui.set_names_index(names_index(self.shown_names.get()));
-        let text = ui.global::<Messages>().invoke_names_unreadable();
+        // Only names the pick made impossible are the encoding's fault. A
+        // password asked for again and cancelled, or an archive changed or
+        // gone since it was opened, says what it is.
+        let text = if error
+            .chain()
+            .any(|c| c.is::<hatchzip_core::archive::NameRefused>())
+        {
+            ui.global::<Messages>()
+                .invoke_names_unreadable()
+                .to_string()
+        } else {
+            sentence(&format!("{error:#}"))
+        };
         self.notify(&text, true);
         self.refresh_plan();
     }
