@@ -2020,6 +2020,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hatchzip-android"
+version = "0.1.14"
+dependencies = [
+ "anyhow",
+ "hatchzip-core",
+ "jni",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "hatchzip-core"
 version = "0.1.14"
 dependencies = [
