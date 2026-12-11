@@ -1824,7 +1824,22 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, keep_archive, replace, false)
+    begin_with(job, paths, output, keep_archive, replace, false, false)
+}
+
+/// [`begin`] in place for a front end that deletes the archive itself, as
+/// an app holding only a descriptor to it must. The run ends with the
+/// archive emptied and the journal saying so ([`Journal::emptied`]); the
+/// front end then deletes the file and calls
+/// [`crate::engine::finish_emptied`]. A run stopped in between opens as
+/// [`State::Orphan`] and only finishes.
+pub fn begin_leaving_archive(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    replace: Option<&crate::replace::Choices>,
+) -> Result<Journal> {
+    begin_with(job, paths, output, false, replace, false, true)
 }
 
 /// [`begin`] for an extraction into a folder its person goes on using, as a
@@ -1835,7 +1850,7 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
     if !job.shared() {
         bail!("this extraction was not opened for a folder that is in use");
     }
-    begin_with(job, paths, output, false, None, true)
+    begin_with(job, paths, output, false, None, true, false)
 }
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
@@ -1971,6 +1986,7 @@ fn begin_with(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
     shared: bool,
+    leave_archive: bool,
 ) -> Result<Journal> {
     // Only a writable open was checked for where its progress files go.
     if job.storage.is_held() && (!job.storage.held_for_a_run() || paths.identity.is_none()) {
@@ -2073,6 +2089,7 @@ fn begin_with(
         only: job.selection().map(<[PathBuf]>::to_vec),
         shared,
         names: job.name_encoding(),
+        leave_archive,
     };
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.
