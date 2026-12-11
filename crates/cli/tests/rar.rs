@@ -1124,6 +1124,35 @@ fn a_split_file_that_ends_early_without_an_error_is_never_damage() {
     );
 }
 
+/// The first volume renamed over during the run, by a copy in which an
+/// encrypted file's header holds another AES IV: UnRAR opens the new file
+/// by its name and decrypts data that is fine to something else, while the
+/// handle the run holds on the first volume still reads the old one, whose
+/// headers are as they were. The name no longer names the file the run
+/// opened, so that is never taken for damage.
+#[test]
+fn a_first_volume_renamed_over_during_the_run_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-pw", tmp.path());
+    let vol = fs::read(&archive).unwrap();
+    let name = vol.windows(10).position(|w| w == b"game/d.pak").unwrap();
+    let (header, extra, end) = header_around5(&vol, name);
+    let mut at = record5(&vol, extra, end, 1);
+    read_vint(&vol, &mut at);
+    read_vint(&vol, &mut at);
+    let iv = at + 1 + 16;
+    let out = tmp.path().join("out");
+    let knob = format!("set.part1.rar:{iv}:{header}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+        ("HATCHZIP_RAR_FLIP_RENAME", "1"),
+    ];
+    let run = skip_with(&archive, &out, &["--password", PW], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(fs::read(&archive).unwrap(), vol, "the knob changed nothing");
+}
+
 /// The test knob that changes a volume after it was checked never touches
 /// an archive the extraction keeps.
 #[test]

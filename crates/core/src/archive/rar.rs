@@ -301,6 +301,17 @@ struct Rar {
     /// Every file header as the archive was opened and checked, compared
     /// with what the volumes hold before a failure is taken for damage.
     headers: Vec<Header>,
+    /// Which file each volume's name named when the archive was opened,
+    /// by file ID and volume: see [`Rar::file_holds`].
+    ids: Vec<Option<(u64, u64)>>,
+}
+
+/// Which file is at `path` now, by file ID and volume. Size and times are
+/// left out: the run itself shortens a volume.
+fn file_at(path: &Path) -> Option<(u64, u64)> {
+    platform::path_identity(path)
+        .ok()
+        .map(|i| (i.file, i.volume))
 }
 
 pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> Result<Opened> {
@@ -324,6 +335,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                     solid: false,
                     rar4: false,
                     headers: Vec::new(),
+                    ids: Vec::new(),
                 }),
                 units: Vec::new(),
                 tail_start: end,
@@ -413,6 +425,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             solid,
             rar4: parsed.rar4,
             headers: parsed.headers,
+            ids: storage.parts().iter().map(|p| file_at(&p.path)).collect(),
         }),
         units,
         // There is no central index, and every volume carries its own
@@ -1549,9 +1562,19 @@ impl Rar {
     /// and its continuations still parse, to the same pieces of the same
     /// file. UnRAR goes on past a continuation header it could not find,
     /// and the file then fails its checksum as damage does.
+    ///
+    /// UnRAR opens the volumes by their names, and the headers are parsed
+    /// again through the handles this run holds, so every name must still
+    /// name the file it named when the archive was opened. A volume renamed
+    /// over during the run is read by UnRAR and not by the handles.
     fn file_holds(&self, index: usize) -> bool {
         let f = &self.files[index];
-        volumes_hold(f, self.storage.parts()) && self.headers_hold(f)
+        let parts = self.storage.parts();
+        let same = (f.first..=f.last).all(|v| {
+            let was = self.ids.get(v).copied().flatten();
+            was.is_some() && parts.get(v).and_then(|p| file_at(&p.path)) == was
+        });
+        same && volumes_hold(f, parts) && self.headers_hold(f)
     }
 
     fn headers_hold(&self, f: &File) -> bool {
@@ -1750,11 +1773,25 @@ fn flip_after_open(storage: &Storage) {
         let crc = crc32fast::hash(sized).to_le_bytes();
         bytes[h..h + 4].copy_from_slice(&crc);
     }
-    // The tests check that the volume changed; this says why it did not.
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&part.path)
-        .and_then(|mut f| io::Write::write_all(&mut f, &bytes));
+    // In place where the system lets another handle write while the run
+    // holds the volume open; where it does not, as Windows does for the
+    // first volume, a changed copy is renamed over it, and so it is with
+    // `HATCHZIP_RAR_FLIP_RENAME` set. The tests check that the volume
+    // changed; this says why it did not.
+    let rename = std::env::var_os("HATCHZIP_RAR_FLIP_RENAME").is_some();
+    let in_place = match rename {
+        true => Err(io::Error::other("renamed over")),
+        false => std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part.path)
+            .and_then(|mut f| io::Write::write_all(&mut f, &bytes)),
+    };
+    let written = in_place.or_else(|_| {
+        let mut copy = part.path.clone().into_os_string();
+        copy.push(".flip");
+        let copy = PathBuf::from(copy);
+        std::fs::write(&copy, &bytes).and_then(|()| std::fs::rename(&copy, &part.path))
+    });
     if let Err(e) = written {
         eprintln!(
             "HATCHZIP_RAR_FLIP could not change {}: {e}",
