@@ -9,22 +9,29 @@
 //! to finish without harming what the first run, or anyone, left in the
 //! output folder. Two rules make that safe:
 //!
-//! - A file is written under its name plus [`PIPE_PART_SUFFIX`], flushed, and
-//!   only then renamed to its name without replacing anything. A file under
-//!   its own name is therefore always whole.
+//! - A file is written under its name plus [`PIPE_PART_SUFFIX`] and the run's
+//!   own id, flushed, and only then renamed to its name without replacing
+//!   anything. A file under its own name is therefore always whole.
 //! - Anything already at an entry's path is kept as it is, and the entry is
-//!   read past. The only thing a run removes is a leftover part file of an
-//!   earlier stream run, which holds nothing the stream can't give again.
+//!   read past. The only thing a run removes is a part file it wrote itself,
+//!   or one an earlier run left, which holds nothing the stream can't give
+//!   again. A run holds a lock on each of its part files until it is named,
+//!   so a leftover is only removed once its writer is gone.
+//!
+//! Two runs into one folder therefore leave each other alone: each names
+//! only its own part files, and whichever names a file second finds it
+//! there and keeps it.
 //!
 //! There is no total size to plan the space with. Each file is checked
 //! against the free space before it is written, with the size its tar header
 //! gives, and the run stops with [`NoSpace`] when one does not fit.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -32,7 +39,7 @@ use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind, tar::describe};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
-use crate::{chosen, folders, fsutil, platform, session};
+use crate::{folders, fsutil, platform, session};
 
 /// How the tar in the stream is compressed, from its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +104,10 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     let packing = sniff(&head)?;
     session::check_destination(out, false)?;
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    let _lock = lock_output(out)?;
+    // Resolved once, so a link to the folder that is pointed elsewhere
+    // while the run goes on can't split it between two folders.
+    let given = out;
+    let out = &fs::canonicalize(given).with_context(|| format!("resolving {}", given.display()))?;
 
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
@@ -114,7 +124,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         eof: false,
     };
     let mut done = Streamed {
-        output: out.to_path_buf(),
+        output: given.to_path_buf(),
         packing: Some(packing),
         ..Streamed::default()
     };
@@ -148,43 +158,6 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     done.links = links.len() as u64;
     folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
-}
-
-/// Holds the output folder for one `extract -` run. A second run into the
-/// same folder would remove this one's part files as leftovers, or this
-/// run's batch would give the second one's half-written file its name, so
-/// it is refused. The lock is on `locks/pipe-<volume>-<file>` in the state
-/// folder, named after the output folder itself, so two paths to one folder
-/// share it and nothing is created in the output. The file is never
-/// removed: one left behind is harmless, and removing it would let a run
-/// lock a file another run can no longer find.
-fn lock_output(out: &Path) -> Result<File> {
-    let shown = platform::shown_path(out);
-    let real = fs::canonicalize(out).with_context(|| format!("resolving {shown}"))?;
-    let id = platform::path_identity(&real).with_context(|| format!("reading {shown}"))?;
-    let dir = chosen::locks_dir().ok_or_else(|| {
-        anyhow!(
-            "there is no state folder to lock {shown} in, which keeps a second `extract -` out \
-             of it; extraction refused"
-        )
-    })?;
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let path = dir.join(format!("pipe-{:x}-{:x}", id.volume, id.file));
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(|| format!("opening {}", path.display()))?;
-    match platform::try_lock_file(&file) {
-        Ok(()) => Ok(file),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => bail!(
-            "another `hatchzip extract -` is extracting into {shown}. Wait for it to finish or \
-             stop it, then run this again. Nothing was extracted"
-        ),
-        Err(e) => Err(e).with_context(|| format!("locking {}", path.display())),
-    }
 }
 
 /// The bytes [`sniff`] looks at.
@@ -429,6 +402,7 @@ struct Ahead {
     /// Folders the run created, with the metadata to set on them last.
     made: HashMap<PathBuf, Option<folders::Folder>>,
     seen: Seen,
+    parts: Parts,
 }
 
 /// Counts the bytes an entry's data took from the stream.
@@ -454,7 +428,12 @@ fn entry<R: Read>(
     batch: &mut Batch,
     ahead: &mut Ahead,
 ) -> Result<()> {
-    let Ahead { links, made, seen } = ahead;
+    let Ahead {
+        links,
+        made,
+        seen,
+        parts,
+    } = ahead;
     let Some((item, target)) = describe(e)? else {
         return Ok(());
     };
@@ -469,7 +448,7 @@ fn entry<R: Read>(
                 Ok(m) if m.is_dir() => {}
                 Ok(_) => bail!(
                     "{} is not a folder, where the archive has one; extraction stopped",
-                    dest.display()
+                    platform::shown_path(&dest)
                 ),
                 Err(_) => {
                     create_folders(out, path, made)?;
@@ -516,7 +495,7 @@ fn entry<R: Read>(
                 return Err(NoSpace(format!(
                     "{} has {} free, and writing '{}' ({}) would leave less than the {} to \
                          keep free",
-                    out.display(),
+                    platform::shown_path(out),
                     human(free),
                     path.display(),
                     human(item.size),
@@ -524,8 +503,8 @@ fn entry<R: Read>(
                 ))
                 .into());
             }
-            let (part, file, on_out) = write_file(e, &item, out, made)?;
-            batch.add(part, out.join(path), item.size, file, on_out);
+            let (part, file, on_out) = write_file(e, &item, out, made, parts)?;
+            batch.add(part, path.clone(), item.size, file, on_out);
             if batch.full() {
                 batch.commit(out, done)?;
             }
@@ -541,17 +520,18 @@ fn entry<R: Read>(
 /// name is still always whole: no name is given before the flush returns.
 #[derive(Default)]
 struct Batch {
-    /// Part file, its name, its size.
-    files: Vec<(PathBuf, PathBuf, u64)>,
+    /// Part file, its path in the archive, its size, and the file itself,
+    /// kept open so its lock holds until it has its name.
+    files: Vec<(PathBuf, PathBuf, u64, File)>,
     bytes: u64,
     started: Option<Instant>,
-    /// The first file of the batch on the output's file system, kept open
-    /// to flush the batch through. It was opened before any of the batch
+    /// Which of `files` is the first on the output's file system, the one
+    /// the batch is flushed through. It was opened before any of the batch
     /// was written, so a write that failed since is reported by the flush
     /// (Linux reports to each descriptor the errors after it was opened),
     /// and the output folder itself is never opened, which a folder that
     /// can be written to but not listed would refuse.
-    flush: Option<File>,
+    flush: Option<usize>,
 }
 
 impl Batch {
@@ -560,18 +540,20 @@ impl Batch {
     /// checked as each file is written: while the stream stalls, the files
     /// already written keep their part names, and a run killed then leaves
     /// them for the rerun to write again.
-    const FILES: usize = 256;
+    /// Each file stays open until it is named, so this stays well under
+    /// macOS's default limit of 256 open files.
+    const FILES: usize = 64;
     const BYTES: u64 = 64 << 20;
     const WAIT: Duration = Duration::from_secs(1);
 
     /// `on_out`: the file is on the output's file system, so the batch's
     /// flush is what makes it durable.
-    fn add(&mut self, part: PathBuf, dest: PathBuf, size: u64, file: File, on_out: bool) {
+    fn add(&mut self, part: PathBuf, path: PathBuf, size: u64, file: File, on_out: bool) {
         self.started.get_or_insert_with(Instant::now);
         if on_out && self.flush.is_none() {
-            self.flush = Some(file);
+            self.flush = Some(self.files.len());
         }
-        self.files.push((part, dest, size));
+        self.files.push((part, path, size, file));
         self.bytes = self.bytes.saturating_add(size);
     }
 
@@ -581,42 +563,56 @@ impl Batch {
             || self.started.is_some_and(|t| t.elapsed() >= Self::WAIT)
     }
 
-    /// Flushes the batch and gives every file its name. Whatever fails
-    /// leaves no part file of the batch behind.
+    /// Flushes the batch and gives every file its name. A file whose name
+    /// was taken meanwhile, by another run into the same folder or by
+    /// anyone, is kept as it is, like one that was there from the start.
+    /// Whatever fails leaves no part file of the batch behind.
     fn commit(&mut self, out: &Path, done: &mut Streamed) -> Result<()> {
         self.bytes = 0;
         self.started = None;
-        let mut files = std::mem::take(&mut self.files).into_iter();
-        if files.len() == 0 {
+        let flush = self.flush.take();
+        let files = std::mem::take(&mut self.files);
+        if files.is_empty() {
             return Ok(());
         }
-        let remove_rest = |files: &mut dyn Iterator<Item = (PathBuf, PathBuf, u64)>| {
-            for (part, _, _) in files {
+        let flushed = flush.map_or(Ok(()), |i| platform::sync_batch_file(&files[i].3));
+        let mut files = files.into_iter();
+        let remove_rest = |files: &mut dyn Iterator<Item = (PathBuf, PathBuf, u64, File)>| {
+            for (part, _, _, file) in files {
+                drop(file);
                 let _ = fs::remove_file(part);
             }
         };
-        let flushed = self
-            .flush
-            .take()
-            .map_or(Ok(()), |f| platform::sync_batch_file(&f));
         if let Err(e) = flushed {
             remove_rest(&mut files);
-            return Err(e)
-                .with_context(|| format!("flushing the files written to {}", out.display()));
+            return Err(e).with_context(|| {
+                format!(
+                    "flushing the files written to {}",
+                    platform::shown_path(out)
+                )
+            });
         }
-        while let Some((part, dest, size)) = files.next() {
-            if let Err(e) = platform::rename_no_replace(&part, &dest) {
-                let _ = fs::remove_file(&part);
-                remove_rest(&mut files);
-                return Err(e).with_context(|| {
-                    format!(
-                        "giving {} its name; something may have appeared there meanwhile",
-                        dest.display()
-                    )
-                });
+        while let Some((part, path, size, file)) = files.next() {
+            let dest = out.join(&path);
+            let named = platform::rename_no_replace(&part, &dest);
+            drop(file);
+            match named {
+                Ok(()) => {
+                    done.files += 1;
+                    done.bytes += size;
+                }
+                Err(_) if fs::symlink_metadata(&dest).is_ok() => {
+                    let _ = fs::remove_file(&part);
+                    done.kept.push(path);
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&part);
+                    remove_rest(&mut files);
+                    return Err(e).with_context(|| {
+                        format!("giving {} its name", platform::shown_path(&dest))
+                    });
+                }
             }
-            done.files += 1;
-            done.bytes += size;
         }
         Ok(())
     }
@@ -719,17 +715,81 @@ fn check_name(path: &Path, out: &Path) -> Result<()> {
     if let Some(via) = link_on_the_way(out, path) {
         bail!(
             "'{}' is a link, and '{}' would be written through it; extraction stopped",
-            via.display(),
+            platform::shown_path(&via),
             path.display()
         );
     }
     Ok(())
 }
 
-fn pipe_part(dest: &Path) -> PathBuf {
-    let mut part = dest.as_os_str().to_owned();
-    part.push(PIPE_PART_SUFFIX);
-    PathBuf::from(part)
+/// The run's part files: their names, and what earlier runs left.
+struct Parts {
+    /// `-<id>` after [`PIPE_PART_SUFFIX`], different for every run alive
+    /// at once (the process id) and from run to run (the time).
+    id: String,
+    /// The part files of other runs found in each folder the run writes
+    /// in, listed once when it first writes there.
+    found: HashMap<PathBuf, Vec<OsString>>,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        Self {
+            id: format!("-{:x}{:05x}", std::process::id(), nanos & 0xf_ffff),
+            found: HashMap::new(),
+        }
+    }
+}
+
+impl Parts {
+    fn name(&self, dest: &Path) -> PathBuf {
+        let mut part = dest.as_os_str().to_owned();
+        part.push(PIPE_PART_SUFFIX);
+        part.push(&self.id);
+        PathBuf::from(part)
+    }
+
+    /// Removes what earlier runs left for `dest`: `NAME.hatchzip-pipe`, as
+    /// releases before this one named it, and `NAME.hatchzip-pipe-<id>`.
+    /// One is removed only when its lock can be taken, which means the run
+    /// that wrote it is gone; a live run holds the lock until the file has
+    /// its name. Where the file system has no locks, as Android's shared
+    /// storage has none, nothing is removed. A folder that can't be listed
+    /// is skipped too.
+    fn remove_leftovers(&mut self, dest: &Path) {
+        let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
+            return;
+        };
+        let found = self.found.entry(dir.to_path_buf()).or_insert_with(|| {
+            fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|e| e.file_name()))
+                .filter(|n| n.to_string_lossy().contains(PIPE_PART_SUFFIX))
+                .collect()
+        });
+        let mut ours = name.to_owned();
+        ours.push(PIPE_PART_SUFFIX);
+        let ours = ours.to_string_lossy().into_owned();
+        found.retain(|n| {
+            let n = n.to_string_lossy();
+            let left = n == ours.as_str()
+                || n.strip_prefix(ours.as_str())
+                    .is_some_and(|rest| rest.starts_with('-'));
+            if left {
+                let path = dir.join(&*n);
+                if let Ok(file) = platform::open_existing_no_follow(&path)
+                    && platform::try_lock_file(&file).is_ok()
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+            !left
+        });
+    }
 }
 
 /// Records each folder created here so a later header can supply its metadata.
@@ -743,9 +803,14 @@ fn create_folders(
         let dest = out.join(rel);
         match fs::symlink_metadata(&dest) {
             Ok(m) if m.is_dir() => break,
-            Ok(_) => bail!("{} is in the way and is not a folder", dest.display()),
+            Ok(_) => bail!(
+                "{} is in the way and is not a folder",
+                platform::shown_path(&dest)
+            ),
             Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(rel),
-            Err(e) => return Err(e).with_context(|| format!("checking {}", dest.display())),
+            Err(e) => {
+                return Err(e).with_context(|| format!("checking {}", platform::shown_path(&dest)));
+            }
         }
     }
     for rel in missing.into_iter().rev() {
@@ -757,7 +822,9 @@ fn create_folders(
             Err(e)
                 if e.kind() == io::ErrorKind::AlreadyExists
                     && fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir()) => {}
-            Err(e) => return Err(e).with_context(|| format!("creating {}", dest.display())),
+            Err(e) => {
+                return Err(e).with_context(|| format!("creating {}", platform::shown_path(&dest)));
+            }
         }
     }
     Ok(())
@@ -770,25 +837,32 @@ fn write_file(
     item: &Item,
     out: &Path,
     made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+    parts: &mut Parts,
 ) -> Result<(PathBuf, File, bool)> {
     if let Some(parent) = item.path.parent() {
         create_folders(out, parent, made)?;
     }
     let dest = out.join(&item.path);
-    let part = pipe_part(&dest);
-    // Only a stream run writes this name, and the stream gives its bytes
-    // again. A link or folder there is someone else's.
-    match fs::symlink_metadata(&part) {
-        Ok(m) if m.is_file() => fs::remove_file(&part)
-            .with_context(|| format!("removing the leftover {}", part.display()))?,
-        Ok(_) => bail!(
-            "{} is in the way and is not a file HatchZip left. Move it, then run again",
-            part.display()
-        ),
-        Err(_) => {}
-    }
+    parts.remove_leftovers(&dest);
+    let part = parts.name(&dest);
     let mut file = platform::create_new_no_follow(&part)
-        .with_context(|| format!("creating {}", part.display()))?;
+        .with_context(|| format!("creating {}", platform::shown_path(&part)))?;
+    // Held until the file has its name, so another run never takes it for
+    // a leftover. A file system without locks has no leftovers removed
+    // either, so going on without one is safe. Another run that opened the
+    // file in the moment before this lock is the one case left: it removes
+    // the file, and the name it would get is refused below.
+    match platform::try_lock_file(&file) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            drop(file);
+            bail!(
+                "another `hatchzip extract -` took {} for a leftover while it was created. Run \
+                 this again",
+                platform::shown_path(&part)
+            );
+        }
+        _ => {}
+    }
     match fill(data, item, &mut file, &part, out) {
         Ok(on_out) => Ok((part, file, on_out)),
         Err(e) => {
@@ -836,7 +910,7 @@ fn fill(
                     item.path.display()
                 )))
             } else {
-                anyhow::Error::new(e).context(format!("writing {}", part.display()))
+                anyhow::Error::new(e).context(format!("writing {}", platform::shown_path(part)))
             }
         })?;
         copied += n as u64;
@@ -865,7 +939,7 @@ fn fill(
     } else {
         Ok(())
     };
-    flushed.with_context(|| format!("flushing {}", part.display()))?;
+    flushed.with_context(|| format!("flushing {}", platform::shown_path(part)))?;
     Ok(on_out)
 }
 

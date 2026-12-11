@@ -58,7 +58,7 @@ fn part_files(dir: &Path) -> Vec<String> {
             let p = e.unwrap().path();
             if p.is_dir() && !p.is_symlink() {
                 found.extend(part_files(&p));
-            } else if p.to_string_lossy().ends_with(".hatchzip-pipe") {
+            } else if p.to_string_lossy().contains(".hatchzip-pipe") {
                 found.push(p.to_string_lossy().into_owned());
             }
         }
@@ -491,13 +491,33 @@ fn an_oversized_header_record_is_refused_before_it_is_read() {
 /// A second run into the same folder while one is writing there would
 /// remove the first one's part file as a leftover, and the first one would
 /// then give the second one's half-written file its name. It is refused.
-#[test]
-fn a_second_run_into_the_same_folder_is_refused_while_one_writes() {
-    let files = sample_files();
-    let tar = tar_bytes_of(&files);
-    let tmp = TempDir::new().unwrap();
-    let out = tmp.path().join("out");
-    let mut first = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+/// The part file a run is writing for `name` in `dir`, if any: the name
+/// plus `.hatchzip-pipe` and the run's id.
+fn part_of(dir: &Path, name: &str) -> Option<PathBuf> {
+    let prefix = format!("{name}.hatchzip-pipe");
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&prefix)
+        })
+}
+
+/// Starts `extract -` into `out` with the state folder `state`, feeds it
+/// the tar up to inside big.pak's data and keeps the pipe open, and
+/// returns once big.pak's part file exists, with its path. The caller
+/// waits on the child, which clippy can't follow through the return.
+#[allow(clippy::zombie_processes)]
+fn start_slow(
+    tar: &[u8],
+    out: &Path,
+    state: &Path,
+    seen_in: &Path,
+) -> (std::process::Child, std::process::ChildStdin, PathBuf) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
         .args([
             "extract",
             "-",
@@ -506,39 +526,74 @@ fn a_second_run_into_the_same_folder_is_refused_while_one_writes() {
             "--keep-free",
             "0",
         ])
-        .env("HATCHZIP_STATE_DIR", state_dir())
+        .env("HATCHZIP_STATE_DIR", state)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stdin = first.stdin.take().unwrap();
-    // Up to inside big.pak's data, and the pipe stays open.
+    let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(&tar[..400_000]).unwrap();
-    let part = out.join("game/data/big.pak.hatchzip-pipe");
+    let dir = seen_in.join("game/data");
     let started = std::time::Instant::now();
-    while !part.exists() {
-        assert!(started.elapsed() < Duration::from_secs(60), "no part file");
+    loop {
+        if let Some(part) = part_of(&dir, "big.pak") {
+            return (child, stdin, part);
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("no part file");
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
 
-    let second = pipe(&tar, &out, &[], &[]);
-    assert_eq!(second.status.code(), Some(1), "{}", stderr(&second));
-    assert!(
-        stderr(&second).contains("another `hatchzip extract -` is extracting into"),
-        "{}",
-        stderr(&second)
-    );
+/// Two runs into one folder, even with different state folders, leave each
+/// other alone: each names only its own part files, a live run's part file
+/// is never taken for a leftover, and the run that names a file second
+/// keeps the one already there. Both finish with only whole files.
+#[test]
+fn two_runs_into_one_folder_both_finish_with_whole_files() {
+    let files = sample_files();
+    let tar = tar_bytes_of(&files);
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let (state_a, state_b) = (tmp.path().join("state-a"), tmp.path().join("state-b"));
+    let (first, mut first_in, part) = start_slow(&tar, &out, &state_a, &out);
+
+    let state_b = state_b.to_str().unwrap();
+    let second = pipe(&tar, &out, &[], &[("HATCHZIP_STATE_DIR", state_b)]);
+    assert_ok(&second);
     assert!(part.exists(), "the first run's part file was removed");
-    assert!(!out.join("game/data/big.pak").exists());
+    // The first run's part files are still there, so each file is compared
+    // on its own.
+    for (name, data) in &files {
+        assert_eq!(fs::read(out.join(name)).unwrap(), *data, "{name}");
+    }
 
-    drop(stdin);
+    first_in.write_all(&tar[400_000..]).unwrap();
+    drop(first_in);
     let first = first.wait_with_output().unwrap();
-    assert_eq!(first.status.code(), Some(4), "{}", stderr(&first));
-    assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
-    // With the first run gone, the same command finishes.
-    assert_ok(&pipe(&tar, &out, &[], &[]));
+    assert_ok(&first);
+    assert!(stdout(&first).contains("kept"), "{}", stdout(&first));
     assert_tree(&out, &files);
+    assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
+}
+
+/// A part file a killed run left, under the name this release gives them,
+/// is removed by the next run, which writes the file whole.
+#[test]
+fn a_part_file_a_killed_run_left_is_removed() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let left = out.join("game/data/big.pak.hatchzip-pipe-1f2e3d4c5b");
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, b"half of it").unwrap();
+    assert_ok(&pipe(&compressed("tar", &files), &out, &[], &[]));
+    assert_tree(&out, &files);
+    assert!(!left.exists());
     assert!(part_files(&out).is_empty(), "{:?}", part_files(&out));
 }
 
@@ -651,12 +706,12 @@ fn a_long_name_record_then_the_end_marker_at_the_start_is_damage() {
     assert!(stderr(&run).contains("not a tar"), "{}", stderr(&run));
 }
 
-/// A run that started through a link to a folder keeps that folder, and
-/// only that one, locked: once the link points elsewhere and a second run
-/// holds the new folder, the first one ending frees nothing of it.
+/// A run that started through a link to a folder writes there to the end,
+/// even once the link points elsewhere, and never touches the part file a
+/// run into the new folder is writing.
 #[cfg(unix)]
 #[test]
-fn a_run_through_a_retargeted_link_keeps_the_other_folder_locked() {
+fn a_run_through_a_retargeted_link_stays_in_its_folder() {
     let files = sample_files();
     let tar = tar_bytes_of(&files);
     let tmp = TempDir::new().unwrap();
@@ -665,50 +720,27 @@ fn a_run_through_a_retargeted_link_keeps_the_other_folder_locked() {
     fs::create_dir(&b).unwrap();
     let link = tmp.path().join("out");
     std::os::unix::fs::symlink(&a, &link).unwrap();
-    let start = |into: &Path| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
-            .args([
-                "extract",
-                "-",
-                "-o",
-                link.to_str().unwrap(),
-                "--keep-free",
-                "0",
-            ])
-            .env("HATCHZIP_STATE_DIR", state_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(&tar[..400_000]).unwrap();
-        let part = into.join("game/data/big.pak.hatchzip-pipe");
-        let started = std::time::Instant::now();
-        while !part.exists() {
-            assert!(started.elapsed() < Duration::from_secs(60), "no part file");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        (child, stdin)
-    };
-    let (first, first_in) = start(&a);
+    let (first, first_in, first_part) = start_slow(&tar, &link, &state_dir(), &a);
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&b, &link).unwrap();
-    let (second, second_in) = start(&b);
+    let (second, second_in, second_part) = start_slow(&tar, &link, &state_dir(), &b);
+
     drop(first_in);
     let first = first.wait_with_output().unwrap();
     assert_eq!(first.status.code(), Some(4), "{}", stderr(&first));
-
-    let third = pipe(&tar, &link, &[], &[]);
-    assert_eq!(third.status.code(), Some(1), "{}", stderr(&third));
+    assert!(!first_part.exists(), "the first run left its part file");
     assert!(
-        stderr(&third).contains("another `hatchzip extract -` is extracting into"),
-        "{}",
-        stderr(&third)
+        second_part.exists(),
+        "the first run removed the second one's part file"
+    );
+    assert_eq!(
+        fs::read(a.join("game/config/settings.ini")).unwrap(),
+        files["game/config/settings.ini"]
     );
     drop(second_in);
     let second = second.wait_with_output().unwrap();
     assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+    assert!(part_files(&b).is_empty(), "{:?}", part_files(&b));
 }
 
 /// A writable folder inside a read-only output folder (0555) takes a stream

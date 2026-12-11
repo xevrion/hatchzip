@@ -577,7 +577,10 @@ pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
             crate::pack::remove::WORK_SUFFIX,
         ]
         .into_iter()
-        .find(|s| name.ends_with(*s))
+        // `extract -` adds its run's id after its suffix.
+        .find(|s| {
+            name.ends_with(*s) || (*s == PIPE_PART_SUFFIX && name.contains(".hatchzip-pipe-"))
+        })
     })
 }
 
@@ -5251,13 +5254,12 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                     }
                     _ => {}
                 }
-                // Linux flushes the copy with its folder's `syncfs`.
-                let copied =
-                    fs::copy(&target, &part).and_then(|_| match platform::SYNC_EACH_FILE {
-                        // Windows flushes only through a handle that can write.
-                        true => fs::OpenOptions::new().write(true).open(&part)?.sync_all(),
-                        false => Ok(()),
-                    });
+                // Flushed through its own handle before it gets the name: a
+                // copy has bytes of its own, and `extract -` flushes no
+                // folder after its links. Windows flushes only through a
+                // handle that can write.
+                let copied = fs::copy(&target, &part)
+                    .and_then(|_| fs::OpenOptions::new().write(true).open(&part)?.sync_all());
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
                 {

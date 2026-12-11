@@ -1037,7 +1037,12 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     part.push(".hatchzip-part");
     let part = std::path::PathBuf::from(part);
     let _ = fs::remove_file(&part);
-    fs::write(&part, target.to_string_lossy().as_bytes())?;
+    // Flushed before the rename: the link's text is data of its own, which
+    // `extract -` flushes no folder after.
+    let mut file = File::create(&part)?;
+    io::Write::write_all(&mut file, target.to_string_lossy().as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&part, link)
 }
 
