@@ -30,15 +30,16 @@ status=0
 for apk in "$@"; do
     echo "== $(basename "$apk")"
     dump=$("$aapt2" dump permissions "$apk")
-    echo "$dump"
-    requested=$(echo "$dump" | sed -nE "s/^uses-permission(-sdk-23)?: name='([^']+)'.*/\2/p" | sort -u)
+    printf '%s\n' "$dump"
+    requested=$(printf '%s\n' "$dump" | sed -nE "s/^uses-permission(-sdk-23)?: name='([^']+)'.*/\2/p" | sort -u)
     # The manifest always asks for this one. Not finding it means aapt2's
     # output changed and the parse above sees nothing, which must not pass.
     if ! grep -qxF android.permission.FOREGROUND_SERVICE <<<"$requested"; then
         echo "FAIL: found no FOREGROUND_SERVICE in $apk; the aapt2 output was not understood." >&2
         status=1
     fi
-    for permission in $requested; do
+    while IFS= read -r permission; do
+        [ -n "$permission" ] || continue
         for banned in $never; do
             if [ "$permission" = "$banned" ]; then
                 echo "FAIL: $apk asks for $permission, which the app must never have." >&2
@@ -49,7 +50,7 @@ for apk in "$@"; do
             echo "FAIL: $apk asks for $permission, which is not on the allowlist." >&2
             status=1
         fi
-    done
+    done <<<"$requested"
 done
 [ "$status" = 0 ] && echo "OK: every permission is on the allowlist."
 exit "$status"

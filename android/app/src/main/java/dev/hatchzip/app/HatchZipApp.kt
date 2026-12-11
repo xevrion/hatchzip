@@ -2,12 +2,12 @@ package dev.hatchzip.app
 
 import android.app.Application
 import dev.hatchzip.app.engine.Engine
-import dev.hatchzip.app.engine.FakeEngine
 
 class HatchZipApp : Application() {
-    // The engine bridge replaces this, and calls session::set_state_dir from
-    // here before anything else (docs/android.md).
-    val engine: Engine by lazy { FakeEngine(AndroidDescriptors, ::freeBytesAt) }
+    // Debug builds run on FakeEngine (src/debug). The engine bridge replaces
+    // it, and calls session::set_state_dir from here before anything else
+    // (docs/android.md). Until then there is no release build.
+    val engine: Engine by lazy { createEngine() }
 
     val grants: Grants by lazy { AndroidGrants(contentResolver) }
 

@@ -49,6 +49,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Read ZIP names in another encoding from the app](./gui-name-encoding.md) covers the contents view's File name encoding list: detected, picked, used by the extraction, absent for UTF-8 names. Built with `launch --gui`.
 - [Free space inside one 7z solid block](./7z-solid-single-block.md) covers a default 7-Zip archive of one LZMA2 block, streamed, killed after the first punched point, resumed.
 - [Go past a damaged file in a RAR](./rar-skip-damaged.md) covers `--skip-damaged` on a RAR 5 file and volume set the helper writes, stopped without the flag, and crashes before and at the damaged file's commit. Built with `launch --features rar`.
+- [Extract an archive held open](./held-extract.md) covers `session::open_held`: an archive renamed away right after opening, extracted through the open file and kept; a stopped run and an extraction in place refused with nothing touched. Built with `launch --held`.
 
 ## Not mapped yet
 

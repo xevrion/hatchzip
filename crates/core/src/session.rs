@@ -362,6 +362,137 @@ pub fn open(
     )
 }
 
+/// [`open`] for an archive of one file the caller already opened, as Android
+/// hands over a picked document. `name` is only what the archive is called
+/// in messages and in the journal: nothing opens, reads or deletes a file by
+/// it, and no path is worked out from it, so the file may have been renamed
+/// or have no path at all. `file` stays the caller's; the run uses a copy of
+/// the descriptor, which a writable open locks until the run lets go.
+///
+/// Until the journal can tell that a file handed over is the one a run
+/// began on, a held archive is only opened fresh, and only extracted while
+/// it is kept, from a writable open ([`begin`] refuses anything else; a
+/// read-only open is for listing and checking). So it is refused here,
+/// before anything is read:
+///
+/// - without a folder to extract to: the folder next to `name`
+///   ([`Output::Default`]) means nothing for a file with no path;
+/// - when `name` names a volume of a split set, which is only opened by path;
+/// - for a writable open, when `paths` already holds progress, which can't
+///   be continued yet (a read-only open ignores it);
+/// - for a writable open, when any of `paths` is where a run by path would
+///   look for progress: next to `name`, or named like those files
+///   (`.hatchzip`, `.hatchzip-tail`, `.hatchzip-folders`), so no extraction
+///   by path ever takes up a held run's progress.
+#[allow(clippy::too_many_arguments)]
+pub fn open_held(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    if output == Output::Default {
+        bail!(
+            "name the folder to extract {} to. Nothing was modified",
+            name.display()
+        );
+    }
+    if storage::names_a_volume(name) {
+        bail!(
+            "{} is part of a split archive, whose parts are only opened by their paths. Nothing \
+             was modified",
+            name.display()
+        );
+    }
+    if writable {
+        if paths.any_exist() {
+            bail!(
+                "{} has an extraction under way, and HatchZip cannot yet continue one of an \
+                 archive it was handed open. Nothing was modified",
+                name.display()
+            );
+        }
+        if held_paths_look_like_a_path_run(name, paths) {
+            bail!(
+                "the progress files of an archive handed over open must be kept apart from \
+                 those of an extraction by path. Nothing was modified"
+            );
+        }
+    }
+    let job = Job::open_held(file, name, writable, password, None, reads.clone())?;
+    let state = open_fresh(job, paths, output, only, writable)?;
+    if writable && let State::Fresh(job, out) = &state {
+        check_held_own_files(job, paths, out)?;
+    }
+    Ok(state)
+}
+
+/// [`check_own_files`] for an archive handed over open, whose name says
+/// nothing about where it is: refuses an entry that would land on the
+/// archive itself, told by its identity, or on one of the run's progress
+/// files in `paths`. Either would be moved aside as a file the run
+/// replaces and deleted at the end.
+pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Result<()> {
+    let archive = job.storage.identity();
+    let folded = |p: &Path| {
+        let dir = p.parent().and_then(|d| fs::canonicalize(d).ok());
+        let name = p
+            .file_name()
+            .map(|n| fsutil::fold_name(&n.to_string_lossy()));
+        (dir, name)
+    };
+    let progress: Vec<_> = [&paths.journal, &paths.tail, &paths.folders]
+        .into_iter()
+        .chain(&paths.stub)
+        .map(|p| folded(p))
+        .collect();
+    for item in job.units.iter().flat_map(|u| &u.items) {
+        let dest = out.join(&item.path);
+        let is_archive = archive.is_some_and(|a| {
+            crate::platform::path_identity(&dest)
+                .is_ok_and(|d| (d.file, d.volume) == (a.file, a.volume))
+        });
+        let at = folded(&dest);
+        let is_progress = at.0.is_some() && progress.contains(&at);
+        if is_archive || is_progress {
+            bail!(
+                "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
+                 destination. Nothing was modified",
+                item.path.display(),
+                crate::platform::shown_path(&dest)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether a run by path could take any of `paths` for its own progress
+/// files: they are the ones next to `name`, or named like such files.
+fn held_paths_look_like_a_path_run(name: &Path, paths: &Paths) -> bool {
+    let by_path = Paths::for_archive(name);
+    let mine: Vec<&PathBuf> = [&paths.journal, &paths.tail, &paths.folders]
+        .into_iter()
+        .chain(&paths.stub)
+        .collect();
+    let theirs: Vec<&PathBuf> = [&by_path.journal, &by_path.tail, &by_path.folders]
+        .into_iter()
+        .chain(&by_path.stub)
+        .collect();
+    mine.iter().any(|p| {
+        let named_like = p.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy().to_lowercase();
+            [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
+                .iter()
+                .any(|s| n.ends_with(s))
+        });
+        named_like || theirs.iter().any(|t| fsutil::same_path(p, t))
+    })
+}
+
 /// [`open`] for `pack --restore`, the only caller that goes on with an
 /// extraction into a folder in use; see [`Journal::shared`].
 pub(crate) fn open_shared(
@@ -1145,6 +1276,11 @@ fn check_collisions(job: &Job, out: &Path) -> Result<()> {
 /// folder is inside the output folder. Names are compared ignoring case, as
 /// a case-insensitive filesystem would.
 fn check_own_files(job: &Job, out: &Path) -> Result<()> {
+    // An archive handed over open has a name, not a folder: nothing is
+    // looked up by it, and the run neither deletes nor rewrites it by name.
+    if job.storage.is_held() {
+        return Ok(());
+    }
     let text = |p: &Path| p.to_string_lossy().to_lowercase();
     let folder = |p: &Path| {
         let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
@@ -1434,12 +1570,12 @@ pub fn plan(
     let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
         (
             (normal_needs, normal_end),
-            !selected_volumes && fsutil::same_filesystem(job.storage.primary(), out),
+            !selected_volumes && job.storage.on_filesystem_of(out),
         )
     } else if selected_volumes {
         job.selected_volumes_space(out, !resuming)
     } else {
-        let reclaims = fsutil::same_filesystem(job.storage.primary(), out);
+        let reclaims = job.storage.on_filesystem_of(out);
         (job.space_needed(!resuming, reclaims), reclaims)
     };
     // The saved index is deleted at the end, when the archive is kept too.
@@ -1637,6 +1773,26 @@ fn begin_with(
     replace: Option<&crate::replace::Choices>,
     shared: bool,
 ) -> Result<Journal> {
+    // Nothing could continue it after a crash yet: see [`open_held`].
+    if job.storage.is_held() && !keep_archive {
+        bail!(
+            "{} was handed over open, and HatchZip can only extract such an archive while \
+             keeping it for now. Nothing was modified",
+            job.storage.primary().display()
+        );
+    }
+    // Only a writable open was checked for where its progress files go.
+    if job.storage.is_held() && !job.storage.held_for_a_run() {
+        bail!(
+            "{} was opened only to look at it; open it for reading and writing to extract it. \
+             Nothing was modified",
+            job.storage.primary().display()
+        );
+    }
+    // The folder may have changed since the open checked it.
+    if job.storage.is_held() {
+        check_held_own_files(job, paths, &output)?;
+    }
     // Front ends ask earlier; the folder may have changed since.
     job.check_case(&output)?;
     check_destination(&output, false)?;

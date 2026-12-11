@@ -134,6 +134,121 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
         })
 }
 
+/// An archive the caller already opened. Its share mode was set when it was
+/// opened and can't be changed now; a handle with write access keeps
+/// [`open_exclusive`] in another run out, since that one shares no writing.
+/// Against another run handed the file open, this locks one byte at the
+/// very end of the offsets a file can have. Byte-range locks are mandatory
+/// here, but no read, write or truncation ever reaches that byte, so the
+/// lock stops only a second lock, never our own readers.
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+
+    let mut at = top_byte();
+    // SAFETY: the handle is open for as long as `file` is, and the call
+    // waits for nothing, so `at` outlives it.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut at,
+        )
+    };
+    if locked == 0 {
+        let e = io::Error::last_os_error();
+        return Err(match e.raw_os_error() {
+            Some(ERROR_LOCK_VIOLATION) => io::ErrorKind::WouldBlock.into(),
+            _ => e,
+        });
+    }
+    // The caller's handle keeps the open file, and with it the lock, alive.
+    Ok(super::Exclusive::from(file).released_by(unlock_top_byte))
+}
+
+/// Whether `file` was opened for reading and writing, asked of the handle's
+/// own access rights without writing anything.
+pub fn opened_for_writing(file: &File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // FILE_ACCESS_INFORMATION, which only the native call returns.
+    const FILE_ACCESS_INFORMATION: i32 = 8;
+    const FILE_READ_DATA: u32 = 0x1;
+    const FILE_WRITE_DATA: u32 = 0x2;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationFile(
+            handle: HANDLE,
+            status: *mut IO_STATUS_BLOCK,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            class: i32,
+        ) -> i32;
+    }
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut access: u32 = 0;
+    // SAFETY: the handle is open for as long as `file` is, and `access` is
+    // the four bytes this information class writes.
+    let result = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            (&raw mut access).cast(),
+            4,
+            FILE_ACCESS_INFORMATION,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::other(format!(
+            "could not read the handle's access rights (status {result:#x})"
+        )));
+    }
+    Ok(access & (FILE_READ_DATA | FILE_WRITE_DATA) == FILE_READ_DATA | FILE_WRITE_DATA)
+}
+
+/// Where [`hold_exclusive`] locks: the last byte a file could have.
+fn top_byte() -> windows_sys::Win32::System::IO::OVERLAPPED {
+    // SAFETY: an all-zero OVERLAPPED is valid; the offset is set below.
+    let mut at: windows_sys::Win32::System::IO::OVERLAPPED = unsafe { std::mem::zeroed() };
+    at.Anonymous.Anonymous.Offset = u32::MAX - 1;
+    at.Anonymous.Anonymous.OffsetHigh = u32::MAX;
+    at
+}
+
+fn unlock_top_byte(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+    let mut at = top_byte();
+    // SAFETY: as for the lock. A failure leaves it to closing the file.
+    unsafe { UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &mut at) };
+}
+
+/// Whether the open `file` is on the volume that holds `path`.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    };
+
+    let volume = |f: &File| {
+        let path =
+            final_path_with(f, VOLUME_NAME_GUID).or_else(|| final_path_with(f, VOLUME_NAME_DOS))?;
+        volume_prefix(&path)
+    };
+    let other = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path);
+    other.is_ok_and(|other| volume(file).is_some_and(|v| Some(v) == volume(&other)))
+}
+
 /// Creates `path` for reading and writing, failing if anything is already
 /// there. With `FILE_FLAG_OPEN_REPARSE_POINT` a symbolic link or junction at
 /// `path` counts as something there, never as the way to its target.

@@ -655,6 +655,14 @@ pub fn open(
             storage.primary().display()
         );
     }
+    // UnRAR opens archives only by name, which an archive handed over open
+    // may not have, or may now be another file's.
+    if name == RAR && storage.is_held() {
+        bail!(
+            "{} is a RAR archive, which HatchZip can only open by its path. Nothing was modified",
+            storage.primary().display()
+        );
+    }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password, names),
         zip::SPLIT => zip::open_split(storage, tail, password, names),
