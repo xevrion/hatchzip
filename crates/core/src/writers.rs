@@ -15,7 +15,9 @@
 //! what the decoder's thread does for a file it writes itself, in the same
 //! order. The decoder only hands over the bytes, in chunks, through a
 //! channel of [`DEPTH`] chunks per file, and a file goes to a writer only
-//! when one is free, so at most `width * DEPTH` chunks wait in memory.
+//! when one is free. So each writer has at most [`DEPTH`] chunks waiting and
+//! one in hand, each of at most 1.25 MiB (a read gathers up to that): about
+//! 25 MiB with 4 writers, 100 MiB with 16.
 //!
 //! Nothing here changes what a commit finds: [`run`] returns only once every
 //! writer has finished every file it was given, so a batch's files are all
@@ -63,11 +65,22 @@ impl Writers {
     /// The number of writer threads for output to `out`; below 2 means none.
     pub(crate) fn width(self, out: &Path) -> usize {
         match self {
-            Writers::Auto => platform::parallel_writers(out).unwrap_or(0),
+            Writers::Auto => auto_for_test()
+                .or_else(|| platform::parallel_writers(out))
+                .unwrap_or(0),
             Writers::Off => 0,
             Writers::Count(n) => n.min(MAX_WRITERS),
         }
     }
+}
+
+/// Lets the test suite give `auto` a number of writers on a system where it
+/// has none: `HATCHZIP_WRITERS_AUTO=<n>`. Debug builds only.
+fn auto_for_test() -> Option<usize> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("HATCHZIP_WRITERS_AUTO").ok()?.parse().ok()
 }
 
 impl FromStr for Writers {
@@ -144,13 +157,18 @@ pub(crate) struct Handle<'a> {
 /// Runs `body` with `width` writer threads, then waits for every one of
 /// them to finish what it was given. A writer's failure is returned in place
 /// of whatever `body` returned, since it is what stopped the batch.
-pub(crate) fn run<R>(width: usize, job: &Job, body: impl FnOnce(&Pool) -> Result<R>) -> Result<R> {
+pub(crate) fn run<R>(
+    width: usize,
+    job: &Job,
+    on_bytes: &(dyn Fn(u64) + Sync),
+    body: impl FnOnce(&Pool) -> Result<R>,
+) -> Result<R> {
     let (tasks, queue) = mpsc::sync_channel::<Task>(0);
     let queue = Mutex::new(queue);
     let failed: Failure = Mutex::default();
     let (result, panicked) = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..width)
-            .map(|_| scope.spawn(|| writer(&queue, &failed, job)))
+            .map(|_| scope.spawn(|| writer(&queue, &failed, job, on_bytes)))
             .collect();
         let pool = Pool {
             tasks,
@@ -296,7 +314,12 @@ enum Ended {
     Dropped,
 }
 
-fn writer(queue: &Mutex<Receiver<Task>>, failed: &Failure, job: &Job) {
+fn writer(
+    queue: &Mutex<Receiver<Task>>,
+    failed: &Failure,
+    job: &Job,
+    on_bytes: &(dyn Fn(u64) + Sync),
+) {
     loop {
         // One writer waits on the queue at a time; the others wait for it.
         let next = queue.lock().unwrap_or_else(|e| e.into_inner()).recv();
@@ -313,7 +336,18 @@ fn writer(queue: &Mutex<Receiver<Task>>, failed: &Failure, job: &Job) {
             }
             f.list.push((task.item.path.clone(), e));
         };
-        match write(&task, job) {
+        // A writer that panicked would leave the decoder waiting for a free
+        // one, once every writer had: the file fails instead, and the
+        // writer takes the next. Its channels close with the task, which
+        // stops a decoder sending to it.
+        let written =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&task, job, on_bytes)));
+        let ended = written.unwrap_or_else(|_| {
+            Ended::Failed(anyhow!(
+                "a thread writing the extracted files stopped unexpectedly"
+            ))
+        });
+        match ended {
             Ended::Done(Ok(())) => {}
             Ended::Done(Err(e)) | Ended::Failed(e) => fail(e),
             Ended::Held => {
@@ -330,7 +364,7 @@ fn writer(queue: &Mutex<Receiver<Task>>, failed: &Failure, job: &Job) {
 /// decoder's thread: create the part file, write, set the time and mode,
 /// flush where each file is flushed, then name it. Only a part file this
 /// created is removed when it fails.
-fn write(task: &Task, job: &Job) -> Ended {
+fn write(task: &Task, job: &Job, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
     part_appears_for_test(task);
     let created = task
         .dest
@@ -355,6 +389,7 @@ fn write(task: &Task, job: &Job) -> Ended {
                 if let Err(e) = file.write_all(&data) {
                     return Ended::Failed(lost(e.into()));
                 }
+                on_bytes(data.len() as u64);
             }
             Msg::Hold => {
                 drop(file);
@@ -365,6 +400,22 @@ fn write(task: &Task, job: &Job) -> Ended {
     }
     drop(file);
     Ended::Dropped
+}
+
+/// Lets the test suite make a writer panic at every file whose name starts
+/// with `HATCHZIP_WRITER_PANIC`. Debug builds only.
+fn panic_for_test(task: &Task) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(start) = std::env::var_os("HATCHZIP_WRITER_PANIC")
+        && let Some(name) = task.dest.file_name()
+        && name
+            .to_string_lossy()
+            .starts_with(&*start.to_string_lossy())
+    {
+        panic!("HATCHZIP_WRITER_PANIC");
+    }
 }
 
 /// Lets the test suite put another program's file at a part file's name
@@ -381,6 +432,20 @@ fn part_appears_for_test(task: &Task) {
     }
 }
 
+/// Lets the test suite hold a writer back for 300 ms before it names the
+/// file named `HATCHZIP_WRITER_SLOW`, so that a batch that did not wait for
+/// its writers would reach its commit first. Debug builds only.
+fn slow_for_test(task: &Task) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(name) = std::env::var_os("HATCHZIP_WRITER_SLOW")
+        && task.dest.file_name() == Some(&name)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 /// Lets the test suite fail a writer as a full disk would, at the file
 /// named `HATCHZIP_WRITER_FULL`. Debug builds only.
 fn full_for_test(task: &Task) -> Option<io::Error> {
@@ -393,6 +458,8 @@ fn full_for_test(task: &Task) -> Option<io::Error> {
 
 fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
     engine::crash_point("writers-in-flight");
+    // Once the decoder has handed over the whole file and gone on.
+    panic_for_test(task);
     if let Some(t) = task.item.mtime {
         file.set_modified(t)?;
     }
@@ -403,6 +470,7 @@ fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
             .with_context(|| format!("flushing {}", task.part.display()))?;
     }
     drop(file);
+    slow_for_test(task);
     // A deferred flush reopens the file by its new name, which flushes
     // that name as well.
     engine::place(

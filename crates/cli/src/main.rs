@@ -362,7 +362,7 @@ fn run(mut command: Command) -> Result<u8> {
                 skip_damaged,
                 wait_for_space,
                 parts,
-                writers,
+                writers: writers.unwrap_or_default(),
             };
             extract_all(target, opts)
         }
@@ -1919,8 +1919,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         skip_damaged,
         salvage,
         wait_for_space,
-        // Files from a pipe are written one at a time as they arrive.
-        writers: _,
+        writers,
     } = command
     else {
         unreachable!("only extract reads an archive from standard input");
@@ -1937,6 +1936,8 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (skip_damaged, "--skip-damaged"),
         (salvage, "--salvage"),
         (wait_for_space.is_some(), "--wait-for-space"),
+        // Files from a pipe are written one at a time as they arrive.
+        (writers.is_some(), "--writers"),
         (
             secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin,
             "a password",

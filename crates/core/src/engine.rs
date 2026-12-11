@@ -4235,7 +4235,8 @@ impl Run<'_> {
         if width < 2 {
             return self.extract_with(batch, out, None);
         }
-        writers::run(width, &self.job, |pool| {
+        let on_bytes = &*self.progress.on_bytes;
+        writers::run(width, &self.job, on_bytes, |pool| {
             self.extract_with(batch, out, Some(pool))
         })
     }
@@ -5747,7 +5748,12 @@ impl DiskSink<'_> {
         mut dst: File,
         tally: &mut Tally,
     ) -> Result<()> {
-        self.pump(item, data, tally, &mut |bytes| Ok(dst.write_all(bytes)?))?;
+        let on_bytes = self.on_bytes;
+        self.pump(item, data, tally, &mut |bytes| {
+            dst.write_all(bytes)?;
+            on_bytes(bytes.len() as u64);
+            Ok(())
+        })?;
         if let Some(t) = item.mtime {
             dst.set_modified(t)?;
         }
@@ -5761,7 +5767,8 @@ impl DiskSink<'_> {
 
     /// Reads `item`'s data to its end and hands it to `put`, checking it
     /// against the size the archive records. `tally` is left holding what
-    /// `put` took, also when this fails.
+    /// `put` took, also when this fails. Progress is counted by whoever
+    /// writes the bytes.
     fn pump(
         &mut self,
         item: &Item,
@@ -5788,7 +5795,6 @@ impl DiskSink<'_> {
             let fits = (item.size - tally.bytes).min(read.len as u64) as usize;
             put(&self.buf[..fits])?;
             tally.add(&self.buf[..fits]);
-            (self.on_bytes)(fits as u64);
             if fits < read.len {
                 return Err(self.watch.mismatch("it is larger than the archive records"));
             }

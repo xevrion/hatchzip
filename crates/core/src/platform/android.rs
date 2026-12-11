@@ -121,13 +121,16 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Four on shared storage, a FUSE file system where every create and flush
-/// is a round trip: four threads each writing their own 1 MiB files were
-/// about twice as fast as one on a OnePlus 15 and a Samsung S25. Four is
-/// the only number of threads measured. In app-private storage, plain f2fs,
-/// they were slower on the OnePlus and faster on the S25, so none there.
+/// Four on the primary shared storage (`/storage/emulated`), a FUSE file
+/// system where every create and flush is a round trip: four threads each
+/// writing their own 1 MiB files were about twice as fast as one there on a
+/// OnePlus 15 and a Samsung S25. Four is the only number of threads
+/// measured. SD cards and USB drives are FUSE too, but were not measured,
+/// so none there. In app-private storage, plain f2fs, four were slower on
+/// the OnePlus and faster on the S25, so none there either.
 pub fn parallel_writers(out: &Path) -> Option<usize> {
-    (unreliable_filesystem(out) == Some(super::FUSE)).then_some(4)
+    let primary = std::fs::canonicalize(out).is_ok_and(|p| p.starts_with("/storage/emulated"));
+    (primary && unreliable_filesystem(out) == Some(super::FUSE)).then_some(4)
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns

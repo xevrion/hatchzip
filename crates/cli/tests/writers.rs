@@ -171,6 +171,106 @@ fn a_part_file_that_appears_is_left_alone() {
     assert_consumed(&archive);
 }
 
+/// The batch waits for every writer before its commit: a file whose writer
+/// is held back before naming it is there under its name, whole, when the
+/// commit begins, and a resume from after the commit gives the same files.
+#[test]
+fn the_commit_waits_for_a_slow_writer() {
+    let files = block_files("a", 5, 60);
+    let slow = [("HATCHZIP_WRITER_SLOW", "large4.bin")];
+    let tmp = scratch();
+    let archive = solid_7z(tmp.path(), &[&files]);
+    let out = tmp.path().join("out");
+    let mut env = slow.to_vec();
+    env.extend([("HATCHZIP_CRASH_AT", "before-flush")]);
+    let crashed = run(&archive, &out, &["--writers", "4"], &env);
+    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    let named = out.join("game/a/large4.bin");
+    let len = fs::metadata(&named).map(|m| m.len()).ok();
+    assert_eq!(len, Some(files["game/a/large4.bin"].len() as u64));
+    assert!(parts_left(&out).is_empty());
+
+    let tmp = scratch();
+    let archive = solid_7z(tmp.path(), &[&files]);
+    let out = tmp.path().join("out");
+    let mut env = slow.to_vec();
+    env.extend([("HATCHZIP_CRASH_AT", "after-journal")]);
+    let crashed = run(&archive, &out, &["--writers", "4"], &env);
+    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    assert_ok(&run(&archive, &out, &["--writers", "4"], &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// Writers that panic fail their files and take the next ones, so a run
+/// whose every writer panicked stops with an error instead of waiting for a
+/// free writer forever, with nothing cut and nothing left half written.
+#[test]
+fn writers_that_panic_stop_the_run() {
+    let files = block_files("a", 5, 90);
+    let tmp = scratch();
+    let archive = solid_7z(tmp.path(), &[&files]);
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let failed = run(
+        &archive,
+        &out,
+        &["--writers", "2"],
+        &[("HATCHZIP_WRITER_PANIC", "large")],
+    );
+    let said = text(&failed);
+    assert_eq!(failed.status.code(), Some(1), "{said}");
+    assert!(said.contains("stopped unexpectedly"), "{said}");
+    let now = fs::read(&archive).unwrap();
+    assert!(before.starts_with(&now) && now.len() >= packed_end(&before));
+    assert_ok(&run(&archive, &out, &["--writers", "2"], &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// `auto`, the default, gives a run writers where the system says so; a
+/// debug knob stands in for Android's shared storage here.
+#[test]
+fn auto_uses_the_writers_the_system_gives() {
+    let files = block_files("a", 4, 80);
+    let tmp = scratch();
+    let archive = solid_7z(tmp.path(), &[&files]);
+    let out = tmp.path().join("out");
+    let crashed = run(
+        &archive,
+        &out,
+        &[],
+        &[
+            ("HATCHZIP_WRITERS_AUTO", "4"),
+            ("HATCHZIP_CRASH_AT", "writers-in-flight"),
+        ],
+    );
+    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    // Without it, auto is off here, and the run never meets the point.
+    let resumed = run(
+        &archive,
+        &out,
+        &[],
+        &[("HATCHZIP_CRASH_AT", "writers-in-flight")],
+    );
+    assert_ok(&resumed);
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A tar read from a pipe is written as it arrives, one file at a time.
+#[test]
+fn writers_are_refused_for_a_pipe() {
+    let tmp = scratch();
+    let out = tmp.path().join("out");
+    let o = out.to_str().unwrap();
+    let refused = hatchzip_input(&["extract", "-", "-o", o, "--writers", "4"], &[], "");
+    let said = text(&refused);
+    assert_eq!(refused.status.code(), Some(2), "{said}");
+    assert!(said.contains("--writers"), "{said}");
+    assert!(!out.exists());
+}
+
 #[test]
 fn the_flag_takes_auto_off_or_a_count() {
     let tmp = scratch();
