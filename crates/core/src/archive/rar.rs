@@ -1578,7 +1578,8 @@ impl RarWorker<'_> {
         let session = self.session.as_mut().expect("opened above");
         let (tx, rx) = sync_channel::<Msg>(4);
         thread::scope(|s| {
-            let decoder = s.spawn(move || session.decode(index, &fmt.files, fmt.rar4, tx));
+            let parts = fmt.storage.parts();
+            let decoder = s.spawn(move || session.decode(index, &fmt.files, parts, fmt.rar4, tx));
             let mut data = Chunks {
                 rx,
                 buf: Vec::new(),
@@ -1907,6 +1908,7 @@ impl Session {
         &mut self,
         index: usize,
         files: &[File],
+        parts: &[Part],
         rar4: bool,
         tx: SyncSender<Msg>,
     ) -> Result<()> {
@@ -1921,6 +1923,19 @@ impl Session {
                 // as data that fails its checksum.
                 native::ERAR_BAD_DATA if rar4 && files[index].encrypted => {
                     Err(WrongPassword.into())
+                }
+                native::ERAR_BAD_DATA
+                    if !(files[index].encrypted && files[index].check.is_none()) =>
+                {
+                    match volumes_hold(&files[index], parts) {
+                        true => Err(BadData.into()),
+                        false => Err(anyhow!(
+                            "{} (UnRAR error {}), and a volume it spans is no longer where it \
+                             was or no longer as long, so this says nothing about the file",
+                            describe(native::ERAR_BAD_DATA),
+                            native::ERAR_BAD_DATA
+                        )),
+                    }
                 }
                 s => Err(failure(
                     s,
@@ -2063,13 +2078,34 @@ fn failure(code: c_int, encrypted: bool) -> anyhow::Error {
         native::ERAR_BAD_DATA if encrypted => {
             anyhow!("the data is damaged or fails its checksum, or the password is incorrect")
         }
-        native::ERAR_BAD_DATA => BadData.into(),
         c => anyhow!("{} (UnRAR error {c})", describe(c)),
     }
 }
 
-/// UnRAR said a file's data is damaged or fails its checksum, with a
-/// password its headers proved if it is encrypted.
+/// Whether every volume `f` spans is still a file at its place, holding
+/// `f`'s pieces. UnRAR opens the next volume itself; one that is gone or
+/// replaced, by a folder for one, can read to it as a file whose data ends
+/// early and fails its checksum, which says nothing about the file.
+fn volumes_hold(f: &File, parts: &[Part]) -> bool {
+    parts.get(f.first..=f.last).is_some_and(|parts| {
+        parts.iter().all(|p| {
+            let Ok(m) = std::fs::metadata(&p.path) else {
+                return false;
+            };
+            let end = p.start + p.len;
+            m.is_file()
+                && f.pieces
+                    .iter()
+                    .filter(|(at, _)| (p.start..end).contains(at))
+                    .all(|(at, len)| m.len() >= at + len - p.start)
+        })
+    })
+}
+
+/// UnRAR said a file's data is damaged or fails its checksum while it
+/// decoded it, with a password its headers proved if it is encrypted, and
+/// every volume the file spans still in place ([`volumes_hold`]). Never
+/// for a header it could not read on the way to the file.
 #[derive(Debug)]
 struct BadData;
 
@@ -2132,11 +2168,10 @@ mod tests {
     use super::*;
     use crate::archive::{Fault, read_fault};
 
-    /// What a sink reads from the decoder thread once UnRAR ended a file with
-    /// `code`, for a file whose password the headers prove or that has none.
-    fn read_after(code: c_int) -> io::Error {
+    /// What a sink reads from the decoder thread once the decoder ended a
+    /// file with `e`.
+    fn read_after(e: anyhow::Error) -> io::Error {
         let (tx, rx) = sync_channel(2);
-        let e = failure(code, false);
         let ended = Ended {
             said: format!("{e:#}"),
             damaged: e.chain().any(|c| c.is::<BadData>()),
@@ -2159,15 +2194,18 @@ mod tests {
         data.read(&mut got).unwrap_err()
     }
 
-    /// Only data UnRAR calls damaged is damage. A volume it could not open
-    /// or read, memory it could not get or anything else stops the run as
-    /// the error it is, with nothing saved as damaged and nothing cut.
+    /// Only data UnRAR calls damaged while it decodes a file is damage. A
+    /// volume it could not open or read, memory it could not get, a header
+    /// it could not read on the way to the file (the same code, from
+    /// `RARReadHeaderEx`) or anything else stops the run as the error it
+    /// is, with nothing saved as damaged and nothing cut.
     #[test]
     fn only_unrars_bad_data_code_is_damage() {
         let proof = Proof { end: true };
-        let e = read_after(native::ERAR_BAD_DATA);
+        let e = read_after(BadData.into());
         assert_eq!(read_fault(&e, proof), Some(Fault::UnitChecksum), "{e}");
         for code in [
+            native::ERAR_BAD_DATA,
             native::ERAR_EREAD,
             native::ERAR_EOPEN,
             native::ERAR_BAD_ARCHIVE,
@@ -2181,12 +2219,59 @@ mod tests {
             native::ERAR_LARGE_DICT,
             native::ERAR_UNKNOWN,
         ] {
-            let e = read_after(code);
-            assert_eq!(read_fault(&e, proof), None, "UnRAR error {code}: {e}");
+            for encrypted in [false, true] {
+                let e = read_after(failure(code, encrypted));
+                assert_eq!(read_fault(&e, proof), None, "UnRAR error {code}: {e}");
+            }
         }
-        // In a file the password of which only its data can prove, the
-        // same code may mean a wrong password.
-        assert!(!failure(native::ERAR_BAD_DATA, true).is::<BadData>());
+    }
+
+    fn spanning(first: usize, last: usize, pieces: Vec<(u64, u64)>) -> File {
+        File {
+            first,
+            last,
+            start: pieces[0].0,
+            pieces,
+            name: "a".into(),
+            rar5: true,
+            dir: false,
+            size: 0,
+            encrypted: false,
+            check: None,
+            link: false,
+            solid: false,
+            stored: true,
+            crc: None,
+            dict: 0,
+            known: true,
+            mode: None,
+            mtime: None,
+        }
+    }
+
+    /// A volume of a file that is gone, a folder or shorter than the
+    /// file's piece in it makes a checksum failure say nothing about the
+    /// file.
+    #[test]
+    fn a_missing_or_replaced_volume_is_never_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = |i: usize, start: u64, len: u64| {
+            let path = dir.path().join(format!("set.part{}.rar", i + 1));
+            std::fs::write(&path, vec![0; len as usize]).unwrap();
+            Part { path, start, len }
+        };
+        let parts = vec![part(0, 0, 100), part(1, 100, 100), part(2, 200, 100)];
+        let f = spanning(0, 1, vec![(60, 40), (120, 50)]);
+        assert!(volumes_hold(&f, &parts));
+        // A volume the file does not span may be gone already.
+        std::fs::remove_file(&parts[2].path).unwrap();
+        assert!(volumes_hold(&f, &parts));
+        std::fs::write(&parts[1].path, vec![0; 60]).unwrap();
+        assert!(!volumes_hold(&f, &parts), "shorter than its piece");
+        std::fs::remove_file(&parts[1].path).unwrap();
+        assert!(!volumes_hold(&f, &parts), "gone");
+        std::fs::create_dir(&parts[1].path).unwrap();
+        assert!(!volumes_hold(&f, &parts), "a folder in its place");
     }
 
     /// A check value made by RAR 6.24 for the password "secret", copied from
