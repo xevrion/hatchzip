@@ -42,7 +42,9 @@ jobs:
         with:
           gradle-version: '9.3.1'
       - name: Unit tests and screenshots
-        run: gradle --no-daemon --stacktrace recordPaparazziDebug
+        # Compares against src/test/snapshots. After a deliberate UI change,
+        # run recordPaparazziDebug and commit the new images.
+        run: gradle --no-daemon --stacktrace verifyPaparazziDebug
       - name: Build the APKs
         run: gradle --no-daemon --stacktrace assembleDebug assembleRelease
       - name: Collect the APKs
