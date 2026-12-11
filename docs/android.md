@@ -121,6 +121,8 @@ The output goes to `Download/HatchZip/<archive name>/`, created by path. Keeping
 
 The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, never a hard-coded `/sdcard`.
 
+The app chooses the folder (`OutputFolder.kt`) and passes it to the engine's `plan` and `start`, which check it as `session` checks a folder the desktop was given. An unfinished run's folder counts as taken for other archives even before it exists, compared without case.
+
 To be confirmed on a phone in milestone 1: whether files created by path show up in other apps without a `MediaScannerConnection.scanFile`.
 
 ### Deleting the emptied archive

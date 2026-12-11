@@ -20,12 +20,32 @@ class TestDescriptors : FakeEngine.Descriptors {
 class TestGrants(vararg held: String) : Grants {
     val held = held.toMutableSet()
 
-    override fun release(uri: String) {
-        held -= uri
+    override fun release(uri: String, modes: Int) {
+        if (modes != 0) held -= uri
     }
 
     override fun keepOnly(uris: Set<String>) {
         held.retainAll(uris)
+    }
+}
+
+/** Opens documents as numbered descriptors; a grant taken is added to [grants]. */
+class TestDocumentOpener(private val grants: TestGrants, private val descriptors: TestDescriptors) : DocumentOpener {
+    private var nextFd = 100
+    val discarded = mutableListOf<PickedArchive>()
+
+    override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+        val fd = nextFd++
+        descriptors.sizes[fd] = 100 * MB
+        val taken = if (takeGrant && uri !in grants.held) GRANT_READ_WRITE else 0
+        if (takeGrant) grants.held += uri
+        return PickedArchive(fd, uri, uri.substringAfterLast('/'), continuing, taken)
+    }
+
+    override fun discard(picked: PickedArchive) {
+        discarded += picked
+        descriptors.close(picked.fd)
+        grants.release(picked.uri, picked.grantModesTaken)
     }
 }
 

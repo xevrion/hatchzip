@@ -3,6 +3,7 @@ package dev.hatchzip.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.Grants
+import dev.hatchzip.app.OutputFolder
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.engine.ArchiveHandle
 import dev.hatchzip.app.engine.Engine
@@ -42,7 +43,7 @@ class CheckViewModel(
     private val grants: Grants,
     private val io: CoroutineDispatcher,
     private val picked: PickedArchive,
-    private val outputParent: String,
+    private val outputs: OutputFolder,
 ) : ViewModel() {
     private val _state = MutableStateFlow<CheckState>(CheckState.Loading)
     val state: StateFlow<CheckState> = _state.asStateFlow()
@@ -55,6 +56,7 @@ class CheckViewModel(
     private var handle: ArchiveHandle? = null
     private var cleared = false
     private var startedRun: RunId? = null
+    @Volatile private var outputDir = ""
 
     private enum class Phase { Opening, Open, Starting, Started, Handed }
 
@@ -88,7 +90,8 @@ class CheckViewModel(
             handle = opened.handle
             phase = Phase.Open
         }
-        _state.value = when (val r = engine.plan(opened.handle, outputParent)) {
+        outputDir = outputs.choose(picked.uri, opened.displayName, engine.listRuns())
+        _state.value = when (val r = engine.plan(opened.handle, outputDir)) {
             is EngineResult.Ok -> CheckState.Ready(opened, r.value)
             is EngineResult.Err -> CheckState.Failed(picked.displayName, r.error)
         }
@@ -114,7 +117,7 @@ class CheckViewModel(
 
     /** Starts the run; null when it failed or the person already left (then it is paused again). */
     private fun start(ready: CheckState.Ready): StartedRun? {
-        val r = engine.start(ready.archive.handle, outputParent)
+        val r = engine.start(ready.archive.handle, outputDir)
         synchronized(lock) {
             if (cleared) {
                 // Nobody is left to watch it: pause it and keep the grant,
@@ -161,10 +164,11 @@ class CheckViewModel(
         }
     }
 
+    /** Gives back only the grant modes this pick took, and none a run still needs. */
     private fun releaseGrantUnlessARunNeedsIt() {
-        if (picked.continuing) return
+        if (picked.continuing || picked.grantModesTaken == 0) return
         // Picking the archive of an unfinished run again continues that run.
         if (engine.listRuns().any { it.documentUri == picked.uri }) return
-        grants.release(picked.uri)
+        grants.release(picked.uri, picked.grantModesTaken)
     }
 }

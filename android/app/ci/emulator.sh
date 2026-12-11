@@ -7,7 +7,9 @@
 # GrantRoutesTest answers the open question in docs/android.md (which routes
 # give the app a persistable grant without a person); its result lines are
 # printed and kept in grant-routes.jsonl. WalkTest walks the screens through
-# the system picker. Then the driver runs once on generated archives.
+# the system picker. CheckTest shows the Check screen for an archive that
+# fits, one that does not, and a taken output folder. Then the driver runs
+# once on generated archives.
 set -euo pipefail
 
 apks=${1:?folder with hatchzip-debug.apk and hatchzip-debug-androidTest.apk}
@@ -72,6 +74,10 @@ adb logcat -d >"$out/logcat-grant-routes.txt"
     echo '|---|---|---|---|---|'
     jq -r '"| \(.route) | \(.granted) | \(.persisted) | \(.opened_rw) | \(.bytes_match) |"' "$out/grant-routes.jsonl" || true
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+adb logcat -c
+instrument CheckTest check || status=1
+lines check | tee "$out/check.jsonl"
 
 adb logcat -c
 instrument WalkTest walk || status=1

@@ -1,0 +1,43 @@
+package dev.hatchzip.app
+
+import dev.hatchzip.app.engine.UnfinishedRun
+
+/**
+ * Where an archive extracts to: `Download/HatchZip/<archive name>/`
+ * (docs/android.md, "Output folder").
+ *
+ * An unfinished run of the same document keeps the folder it started in. Any
+ * other folder already there gets a number, `photos (2)`, so a new
+ * extraction never mixes its files into one it did not make.
+ */
+class OutputFolder(private val parent: String, private val exists: (String) -> Boolean) {
+    fun choose(documentUri: String, displayName: String, runs: List<UnfinishedRun>): String {
+        runs.firstOrNull { it.documentUri == documentUri }?.let { return it.outputDir }
+        val base = folderName(displayName)
+        // Shared storage may be case-insensitive (Samsung's is), so a run's
+        // folder is matched without case too.
+        val claimed = runs.map { it.outputDir.lowercase() }.toSet()
+        return sequenceOf("$parent/$base")
+            .plus(generateSequence(2) { it + 1 }.map { "$parent/$base ($it)" })
+            .first { !exists(it) && it.lowercase() !in claimed }
+    }
+
+    companion object {
+        // The same suffixes as session::default_output, longest first where one ends another.
+        private val SUFFIXES = listOf(
+            ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst",
+            ".zip", ".7z", ".tar",
+        )
+
+        /** Characters shared storage refuses in a name (unix::android_name_problem), and the separator. */
+        private val REFUSED = setOf(':', '?', '*', '"', '|', '\\', '/')
+
+        /** The folder name for an archive: its name without the archive suffix, made safe for shared storage. */
+        fun folderName(displayName: String): String {
+            val suffix = SUFFIXES.firstOrNull { displayName.endsWith(it, ignoreCase = true) && displayName.length > it.length }
+            val stem = if (suffix == null) displayName else displayName.dropLast(suffix.length)
+            val safe = stem.map { if (it in REFUSED || it.code < 0x20) '_' else it }.joinToString("").trimEnd('.', ' ').trim()
+            return safe.ifEmpty { "archive" }
+        }
+    }
+}

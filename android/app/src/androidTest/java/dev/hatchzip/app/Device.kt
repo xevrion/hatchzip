@@ -138,17 +138,21 @@ object Device {
     fun grantDump(): String =
         shell("dumpsys activity permissions").lines().filter { PACKAGE in it || "hatchzip" in it }.joinToString("\n").take(1500)
 
-    /** Starts the app on its Start screen, as a fresh task. */
-    fun launchApp() {
+    /**
+     * Starts the app on its Start screen, as a fresh task. [fakeFreeBytes]
+     * sets the free space the debug build's fake engine reports.
+     */
+    fun launchApp(fakeFreeBytes: Long? = null) {
         app.startActivity(
             Intent(Intent.ACTION_MAIN)
                 .setClassName(PACKAGE, "$PACKAGE.MainActivity")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .apply { if (fakeFreeBytes != null) putExtra("$PACKAGE.FAKE_FREE_BYTES", fakeFreeBytes) },
         )
         waitForStart()
     }
 
-    /** Waits for the Start screen; its refresh drops grants no run holds, so callers wait past it. */
+    /** Waits for the Start screen; the startup sweep drops grants no run holds, so callers wait past it. */
     fun waitForStart() {
         checkNotNull(ui.wait(Until.findObject(By.text("Pick an archive")), 15_000)) { "The Start screen did not show" }
         Thread.sleep(1_000)

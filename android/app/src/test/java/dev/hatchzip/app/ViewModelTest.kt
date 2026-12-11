@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModelStore
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.FakeEngine
+import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.ui.CheckState
@@ -24,6 +25,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -35,6 +37,8 @@ class ViewModelTest {
     private val descriptors = TestDescriptors()
     private var free = 10 * GB
     private val store = ViewModelStore()
+    private val existing = mutableSetOf<String>()
+    private val outputs = OutputFolder(PARENT) { it in existing }
 
     // 100 MB at 40 MB per second: a run takes 2.5 s of test time.
     private val engine = FakeEngine(
@@ -60,7 +64,10 @@ class ViewModelTest {
     }
 
     private fun check(picked: PickedArchive, grants: Grants) =
-        store.create { CheckViewModel(engine, grants, dispatcher, picked, PARENT) }
+        store.create { CheckViewModel(engine, grants, dispatcher, picked, outputs) }
+
+    private fun home(grants: TestGrants, orphans: OrphanGrants = OrphanGrants(engine, grants), documents: DocumentOpener = TestDocumentOpener(grants, descriptors)) =
+        store.create { HomeViewModel(engine, grants, documents, orphans, dispatcher) }
 
     /** Opens and starts a run through the Check screen, as the app does. */
     private fun TestScope.started(picked: PickedArchive, grants: Grants): StartedRun {
@@ -179,7 +186,7 @@ class ViewModelTest {
 
         // Picked through the picker rather than Continue, then left.
         val other = ViewModelStore()
-        other.create { CheckViewModel(engine, grants, dispatcher, picked(4, "photos.zip", 100 * MB), PARENT) }
+        other.create { CheckViewModel(engine, grants, dispatcher, picked(4, "photos.zip", 100 * MB), outputs) }
         runCurrent()
         other.clear()
 
@@ -288,7 +295,7 @@ class ViewModelTest {
         advanceTimeBy(1_000)
         engine.cancel(run.run)
 
-        val home = store.create { HomeViewModel(engine, grants, dispatcher) }
+        val home = home(grants)
         assertTrue(home.state.value.loading)
         advanceUntilIdle()
 
@@ -305,7 +312,7 @@ class ViewModelTest {
         val grants = TestGrants("content://docs/photos.zip")
         val run = started(picked(3, "photos.zip", 100 * MB), grants)
         engine.cancel(run.run)
-        val home = store.create { HomeViewModel(engine, grants, dispatcher) }
+        val home = home(grants)
         advanceUntilIdle()
 
         home.restore(home.state.value.runs.single())
@@ -340,10 +347,140 @@ class ViewModelTest {
 
     @Test
     fun folderNamesDropTheArchiveSuffix() {
-        assertEquals("photos", FakeEngine.stem("photos.zip"))
-        assertEquals("backup", FakeEngine.stem("backup.TAR.GZ"))
-        assertEquals("notes.v2", FakeEngine.stem("notes.v2.7z"))
-        assertEquals(".zip", FakeEngine.stem(".zip"))
-        assertEquals("readme", FakeEngine.stem("readme"))
+        assertEquals("photos", OutputFolder.folderName("photos.zip"))
+        assertEquals("backup", OutputFolder.folderName("backup.TAR.GZ"))
+        assertEquals("notes.v2", OutputFolder.folderName("notes.v2.7z"))
+        assertEquals(".zip", OutputFolder.folderName(".zip"))
+        assertEquals("readme", OutputFolder.folderName("readme"))
+        // Shared storage refuses these, and a name ending in a dot.
+        assertEquals("a_b_c", OutputFolder.folderName("a:b?c.zip"))
+        assertEquals("draft", OutputFolder.folderName("draft..zip"))
+        assertEquals("archive", OutputFolder.folderName("....zip"))
+    }
+
+    @Test
+    fun aTakenOutputFolderGetsTheFirstFreeNumber() = runTest(dispatcher) {
+        existing += setOf("$PARENT/photos", "$PARENT/photos (2)")
+        val vm = check(picked(3, "photos.zip", 100 * MB), TestGrants())
+        runCurrent()
+
+        assertEquals("$PARENT/photos (3)", (vm.state.value as CheckState.Ready).plan.outputDir)
+    }
+
+    @Test
+    fun aRunKeepsItsFolderAndOthersStayOutOfIt() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val first = started(picked(3, "photos.zip", 100 * MB), grants)
+        engine.cancel(first.run)
+        engine.release(first.archive)
+        // The run made its folder.
+        existing += "$PARENT/photos"
+
+        // Continuing goes back into it.
+        val again = check(picked(4, "photos.zip", 100 * MB, continuing = true), grants)
+        runCurrent()
+        assertEquals("$PARENT/photos", (again.state.value as CheckState.Ready).plan.outputDir)
+
+        // Another photos.zip, from another folder, does not share it; nor does
+        // it take a folder a run has claimed but not made yet, in any case.
+        existing.clear()
+        val other = check(PickedArchive(5, "content://elsewhere/PHOTOS.zip", "PHOTOS.zip").also { descriptors.sizes[5] = MB }, TestGrants())
+        runCurrent()
+        assertEquals("$PARENT/PHOTOS (2)", (other.state.value as CheckState.Ready).plan.outputDir)
+    }
+
+    @Test
+    fun leavingCheckKeepsAGrantThePickDidNotTake() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        check(picked(3, "photos.zip", 100 * MB).copy(grantModesTaken = 0), grants)
+        runCurrent()
+
+        store.clear()
+        assertEquals(listOf(3), descriptors.closed)
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun orphanGrantsAreSweptOnceAtStartupNotWhileAPickIsInUse() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/left-by-a-crash.zip")
+        val orphans = OrphanGrants(engine, grants)
+        val first = home(grants, orphans)
+        advanceUntilIdle()
+        assertTrue(grants.held.isEmpty())
+
+        // A pick holds a grant with no run yet, as while the Check screen shows.
+        first.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        advanceUntilIdle()
+        assertNotNull(first.takeOpened())
+
+        // The Start screen shown again, or made again after a rotation, does not sweep it.
+        first.refresh()
+        home(grants, orphans)
+        advanceUntilIdle()
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun aPickRightAtStartupKeepsItsGrant() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val home = home(grants)
+        // Picked before the startup sweep has run.
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        advanceUntilIdle()
+
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+        assertNotNull(home.state.value.opened)
+    }
+
+    @Test
+    fun anOpenedArchiveIsHandedOverOnce() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        advanceUntilIdle()
+
+        val picked = checkNotNull(home.takeOpened())
+        assertNull(home.takeOpened())
+        assertNull(home.state.value.opened)
+
+        // Once handed over, it is the Check screen's to close.
+        store.clear()
+        assertTrue(documents.discarded.isEmpty())
+        assertFalse(picked.fd in descriptors.closed)
+    }
+
+    @Test
+    fun anArchiveOpenedAfterTheScreenWentIsClosedAndItsGrantGivenBack() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+
+        // The activity finishes while the provider is still opening the document.
+        store.clear()
+        advanceUntilIdle()
+
+        val discarded = documents.discarded.single()
+        assertEquals(listOf(discarded.fd), descriptors.closed)
+        assertTrue(grants.held.isEmpty())
+    }
+
+    @Test
+    fun anOpenedArchiveNobodyTookIsClosedWhenTheScreenGoes() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val documents = TestDocumentOpener(grants, descriptors)
+        // Swept already, as by an earlier Start screen in this process.
+        val orphans = OrphanGrants(engine, TestGrants()).also { it.sweepOnce() }
+        val home = home(grants, orphans, documents)
+        advanceUntilIdle()
+        // Re-picking an archive whose grant is already held takes no new mode.
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        advanceUntilIdle()
+
+        store.clear()
+
+        assertEquals(1, documents.discarded.size)
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
     }
 }
