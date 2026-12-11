@@ -27,10 +27,11 @@
 {"@context":"https://schema.org","@graph":[{"@type":"WebApplication","name":"How much space do I need to extract this archive?","description":"Reads the headers of a ZIP, RAR, 7z or tar archive in the browser and shows how much free disk space a normal extraction, a tool that extracts to a temporary folder first, and HatchZip's in-place extraction need. Nothing is uploaded.","url":"https://hatchzip.dev/space.html","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript","isAccessibleForFree":true,"inLanguage":"en","dateModified":"2026-12-03","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"How much space do I need to extract this?","item":"https://hatchzip.dev/space.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 <link rel="stylesheet" href="space.css?v=1">
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -70,7 +71,7 @@
 </nav>
 <h1>How much space do I need to extract this?</h1>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="answer">A normal extraction needs free space for everything in the archive, because the archive stays on the drive until the end. A tool that extracts to a temporary folder on the same drive first can need about twice that. HatchZip extracts in place and gives the archive's space back as it goes, so it needs about the contents minus the archive, plus the largest part it frees at once and 2 GB it keeps free. Pick your archive below to see the three figures for it.</p>
 <p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-03">2026-12-03</time>.</p>
 

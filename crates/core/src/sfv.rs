@@ -2,7 +2,7 @@
 //! next to the archive before extraction starts, and stop before modifying
 //! anything if a volume is missing or damaged.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -55,13 +55,12 @@ pub(crate) fn parse_sfv(content: &str) -> Vec<SfvEntry> {
 }
 
 /// Computes the CRC-32 of a file by reading it in 128 KiB chunks.
-pub(crate) fn file_crc32(path: &Path, reads: &Reads, cancelled: &dyn Fn() -> bool) -> Result<u32> {
-    let mut file = File::open(path).with_context(|| {
-        format!(
-            "opening {} to verify CRC-32. Nothing was modified",
-            path.display()
-        )
-    })?;
+fn file_crc32(
+    mut file: impl Read,
+    path: &Path,
+    reads: &Reads,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<u32> {
     let mut hasher = crc32fast::Hasher::new();
     let mut buf = [0u8; 128 * 1024];
     loop {
@@ -223,8 +222,8 @@ pub(crate) fn check_volumes_cancellable(
     storage.expect_reads(total);
     let reads = storage.reads();
 
-    // Verify CRC-32 for each volume of the archive present on disk.
-    for part in storage.parts() {
+    // Verify CRC-32 for each volume that was found when the archive opened.
+    for (i, part) in storage.parts().iter().enumerate() {
         let part_name = part
             .path
             .file_name()
@@ -235,7 +234,13 @@ pub(crate) fn check_volumes_cancellable(
             .iter()
             .find(|e| e.file_name.eq_ignore_ascii_case(&part_name))
         {
-            let computed = file_crc32(&part.path, &reads, cancelled)?;
+            let file = storage.checksum_reader(i).with_context(|| {
+                format!(
+                    "opening {} to verify CRC-32. Nothing was modified",
+                    part.path.display()
+                )
+            })?;
+            let computed = file_crc32(file, &part.path, &reads, cancelled)?;
             if computed != entry.crc32 {
                 bail!(
                     "{} does not match its CRC-32 in {} (expected {:08x}, computed {:08x}). Nothing was modified",
@@ -354,9 +359,35 @@ game.7z.002 4F3D612A
         fs::write(&file, b"123456789").unwrap();
         // Standard check value for ASCII "123456789" is 0xCBF43926
         let reads = Reads::default();
-        let crc = file_crc32(&file, &reads, &|| false).unwrap();
+        let storage = Storage::from_parts(&[(file.clone(), 4)], false).unwrap();
+        let volume = storage.checksum_reader(0).unwrap();
+        let crc = file_crc32(volume, &file, &reads, &|| false).unwrap();
         assert_eq!(crc, 0xCBF43926);
         assert_eq!(reads.done.load(Ordering::Relaxed), 9);
+    }
+
+    #[test]
+    fn held_volume_sfv_survives_rename_and_replacement() {
+        for replace in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("game.zip");
+            let sfv = dir.path().join("game.sfv");
+            let manifest = |bytes: &[u8]| format!("game.zip {:08X}\n", crc32fast::hash(bytes));
+            fs::write(&path, b"held").unwrap();
+            // The writable handle allows renames even on Windows.
+            let storage = Storage::open(&path, true).unwrap();
+            fs::rename(&path, dir.path().join("moved.zip")).unwrap();
+            if replace {
+                fs::write(&path, b"swap").unwrap();
+                fs::write(&sfv, manifest(b"swap")).unwrap();
+                let error = check_volumes(&storage).unwrap_err();
+                assert!(error.to_string().contains("does not match its CRC-32"));
+                assert!(!storage.sfv_checked());
+            }
+            fs::write(&sfv, manifest(b"held")).unwrap();
+            assert_eq!(check_volumes(&storage).unwrap(), Some(sfv));
+            assert!(storage.sfv_checked());
+        }
     }
 
     #[test]
@@ -378,18 +409,36 @@ game.7z.002 4F3D612A
     fn volume_check_counts_bytes_for_progress() {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("game.7z.001");
-        let bytes = b"volume bytes";
-        fs::write(&archive, bytes).unwrap();
+        let later = archive.with_extension("002");
+        fs::write(&archive, b"first").unwrap();
+        fs::write(&later, b"second").unwrap();
         fs::write(
             dir.path().join("game.7z.sfv"),
-            format!("game.7z.001 {:08X}\n", crc32fast::hash(bytes)),
+            format!(
+                "game.7z.001 {:08X}\ngame.7z.002 {:08X}\n",
+                crc32fast::hash(b"first"),
+                crc32fast::hash(b"second")
+            ),
         )
         .unwrap();
         let storage = Storage::open(&archive, false).unwrap();
 
         check_volumes(&storage).unwrap();
 
-        assert_eq!(storage.reads().fraction(), Some(1.0));
+        let reads = storage.reads();
+        assert_eq!(reads.done.load(Ordering::Relaxed), 11);
+        assert_eq!(reads.total.load(Ordering::Relaxed), 11);
+
+        let storage = Storage::open(&archive, false).unwrap();
+        fs::remove_file(&later).unwrap();
+        let error = check_volumes(&storage).unwrap_err();
+        assert!(error.to_string().contains("game.7z.002 to verify CRC-32"));
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 5);
+        assert!(!storage.sfv_checked());
     }
     #[test]
     fn incomplete_manifest_is_refused_before_reading() {

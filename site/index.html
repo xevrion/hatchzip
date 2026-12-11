@@ -41,9 +41,10 @@
 ]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -88,10 +89,18 @@
 <label for="theme" class="theme-toggle gh" title="Switch theme"><span class="sr">Switch theme</span></label>
 </div>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p>HatchZip is a free, open-source archive extractor for Windows, macOS and Linux that extracts ZIP, 7z, RAR and tar archives in place. It removes each part of the archive once the files in it are safely on disk, so it needs free space for the extracted files only, not for the files and the archive together. It comes as a desktop app and a command line tool.</p>
 <p>A 180 GB archive that unpacks to 200 GB needs 380 GB of disk with WinRAR, 7-Zip or <code>unzip</code>, because the archive and the extracted files have to exist at the same time. HatchZip needs a little over 200 GB: it extracts from the end of the archive and cuts each finished part off the archive file, so the space comes back as it goes.</p>
-<img class="shot" src="img/how.webp" width="960" height="540" alt="An animation: HatchZip extracts the last part of the archive into the folder, then cuts that part off the archive, so the disk never holds the archive and all the files at once.">
+<figure class="anim-demo">
+<input type="checkbox" id="pause-how" class="anim-switch">
+<label for="pause-how" class="anim-toggle">Pause animation</label>
+<picture class="anim-live">
+<source media="(prefers-reduced-motion: reduce)" srcset="img/how-still.png">
+<img class="shot" src="img/how.webp" width="960" height="540" alt="A diagram: HatchZip extracts the last part of the archive into the folder, then cuts that part off the archive, so the disk never holds the archive and all the files at once.">
+</picture>
+<img class="shot anim-still" src="img/how-still.png" width="960" height="540" alt="A diagram: HatchZip extracts the last part of the archive into the folder, then cuts that part off the archive, so the disk never holds the archive and all the files at once.">
+</figure>
 
 <section aria-labelledby="download">
 <h2 id="download">Download</h2>
@@ -171,7 +180,7 @@
 <li>A compressed tar (<code>.tar.gz</code>, <code>.tar.bz2</code>, <code>.tar.xz</code> or <code>.tar.zst</code>) is read once from start to end before anything changes, so a damaged one is refused untouched. It then gives its space back as it extracts on NTFS (Windows), APFS (macOS), ext4, XFS, btrfs and other filesystems that can free part of a file. On FAT32 and exFAT it still extracts and resumes, but needs room for the archive and the files at once.</li>
 <li>Checks that the extraction will fit before it changes anything.</li>
 <li>Shows what is inside as a folder tree in the app, with folder sizes, before anything changes.</li>
-<li>The desktop app is in English, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish. It follows the system language, and Language in Settings picks another.</li>
+<li>The desktop app is in English, Arabic, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish. It follows the system language, and Language in Settings picks another.</li>
 <li>Every option of the desktop app is in one Settings window, opened from the File menu, the gear at the top right of the window, or Ctrl+, (Command+, on a Mac). It holds the language and appearance, what happens after extracting, whether the archive is removed, the reserved space, the default destination, what to do when a file already exists, and the right-click menu.</li>
 <li>Can also extract normally and keep the archive, when there is room for both: <code>--keep-archive</code>, an option in the app, or Extract here (keep archive) in the right-click menu. If keeping it does not fit, it says how much extracting in place needs instead.</li>
 <li>Extracts several archives one after another, checking the space for each just before it starts. The first one that does not complete stops the run, with a list of what was extracted and what was not.</li>

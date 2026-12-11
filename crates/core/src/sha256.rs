@@ -3,7 +3,7 @@
 //! partial or different one.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -83,7 +83,7 @@ fn check(
             continue;
         }
         let mut alone = Sha256::new();
-        let mut file = File::open(&part.path).with_context(|| {
+        let mut file = storage.checksum_reader(i).with_context(|| {
             format!(
                 "opening {} to check its SHA-256. Nothing was modified",
                 part.path.display()
@@ -320,6 +320,76 @@ fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Sha256Sum)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_volume_sha256_survives_rename_and_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zip");
+        fs::write(&path, b"held").unwrap();
+        // The writable handle allows renames even on Windows.
+        let storage = Storage::open(&path, true).unwrap();
+        fs::rename(&path, dir.path().join("moved.zip")).unwrap();
+        let held = Sha256Sum(Sha256::digest(b"held").into());
+        let renamed = check_sha256(&storage, &held, &|| false);
+
+        fs::write(&path, b"swap").unwrap();
+        let replacement = Sha256Sum(Sha256::digest(b"swap").into());
+        let wrong = check_sha256(&storage, &replacement, &|| false);
+        let right = check_sha256(&storage, &held, &|| false);
+
+        assert!(wrong.unwrap_err().to_string().contains("does not match"));
+        right.unwrap();
+        renamed.unwrap();
+    }
+
+    #[test]
+    fn split_sha256_counts_bytes_in_order_and_reports_a_missing_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.zip.001");
+        let second = first.with_extension("002");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let expected = Sha256Sum(Sha256::digest(b"firstsecond").into());
+        let reads = storage.reads();
+        check_sha256(&storage, &expected, &|| false).unwrap();
+        assert_eq!(reads.done.load(Ordering::Relaxed), 11);
+        assert_eq!(reads.total.load(Ordering::Relaxed), 11);
+
+        fs::remove_file(&second).unwrap();
+        let error = check_sha256(&storage, &expected, &|| false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("game.zip.002 to check its SHA-256")
+        );
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(reads.done.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn sha256_checks_only_the_recorded_length_and_refuses_early_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zip");
+        fs::write(&path, b"abc").unwrap();
+
+        let prefix = Storage::from_parts(&[(path.clone(), 2)], false).unwrap();
+        let expected = Sha256Sum(Sha256::digest(b"ab").into());
+        check_sha256(&prefix, &expected, &|| false).unwrap();
+        assert_eq!(prefix.reads().done.load(Ordering::Relaxed), 2);
+
+        let short = Storage::from_parts(&[(path, 4)], false).unwrap();
+        let error = check_sha256(&short, &expected, &|| false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("shorter than it was when it was opened")
+        );
+        assert_eq!(short.reads().done.load(Ordering::Relaxed), 3);
+    }
 
     #[test]
     fn parses_hex_in_either_case() {

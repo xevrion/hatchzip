@@ -87,6 +87,7 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
         [
             "Use the system language",
             "English",
+            "العربية",
             "Español",
             "हिन्दी",
             "Русский",

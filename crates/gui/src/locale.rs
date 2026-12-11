@@ -7,13 +7,14 @@
 
 /// The folders under `translations/`. `every_translation_folder_is_listed`
 /// below checks that they match.
-pub const LANGUAGES: &[&str] = &["es", "hi", "ru", "sv", "tr", "zh_CN"];
+pub const LANGUAGES: &[&str] = &["ar", "es", "hi", "ru", "sv", "tr", "zh_CN"];
 
 /// Settings > Language lists these, each in its own language and script so
 /// a reader finds theirs whatever the app is showing. `en` is the source
 /// text; every other code is one of [`LANGUAGES`].
 pub const NAMES: &[(&str, &str)] = &[
     ("en", "English"),
+    ("ar", "العربية"),
     ("es", "Español"),
     ("hi", "हिन्दी"),
     ("ru", "Русский"),

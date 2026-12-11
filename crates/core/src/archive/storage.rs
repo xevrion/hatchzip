@@ -389,17 +389,20 @@ impl Storage {
 
     pub(crate) fn open_paths(paths: Vec<PathBuf>, writable: bool) -> Result<Self> {
         let mut parts = Vec::with_capacity(paths.len());
-        let mut start = 0;
+        let mut start = 0u64;
         for p in paths {
             let len = fs::metadata(&p)
                 .with_context(|| format!("reading {}", p.display()))?
                 .len();
+            let next = start.checked_add(len).with_context(|| {
+                format!("The combined archive size is too large at {}", p.display())
+            })?;
             parts.push(Part {
                 path: p,
                 start,
                 len,
             });
-            start += len;
+            start = next;
         }
         Self::with_parts(parts, writable)
     }
@@ -407,14 +410,20 @@ impl Storage {
     /// Reopens a set whose original layout was recorded in the journal.
     pub fn from_parts(recorded: &[(PathBuf, u64)], writable: bool) -> Result<Self> {
         let mut parts = Vec::with_capacity(recorded.len());
-        let mut start = 0;
+        let mut start = 0u64;
         for (path, len) in recorded {
+            let next = start.checked_add(*len).with_context(|| {
+                format!(
+                    "The combined archive size is too large at {}",
+                    path.display()
+                )
+            })?;
             parts.push(Part {
                 path: path.clone(),
                 start,
                 len: *len,
             });
-            start += len;
+            start = next;
         }
         Self::with_parts(parts, writable)
     }
@@ -796,6 +805,19 @@ impl Storage {
         Ok(())
     }
 
+    /// Checksums must see real EOF and read errors, even where the joined
+    /// archive reader would fill a gap with zeros.
+    pub(crate) fn checksum_reader(&self, index: usize) -> io::Result<impl Read + '_> {
+        if index == 0 {
+            Ok(VolumeReader::First {
+                storage: self,
+                offset: 0,
+            })
+        } else {
+            File::open(&self.parts[index].path).map(VolumeReader::Later)
+        }
+    }
+
     /// A reader of the joined archive. With a tail, the archive ends where
     /// the tail does: a split ZIP's index is served rewritten, and can be
     /// shorter or longer than the bytes it stands for. Every other tail ends
@@ -842,6 +864,24 @@ impl Storage {
     pub fn expect_reads(&self, total: u64) {
         self.reads.done.store(0, Ordering::Relaxed);
         self.reads.total.store(total, Ordering::Relaxed);
+    }
+}
+
+enum VolumeReader<'a> {
+    First { storage: &'a Storage, offset: u64 },
+    Later(File),
+}
+
+impl Read for VolumeReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::First { storage, offset } => {
+                let n = platform::read_at(&storage.first(), buf, *offset)?;
+                *offset += n as u64;
+                Ok(n)
+            }
+            Self::Later(file) => file.read(buf),
+        }
     }
 }
 
@@ -1590,6 +1630,95 @@ mod tests {
     }
 
     #[test]
+    fn short_backward_seeks_reuse_read_ahead_only_inside_its_range() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.bin");
+        fs::write(&path, b"abcdefgh")?;
+        let storage = Storage::open(&path, false)?;
+        let mut reader = storage.reader(None);
+        reader.seek(SeekFrom::Start(2))?;
+        let mut bytes = [0; 3];
+        reader.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"cde");
+        assert_eq!(reader.ahead_start, 2);
+
+        reader.seek(SeekFrom::Current(-2))?;
+        reader.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"def");
+        assert_eq!(reader.ahead_start, 2);
+
+        reader.seek(SeekFrom::Start(1))?;
+        reader.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"bcd");
+        assert_eq!(reader.ahead_start, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn read_ahead_stops_at_the_saved_tail() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.bin");
+        fs::write(&path, b"abcdeold bytes")?;
+        let storage = Storage::open(&path, false)?;
+        let tail = Arc::new(Tail {
+            start: 5,
+            bytes: b"XYZ".to_vec(),
+        });
+        let mut reader = storage.reader(Some(tail));
+        reader.seek(SeekFrom::Start(2))?;
+        let mut bytes = [0; 6];
+        reader.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"cdeXYZ");
+        assert_eq!(reader.ahead, b"cde");
+        assert_eq!(reader.read(&mut bytes)?, 0);
+        assert_eq!(storage.reads().gaps.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_reader_drops_read_ahead_after_punch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.bin");
+        fs::write(&path, vec![b'x'; READ_AHEAD * 2])?;
+        let storage = Storage::open(&path, true)?;
+        let mut reader = storage.reader(None);
+        let mut byte = [0];
+        reader.read_exact(&mut byte)?;
+        assert_eq!(reader.ahead.len(), READ_AHEAD);
+        let cached_generation = reader.generation;
+
+        let punched = storage.punch(0, READ_AHEAD as u64)?;
+        reader.seek(SeekFrom::Start(0))?;
+        reader.read_exact(&mut byte)?;
+        // Unsupported filesystems still take the invalidation path.
+        assert_ne!(reader.generation, cached_generation);
+        assert_eq!(byte, [if punched { 0 } else { b'x' }]);
+
+        reader.seek(SeekFrom::Start(READ_AHEAD as u64))?;
+        reader.read_exact(&mut byte)?;
+        assert_eq!(byte, [b'x']);
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_reader_drops_read_ahead_after_cut_to() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example.bin");
+        fs::write(&path, b"abcdef")?;
+        let storage = Storage::open(&path, true)?;
+        let mut reader = storage.reader(None);
+        reader.read_exact(&mut [0])?;
+        assert_eq!(reader.ahead, b"abcdef");
+
+        storage.cut_to(3)?;
+        let mut rest = [0; 5];
+        reader.read_exact(&mut rest)?;
+        assert_eq!(&rest, b"bc\0\0\0");
+        assert_eq!(storage.reads().gaps.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
     fn an_open_reader_drops_stale_bytes_and_handles_after_changes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let first = dir.path().join("example.zip.001");
@@ -1635,6 +1764,29 @@ mod tests {
         reader.seek(SeekFrom::Start(0))?;
         reader.read_exact(&mut byte)?;
         assert_eq!(byte, [b'a']);
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_split_offsets_must_fit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = dir.path().join("example.zip.001");
+        let second = dir.path().join("example.zip.002");
+        fs::write(&first, b"a")?;
+        let storage =
+            Storage::from_parts(&[(first.clone(), u64::MAX - 1), (second.clone(), 1)], false)?;
+        assert_eq!(storage.parts()[1].start, u64::MAX - 1);
+        assert_eq!(storage.original_len(), u64::MAX);
+        drop(storage);
+
+        let error = Storage::from_parts(&[(first, u64::MAX - 1), (second, 2)], false)
+            .err()
+            .expect("a joined length above u64::MAX must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("combined archive size is too large")
+        );
         Ok(())
     }
 
