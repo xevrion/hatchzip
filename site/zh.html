@@ -42,9 +42,10 @@
 ]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
+<a class="skip-link" href="#main">跳至主要内容</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -89,10 +90,18 @@
 <label for="theme" class="theme-toggle gh" title="切换主题"><span class="sr">切换主题</span></label>
 </div>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p>HatchZip 是一款免费、开源的压缩包解压工具，支持 Windows、macOS 和 Linux，可以就地解压 ZIP、7z、RAR 和 tar 压缩包。压缩包中每一部分的文件安全写入磁盘后，它就会删除这一部分，因此只需要为解压后的文件预留空间，无需同时为压缩包和解压后的文件留出双倍空间。它提供桌面应用和命令行工具两种形式。</p>
 <p>一个 180 GB、解压后为 200 GB 的压缩包，用 WinRAR、7-Zip 或 <code>unzip</code> 解压需要 380 GB 磁盘空间，因为压缩包和解压出的文件必须同时存在。HatchZip 只需略多于 200 GB：它从压缩包末尾开始解压，每解压完一部分，就把这一部分从压缩包文件中截掉，边解压边删除，空间也随之释放。</p>
-<img class="shot" src="img/how.webp" width="960" height="540" alt="动画演示：HatchZip 把压缩包的最后一部分解压到文件夹中，再把这一部分从压缩包中截掉，因此磁盘上从不会同时存放压缩包和全部文件。">
+<figure class="anim-demo">
+<input type="checkbox" id="pause-how" class="anim-switch">
+<label for="pause-how" class="anim-toggle">暂停动画</label>
+<picture class="anim-live">
+<source media="(prefers-reduced-motion: reduce)" srcset="img/how-still.png">
+<img class="shot" src="img/how.webp" width="960" height="540" alt="示意图：HatchZip 把压缩包的最后一部分解压到文件夹中，再把这一部分从压缩包中截掉，因此磁盘上从不会同时存放压缩包和全部文件。">
+</picture>
+<img class="shot anim-still" src="img/how-still.png" width="960" height="540" alt="示意图：HatchZip 把压缩包的最后一部分解压到文件夹中，再把这一部分从压缩包中截掉，因此磁盘上从不会同时存放压缩包和全部文件。">
+</figure>
 
 <section aria-labelledby="download">
 <h2 id="download">下载</h2>

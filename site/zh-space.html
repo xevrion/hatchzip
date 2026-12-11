@@ -27,10 +27,11 @@
 {"@context":"https://schema.org","@graph":[{"@type":"WebApplication","name":"解压这个压缩包需要多少空间？","description":"在浏览器中读取 ZIP、RAR、7z 或 tar 压缩包的文件头，显示普通解压、先解压到临时文件夹的工具，以及 HatchZip 就地解压各需要多少可用磁盘空间。不上传任何内容。","url":"https://hatchzip.dev/zh-space.html","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript","isAccessibleForFree":true,"inLanguage":"zh-Hans","dateModified":"2026-12-03","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"解压需要多少空间","item":"https://hatchzip.dev/zh-space.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 <link rel="stylesheet" href="space.css?v=1">
 </head>
 <body>
+<a class="skip-link" href="#main">跳至主要内容</a>
 <div class="page">
 <aside class="side">
 <a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
@@ -69,7 +70,7 @@
 </nav>
 <h1>解压这个压缩包需要多少空间？</h1>
 </header>
-<main>
+<main id="main" tabindex="-1">
 <p class="answer">普通解压需要能放下压缩包里全部内容的可用空间，因为压缩包要一直留在磁盘上，直到解压结束。先把文件解压到同一块磁盘上的临时文件夹的工具，可能需要约两倍的空间。HatchZip 就地解压，边解压边把压缩包占用的空间还回来，所以它需要的可用空间约为解压内容减去压缩包，再加上它一次释放的最大部分，以及默认保留的 2 GB。在下方选择你的压缩包，即可看到它的三个数字。</p>
 <p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a>（英文）的开发者。更新于 <time class="nw" datetime="2026-12-03">2026-12-03</time>。</p>
 
