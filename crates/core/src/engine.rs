@@ -4692,6 +4692,9 @@ impl Run<'_> {
             // through the handle the run holds.
             storage.cut_to(0).context("emptying the archive")?;
             drop(storage);
+            // The last commit may have cut it to nothing already, without a
+            // flush, and then `cut_to` has nothing to do.
+            empty_archive(&journal)?;
             return mark_emptied(&mut journal, &paths).map(|()| done);
         }
         // What is left is at most a self-extractor stub in front of the
@@ -4702,9 +4705,34 @@ impl Run<'_> {
     }
 }
 
+/// Cuts a run's archive, which is one file (see `Journal::create`), to
+/// nothing and flushes that. A link put at its name since is not followed:
+/// what it points to was never the archive. Nor is a file with another
+/// name, which an archive never has here (see `Job::in_place_refusal`):
+/// cutting it would cut that other file too.
+fn empty_archive(journal: &Journal) -> Result<()> {
+    let part = &journal.parts[0].0;
+    let file = match platform::open_existing_no_follow(part) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        opened => opened.with_context(|| format!("emptying {}", part.display()))?,
+    };
+    if platform::file_link_count(&file).is_ok_and(|n| n > 1) {
+        bail!(
+            "{} has another name now, so it is not the archive this extraction emptied. Nothing \
+             was modified",
+            part.display()
+        );
+    }
+    platform::set_len_now(&file, 0)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("emptying {}", part.display()))
+}
+
 /// Journals that every entry is out and the archive holds nothing, which
 /// ends a run left to its front end; see [`finish_emptied`].
 fn mark_emptied(journal: &mut Journal, paths: &Paths) -> Result<()> {
+    // An archive with no entries commits nothing, so nothing said so yet.
+    journal.done = true;
     journal.emptied = true;
     journal.save(paths)?;
     crash_point("after-emptied");
@@ -5373,9 +5401,17 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
         None
     };
     let out = journal.output.clone();
-    // Everything was done; only the front end's part is left.
+    // Everything was done; only the front end's part is left, and nothing
+    // here can do it or would ever clean up after it.
     if journal.emptied {
-        return Ok(Finished::of(journal, None, &out));
+        bail!(
+            "every entry of {} is extracted into {}, and the archive was left for the app that \
+             started the extraction to delete. Finish it in that app, or delete {} and {}",
+            journal.active_parts()[0].0.display(),
+            out.display(),
+            journal.active_parts()[0].0.display(),
+            journal.side_files(paths)
+        );
     }
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
@@ -5383,19 +5419,7 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
-        // It is one file (see `Journal::create`). A link put at its name
-        // since is not followed: what it points to was never the archive.
-        let part = &journal.parts[0].0;
-        let emptied = platform::open_existing_no_follow(part).and_then(|file| {
-            platform::set_len_now(&file, 0)?;
-            file.sync_all()
-        });
-        match emptied {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("emptying {}", part.display()));
-            }
-            _ => {}
-        }
+        empty_archive(journal)?;
         mark_emptied(journal, paths)?;
         return Ok(done);
     }

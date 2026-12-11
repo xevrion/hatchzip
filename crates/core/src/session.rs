@@ -1832,7 +1832,8 @@ pub fn begin(
 /// archive emptied and the journal saying so ([`Journal::emptied`]); the
 /// front end then deletes the file and calls
 /// [`crate::engine::finish_emptied`]. A run stopped in between opens as
-/// [`State::Orphan`] and only finishes.
+/// [`State::Orphan`] with `emptied` set, which only that finishes;
+/// [`crate::engine::finish_orphaned`] refuses it.
 pub fn begin_leaving_archive(
     job: &Job,
     paths: &Paths,
