@@ -1,0 +1,84 @@
+name: android
+
+# Builds the Android app (android/app): its unit tests, the Paparazzi
+# screenshots of its screens, the debug and the unsigned release APK, and a
+# check that the merged manifest asks for no permission outside the
+# allowlist. docs/android.md is the design.
+on:
+  pull_request:
+    paths:
+      - 'android/app/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+# Reading the code is all this needs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android/app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Paparazzi needs Java 21; the SDK comes from the runner image.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      # No wrapper in the repo: setup-gradle installs this version, so there
+      # is no wrapper jar to review.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '9.3.1'
+      - name: Unit tests and screenshots
+        # Compares against src/test/snapshots. After a deliberate UI change,
+        # run recordPaparazziDebug and commit the new images.
+        run: gradle --no-daemon --stacktrace verifyPaparazziDebug
+      - name: Build the APKs
+        run: gradle --no-daemon --stacktrace assembleDebug assembleRelease
+      - name: Collect the APKs
+        run: |
+          mkdir -p build/out
+          cp build/outputs/apk/debug/*-debug.apk build/out/hatchzip-debug.apk
+          cp build/outputs/apk/release/*-release-unsigned.apk build/out/hatchzip-release-unsigned.apk
+          (cd build/out && sha256sum ./*.apk >SHA256SUMS)
+      - name: Permissions in the merged manifest
+        run: |
+          ls "$ANDROID_HOME/build-tools"
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)
+          bash ci/check-permissions.sh "$aapt2" build/out/*.apk
+      - name: APK sizes
+        run: |
+          {
+            echo '| APK | bytes |'
+            echo '|---|---|'
+            for apk in build/out/*.apk; do echo "| $(basename "$apk") | $(stat -c %s "$apk") |"; done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hatchzip-android-apks
+          path: android/app/build/out
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots
+          path: |
+            android/app/src/test/snapshots
+            android/app/build/paparazzi
+            android/app/build/reports/paparazzi
+            android/app/build/reports/tests
+          if-no-files-found: warn
+          retention-days: 30

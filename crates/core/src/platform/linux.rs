@@ -21,10 +21,10 @@ pub use super::unix::{
     create_symlink_new, device, file_identity, flush_open, flush_renamed, foreign_owner, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
     names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
-    others_can_read, path_identity, path_len, read_at, read_back_open, read_back_read,
-    read_exact_at, remove_same, rename_flushed, same_file, same_filesystem, set_len_now,
-    set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow,
-    unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
+    others_can_read, path_identity, path_len, read_at, read_at_uncached, read_back_open,
+    read_back_read, read_exact_at, remove_same, rename_flushed, same_file, same_filesystem,
+    set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file,
+    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -165,24 +165,6 @@ fn lost_flags(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String
 /// folder shared from a virtual machine's host, or one that cannot tell a
 /// changed file from an unchanged one, FAT and exFAT.
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
-    // From statfs(2) and the kernel's magic.h.
-    const NETWORK: [u32; 14] = [
-        0x6969,      // NFS
-        0xFF53_4D42, // CIFS
-        0xFE53_4D42, // SMB2
-        0x517B,      // SMB
-        0x564C,      // NCP
-        0x0102_1997, // 9p, which WSL mounts Windows drives with
-        0x00C3_6400, // Ceph
-        0x5346_414F, // AFS
-        0x7375_7245, // Coda
-        0x786F_4256, // vboxsf, a VirtualBox shared folder
-        0xBACB_ACBC, // vmhgfs, a VMware shared folder
-        0x0BD0_0BD0, // Lustre
-        0x0116_1970, // GFS2
-        0x7461_636F, // OCFS2
-    ];
-    const FUSE: u32 = 0x6573_5546;
     const MSDOS: u32 = 0x4D44;
     const EXFAT: u32 = 0x2011_BAB0;
     // Fails closed: a file system that cannot be asked is not trusted.
@@ -197,6 +179,33 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
         _ => None,
     }
 }
+
+// From statfs(2) and the kernel's magic.h.
+const NETWORK: [u32; 14] = [
+    0x6969,      // NFS
+    0xFF53_4D42, // CIFS
+    0xFE53_4D42, // SMB2
+    0x517B,      // SMB
+    0x564C,      // NCP
+    0x0102_1997, // 9p, which WSL mounts Windows drives with
+    0x00C3_6400, // Ceph
+    0x5346_414F, // AFS
+    0x7375_7245, // Coda
+    0x786F_4256, // vboxsf, a VirtualBox shared folder
+    0xBACB_ACBC, // vmhgfs, a VMware shared folder
+    0x0BD0_0BD0, // Lustre
+    0x0116_1970, // GFS2
+    0x7461_636F, // OCFS2
+];
+const FUSE: u32 = 0x6573_5546;
+const OVERLAY: u32 = 0x794C_7630;
+/// File systems stacked on another one, whose pages the kernel's drop leaves
+/// in the cache below them as it does under FUSE and overlay mounts.
+const STACKED: [u32; 3] = [
+    0xF15F,      // eCryptfs
+    0x6175_6673, // aufs
+    0x5DCA_2DF5, // sdcardfs, Android's shared storage before FUSE
+];
 
 /// The largest file `dir`'s file system holds, when that is less than any
 /// archive may need: 4 GiB less one byte on FAT.
@@ -246,6 +255,71 @@ pub fn stage_file(file: &File, _out: &Path) -> io::Result<()> {
 /// Flushes a folder that holds new names of a batch; see [`stage_file`].
 pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
     sync_dir(dir)
+}
+
+/// Drops the cached pages that hold `len` bytes at `offset`, so the next
+/// read of them goes to the disk (see [`super::read_at_uncached`]).
+/// `POSIX_FADV_DONTNEED` does it for one range of one file, without root, on
+/// the handle already open. `O_DIRECT` would also skip the cache, but it
+/// needs a second open of the archive, which may have no path, and reads
+/// whose buffer, offset and length are aligned to what each filesystem
+/// wants. The kernel keeps any folio, a run of pages it caches as one, that
+/// is only partly inside the range, and file systems such as XFS and ext4
+/// cache files in folios of up to 2 MiB, so the range is widened to 2 MiB
+/// boundaries: the extra pages it drops are read again when next needed.
+/// A dirty page is not dropped: the call starts writing it back and leaves
+/// it cached, so nothing written to the file is lost, and what such a page
+/// holds is what was written there, not a misread. Android has its own, in
+/// `android.rs`.
+#[cfg(target_os = "linux")]
+pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    droppable(file)?;
+    let (start, end) = folio_bounds(offset, len);
+    let (Ok(at), Ok(span)) = (
+        libc::off_t::try_from(start),
+        libc::off_t::try_from(end - start),
+    ) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: plain call on an open descriptor.
+    match unsafe { libc::posix_fadvise(file.as_raw_fd(), at, span, libc::POSIX_FADV_DONTNEED) } {
+        0 => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e)),
+    }
+}
+
+/// Refuses, with `Unsupported`, a file on a file system whose cache the
+/// kernel's own drop does not reach: on FUSE (Android's shared storage
+/// among them), overlay and other stacked mounts it drops the upper file's
+/// pages and leaves the lower one's, and on a network share the server and the client keep
+/// caches of their own. The call still succeeds there, so it is asked first.
+pub(crate) fn droppable(file: &File) -> io::Result<()> {
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match st.f_type as u32 {
+        FUSE | OVERLAY => Err(io::ErrorKind::Unsupported.into()),
+        magic if NETWORK.contains(&magic) || STACKED.contains(&magic) => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `offset..offset + len` widened to the folios that hold it (see
+/// [`drop_cached`]). Folios are aligned to their size, and the largest the
+/// page cache makes is 2 MiB, or a page where pages are larger.
+pub(crate) fn folio_bounds(offset: u64, len: u64) -> (u64, u64) {
+    // SAFETY: sysconf has no preconditions.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let grain = page.max(2 << 20);
+    let start = offset / grain * grain;
+    (start, offset.saturating_add(len).next_multiple_of(grain))
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns

@@ -5,7 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -76,6 +76,21 @@ pub struct Reads {
     /// that opens the same archive twice asks, since keeping it holds the
     /// entry list a second time.
     remember: AtomicBool,
+    /// While above zero, every read goes to the disk rather than the
+    /// system's cache: see [`Self::from_disk`].
+    from_disk: AtomicUsize,
+    /// Reads made while [`Self::from_disk`] held that the cache may have
+    /// answered all the same: see [`Self::cache_answered`].
+    cache_answered: AtomicU64,
+}
+
+/// Reads go to the disk until this drops: see [`Reads::from_disk`].
+pub struct FromDisk(Arc<Reads>);
+
+impl Drop for FromDisk {
+    fn drop(&mut self) {
+        self.0.from_disk.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Reads {
@@ -100,6 +115,25 @@ impl Reads {
     /// used if the archive is then found unchanged (see [`super::Scanned`]).
     pub fn keep_scan(&self, scan: Option<Arc<super::Scanned>>) {
         *self.scanned.lock().unwrap_or_else(|e| e.into_inner()) = scan;
+    }
+
+    /// Has every reader of the archive read from the disk, past the system's
+    /// cache, until what this returns drops. It is for the second decoding
+    /// of an entry that failed, which has to see what the disk holds, not
+    /// what a bad read left in the cache. Readers share these counts, so a
+    /// unit decoded beside it in the same batch reads from the disk too for
+    /// that time, which is slower but the same bytes.
+    pub fn from_disk(self: &Arc<Self>) -> FromDisk {
+        self.from_disk.fetch_add(1, Ordering::Relaxed);
+        FromDisk(self.clone())
+    }
+
+    /// How many reads asked to go to the disk could not be made past the
+    /// cache, on a network share or a FUSE file system, say (see
+    /// `platform::read_at_uncached`). A decoding that made any of them is no
+    /// proof that the failure before it was not a misread the cache kept.
+    pub fn cache_answered(&self) -> u64 {
+        self.cache_answered.load(Ordering::Relaxed)
     }
 
     pub fn reset(&self) {
@@ -1129,10 +1163,17 @@ pub struct Reader {
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let from = self.pos;
-        let n = self.read_at_pos(buf).inspect_err(|_| {
+        let disk = self.reads.from_disk.load(Ordering::Relaxed) > 0;
+        let (n, cached) = self.read_at_pos(buf, disk).inspect_err(|_| {
             self.reads.gaps.fetch_add(1, Ordering::Relaxed);
         })?;
         misread_once(from, &mut buf[..n]);
+        if cached {
+            misread_cached(from, &mut buf[..n]);
+            if disk {
+                self.reads.cache_answered.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         self.reads.done.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
     }
@@ -1160,10 +1201,37 @@ fn misread_once(from: u64, read: &mut [u8]) {
     }
 }
 
+/// Lets the test suite have the system's cache hold a wrong byte: the byte
+/// at the archive offset `HATCHZIP_MISREAD_CACHED` names comes back changed
+/// from every read but one that goes to the disk ([`Reads::from_disk`]).
+/// With `HATCHZIP_CACHE_KEPT` set, no read can go past the cache, as on a
+/// network share. Release builds ignore both.
+fn misread_cached(from: u64, read: &mut [u8]) {
+    use std::sync::OnceLock;
+    static AT: OnceLock<Option<u64>> = OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let at = *AT.get_or_init(|| std::env::var("HATCHZIP_MISREAD_CACHED").ok()?.parse().ok());
+    if let Some(at) = at
+        && at >= from
+        && at - from < read.len() as u64
+    {
+        read[(at - from) as usize] ^= 0x55;
+    }
+}
+
+fn cache_kept() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HATCHZIP_CACHE_KEPT").is_some()
+}
+
 impl Reader {
-    fn read_at_pos(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    /// `disk` reads past the system's cache: see [`Reads::from_disk`].
+    /// Returns how much was read and whether the system's cache may have
+    /// answered the read.
+    fn read_at_pos(&mut self, buf: &mut [u8], disk: bool) -> io::Result<(usize, bool)> {
         if self.pos >= self.len || buf.is_empty() {
-            return Ok(0);
+            return Ok((0, false));
         }
         let live_end = match &self.tail {
             Some(t) if self.pos >= t.start => {
@@ -1172,30 +1240,36 @@ impl Reader {
                 let n = src.len().min(buf.len());
                 buf[..n].copy_from_slice(&src[..n]);
                 self.pos += n as u64;
-                return Ok(n);
+                return Ok((n, false));
             }
             Some(t) => t.start,
             None => self.len,
+        };
+        let read_at = |f: &File, buf: &mut [u8], at| match disk {
+            true => {
+                platform::read_at_uncached(f, buf, at).map(|(n, past)| (n, !past || cache_kept()))
+            }
+            false => platform::read_at(f, buf, at).map(|n| (n, true)),
         };
         let i = self.parts.partition_point(|p| p.start <= self.pos) - 1;
         let part = &self.parts[i];
         let room = (part.start + part.len).min(live_end) - self.pos;
         let room = room.min(buf.len() as u64) as usize;
         let at = self.pos - part.start;
-        let n = if i == 0 {
+        let (n, cached) = if i == 0 {
             let first = self
                 .first
                 .upgrade()
                 .ok_or_else(|| io::Error::other("the archive is no longer open"))?;
             let first = first.read().unwrap_or_else(PoisonError::into_inner);
-            platform::read_at(&first, &mut buf[..room], at)?
+            read_at(&first, &mut buf[..room], at)?
         } else {
             if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
                 self.open = File::open(&part.path).ok().map(|f| (i, f));
             }
             match &self.open {
-                Some((_, f)) => platform::read_at(f, &mut buf[..room], at)?,
-                None => 0,
+                Some((_, f)) => read_at(f, &mut buf[..room], at)?,
+                None => (0, false),
             }
         };
         let n = if n == 0 {
@@ -1206,7 +1280,7 @@ impl Reader {
             n
         };
         self.pos += n as u64;
-        Ok(n)
+        Ok((n, cached))
     }
 }
 

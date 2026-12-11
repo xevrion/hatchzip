@@ -1,0 +1,120 @@
+package dev.hatchzip.app.engine
+
+/**
+ * What the app asks of the extraction engine.
+ *
+ * Each function maps to one JNI call of the bridge in docs/android.md (open,
+ * plan, start, progress, cancel, finish, list runs, release, plus restore), so
+ * the bridge only has to implement this interface. Every call blocks and none
+ * is called in a tight loop: the app calls them off the main thread and polls
+ * [progress] every 250 ms.
+ */
+interface Engine {
+    /**
+     * Takes ownership of [fd], a descriptor opened read and write on a picked
+     * document, and checks it can be extracted in place. The descriptor is the
+     * engine's from here on, whether this succeeds or not. [documentUri] goes
+     * into the run's record, so the run can be reopened after a restart.
+     */
+    fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive>
+
+    /** The space plan for extracting [archive] into a folder under [outputParent]. */
+    fun plan(archive: ArchiveHandle, outputParent: String): EngineResult<SpacePlan>
+
+    /** Starts extracting in place on the engine's own thread, or continues an unfinished run. */
+    fun start(archive: ArchiveHandle, outputParent: String): EngineResult<RunId>
+
+    /** A snapshot of the run. Cheap; never blocks on the extraction. */
+    fun progress(run: RunId): Progress
+
+    /** Asks the run to stop at the next batch boundary, after the journal commit. */
+    fun cancel(run: RunId)
+
+    /** Ends a finished run: forgets its journal and records. */
+    fun finish(run: RunId): EngineResult<Unit>
+
+    /** Runs with a journal on disk, which the app offers to continue or restore. */
+    fun listRuns(): List<UnfinishedRun>
+
+    /** Turns an unfinished run's archive back into a normal one with what is left in it. */
+    fun restore(run: RunId): EngineResult<Unit>
+
+    /** Closes the archive's descriptor and frees what the engine holds for it. */
+    fun release(archive: ArchiveHandle)
+}
+
+@JvmInline
+value class ArchiveHandle(val id: Long)
+
+@JvmInline
+value class RunId(val id: String)
+
+sealed interface EngineResult<out T> {
+    data class Ok<T>(val value: T) : EngineResult<T>
+
+    data class Err(val error: EngineError) : EngineResult<Nothing>
+}
+
+/** The core's English message, with a kind the app can act on without reading it. */
+data class EngineError(val kind: ErrorKind, val message: String)
+
+enum class ErrorKind {
+    /** A pipe, a cached copy or a read-only document: "Copy the archive to this phone first". */
+    NotInPlace,
+    /** Names Android refuses, links, or anything else refused before the archive is touched. */
+    Refused,
+    NotEnoughSpace,
+    /** The archive no longer matches the run's journal. */
+    Mismatch,
+    Io,
+    Internal,
+}
+
+data class OpenedArchive(
+    val handle: ArchiveHandle,
+    val displayName: String,
+    val sizeBytes: Long,
+)
+
+data class SpacePlan(
+    /** Where the files go, for example /storage/emulated/0/Download/HatchZip/photos. */
+    val outputDir: String,
+    /** What the run needs free, the engine's reserve included. */
+    val neededBytes: Long,
+    val freeBytes: Long,
+    /** One large solid block can only be freed once it is fully out. */
+    val solidBlockBound: Boolean = false,
+    /** A compressed stream on storage that cannot punch holes stays whole until the end. */
+    val archiveKeptWhole: Boolean = false,
+    /** The first names Android refuses; when not empty, nothing can be extracted. */
+    val refusedNames: List<String> = emptyList(),
+) {
+    val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
+
+    val shortBy: Long get() = (neededBytes - freeBytes).coerceAtLeast(0)
+}
+
+enum class RunState { Running, Paused, Finished, Failed }
+
+data class Progress(
+    val state: RunState,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+    val filesDone: Long,
+    val filesTotal: Long,
+    val bytesFreed: Long,
+    val error: EngineError? = null,
+) {
+    val fraction: Float
+        get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
+}
+
+data class UnfinishedRun(
+    val run: RunId,
+    val displayName: String,
+    /** The persisted SAF grant the run continues through. */
+    val documentUri: String,
+    val outputDir: String,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+)
