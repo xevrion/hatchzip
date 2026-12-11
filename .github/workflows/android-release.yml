@@ -22,6 +22,7 @@ on:
   pull_request:
     paths:
       - 'android/app/**'
+      - 'crates/android/**'
       - '.github/workflows/android-release.yml'
   workflow_dispatch:
   # Off until the app runs the real engine. Uncommenting the next line
@@ -41,7 +42,7 @@ jobs:
     name: android release build
     if: ${{ !(startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: android/app
@@ -56,6 +57,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '9.3.1'
+      # The Gradle build runs cargo-ndk to build the engine bridge
+      # (crates/android) for each ABI.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-release
+      - name: NDK and cargo-ndk
+        working-directory: .
+        run: |
+          ndk=${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}
+          echo "NDK $(sed -n 's/^Pkg.Revision *= *//p' "$ndk/source.properties") at $ndk"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Version
         id: version
