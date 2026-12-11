@@ -38,6 +38,9 @@ object Device {
     /** The logcat tag of the result lines, one JSON object each. */
     const val TAG = "HatchZipCtl"
 
+    /** The same lines, in the app's files; ci/emulator.sh reads them with run-as. */
+    const val RESULTS = "results.jsonl"
+
     private const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
     val app: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -166,5 +169,8 @@ object Device {
             .put("ok", ok)
         fields.forEach { (k, v) -> line.put(k, v ?: JSONObject.NULL) }
         Log.i(TAG, line.toString())
+        // Also kept in a file: the route tests clear the log to read the
+        // system's reasons, which would take earlier lines with it.
+        File(app.filesDir, RESULTS).appendText(line.toString() + "\n")
     }
 }

@@ -30,9 +30,12 @@ done
 adb install -r -t "$apks/hatchzip-debug.apk"
 adb install -r -t "$apks/hatchzip-debug-androidTest.apk"
 adb shell rm -rf /data/local/tmp/hatchzip-app
+adb shell run-as dev.hatchzip.app rm -f files/results.jsonl
 
+# The tests' result lines, from a file in the app's storage (the route
+# tests clear logcat as they go). $1 is the check: grant_route or walk.
 lines() {
-    adb logcat -d -v raw -s "HatchZipCtl:I" | tr -d '\r' | grep '^{' || true
+    adb exec-out run-as dev.hatchzip.app cat files/results.jsonl 2>/dev/null | grep "\"check\":\"$1\"" || true
 }
 
 # Runs one test class; its output is kept, and the job fails if it failed.
@@ -48,7 +51,7 @@ instrument LaunchTest launch || status=1
 
 adb logcat -c
 instrument GrantRoutesTest grant-routes || status=1
-lines | tee "$out/grant-routes.jsonl"
+lines grant_route | tee "$out/grant-routes.jsonl"
 # The whole log, for why a route was refused (ActivityManager, UriGrantsManager).
 adb logcat -d >"$out/logcat-grant-routes.txt"
 {
@@ -61,7 +64,7 @@ adb logcat -d >"$out/logcat-grant-routes.txt"
 
 adb logcat -c
 instrument WalkTest walk || status=1
-lines | tee "$out/walk.jsonl"
+lines walk | tee "$out/walk.jsonl"
 adb logcat -d >"$out/logcat-walk.txt"
 
 # The driver, once, on archives it generates. FakeEngine writes nothing, so

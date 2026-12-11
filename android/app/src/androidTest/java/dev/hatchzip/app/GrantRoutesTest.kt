@@ -6,6 +6,8 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Until
 import dev.hatchzip.app.testing.TestDocuments
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,12 +15,15 @@ import org.junit.runner.RunWith
 /**
  * The open question in docs/android.md: can a test hand the app a
  * `content://` document with a persistable read and write grant without a
- * person tapping the system picker? Each test tries one route and logs one
- * `grant_route` line saying how far it got; the CI job prints them.
+ * person tapping the system picker? Each test tries one route, logs one
+ * `grant_route` line saying how far it got (the CI job prints them), and
+ * asserts the answer measured on the API 30 and 36 emulators, so a system
+ * image that behaves differently fails here and says which route changed.
  *
  * - a-shell: `am start` from the shell with a document URI and the grant flags.
  * - a-root: the same through `su 0`, which emulator images allow and phones do not.
  * - b-test-provider: a documents provider in the test APK grants it, as "Open with" would.
+ * - b-test-provider-grant-call: the same provider, through Context.grantUriPermission.
  * - c-picker: the system picker, driven through UiAutomator.
  */
 @RunWith(AndroidJUnit4::class)
@@ -37,7 +42,9 @@ class GrantRoutesTest {
         Device.launchApp()
         Device.shell("logcat -c")
         val out = Device.shell(viewCommand(uri))
-        record("a-shell", uri, sha, out)
+        // The flags are dropped without a word in the log: the app gets no
+        // grant on API 30 or 36.
+        assertFalse(record("a-shell", uri, sha, out))
     }
 
     @Test
@@ -48,7 +55,10 @@ class GrantRoutesTest {
         Device.launchApp()
         Device.shell("logcat -c")
         val out = Device.shell("su 0 " + viewCommand(uri))
-        record("a-root", uri, sha, out)
+        // Refused by the system on API 30 and 36: "For security reasons, the
+        // system cannot issue a Uri permission grant ... use
+        // startActivityAsCaller() instead" (UriGrantsManagerService).
+        assertFalse(record("a-root", uri, sha, out))
     }
 
     @Test
@@ -64,7 +74,8 @@ class GrantRoutesTest {
         Device.launchApp()
         Device.shell("logcat -c")
         val out = Device.shell("am start -W -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name --es how $how")
-        record(route, uri, Device.sha256(TestDocuments.content(name)), out)
+        // The provider's owner may grant its own documents.
+        assertTrue(record(route, uri, Device.sha256(TestDocuments.content(name)), out))
     }
 
     @Test
@@ -80,7 +91,7 @@ class GrantRoutesTest {
         // the file was picked from (Downloads gives the downloads provider's).
         Device.ui.wait(Until.findObject(By.text("Extract")), 15_000)
         val uri = Device.persistedGrants().singleOrNull() ?: Device.sharedDocument(name)
-        record("c-picker", uri, sha, how.getOrElse { "failed: ${it.message}" }, appTookGrant = true)
+        assertTrue(record("c-picker", uri, sha, how.getOrElse { "failed: ${it.message}" }, appTookGrant = true))
         Device.ui.pressBack()
     }
 
@@ -96,7 +107,7 @@ class GrantRoutesTest {
      * the Start screen's refresh releases persisted grants no run holds, so
      * the grant is persisted only after that refresh has had its turn.
      */
-    private fun record(route: String, uri: Uri, expectedSha: String, how: String, appTookGrant: Boolean = false) {
+    private fun record(route: String, uri: Uri, expectedSha: String, how: String, appTookGrant: Boolean = false): Boolean {
         if (!appTookGrant) Thread.sleep(3_000)
         val grantsHeld = Device.grantDump()
         // Why a grant was refused, in the system's words.
@@ -117,9 +128,10 @@ class GrantRoutesTest {
                 .isSuccess && Device.hasPersistedGrant(uri)
         }
         val sha = if (persisted) runCatching { Device.sha256Through(uri) }.onFailure { problem = it.toString() }.getOrNull() else null
+        val ok = persisted && sha == expectedSha
         Device.report(
             "grant_route",
-            ok = persisted && sha == expectedSha,
+            ok = ok,
             mapOf(
                 "route" to route,
                 "uri" to uri.toString(),
@@ -133,5 +145,6 @@ class GrantRoutesTest {
                 "system_log" to log,
             ),
         )
+        return ok
     }
 }
