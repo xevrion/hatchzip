@@ -3073,9 +3073,9 @@ impl Run<'_> {
     /// Before any of that stands, the unit is decoded a second time, writing
     /// nothing, and has to fail at the same entries, in the same way, after
     /// the same bytes. That catches a fault that does not repeat on a second
-    /// read. It does not catch one that does: the second pass reads through
-    /// the same system cache, which answers with whatever a bad read left in
-    /// it, and a drive may return the same wrong bytes every time.
+    /// read, including one the system's cache kept: the second pass reads
+    /// from the disk ([`Reads::from_disk`]). It does not catch a drive that
+    /// returns the same wrong bytes every time.
     fn extract_unit(
         &self,
         worker: &mut dyn Worker,
@@ -3111,7 +3111,12 @@ impl Run<'_> {
             [one] => format!("'{}'", one.path.display()),
             items => format!("a block of {} entries", items.len()),
         };
-        let confirmed = match worker.extract(whole, &mut again) {
+        // From the disk: a bad read the system's cache kept would answer
+        // a second read through it with the same wrong bytes.
+        let disk = self.job.storage.reads().from_disk();
+        let second = worker.extract(whole, &mut again);
+        drop(disk);
+        let confirmed = match second {
             Err(e) if !is_skipped(&e) => Err(e),
             _ if !sink.watch.trusted() => Err(unreliable(anyhow!("{what} failed to decode"))),
             _ => {
@@ -3433,7 +3438,10 @@ impl Run<'_> {
         // other entry.
         let failed = (stretch.len, stretch.crc.clone().finalize());
         let item = self.job.units[i].items[0].clone();
-        let again = match self.stream_once(i, stream, out, &mut stretch, true) {
+        let disk = self.job.storage.reads().from_disk();
+        let again = self.stream_once(i, stream, out, &mut stretch, true);
+        drop(disk);
+        let again = match again {
             Err(e) if is_damage(&e) => e,
             done => return done,
         };
