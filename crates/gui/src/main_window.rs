@@ -1034,14 +1034,14 @@ impl App {
         if self.names.get().or(self.shown_names.get()) == Some(names) {
             return;
         }
-        let previous = self.names.replace(Some(names));
+        self.names.set(Some(names));
         let generation = self.next_generation();
         self.next_plan_generation();
         ui.set_plan(PlanView::default());
         let mut password = self.password.borrow().clone();
         std::thread::spawn(move || {
             let result = load(&path, &mut password, Some(names), &Arc::default());
-            post(move |app| app.names_read(generation, previous, result));
+            post(move |app| app.names_read(generation, result));
         });
     }
 
@@ -1053,7 +1053,7 @@ impl App {
 
     /// The archive read again with another encoding: shown, or, when its
     /// names can't be files in it, left as it was with a notice saying so.
-    fn names_read(&self, generation: u64, previous: Option<NameEncoding>, result: Result<Loaded>) {
+    fn names_read(&self, generation: u64, result: Result<Loaded>) {
         if generation != self.generation.get() {
             return;
         }
@@ -1061,7 +1061,9 @@ impl App {
             self.loaded(generation, result);
             return;
         }
-        self.names.set(previous);
+        // Back to the reading the tree shows, not to an earlier pick whose
+        // own reading this one overtook before it was shown.
+        self.names.set(self.shown_names.get());
         let ui = self.ui();
         ui.set_names_index(names_index(self.shown_names.get()));
         let text = ui.global::<Messages>().invoke_names_unreadable();
@@ -1145,6 +1147,14 @@ impl App {
                 refusal: ui.global::<Messages>().invoke_no_entries(),
                 ..Default::default()
             });
+            return;
+        }
+        // The job is still the earlier reading, and a plan of it would let
+        // Extract go with names the tree doesn't show yet. The new reading
+        // asks for its own plan.
+        if self.rereading() {
+            self.next_plan_generation();
+            ui.set_plan(PlanView::default());
             return;
         }
         let generation = self.next_plan_generation();
@@ -2023,8 +2033,9 @@ impl App {
     }
 
     fn extract(&self) {
-        // One run at a time in a window: a pack is one.
-        if self.packing.running() {
+        // One run at a time in a window: a pack is one. Nor while the names
+        // are being read again: the tree doesn't show the pick yet.
+        if self.packing.running() || self.rereading() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {
@@ -2149,6 +2160,7 @@ impl App {
             || self.mode.get() != Mode::Fresh
             || self.archive.borrow().as_deref() != Some(archive)
             || self.shown_names.get() != only.shown
+            || self.rereading()
             || self.wait_for_drop()
         {
             return;
@@ -2391,11 +2403,12 @@ impl App {
         if let Some(path) = path {
             // The archive still there after a run of its own, such as one
             // that kept it or found no room, keeps the encoding picked for
-            // it. A run that paused has the pick in its journal anyway.
-            let names = self
-                .names
-                .get()
-                .filter(|_| self.archive.borrow().as_ref() == Some(&path) && path.is_file());
+            // it. One with a journal reads the names as the journal says,
+            // and a pick that differs would only be refused.
+            let journaled = session::locate(&path).is_ok_and(|(_, paths)| paths.exists());
+            let names = self.names.get().filter(|_| {
+                self.archive.borrow().as_ref() == Some(&path) && path.is_file() && !journaled
+            });
             self.open_with(path, names);
         }
     }

@@ -358,7 +358,9 @@ class Run:
         env["HATCHZIP_STATE_DIR"] = str(self.state)  # keep the extraction record out of the real profile
         env.update(env_extra or {})
         started = time.time()
-        proc = subprocess.run(argv, env=env, cwd=cwd or self.work, capture_output=True, text=True)
+        # The binaries print UTF-8 whatever the locale, and names such as
+        # `あ.txt` don't survive a decode in Windows' ANSI code page.
+        proc = subprocess.run(argv, env=env, cwd=cwd or self.work, capture_output=True, text=True, encoding="utf-8", errors="replace")
         rec = {
             "step": name,
             "argv": [str(a) for a in argv],
@@ -382,7 +384,7 @@ class Run:
         return bool(ok)
 
     def save(self, rel: str, text: str) -> None:
-        (self.evidence / rel).write_text(text)
+        (self.evidence / rel).write_text(text, encoding="utf-8")
 
     def finish(self, extra: dict) -> dict:
         ok = all(c["ok"] for c in self.checks)
