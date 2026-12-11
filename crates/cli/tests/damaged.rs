@@ -2072,6 +2072,72 @@ fn a_streamed_entry_that_decodes_when_read_again_is_extracted() {
     assert_saved(&out, &files, &[]);
 }
 
+/// A wrong byte the system's cache keeps is read again by every read
+/// through the cache, so a second decoding that went through it would fail
+/// the same way and call a whole entry damaged. The second decoding reads
+/// from the disk, which holds the right byte, so the run stops as it does
+/// for a misread that does not repeat, with nothing saved as damaged.
+#[test]
+fn a_misread_the_cache_keeps_is_not_taken_for_damage() {
+    let tmp = TempDir::new().unwrap();
+    let files = zip_files();
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, STORED);
+    let misread = (start + len / 2).to_string();
+
+    let run = skip(&archive, &out, &[("HATCHZIP_MISREAD_CACHED", &misread)]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("decoded without a fault when it was decoded a second time")
+            && said.contains("nothing was saved as damaged"),
+        "{said}"
+    );
+    assert!(!tree(&out).iter().any(|n| n.ends_with(".damaged")));
+    assert!(!out.join(STORED).exists());
+    assert_eq!(fs::read(&archive).unwrap(), zip);
+
+    let run = skip(&archive, &out, &[]);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+}
+
+/// The same for an entry streamed while its archive bytes are freed: its
+/// second decoding, from the last resume point, reads from the disk, gets
+/// the right byte and the entry is extracted in the same run.
+#[test]
+fn a_streamed_entry_the_cache_misreads_is_extracted() {
+    let tmp = TempDir::new().unwrap();
+    let files = zip_files_of(9_000_000, 11_000_000);
+    let zip = zip_bytes(&files);
+    let archive = tmp.path().join("game.zip");
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("out");
+    let (start, len) = data_of(&zip, DEFLATED);
+    let misread = (start + len - 200_000).to_string();
+    let env = [
+        ("HATCHZIP_STREAM_STEP", STEP),
+        ("HATCHZIP_MISREAD_CACHED", &*misread),
+    ];
+
+    let run = skip(&archive, &out, &env);
+    assert_ok(&run);
+    assert_saved(&out, &files, &[]);
+    assert_consumed(&archive);
+
+    // Without the flag there is no second decoding, and the byte the cache
+    // keeps stops the run.
+    fs::write(&archive, &zip).unwrap();
+    let out = tmp.path().join("again");
+    let run = extract(&archive, &out, &env);
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+    assert!(text(&run).contains(DEFLATED), "{}", text(&run));
+}
+
 #[test]
 fn folders_after_a_decoder_failure_in_a_7z_block_are_created() {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
