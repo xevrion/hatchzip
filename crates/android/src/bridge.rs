@@ -279,11 +279,13 @@ impl Bridge {
         lock(&self.archives).remove(&handle);
     }
 
-    pub fn plan(&self, handle: i64, output_parent: &Path) -> BridgeResult<Plan> {
+    /// The space plan for extracting into `output_dir`, the folder the app
+    /// chose, or the one a recorded run of the same document began in.
+    pub fn plan(&self, handle: i64, output_dir: &Path) -> BridgeResult<Plan> {
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
         let paths = self.paths(&key, &archive.name);
-        let output = self.output_for(&archive, &key, output_parent);
+        let output = self.output_for(&key, output_dir);
         // Only looking: no lock, and nothing is written.
         let reads = Arc::new(Reads::default());
         let state = core(session::open_held(
@@ -297,7 +299,13 @@ impl Bridge {
             &reads,
         ))?;
         let (job, out, resuming, keep) = match state {
-            State::Fresh(job, out) => (job, out, false, !IN_PLACE),
+            State::Fresh(job, out) => {
+                // A read-only open skips the checks of the folder; the app
+                // can't see every file other apps made there, so the folder
+                // is checked here as start will check it.
+                let out = core(session::retarget(&job, &out))?;
+                (job, out, false, !IN_PLACE)
+            }
             State::Resume(job, journal) => (job, journal.output.clone(), true, journal.keep),
             State::Orphan(_) => {
                 return Err(BridgeError::new(
@@ -320,7 +328,7 @@ impl Bridge {
     /// Begins a run, or goes on with one the journal records, on a thread of
     /// its own. Returns the run's id, which is the same for every run of
     /// the same document.
-    pub fn start(&self, handle: i64, output_parent: &Path) -> BridgeResult<String> {
+    pub fn start(&self, handle: i64, output_dir: &Path) -> BridgeResult<String> {
         let _changing = lock(&self.changing);
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
@@ -334,7 +342,8 @@ impl Bridge {
             ));
         }
         let paths = self.paths(&key, &archive.name);
-        let output = self.output_for(&archive, &key, output_parent);
+        // A writable open checks the folder as session::retarget does.
+        let output = self.output_for(&key, output_dir);
         let reads = Arc::new(Reads::default());
         let state = core(session::open_held(
             &archive.file,
@@ -532,15 +541,12 @@ impl Bridge {
         }
     }
 
-    /// The folder a recorded run writes to, or a new one named after the
-    /// archive in `parent`.
-    fn output_for(&self, archive: &Archive, key: &str, parent: &Path) -> PathBuf {
-        if let Ok(record) = self.read_record(key) {
-            return record.output;
+    /// The folder a recorded run writes to, which it keeps, or `chosen`.
+    fn output_for(&self, key: &str, chosen: &Path) -> PathBuf {
+        match self.read_record(key) {
+            Ok(record) => record.output,
+            Err(_) => chosen.to_path_buf(),
         }
-        let stem = session::default_output(Path::new(&archive.name));
-        let stem = stem.file_name().unwrap_or(stem.as_os_str());
-        parent.join(stem)
     }
 
     fn read_record(&self, key: &str) -> Result<Record> {

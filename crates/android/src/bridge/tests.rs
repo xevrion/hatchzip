@@ -78,13 +78,14 @@ fn extracts_a_held_archive_and_reports_progress() {
         .unwrap();
     assert_eq!(opened.size, original.len() as u64);
 
-    let plan = s.bridge.plan(opened.handle, &s.parent).unwrap();
-    assert_eq!(plan.output_dir, s.parent.join("Holiday photos"));
+    let out = s.parent.join("Holiday photos");
+    let plan = s.bridge.plan(opened.handle, &out).unwrap();
+    assert_eq!(plan.output_dir, out);
     assert!(plan.needed > 0 && plan.free > 0);
     // Looking writes nothing.
     assert!(!s.bridge.state_dir.join(RUNS).exists());
 
-    let run = s.bridge.start(opened.handle, &s.parent).unwrap();
+    let run = s.bridge.start(opened.handle, &out).unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert_eq!(end.files_total, files.len() as u64);
@@ -108,7 +109,7 @@ fn extracts_a_held_archive_and_reports_progress() {
     assert_eq!(s.bridge.progress(&run).state, RunState::Failed);
     s.bridge.release(opened.handle);
     assert_eq!(
-        s.bridge.plan(opened.handle, &s.parent).unwrap_err().kind,
+        s.bridge.plan(opened.handle, &out).unwrap_err().kind,
         ErrorKind::Internal
     );
 }
@@ -119,7 +120,8 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     let (s, _) = setup(3000);
     let original = fs::read(&s.archive).unwrap();
     let opened = s.bridge.open(open_rw(&s.archive), URI, "big.zip").unwrap();
-    let run = s.bridge.start(opened.handle, &s.parent).unwrap();
+    let out = s.parent.join("big");
+    let run = s.bridge.start(opened.handle, &out).unwrap();
     s.bridge.cancel(&run);
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
@@ -132,7 +134,7 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     assert_eq!(listed[0].run, run);
     assert_eq!(listed[0].document_uri, URI);
     assert_eq!(listed[0].display_name, "big.zip");
-    assert_eq!(listed[0].output_dir, s.parent.join("big"));
+    assert_eq!(listed[0].output_dir, out);
     assert_eq!(listed[0].bytes_total, original.len() as u64);
     assert!(listed[0].bytes_done <= listed[0].bytes_total);
 
@@ -140,7 +142,13 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     // its refusal on instead of starting over.
     s.bridge.release(opened.handle);
     let again = s.bridge.open(open_rw(&s.archive), URI, "big.zip").unwrap();
-    let refused = s.bridge.start(again.handle, &s.parent).unwrap_err();
+    // The run keeps the folder it began in, whatever the app asks.
+    let elsewhere = s.parent.join("big (2)");
+    assert_eq!(
+        s.bridge.plan(again.handle, &elsewhere).unwrap().output_dir,
+        out
+    );
+    let refused = s.bridge.start(again.handle, &elsewhere).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
     assert!(refused.message.contains("Nothing was modified"));
 
@@ -204,12 +212,38 @@ fn passes_on_the_core_refusals() {
         .bridge
         .open(open_rw(&s.archive), URI, "broken.zip")
         .unwrap();
-    let e = s.bridge.plan(opened.handle, &s.parent).unwrap_err();
+    let e = s
+        .bridge
+        .plan(opened.handle, &s.parent.join("broken"))
+        .unwrap_err();
     assert_ne!(e.kind, ErrorKind::Internal);
     assert!(!e.message.is_empty());
-    assert!(s.bridge.start(opened.handle, &s.parent).is_err());
+    assert!(
+        s.bridge
+            .start(opened.handle, &s.parent.join("broken"))
+            .is_err()
+    );
     // A refused start leaves no run behind.
     assert!(s.bridge.list_runs().is_empty());
+}
+
+#[test]
+fn checks_the_chosen_folder_before_anything_is_written() {
+    let (s, _) = setup(3);
+    // A file where the archive has the folder dir0.
+    let out = s.parent.join("picked");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("dir0"), b"someone else's").unwrap();
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "picked.zip")
+        .unwrap();
+    let e = s.bridge.plan(opened.handle, &out).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Refused, "{}", e.message);
+    let e = s.bridge.start(opened.handle, &out).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Refused, "{}", e.message);
+    assert!(s.bridge.list_runs().is_empty());
+    assert_eq!(fs::read(out.join("dir0")).unwrap(), b"someone else's");
 }
 
 #[test]

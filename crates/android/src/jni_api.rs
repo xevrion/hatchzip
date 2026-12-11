@@ -97,11 +97,11 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_plan<'caller>(
     env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
-    output_parent: JString<'caller>,
+    output_dir: JString<'caller>,
 ) -> JString<'caller> {
     reply(env, |env| {
-        let parent = output_parent.try_to_string(env)?;
-        Ok(answer(with_bridge(|b| b.plan(handle, Path::new(&parent)))))
+        let dir = output_dir.try_to_string(env)?;
+        Ok(answer(with_bridge(|b| b.plan(handle, Path::new(&dir)))))
     })
 }
 
@@ -110,11 +110,11 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_start<'caller>(
     env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
-    output_parent: JString<'caller>,
+    output_dir: JString<'caller>,
 ) -> JString<'caller> {
     reply(env, |env| {
-        let parent = output_parent.try_to_string(env)?;
-        Ok(answer(with_bridge(|b| b.start(handle, Path::new(&parent)))))
+        let dir = output_dir.try_to_string(env)?;
+        Ok(answer(with_bridge(|b| b.start(handle, Path::new(&dir)))))
     })
 }
 

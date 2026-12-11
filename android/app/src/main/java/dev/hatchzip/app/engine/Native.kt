@@ -16,9 +16,9 @@ internal object Native {
     /** Takes ownership of [fd], also when it refuses it. */
     @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String): String
 
-    @JvmStatic external fun plan(handle: Long, outputParent: String): String
+    @JvmStatic external fun plan(handle: Long, outputDir: String): String
 
-    @JvmStatic external fun start(handle: Long, outputParent: String): String
+    @JvmStatic external fun start(handle: Long, outputDir: String): String
 
     @JvmStatic external fun progress(run: String): String
 
