@@ -954,6 +954,15 @@ fn an_undamaged_set_extracts_as_usual_with_the_flag() {
         assert_tree(&out, &sample());
         assert_consumed(&archive);
     }
+    // Encrypted RAR 5, file names too, takes it with the password.
+    for set in ["rar5-pw", "rar5-hp", "rar5-hp-set"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        assert_ok(&skip_with(&archive, &out, &["--password", PW], &[]));
+        assert_tree(&out, &small());
+        assert_consumed(&archive);
+    }
 }
 
 #[test]
