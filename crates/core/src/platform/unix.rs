@@ -415,6 +415,11 @@ pub fn android_name_problem(name: &str) -> Option<&'static str> {
 #[cfg(not(target_os = "android"))]
 pub const SYMLINKS: bool = true;
 
+/// A path as messages show it, which here is the path itself.
+pub fn shown_path(path: &Path) -> String {
+    path.display().to_string()
+}
+
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
 /// counts: bytes on Unix.
 pub fn path_len(path: &Path) -> usize {
