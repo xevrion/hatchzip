@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
     private String autoPick;
     private boolean autoGrants;
     private boolean autoDelete;
+    private boolean autoFlush;
     private boolean automatic;
 
     @Override
@@ -96,7 +97,8 @@ public final class MainActivity extends Activity {
         autoPick = intent.getStringExtra("auto_pick");
         autoGrants = intent.getBooleanExtra("auto_grants", false);
         autoDelete = intent.getBooleanExtra("auto_delete", false);
-        automatic = auto || autoPick != null || autoGrants || autoDelete;
+        autoFlush = intent.getBooleanExtra("auto_flush", false);
+        automatic = auto || autoPick != null || autoGrants || autoDelete || autoFlush;
 
         buildScreen();
         log(device());
@@ -104,6 +106,9 @@ public final class MainActivity extends Activity {
             submit(() -> {
                 if (auto) {
                     folderChecks();
+                }
+                if (autoFlush) {
+                    flushBench();
                 }
                 if (autoPick != null) {
                     ui.post(this::pickDocument);
@@ -141,6 +146,7 @@ public final class MainActivity extends Activity {
         button(column, "3. Check grants", () -> submit(this::grantsCheck));
         button(column, "4. Delete the picked file", () -> submit(this::deleteDocument));
         button(column, "5. Grant limit (optional)", this::grantLimit);
+        button(column, "6. Flush speed", () -> submit(this::flushBench));
         button(column, "Copy log", this::copyLog);
         button(column, "Share log", this::shareLog);
         ScrollView top = new ScrollView(this);
@@ -343,6 +349,27 @@ public final class MainActivity extends Activity {
                     "--no-bench");
         }
         log(new Json("folder_checks_done").ok());
+    }
+
+    /**
+     * How fast many files can be made durable, flushed in the ways the
+     * engine could flush them, in the app's folder in Download/ (through
+     * FUSE) and in its private folder (no FUSE). Several minutes on a phone.
+     */
+    private void flushBench() {
+        File folder = downloadFolder();
+        if (folder.isDirectory() || folder.mkdirs()) {
+            runNative("flush-bench", "--dir", folder.getPath(), "--label", "app-download");
+        } else {
+            log(new Json("flush_download").skipped("no folder in Download/ to run in"));
+        }
+        runNative(
+                "flush-bench",
+                "--dir",
+                new File(getFilesDir(), "hatchzip-probe").getPath(),
+                "--label",
+                "app-private");
+        log(new Json("flush_bench_done").ok());
     }
 
     /**

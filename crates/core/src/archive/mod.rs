@@ -306,6 +306,21 @@ impl std::fmt::Display for WrongChecksum {
 
 impl std::error::Error for WrongChecksum {}
 
+/// A decoder that takes a unit of one entry and checks it itself, as UnRAR
+/// does a RAR file, found that entry's data damaged: it fails its checksum
+/// or does not decode. What it handed out before that is what decoded, and
+/// it reads no further. It prints as what the decoder said.
+#[derive(Debug)]
+pub struct UnitDamaged(pub String);
+
+impl std::fmt::Display for UnitDamaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnitDamaged {}
+
 /// What the zip crate says when an entry it read to the end fails its CRC-32.
 const ZIP_CHECKSUM: &str = "Invalid checksum";
 /// What lzma-rust2 says about a match that reaches back before the data.
@@ -337,6 +352,9 @@ pub fn read_fault(e: &io::Error, proof: Proof) -> Option<Fault> {
     let inner = e.get_ref();
     if inner.is_some_and(|i| i.is::<WrongChecksum>()) {
         return Some(Fault::Checksum);
+    }
+    if inner.is_some_and(|i| i.is::<UnitDamaged>()) {
+        return Some(Fault::UnitChecksum);
     }
     if let Some(bz) = inner.and_then(|i| i.downcast_ref::<bzip2::Error>()) {
         return matches!(bz, bzip2::Error::Data | bzip2::Error::DataMagic).then_some(Fault::Decode);
@@ -480,6 +498,14 @@ pub trait Format: Send + Sync {
     /// could still read such an entry: it must never be taken for damage and
     /// cut from the archive.
     fn damage_proof(&self, _unit: &Unit) -> Option<Proof> {
+        None
+    }
+
+    /// Why no run may save this archive's damaged entries and go on, where
+    /// that is the format's to say. The engine refuses the cases every
+    /// format shares, such as encrypted entries whose password is not
+    /// proven for each of them by its headers.
+    fn skip_refusal(&self) -> Option<&'static str> {
         None
     }
 

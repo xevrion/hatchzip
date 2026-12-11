@@ -23,7 +23,7 @@ pub use super::unix::{
     names, open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
     others_can_read, path_identity, path_len, read_at, read_back_open, read_back_read,
     read_exact_at, remove_same, rename_flushed, same_file, same_filesystem, set_len_now,
-    set_mode_no_follow, symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow,
+    set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow,
     unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
@@ -329,8 +329,11 @@ pub const NORMALIZES_NAMES: bool = false;
 /// asked. A filesystem this doesn't list can ignore case on its own terms,
 /// such as a ZFS dataset. bcachefs stays out until it has been run: it would
 /// have to report the casefold flag here, and pass it on to new folders.
+/// Android answers no everywhere (`android.rs`), and so does a debug build
+/// told to apply its rules, so that tests reach that refusal on ext4.
+#[cfg(not(target_os = "android"))]
 pub fn case_sensitive(dir: &Path) -> bool {
-    dir_case_sensitive(dir) == Some(true)
+    !super::android_rules_forced() && dir_case_sensitive(dir) == Some(true)
 }
 
 /// Whether `dir` is known to ignore case. Unknown filesystems answer false.

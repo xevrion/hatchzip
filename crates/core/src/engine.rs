@@ -1042,9 +1042,11 @@ impl Job {
                  extracted, so damage in it stops the extraction while the archive is still \
                  untouched, and there is never a damaged entry to save",
             )
-        } else if self.format_name == archive::RAR {
-            Some("saving damaged entries is not available for RAR archives")
-        } else if self.encrypted() {
+        } else if let Some(why) = self.format.skip_refusal() {
+            Some(why)
+        } else if self.encrypted() && self.format.password_check() != PasswordCheck::Headers {
+            // Where the headers prove the password for every encrypted
+            // entry, as RAR 5 does, data that fails with it is damage.
             Some(
                 "the archive is encrypted, and in an encrypted entry a wrong password cannot be \
                  told from damage",
@@ -2313,7 +2315,7 @@ impl Tally {
 #[derive(Debug)]
 struct Skipped;
 
-fn is_skipped(e: &anyhow::Error) -> bool {
+pub(crate) fn is_skipped(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Skipped>())
 }
 

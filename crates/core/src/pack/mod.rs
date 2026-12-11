@@ -146,12 +146,13 @@ impl Plan {
 /// `archive`. Nothing is written.
 pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
     let source = fs::canonicalize(source)
-        .with_context(|| format!("cannot open the folder {}", source.display()))?;
-    let meta = fs::metadata(&source).with_context(|| format!("reading {}", source.display()))?;
+        .with_context(|| format!("cannot open the folder {}", platform::shown_path(source)))?;
+    let meta = fs::metadata(&source)
+        .with_context(|| format!("reading {}", platform::shown_path(&source)))?;
     if !meta.is_dir() {
         bail!(
             "{} is not a folder. pack takes a folder and packs everything inside it",
-            source.display()
+            platform::shown_path(&source)
         );
     }
     check_source(&source, &meta)?;
@@ -229,7 +230,7 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
     let Some(parent) = source.parent() else {
         bail!(
             "{} is the root of a drive. Pack a folder on it instead",
-            source.display()
+            platform::shown_path(source)
         );
     };
     if let (Some(here), Ok(up)) = (platform::device(meta), fs::metadata(parent))
@@ -237,7 +238,7 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
     {
         bail!(
             "{} is where a drive is mounted. Pack a folder on it instead",
-            source.display()
+            platform::shown_path(source)
         );
     }
     for system in platform::system_folders() {
@@ -247,13 +248,13 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
                 bail!(
                     "{} is a system folder or the home folder, which pack does not take whole. \
                      Pack a folder inside it instead",
-                    source.display()
+                    platform::shown_path(source)
                 );
             }
             bail!(
                 "{} holds {}, a system folder or the home folder, which pack does not take \
                  whole. Pack a folder inside it instead",
-                source.display(),
+                platform::shown_path(source),
                 system.display()
             );
         }
@@ -269,25 +270,28 @@ fn archive_path(archive: &Path, source: &Path) -> Result<PathBuf> {
         Ok(_) => bail!(
             "{} already exists. pack never overwrites a file; choose another name or remove it. \
              Nothing was written",
-            archive.display()
+            platform::shown_path(&archive)
         ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(archive),
-        Err(e) => Err(e).with_context(|| format!("reading {}", archive.display())),
+        Err(e) => Err(e).with_context(|| format!("reading {}", platform::shown_path(&archive))),
     }
 }
 
 /// The archive's path with its folder canonical, refused when it is inside
 /// the folder being packed.
 fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
-    let given =
-        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let given = std::path::absolute(archive)
+        .with_context(|| format!("resolving {}", platform::shown_path(archive)))?;
     let (Some(name), Some(folder)) = (given.file_name(), given.parent()) else {
-        bail!("{} is not a file name for the archive", archive.display());
+        bail!(
+            "{} is not a file name for the archive",
+            platform::shown_path(archive)
+        );
     };
     let folder = fs::canonicalize(folder).with_context(|| {
         format!(
             "the folder for the archive, {}, does not exist",
-            folder.display()
+            platform::shown_path(folder)
         )
     })?;
     let archive = folder.join(name);
@@ -295,7 +299,7 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
         bail!(
             "{} is inside the folder being packed. Put the archive somewhere else, such as next \
              to the folder. Nothing was written",
-            archive.display()
+            platform::shown_path(&archive)
         );
     }
     Ok(archive)
@@ -718,15 +722,18 @@ pub fn pack(
     // The lock is held from here until the archive has its name: a second
     // run on the same output finds this file locked and leaves it alone.
     let file = platform::create_new_no_follow(&plan.temp)
-        .with_context(|| format!("creating {}", plan.temp.display()))?;
+        .with_context(|| format!("creating {}", platform::shown_path(&plan.temp)))?;
     // Two runs writing one archive would remove each other's file.
     match file.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => {
-            bail!("another HatchZip run is writing {}", plan.temp.display())
+            bail!(
+                "another HatchZip run is writing {}",
+                platform::shown_path(&plan.temp)
+            )
         }
         Err(fs::TryLockError::Error(e)) => {
-            return Err(e).with_context(|| format!("locking {}", plan.temp.display()));
+            return Err(e).with_context(|| format!("locking {}", platform::shown_path(&plan.temp)));
         }
     }
     let (file, size) = match write(plan, file, method, stop, read) {
@@ -746,14 +753,14 @@ pub fn pack(
                 bail!(
                     "{} appeared while the archive was written, and pack never overwrites a \
                      file. Nothing was kept",
-                    plan.archive.display()
+                    platform::shown_path(&plan.archive)
                 );
             }
             return Err(e).with_context(|| {
                 format!(
                     "renaming {} to {}. Nothing was kept",
-                    plan.temp.display(),
-                    plan.archive.display()
+                    platform::shown_path(&plan.temp),
+                    platform::shown_path(&plan.archive)
                 )
             });
         }
