@@ -658,32 +658,302 @@ fn rar4_volumes_made_by_rar() {
     extracts(|d| copy_set("rar4", d), &sample());
 }
 
-/// Saving damaged entries is not available for RAR: the flag is refused
-/// with every volume as it was, and without it the set extracts as always.
+// -- Damaged data (--skip-damaged) ---------------------------------------------
+
+/// What `extract --skip-damaged` exits with once it went past damage.
+const SKIPPED: i32 = 6;
+
+/// The list such a run leaves in the output folder.
+const LIST: &str = "hatchzip-damaged-entries.txt";
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace('\\', "/")
+}
+
+fn skip_with(archive: &Path, out: &Path, more: &[&str], env: &[(&str, &str)]) -> Output {
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+    args.push("--skip-damaged");
+    args.extend(more);
+    hatchzip(&args, env)
+}
+
+/// Flips one byte `after` bytes past the first time `name` appears in the
+/// volume `vol`: in a file's data, for the offsets the tests use.
+fn damage_after_name(vol: &Path, name: &[u8], after: usize) -> usize {
+    let mut bytes = fs::read(vol).unwrap();
+    let at = bytes
+        .windows(name.len())
+        .position(|w| w == name)
+        .unwrap_or_else(|| panic!("{} does not name the file", vol.display()))
+        + name.len()
+        + after;
+    bytes[at] ^= 0x55;
+    fs::write(vol, bytes).unwrap();
+    at
+}
+
+/// Flips the byte `at` of `data` where it is stored in `dir`'s volumes,
+/// which hold it as it is. Returns the data as it now reads.
+fn damage_stored(dir: &Path, data: &[u8], at: usize) -> Vec<u8> {
+    // Long enough to be found once only.
+    let probe = &data[at..at + 64];
+    let mut hits = 0;
+    for v in volumes(dir) {
+        let path = dir.join(v);
+        let mut bytes = fs::read(&path).unwrap();
+        if let Some(i) = bytes.windows(probe.len()).position(|w| w == probe) {
+            bytes[i] ^= 0x55;
+            fs::write(&path, bytes).unwrap();
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 1, "the stored data was not found once");
+    let mut damaged = data.to_vec();
+    damaged[at] ^= 0x55;
+    damaged
+}
+
+/// A finished run past damage: exit 6, every file of `files` but `damaged`
+/// byte for byte, `damaged` only under its `.damaged` name and listed, and
+/// every volume gone. `saved` is what the `.damaged` file must hold, where
+/// the test knows it.
+fn assert_skipped(
+    run: &Output,
+    archive: &Path,
+    out: &Path,
+    files: &Files,
+    damaged: &str,
+    saved: Option<&[u8]>,
+) {
+    let said = text(run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(
+        said.contains("1 entry is damaged in the archive")
+            && said.contains(&format!("{damaged}: ")),
+        "{said}"
+    );
+    let kept = out.join(format!("{damaged}.damaged"));
+    assert!(
+        !out.join(damaged).exists(),
+        "{damaged} is there under its own name"
+    );
+    let got = fs::read(&kept).unwrap_or_else(|e| panic!("{}: {e}", kept.display()));
+    assert!(!got.is_empty());
+    if let Some(saved) = saved {
+        assert!(got == saved, "{damaged}.damaged holds other bytes");
+    }
+    let list = fs::read_to_string(out.join(LIST))
+        .unwrap()
+        .replace('\\', "/");
+    assert!(list.contains(&format!("\n{damaged}: ")), "{list}");
+    assert_eq!(list.lines().skip(4).count(), 1, "{list}");
+    let mut rest = files.clone();
+    rest.remove(damaged);
+    for (name, data) in &rest {
+        let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(got == *data, "{name} differs from the archive");
+    }
+    let mut expected: Vec<String> = rest.keys().cloned().collect();
+    expected.extend([format!("{damaged}.damaged"), LIST.to_string()]);
+    expected.sort();
+    assert_eq!(
+        files_under(out, out),
+        expected,
+        "what is in the output folder"
+    );
+    assert_consumed(archive);
+    assert!(
+        volumes(archive.parent().unwrap()).is_empty(),
+        "no volume should be left"
+    );
+}
+
+/// Every file under `dir`, relative to `out`, with `/` separators, sorted.
+fn files_under(dir: &Path, out: &Path) -> Vec<String> {
+    let mut all = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            all.extend(files_under(&p, out));
+        } else {
+            all.push(
+                p.strip_prefix(out)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    all.sort();
+    all
+}
+
+/// Makes an archive in the folder it is given and returns its first volume.
+type Build<'a> = dyn Fn(&Path) -> PathBuf + 'a;
+
+/// A RAR 5 set made by RAR with a byte flipped in `name`, `after` bytes
+/// past its name in the volume `vol`.
+fn damaged_set(set: &str, vol: &str, name: &str, after: usize) -> impl Fn(&Path) -> PathBuf {
+    let (set, vol, name) = (set.to_string(), vol.to_string(), name.to_string());
+    move |d: &Path| {
+        let first = copy_set(&set, d);
+        damage_after_name(&d.join(&vol), name.as_bytes(), after);
+        first
+    }
+}
+
+/// Compressed files of a set made by RAR, one within a volume and one that
+/// spans four: with the flag each is saved as `.damaged`, listed, its
+/// volumes freed like the rest, every other file comes out byte for byte,
+/// and the run exits 6. Without it, damage stops the run with the file
+/// still in the archive.
 #[test]
-fn skip_damaged_is_refused_for_rar() {
+fn a_damaged_file_in_a_rar_set_is_saved_and_the_rest_come_out() {
+    for (vol, name) in [
+        ("set.part1.rar", "game/d.pak"),
+        ("set.part3.rar", "game/c.pak"),
+    ] {
+        let build = damaged_set("rar5", vol, name, 500);
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let out = tmp.path().join("out");
+
+        let stopped = extract_with(&archive, &out, None);
+        let said = text(&stopped);
+        assert_eq!(stopped.status.code(), Some(1), "{said}");
+        assert!(
+            said.contains(name) && said.contains("--skip-damaged"),
+            "{said}"
+        );
+        assert!(!out.join(name).exists());
+        assert!(!volumes(tmp.path()).is_empty());
+
+        let run = skip_with(&archive, &out, &[], &[]);
+        assert_skipped(&run, &archive, &out, &sample(), name, None);
+    }
+}
+
+/// Stored files in one volume and in a set written here, RAR 4 and RAR 5:
+/// the `.damaged` file holds every byte, the one that was flipped included,
+/// since UnRAR hands out the whole file before its checksum fails.
+#[test]
+fn a_damaged_stored_file_is_saved_whole_in_one_volume_and_in_a_set() {
+    const NAME: &str = "game/b.pak";
+    let files = sample();
+    for v in [Version::Five, Version::Four] {
+        for cap in [None, Some(16_384)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = write_rar(tmp.path(), v, &entries_of(&files), cap, Naming::Part);
+            let saved = damage_stored(tmp.path(), &files[NAME], 10_000);
+            let out = tmp.path().join("out");
+            let run = skip_with(&archive, &out, &[], &[]);
+            assert_skipped(&run, &archive, &out, &files, NAME, Some(&saved));
+        }
+    }
+}
+
+/// Killed around the commit of every file, then run again with the flag:
+/// the same output each time, the damaged file listed by the last run even
+/// when an earlier one committed it.
+#[test]
+fn a_crash_around_every_commit_resumes_to_the_same_result() {
+    let set = damaged_set("rar5", "set.part3.rar", "game/c.pak", 500);
+    let files = sample();
+    let single = |d: &Path| {
+        let archive = write_rar(d, Version::Five, &entries_of(&files), None, Naming::Old);
+        damage_stored(d, &files["game/b.pak"], 10_000);
+        archive
+    };
+    let cases: [(&Build<'_>, &str); 2] = [(&set, "game/c.pak"), (&single, "game/b.pak")];
+    for (build, name) in cases {
+        for point in ["after-extract", "after-journal"] {
+            for after in 0u32.. {
+                let tmp = TempDir::new().unwrap();
+                let archive = build(tmp.path());
+                let out = tmp.path().join("out");
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = skip_with(&archive, &out, &[], &crash);
+                if crashed.status.code() == Some(SKIPPED) {
+                    assert!(after > 0, "{point} never crashed");
+                    break;
+                }
+                assert!(!crashed.status.success(), "{}", text(&crashed));
+                let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+                assert_skipped(&run, &archive, &out, &files, name, None);
+            }
+        }
+    }
+}
+
+/// Encrypted RAR 5 proves the password for every file by its headers, so
+/// data that fails its checksum with that password is damage: saved and
+/// gone past like any other. A wrong password is still exit 5 with nothing
+/// touched.
+#[test]
+fn a_damaged_file_in_an_encrypted_rar5_set_is_saved_and_the_rest_come_out() {
+    let build = damaged_set("rar5-pw", "set.part1.rar", "game/d.pak", 500);
     let tmp = TempDir::new().unwrap();
-    let archive = copy_set("rar5", tmp.path());
+    let archive = build(tmp.path());
     let before = snapshot_dir(tmp.path());
     let out = tmp.path().join("out");
-    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let wrong = skip_with(&archive, &out, &["--password", "wrong"], &[]);
+    assert_eq!(wrong.status.code(), Some(5), "{}", text(&wrong));
+    assert_eq!(snapshot_dir(tmp.path()), before);
+    refused_untouched(tmp.path(), &wrong);
+
+    let run = skip_with(&archive, &out, &["--password", PW], &[]);
+    assert_skipped(&run, &archive, &out, &small(), "game/d.pak", None);
+}
+
+/// RAR 4 has no check value for the password, so in an encrypted file a
+/// wrong one cannot be told from damage: the flag is refused, saying so,
+/// with every volume as it was. Without it the archive extracts as always.
+#[test]
+fn skip_damaged_is_refused_for_encrypted_rar4() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar4-pw", tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
     for keep in [&[][..], &["--keep-archive"][..]] {
-        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
-        args.push("--skip-damaged");
-        args.extend(keep);
-        let run = hatchzip(&args, &[]);
-        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        let mut more = vec!["--password", PW];
+        more.extend(keep);
+        let run = skip_with(&archive, &out, &more, &[]);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(1), "{said}");
         assert!(
-            stderr(&run).contains("not available for RAR archives")
-                && stderr(&run).contains("Nothing was modified"),
-            "{}",
-            stderr(&run)
+            said.contains("RAR 4") && said.contains("Nothing was modified"),
+            "{said}"
         );
         assert_eq!(snapshot_dir(tmp.path()), before);
         refused_untouched(tmp.path(), &run);
     }
-    assert_ok(&extract(&archive, &out, &[]));
-    assert_tree(&out, &sample());
+    assert_ok(&extract_with(&archive, &out, Some(PW)));
+    assert_tree(&out, &small());
+}
+
+/// An undamaged set extracts with the flag as it does without it, exit 0
+/// and no list.
+#[test]
+fn an_undamaged_set_extracts_as_usual_with_the_flag() {
+    for set in ["rar5", "rar4"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        assert_ok(&skip_with(&archive, &out, &[], &[]));
+        assert_tree(&out, &sample());
+        assert_consumed(&archive);
+    }
 }
 
 #[test]

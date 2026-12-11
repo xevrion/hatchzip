@@ -836,7 +836,6 @@ impl Journal {
             || (version == SELECTED_IN_PLACE_VERSION && journal.keep)
             || (!names && journal.skip_damaged != skips)
             || (journal.skip_damaged && journal.replace.is_some())
-            || (journal.skip_damaged && journal.format == crate::archive::RAR)
             || (!journal.skip_damaged && !journal.damaged.is_empty())
             || journal.names.is_some() != names
             || journal.names == Some(NameEncoding::Cp437)
@@ -941,9 +940,6 @@ impl Journal {
     /// [`Journal::load`] would refuse in such a journal is refused here, so
     /// that none is ever written.
     pub(crate) fn allow_damaged(&mut self, paths: &Paths) -> Result<()> {
-        if self.format == crate::archive::RAR {
-            bail!("saving damaged entries is not available for RAR archives. Nothing was modified");
-        }
         // Its version records the volumes' places, and this one would
         // replace it.
         if self.selected_volumes() {
@@ -1641,21 +1637,23 @@ mod tests {
             );
             assert!(Journal::load(&write_with(&dir, DAMAGED_VERSION, &wrong)).is_err());
         }
-        // Never a RAR archive: neither read, nor allowed on one.
+        // A RAR archive like any other: read, and allowed on one. Which RAR
+        // archives may go past damage is the engine's to refuse, before a
+        // journal is written (`Job::skip_refusal`).
         let rar = write_with(&dir, DAMAGED_VERSION, r#","skip_damaged":true"#);
         let json = fs::read_to_string(&rar.journal).unwrap();
-        assert!(Journal::load(&rar).is_ok());
         fs::write(
             &rar.journal,
             json.replace(r#""format":"zip""#, r#""format":"rar""#),
         )
         .unwrap();
-        assert!(Journal::load(&rar).is_err());
+        let (journal, _) = Journal::load(&rar).unwrap();
+        assert!(journal.skip_damaged && journal.format == crate::archive::RAR);
         let (mut journal, _) = Journal::load(&write(&dir, VERSION)).unwrap();
         journal.format = crate::archive::RAR.to_string();
-        assert!(journal.allow_damaged(&paths).is_err());
-        assert!(!journal.skip_damaged);
-        assert_eq!(journal.version, VERSION);
+        journal.allow_damaged(&paths).unwrap();
+        assert!(journal.skip_damaged);
+        assert_eq!(journal.version, DAMAGED_VERSION);
         // Nor one that replaces files.
         let (mut journal, _) = Journal::load(&write_with(
             &dir,

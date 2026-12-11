@@ -47,10 +47,10 @@ use unrar_ng_sys as native;
 
 use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
-    Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded, Sink,
-    Stream, Unit, Worker, WrongPassword, is_symlink_mode, safe_path,
+    Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded,
+    Proof, Sink, Stream, Unit, UnitDamaged, Worker, WrongPassword, is_symlink_mode, safe_path,
 };
-use crate::platform;
+use crate::{engine, platform};
 
 pub use super::RAR as NAME;
 
@@ -1454,6 +1454,41 @@ impl Format for Rar {
         })
     }
 
+    /// UnRAR checks each file itself and says apart data that fails its
+    /// checksum or does not decode (`ERAR_BAD_DATA`) from a volume it could
+    /// not open or read, so that code is damage, and only that one. Not in
+    /// a solid archive, where every file after a damaged one is lost too,
+    /// and not in an encrypted file without a check value for the password,
+    /// where a wrong password fails the same way.
+    fn damage_proof(&self, unit: &Unit) -> Option<Proof> {
+        let f = self.files.get(unit.key)?;
+        let proven = !f.encrypted || self.proves_password(f);
+        // UnRAR reports data that ends early the same way as any other.
+        (!self.solid && proven).then_some(Proof { end: false })
+    }
+
+    fn skip_refusal(&self) -> Option<&'static str> {
+        let encrypted = || self.files.iter().filter(|f| f.encrypted && !f.dir);
+        if self.solid {
+            Some(
+                "this RAR archive is solid, so damage in one file leaves every file after it \
+                 undecodable, and there is no file after it to go on to",
+            )
+        } else if self.rar4 && encrypted().next().is_some() {
+            Some(
+                "the archive is encrypted with RAR 4, which records no check value for the \
+                 password, so in an encrypted file a wrong password cannot be told from damage",
+            )
+        } else if encrypted().any(|f| !self.proves_password(f)) {
+            Some(
+                "some encrypted files of this RAR archive carry no check value for the \
+                 password, so in them a wrong password cannot be told from damage",
+            )
+        } else {
+            None
+        }
+    }
+
     fn password_check(&self) -> PasswordCheck {
         let encrypted = || self.files.iter().filter(|f| f.encrypted && !f.dir);
         if !self.rar4 && encrypted().all(|f| f.check.is_some()) {
@@ -1473,6 +1508,14 @@ impl Format for Rar {
         } else {
             Err(WrongPassword.into())
         }
+    }
+}
+
+impl Rar {
+    /// The headers prove the password for the encrypted file `f`: RAR 5
+    /// keeps a check value for it, which UnRAR compares before decoding.
+    fn proves_password(&self, f: &File) -> bool {
+        !self.rar4 && f.check.is_some()
     }
 }
 
@@ -1558,8 +1601,14 @@ impl RarWorker<'_> {
             match (sunk, decoded) {
                 (Ok(()), r) => r,
                 // The sink failed on what the decoder reported; the
-                // decoder's error says more, such as a wrong password.
-                (Err(_), Err(e)) if decoder_failed => Err(e),
+                // decoder's error says more, such as a wrong password. Not
+                // where the sink took it for damage, which it either went
+                // past or reports as such.
+                (Err(e), Err(d))
+                    if decoder_failed && !engine::is_skipped(&e) && !engine::is_damage(&e) =>
+                {
+                    Err(d)
+                }
                 (Err(e), _) => Err(e),
             }
         })
@@ -1569,7 +1618,16 @@ impl RarWorker<'_> {
 /// What the decoder thread says about one file: its data, then the end.
 enum Msg {
     Data(Vec<u8>),
-    End(std::result::Result<(), String>),
+    End(std::result::Result<(), Ended>),
+}
+
+/// How UnRAR failed a file.
+struct Ended {
+    said: String,
+    /// It said the data is damaged (`ERAR_BAD_DATA`), which nothing else
+    /// it reports means: a volume it could not open or read has codes of
+    /// its own.
+    damaged: bool,
 }
 
 /// The data of one file as the decoder thread sends it.
@@ -1600,7 +1658,10 @@ impl Read for Chunks {
                 Ok(Msg::End(Err(e))) => {
                     self.done = true;
                     self.failed = true;
-                    return Err(io::Error::other(e));
+                    return Err(match e.damaged {
+                        true => io::Error::new(io::ErrorKind::InvalidData, UnitDamaged(e.said)),
+                        false => io::Error::other(e.said),
+                    });
                 }
                 Err(_) => {
                     self.done = true;
@@ -1861,10 +1922,16 @@ impl Session {
                 native::ERAR_BAD_DATA if rar4 && files[index].encrypted => {
                     Err(WrongPassword.into())
                 }
-                s => Err(failure(s, files[index].encrypted)),
+                s => Err(failure(
+                    s,
+                    files[index].encrypted && files[index].check.is_none(),
+                )),
             }
         });
-        let said = result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
+        let said = result.as_ref().map(|_| ()).map_err(|e| Ended {
+            said: format!("{e:#}"),
+            damaged: e.chain().any(|c| c.is::<BadData>()),
+        });
         // If the reader is gone it stopped on its own error, which it reports.
         let _ = tx.send(Msg::End(said));
         result.with_context(|| format!("decoding '{}'", files[index].name))
@@ -1988,6 +2055,7 @@ fn describe(code: c_int) -> &'static str {
     }
 }
 
+/// `encrypted` is a file whose password nothing but its data can prove.
 fn failure(code: c_int, encrypted: bool) -> anyhow::Error {
     match code {
         native::ERAR_MISSING_PASSWORD => PasswordNeeded.into(),
@@ -1995,9 +2063,28 @@ fn failure(code: c_int, encrypted: bool) -> anyhow::Error {
         native::ERAR_BAD_DATA if encrypted => {
             anyhow!("the data is damaged or fails its checksum, or the password is incorrect")
         }
+        native::ERAR_BAD_DATA => BadData.into(),
         c => anyhow!("{} (UnRAR error {c})", describe(c)),
     }
 }
+
+/// UnRAR said a file's data is damaged or fails its checksum, with a
+/// password its headers proved if it is encrypted.
+#[derive(Debug)]
+struct BadData;
+
+impl std::fmt::Display for BadData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} (UnRAR error {})",
+            describe(native::ERAR_BAD_DATA),
+            native::ERAR_BAD_DATA
+        )
+    }
+}
+
+impl std::error::Error for BadData {}
 
 /// Lists the set with UnRAR, continuations skipped, and checks that it reads
 /// every file the way HatchZip does. Extraction finds each file by the name
@@ -2043,6 +2130,64 @@ fn check_with_unrar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::{Fault, read_fault};
+
+    /// What a sink reads from the decoder thread once UnRAR ended a file with
+    /// `code`, for a file whose password the headers prove or that has none.
+    fn read_after(code: c_int) -> io::Error {
+        let (tx, rx) = sync_channel(2);
+        let e = failure(code, false);
+        let ended = Ended {
+            said: format!("{e:#}"),
+            damaged: e.chain().any(|c| c.is::<BadData>()),
+        };
+        tx.send(Msg::Data(vec![7; 3])).unwrap();
+        tx.send(Msg::End(Err(ended))).unwrap();
+        let mut data = Chunks {
+            rx,
+            buf: Vec::new(),
+            at: 0,
+            done: false,
+            failed: false,
+        };
+        let mut got = [0; 8];
+        assert_eq!(
+            data.read(&mut got).unwrap(),
+            3,
+            "the data before the failure"
+        );
+        data.read(&mut got).unwrap_err()
+    }
+
+    /// Only data UnRAR calls damaged is damage. A volume it could not open
+    /// or read, memory it could not get or anything else stops the run as
+    /// the error it is, with nothing saved as damaged and nothing cut.
+    #[test]
+    fn only_unrars_bad_data_code_is_damage() {
+        let proof = Proof { end: true };
+        let e = read_after(native::ERAR_BAD_DATA);
+        assert_eq!(read_fault(&e, proof), Some(Fault::UnitChecksum), "{e}");
+        for code in [
+            native::ERAR_EREAD,
+            native::ERAR_EOPEN,
+            native::ERAR_BAD_ARCHIVE,
+            native::ERAR_NO_MEMORY,
+            native::ERAR_UNKNOWN_FORMAT,
+            native::ERAR_ECREATE,
+            native::ERAR_ECLOSE,
+            native::ERAR_EWRITE,
+            native::ERAR_SMALL_BUF,
+            native::ERAR_EREFERENCE,
+            native::ERAR_LARGE_DICT,
+            native::ERAR_UNKNOWN,
+        ] {
+            let e = read_after(code);
+            assert_eq!(read_fault(&e, proof), None, "UnRAR error {code}: {e}");
+        }
+        // In a file the password of which only its data can prove, the
+        // same code may mean a wrong password.
+        assert!(!failure(native::ERAR_BAD_DATA, true).is::<BadData>());
+    }
 
     /// A check value made by RAR 6.24 for the password "secret", copied from
     /// the encryption record of `crates/cli/tests/fixtures/rar/rar5-pw`.
