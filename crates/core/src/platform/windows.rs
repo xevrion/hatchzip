@@ -1153,20 +1153,37 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     let mut part = link.as_os_str().to_owned();
     part.push(".hatchzip-part");
     let part = std::path::PathBuf::from(part);
-    // A file already at the part name was not made here. Another extraction
-    // into this folder may be writing under it, so it is never removed.
+    let text = target.to_string_lossy();
+    // What a crashed run left is a file holding the start of the text. Any
+    // other file at the name can be one another extraction into this folder
+    // is writing, and is never removed or written to.
+    if let Ok(meta) = fs::symlink_metadata(&part) {
+        let leftover = meta.is_file()
+            && meta.len() <= text.len() as u64
+            && fs::read(&part).is_ok_and(|b| text.as_bytes().starts_with(&b));
+        if !leftover {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} is in the way of this link, and it does not hold the start of its \
+                     target. Move it, then run the extraction again",
+                    part.display()
+                ),
+            ));
+        }
+        fs::remove_file(&part)?;
+    }
     let mut file = create_new_no_follow(&part).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => io::Error::new(
             e.kind(),
             format!(
-                "{} already exists, and HatchZip does not replace a file it did not create. \
-                 Move it, then run the extraction again",
+                "{} appeared while the link was being made, so it was left in place. Run again",
                 part.display()
             ),
         ),
         _ => e,
     })?;
-    let written = io::Write::write_all(&mut file, target.to_string_lossy().as_bytes());
+    let written = io::Write::write_all(&mut file, text.as_bytes());
     drop(file);
     if let Err(e) = written {
         let _ = fs::remove_file(&part);

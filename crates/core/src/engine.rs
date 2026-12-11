@@ -2783,6 +2783,12 @@ impl OpenFile {
 /// is not held in memory: the copy fallback for hard links makes a file
 /// that is the run's own without sharing its index.
 fn same_content(a: &Path, b: &Path) -> bool {
+    holds_start_of(a, b, true)
+}
+
+/// Whether the file at `a` holds the first bytes of the one at `b`, or with
+/// `whole`, all of them and nothing more.
+fn holds_start_of(a: &Path, b: &Path, whole: bool) -> bool {
     use std::io::Read;
 
     let (mut fa, mut fb) = match (fs::File::open(a), fs::File::open(b)) {
@@ -2793,7 +2799,7 @@ fn same_content(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => (a.len(), b.len()),
         _ => return false,
     };
-    if la != lb {
+    if la > lb || (whole && la != lb) {
         return false;
     }
     // A short read is not a difference: both buffers are filled before
@@ -2812,19 +2818,32 @@ fn same_content(a: &Path, b: &Path) -> bool {
     }
     let (mut ba, mut bb) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
     loop {
-        let na = match fill(&mut fa, &mut ba) {
-            Ok(n) => n,
-            Err(_) => return false,
+        let Ok(na) = fill(&mut fa, &mut ba) else {
+            return false;
         };
-        let nb = match fill(&mut fb, &mut bb) {
-            Ok(n) => n,
-            Err(_) => return false,
+        // As much of `b` as `a` gave, so `b` may go on past `a`'s end.
+        let Ok(nb) = fill(&mut fb, &mut bb[..na]) else {
+            return false;
         };
         if na != nb || ba[..na] != bb[..nb] {
             return false;
         }
         if na == 0 {
-            return true;
+            return !whole || fill(&mut fb, &mut bb[..1]).is_ok_and(|n| n == 0);
+        }
+    }
+}
+
+/// Copies in 1 MiB reads: `io::copy` reads 8 KiB at a time on some systems,
+/// slow for a large file on the FAT32 and exFAT drives that need the copy.
+fn copy_in_chunks(from: &mut File, to: &mut File) -> io::Result<()> {
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n])?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
 }
@@ -5257,20 +5276,34 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             // file.
             Err(_) => {
                 let part = part_path(&path);
-                // Whatever is at the part name was not made here: another
-                // extraction into this folder may be writing a file under
-                // it, and it can be the only copy of bytes that run already
-                // cut from its archive. It is never removed or written to.
+                // A copy a crashed run left: a file of its own that holds the
+                // start of the target. Anything else at the name can be a
+                // file another extraction into this folder is writing, the
+                // only copy of bytes it already cut from its archive, and is
+                // never removed or written to.
+                if let Ok(meta) = fs::symlink_metadata(&part) {
+                    let leftover = meta.is_file()
+                        && !platform::same_file(&part, &target)
+                        && holds_start_of(&part, &target, false);
+                    if !leftover {
+                        bail!(
+                            "{} is in the way of the copy made for this hard link, and it does \
+                             not hold the start of {}. Move it, then run the extraction again",
+                            part.display(),
+                            target.display()
+                        );
+                    }
+                    fs::remove_file(&part).with_context(|| {
+                        format!("removing the unfinished copy {}", part.display())
+                    })?;
+                }
                 let mut file = create_part(&part)?;
                 let copied = fs::File::open(&target)
-                    .and_then(|mut from| io::copy(&mut from, &mut file))
+                    .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
                     // Linux flushes the copy with its folder's `syncfs`.
-                    .and_then(|_| match platform::SYNC_EACH_FILE {
+                    .and_then(|()| match platform::SYNC_EACH_FILE {
                         true => file.sync_all(),
                         false => Ok(()),
-                    })
-                    .and_then(|()| {
-                        fs::set_permissions(&part, fs::metadata(&target)?.permissions())
                     });
                 drop(file);
                 if let Err(e) = copied
@@ -5289,6 +5322,11 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                         )
                     });
                 }
+                // Only now: on Windows a read-only part could not have been
+                // removed after a failed rename.
+                fs::metadata(&target)
+                    .and_then(|m| fs::set_permissions(&path, m.permissions()))
+                    .with_context(|| format!("setting the permissions of {}", path.display()))?;
             }
         }
     } else {
@@ -7527,7 +7565,7 @@ mod space_errors {
 
 #[cfg(test)]
 mod link_tests {
-    use super::same_content;
+    use super::{holds_start_of, same_content};
 
     /// A hard link's copy fallback (FAT32, exFAT) makes a file whose bytes
     /// are the target's but whose index is its own: equal bytes count as
@@ -7543,5 +7581,28 @@ mod link_tests {
         assert!(!same_content(&a, &b));
         std::fs::write(&b, b"same bytez").unwrap();
         assert!(!same_content(&a, &b));
+    }
+
+    /// What a copy that stopped partway left is the start of its target,
+    /// down to nothing at all; one byte off, or one too many, is not.
+    #[test]
+    fn an_unfinished_copy_holds_the_start_of_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, target) = (dir.path().join("part"), dir.path().join("target"));
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&target, &data).unwrap();
+        for n in [0, 1, 65_536, 100_000, data.len()] {
+            std::fs::write(&part, &data[..n]).unwrap();
+            assert!(holds_start_of(&part, &target, false), "{n} bytes");
+            assert_eq!(holds_start_of(&part, &target, true), n == data.len());
+        }
+        let mut off = data[..100_000].to_vec();
+        off[99_999] ^= 1;
+        std::fs::write(&part, &off).unwrap();
+        assert!(!holds_start_of(&part, &target, false));
+        let mut longer = data.clone();
+        longer.push(0);
+        std::fs::write(&part, &longer).unwrap();
+        assert!(!holds_start_of(&part, &target, false));
     }
 }

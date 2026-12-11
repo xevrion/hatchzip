@@ -1155,16 +1155,77 @@ fn a_file_at_a_pending_links_part_name_is_refused() {
 #[test]
 fn a_link_copy_leaves_a_part_file_it_did_not_create() {
     let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let part = out.join("h.hatchzip-part");
+    fs::write(&part, b"bytes only the other run has").unwrap();
+
+    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
+    let run = extract(&archive, &out, &copy);
+    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("h.hatchzip-part is in the way"), "{stderr}");
+    assert_eq!(fs::read(&part).unwrap(), b"bytes only the other run has");
+    assert!(!out.join("h").exists());
+
+    // Once that file is gone, the same command makes the copy.
+    let kept = tmp.path().join("kept");
+    fs::rename(&part, &kept).unwrap();
+    assert_ok(&extract(&archive, &out, &copy));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!part.exists());
+    assert_eq!(fs::read(&kept).unwrap(), b"bytes only the other run has");
+}
+
+/// A run that stopped partway through the copy leaves the start of the
+/// target under the part name. That is the run's own, and the next run
+/// replaces it with a whole copy instead of stopping for good.
+#[test]
+fn an_unfinished_link_copy_is_made_again() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let part = out.join("h.hatchzip-part");
+    for written in [0, 70_000, linked_bytes().len()] {
+        fs::write(&part, &linked_bytes()[..written]).unwrap();
+        let copy = [
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_FAIL_LINK_FLUSH", "1"),
+        ];
+        // The flush knob stops the run after the copy, so each leftover
+        // is met by a run that has links still to make.
+        let run = extract(&archive, &out, &copy);
+        assert!(!run.status.success(), "{run:?}");
+        assert!(
+            !part.exists(),
+            "the leftover of {written} bytes was not taken"
+        );
+        assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+        fs::remove_file(out.join("h")).unwrap();
+    }
+    fs::write(&part, &linked_bytes()[..70_000]).unwrap();
+    assert_ok(&extract(&archive, &out, &[("HATCHZIP_NO_HARD_LINKS", "1")]));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!part.exists());
+    assert!(!archive.exists());
+}
+
+fn linked_bytes() -> Vec<u8> {
+    (0..200_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+/// A tar with `h` a hard link to `a.bin`, extracted until a crash after the
+/// first commit, so links are still to make.
+fn crashed_before_links(dir: &Path) -> (PathBuf, PathBuf) {
+    let data = linked_bytes();
     let archive = write(
-        tmp.path(),
+        dir,
         "links.tar",
         tar_bytes(&[
-            Tar::File("a.txt", b"a\n"),
+            Tar::File("a.bin", &data),
             Tar::File("b.txt", b"b\n"),
-            Tar::HardLink("h", "a.txt"),
+            Tar::HardLink("h", "a.bin"),
         ]),
     );
-    let out = tmp.path().join("out");
+    let out = dir.join("out");
     let crashed = extract(
         &archive,
         &out,
@@ -1176,27 +1237,7 @@ fn a_link_copy_leaves_a_part_file_it_did_not_create() {
     );
     assert!(!crashed.status.success(), "{crashed:?}");
     assert!(side_files(&archive)[0].exists());
-    let part = out.join("h.hatchzip-part");
-    fs::write(&part, b"bytes only the other run has").unwrap();
-
-    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
-    let run = extract(&archive, &out, &copy);
-    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
-    assert!(!run.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("h.hatchzip-part already exists"),
-        "{stderr}"
-    );
-    assert_eq!(fs::read(&part).unwrap(), b"bytes only the other run has");
-    assert!(!out.join("h").exists());
-
-    // Once that file is gone, the same command makes the copy.
-    let kept = tmp.path().join("kept");
-    fs::rename(&part, &kept).unwrap();
-    assert_ok(&extract(&archive, &out, &copy));
-    assert_eq!(fs::read(out.join("h")).unwrap(), b"a\n");
-    assert!(!part.exists());
-    assert_eq!(fs::read(&kept).unwrap(), b"bytes only the other run has");
+    (archive, out)
 }
 
 /// One name past 255 bytes, counting the `.hatchzip-part` it is written
