@@ -1319,6 +1319,45 @@ fn a_big_stored_file_frees_space_as_it_goes() {
     }
 }
 
+/// A big stored file in one volume is streamed by the engine, not decoded
+/// by UnRAR, and its CRC-32 checked as it goes. Damaged past its first
+/// resume points, it is saved whole as `.damaged` with the flag, as a
+/// streamed ZIP entry is, and a crash inside it resumes to the same result.
+#[test]
+fn a_damaged_big_stored_file_is_saved_while_it_is_streamed() {
+    const NAME: &str = "game/huge.bin";
+    let mut files = small();
+    files.insert(NAME.into(), noise(8_000_000, 11));
+    let env = [
+        ("HATCHZIP_STREAM_STEP", "1048576"),
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+    ];
+    for crash in [None, Some(("stream-after-punch", "2"))] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_rar(
+            tmp.path(),
+            Version::Five,
+            &entries_of(&files),
+            None,
+            Naming::Old,
+        );
+        let saved = damage_stored(tmp.path(), &files[NAME], 6_000_000);
+        let out = tmp.path().join("out");
+        if let Some((point, after)) = crash {
+            let mut knobs = env.to_vec();
+            knobs.extend([
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ]);
+            let crashed = skip_with(&archive, &out, &[], &knobs);
+            assert!(!crashed.status.success(), "{}", text(&crashed));
+            assert_ne!(crashed.status.code(), Some(SKIPPED), "{}", text(&crashed));
+        }
+        let run = skip_with(&archive, &out, &[], &env);
+        assert_skipped(&run, &archive, &out, &files, NAME, Some(&saved));
+    }
+}
+
 // -- Passwords -------------------------------------------------------------------
 
 const PW: &str = "secret";
