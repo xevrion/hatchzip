@@ -9,6 +9,11 @@ import dev.hatchzip.app.engine.UnfinishedRun
  * An unfinished run of the same document keeps the folder it started in. Any
  * other folder already there gets a number, `photos (2)`, so a new
  * extraction never mixes its files into one it did not make.
+ *
+ * [exists] is a hint, not the last word: through scoped storage the app does
+ * not see files other apps made in Download, so a file named like the folder
+ * can be missed here. The engine checks the folder it is given before the
+ * archive is touched (the bridge, like session::retarget on the desktop).
  */
 class OutputFolder(private val parent: String, private val exists: (String) -> Boolean) {
     fun choose(documentUri: String, displayName: String, runs: List<UnfinishedRun>): String {

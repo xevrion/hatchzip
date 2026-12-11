@@ -9,7 +9,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
 /**
@@ -21,6 +23,10 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class CheckTest {
+    // A stuck picker or screen fails the test instead of hanging the job.
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(120)
+
     @Test
     fun anArchiveThatFits() {
         val output = pickAndCheck("fits.zip", fakeFreeBytes = null, verdict = "Fits", shot = "check-fits")
