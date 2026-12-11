@@ -4686,15 +4686,25 @@ impl Run<'_> {
         let storage = Arc::try_unwrap(storage)
             .map_err(|_| anyhow!("archive still in use at the end of extraction"))?;
         if journal.leave_archive {
+            // A name given to it during the run is not the archive's to
+            // lose: emptying the file would empty it there too. Asked of the
+            // handle the run holds, before anything is cut.
+            if let Some(path) = storage.hard_linked() {
+                bail!(
+                    "every entry is extracted, but {} has another hard link now, which emptying \
+                     it would empty as well. Remove the other name, then continue the extraction",
+                    path.display()
+                );
+            }
             // The front end deletes it; what is left of it goes now, and is
             // flushed, so the journal's word that it holds nothing is true.
-            // It is one file (see `Journal::create`), which `cut_to` cuts
-            // through the handle the run holds.
+            // It is one file (see `Journal::create`), cut and flushed through
+            // the handle the run holds: the last commit may have cut it to
+            // nothing already without a flush, and a front end holding only
+            // a descriptor has no name to open it by again.
             storage.cut_to(0).context("emptying the archive")?;
+            storage.sync_first().context("emptying the archive")?;
             drop(storage);
-            // The last commit may have cut it to nothing already, without a
-            // flush, and then `cut_to` has nothing to do.
-            empty_archive(&journal)?;
             return mark_emptied(&mut journal, &paths).map(|()| done);
         }
         // What is left is at most a self-extractor stub in front of the
@@ -4752,13 +4762,24 @@ pub fn finish_emptied(paths: &Paths) -> Result<()> {
             paths.archive.display()
         );
     }
+    // Gone, or an empty file of its own at its name; anything else, or a
+    // name that can't be looked at, is not the front end's deletion.
     for (part, _) in journal.active_parts() {
-        if fs::metadata(part).is_ok_and(|m| m.len() > 0) {
-            bail!(
-                "{} still holds data. Delete it, then finish the extraction. Nothing was \
-                 modified",
+        match fs::symlink_metadata(part) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(m) if m.is_file() && m.len() == 0 => {}
+            Ok(_) => bail!(
+                "{} is still there. Delete it, then finish the extraction. Nothing was modified",
                 part.display()
-            );
+            ),
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "checking that {} was deleted. Nothing was modified",
+                        part.display()
+                    )
+                });
+            }
         }
     }
     paths.remove()
