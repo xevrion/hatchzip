@@ -1368,18 +1368,21 @@ def drive_tar_links_and_stray_part(r: Run) -> dict:
     part.write_bytes(theirs)
     copy = {"HATCHZIP_NO_HARD_LINKS": "1"}
     run = r.run("resume with no hard links, the part name taken", cmd, env_extra=copy, expect=(1,))
-    r.check("the run names the file at the part name", f"{Path(link).name}.hatchzip-part already exists" in run.stderr, run.stderr[-600:])
+    r.check("the run names the file at the part name", f"{Path(link).name}.hatchzip-part is in the way" in run.stderr, run.stderr[-600:])
     r.check("the file at the part name is unchanged", part.exists() and part.read_bytes() == theirs)
     r.check("the link was not made", not (r.out / link).exists())
     kept = r.work / "theirs.bin"
     part.rename(kept)
+    # What a run stopped partway through the copy leaves: the start of the
+    # target. That one is the run's own and is replaced.
+    part.write_bytes((r.src / "data/random2.bin").read_bytes()[:300_000])
     r.run("resume with no hard links, the part name free", cmd, env_extra=copy)
     r.check("archive is gone after the resume", not archive.exists())
     r.check("no progress files left", progress_files(archive) == [], progress_files(archive))
     r.check("the other file was never touched", kept.read_bytes() == theirs)
     out_link, out_target = r.out / link, r.out / "data/random2.bin"
     r.check("the link was made as a copy, not a hard link", out_link.exists() and out_link.stat().st_ino != out_target.stat().st_ino)
-    r.check("no part file left", not part.exists())
+    r.check("no part file left: the unfinished copy was replaced", not part.exists())
     links = compare_trees(r.src, r.out)
     r.check("output equals the generating files byte for byte", links["identical"], {k: links[k] for k in ("missing", "extra", "differ")})
     r.save("output-manifest.txt", manifest(r.out))
@@ -1407,7 +1410,7 @@ def drive_tar_links_and_stray_part(r: Run) -> dict:
         ("extract the set with a stray fifth part", [hz, "extract", first, "-o", out2, "-y", "--keep-free", "1MB"]),
     ]:
         run = r.run(name, argv, expect=(1,))
-        r.check(f"{name}: refused, naming the stray part", "game.tar.005 is named as a part" in run.stderr and "Nothing was modified" in run.stderr, run.stderr[-600:])
+        r.check(f"{name}: refused, naming the stray part", "game.tar.005 is named as a part" in run.stderr and "holds data after the tar's end" in run.stderr and "Nothing was modified" in run.stderr, run.stderr[-600:])
     after = {p.name: sha256_file(p) for p in parts + [stray] if p.exists()}
     r.check("every part and the stray file are unchanged", after == before, after)
     r.check("nothing was extracted", not out2.exists())
