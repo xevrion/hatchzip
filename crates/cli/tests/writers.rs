@@ -114,7 +114,9 @@ fn parts_left(out: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn several_writers_extract_solid_blocks_byte_for_byte() {
-    for writers in ["4", "2", "off"] {
+    // Two blocks with large files get writers only from 3 on; one block
+    // alone gets them from 2.
+    for writers in ["4", "off"] {
         let tmp = scratch();
         let (archive, files) = two_blocks(tmp.path());
         let out = tmp.path().join("out");
@@ -122,6 +124,51 @@ fn several_writers_extract_solid_blocks_byte_for_byte() {
         assert_tree(&out, &files);
         assert_consumed(&archive);
     }
+    let tmp = scratch();
+    let files = block_files("a", 5, 40);
+    let archive = solid_7z(tmp.path(), &[&files]);
+    let out = tmp.path().join("out");
+    // The crash point is met only where a writer finishes a file.
+    let crashed = run(
+        &archive,
+        &out,
+        &["--writers", "2"],
+        &[("HATCHZIP_CRASH_AT", "writers-in-flight")],
+    );
+    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    assert_ok(&run(&archive, &out, &["--writers", "2"], &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A part file that appears at an entry's name during the run, after the
+/// check before it, stops it as it does on the decoder's thread, and is left
+/// as it was, also when the decoder has more of the file to hand over than
+/// its writer would take in before failing.
+#[test]
+fn a_part_file_that_appears_is_left_alone() {
+    let tmp = scratch();
+    let mut files = Files::new();
+    for i in 0..3 {
+        files.insert(format!("game/a/big{i}.bin"), noise(6_000_000, 50 + i));
+    }
+    let archive = solid_7z(tmp.path(), &[&files]);
+    let out = tmp.path().join("out");
+    let stopped = run(
+        &archive,
+        &out,
+        &["--writers", "4"],
+        &[("HATCHZIP_PART_APPEARS", "big1.bin")],
+    );
+    let said = text(&stopped);
+    assert_eq!(stopped.status.code(), Some(1), "{said}");
+    assert!(said.contains("already exists"), "{said}");
+    let theirs = out.join("game/a/big1.bin.hatchzip-part");
+    assert_eq!(fs::read(&theirs).unwrap(), b"not this run's");
+    fs::remove_file(&theirs).unwrap();
+    assert_ok(&run(&archive, &out, &["--writers", "4"], &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
 }
 
 #[test]
@@ -129,7 +176,7 @@ fn the_flag_takes_auto_off_or_a_count() {
     let tmp = scratch();
     let (archive, _) = two_blocks(tmp.path());
     let out = tmp.path().join("out");
-    for wrong in ["1x", "17", "-2"] {
+    for wrong in ["1x", "17", "0.5"] {
         let refused = run(&archive, &out, &["--writers", wrong], &[]);
         assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
     }

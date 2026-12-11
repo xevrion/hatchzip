@@ -23,7 +23,7 @@
 //! batch can be flushed, read back and journaled.
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
@@ -109,8 +109,21 @@ struct Task {
     held: SyncSender<()>,
 }
 
-/// The first failure of any writer, with the entry it was writing.
-type Failure = Mutex<Option<(PathBuf, anyhow::Error)>>;
+/// What the writers failed at.
+#[derive(Default)]
+struct Failures {
+    /// Each failure with the entry it happened to, until it is returned.
+    list: Vec<(PathBuf, anyhow::Error)>,
+    /// The kind of the first, for errors that stand in for it: a full disk
+    /// stays a full disk whichever error the batch stops with.
+    kind: Option<io::ErrorKind>,
+}
+
+type Failure = Mutex<Failures>;
+
+fn failures(failed: &Failure) -> std::sync::MutexGuard<'_, Failures> {
+    failed.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The decoder's side of the writers.
 pub(crate) struct Pool<'a> {
@@ -134,7 +147,7 @@ pub(crate) struct Handle<'a> {
 pub(crate) fn run<R>(width: usize, job: &Job, body: impl FnOnce(&Pool) -> Result<R>) -> Result<R> {
     let (tasks, queue) = mpsc::sync_channel::<Task>(0);
     let queue = Mutex::new(queue);
-    let failed: Failure = Mutex::new(None);
+    let failed: Failure = Mutex::default();
     let (result, panicked) = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..width)
             .map(|_| scope.spawn(|| writer(&queue, &failed, job)))
@@ -153,7 +166,8 @@ pub(crate) fn run<R>(width: usize, job: &Job, body: impl FnOnce(&Pool) -> Result
         }
         (result, panicked)
     });
-    if let Some((path, e)) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+    let left = failed.into_inner().unwrap_or_else(|e| e.into_inner()).list;
+    if let Some((path, e)) = left.into_iter().next() {
         return Err(e.context(format!("extracting '{}'", path.display())));
     }
     if panicked {
@@ -177,9 +191,10 @@ impl Pool<'_> {
         flush: bool,
     ) -> Result<Handle<'_>> {
         // A file whose writer failed stops the batch anyway; nothing more
-        // is started behind it.
-        if self.has_failed() {
-            return Err(self.failure(&item.path));
+        // is started behind it. The failure itself is left for its own
+        // file, or for `run`.
+        if let Some(kind) = self.failed_as() {
+            return Err(earlier(kind));
         }
         let (chunks, rx) = mpsc::sync_channel(DEPTH);
         let (held, held_rx) = mpsc::sync_channel(1);
@@ -205,27 +220,30 @@ impl Pool<'_> {
         })
     }
 
-    fn has_failed(&self) -> bool {
-        self.failed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-    }
-
-    fn failure(&self, path: &Path) -> anyhow::Error {
-        take_failure(self.failed, path)
+    /// Whether a writer failed, and the kind of its error if it was one of
+    /// the system's.
+    fn failed_as(&self) -> Option<Option<io::ErrorKind>> {
+        let f = failures(self.failed);
+        (!f.list.is_empty()).then_some(f.kind)
     }
 }
 
-/// The writers' failure, taken so that it is returned once. Context names
-/// the file it happened to when that is not `path`, which the caller names.
+/// An error standing in for a writer's failure that another file returns.
+fn earlier(kind: Option<io::ErrorKind>) -> anyhow::Error {
+    const WHAT: &str = "an earlier file of this batch could not be written";
+    match kind {
+        Some(kind) => io::Error::new(kind, WHAT).into(),
+        None => anyhow!(WHAT),
+    }
+}
+
+/// The failure of the writer of `path`, taken so that it is returned once,
+/// by the caller, which names the file.
 fn take_failure(failed: &Failure, path: &Path) -> anyhow::Error {
-    match failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        Some((at, e)) if at == path => e,
-        Some((at, e)) => e.context(format!("extracting '{}'", at.display())),
-        // Another file's failure was taken already, and is what the batch
-        // stops with.
-        None => anyhow!("an earlier file of this batch could not be written"),
+    let mut f = failures(failed);
+    match f.list.iter().position(|(at, _)| at == path) {
+        Some(i) => f.list.remove(i).1,
+        None => earlier(f.kind),
     }
 }
 
@@ -251,17 +269,18 @@ impl Handle<'_> {
     }
 
     /// Waits until the writer has written everything sent and closed the
-    /// file under its part name, which is then the caller's. An error is the
-    /// writer's own failure, which removed the part file.
-    pub(crate) fn hold(self) -> Result<()> {
+    /// file under its part name. `true`: the part file is the caller's now.
+    /// `false`: the writer failed first, and the error the caller holds is
+    /// its own; it removed the part file if it had created one, and only
+    /// then. An error is the writer's failure, met here.
+    pub(crate) fn hold(self) -> Result<bool> {
         if self.gone {
-            // The error the caller holds is the writer's.
-            return Ok(());
+            return Ok(false);
         }
         if self.chunks.send(Msg::Hold).is_err() || self.held.recv().is_err() {
             return Err(take_failure(self.failed, &self.path));
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -285,10 +304,14 @@ fn writer(queue: &Mutex<Receiver<Task>>, failed: &Failure, job: &Job) {
             return;
         };
         let fail = |e: anyhow::Error| {
-            let mut first = failed.lock().unwrap_or_else(|e| e.into_inner());
-            if first.is_none() {
-                *first = Some((task.item.path.clone(), e));
+            let mut f = failures(failed);
+            if f.kind.is_none() {
+                f.kind = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<io::Error>())
+                    .map(io::Error::kind);
             }
+            f.list.push((task.item.path.clone(), e));
         };
         match write(&task, job) {
             Ended::Done(Ok(())) => {}
@@ -308,6 +331,7 @@ fn writer(queue: &Mutex<Receiver<Task>>, failed: &Failure, job: &Job) {
 /// flush where each file is flushed, then name it. Only a part file this
 /// created is removed when it fails.
 fn write(task: &Task, job: &Job) -> Ended {
+    part_appears_for_test(task);
     let created = task
         .dest
         .parent()
@@ -343,14 +367,28 @@ fn write(task: &Task, job: &Job) -> Ended {
     Ended::Dropped
 }
 
+/// Lets the test suite put another program's file at a part file's name
+/// just before its writer creates it, which the check before the run can't
+/// see: `HATCHZIP_PART_APPEARS=<file name>`. Debug builds only.
+fn part_appears_for_test(task: &Task) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(name) = std::env::var_os("HATCHZIP_PART_APPEARS")
+        && task.dest.file_name() == Some(&name)
+    {
+        let _ = fs::write(&task.part, b"not this run's");
+    }
+}
+
 /// Lets the test suite fail a writer as a full disk would, at the file
 /// named `HATCHZIP_WRITER_FULL`. Debug builds only.
-fn full_for_test(task: &Task) -> Option<std::io::Error> {
+fn full_for_test(task: &Task) -> Option<io::Error> {
     if !cfg!(debug_assertions) {
         return None;
     }
     let name = std::env::var_os("HATCHZIP_WRITER_FULL")?;
-    (task.dest.file_name() == Some(&name)).then(|| std::io::ErrorKind::StorageFull.into())
+    (task.dest.file_name() == Some(&name)).then(|| io::ErrorKind::StorageFull.into())
 }
 
 fn finish(file: File, task: &Task, job: &Job) -> Result<()> {

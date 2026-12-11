@@ -4245,7 +4245,8 @@ impl Run<'_> {
     /// which they do in a format decoded on one thread and in a unit
     /// holding several, such as a solid 7z block. A batch of several units
     /// is decoded on as many threads, each writing its own files, so it
-    /// only gets writers while it has fewer units than writers.
+    /// only gets writers while fewer of its units than writers hold large
+    /// files.
     fn writers_for(&self, batch: &[Unit], out: &Path) -> usize {
         let width = self.job.writers.width(out);
         if width < 2 {
@@ -4259,7 +4260,10 @@ impl Run<'_> {
         };
         let worth = match self.job.format.serial() {
             true => batch.iter().map(large).sum::<usize>() >= 2,
-            false => batch.len() < width && batch.iter().any(|u| large(u) >= 2),
+            false => {
+                let heavy = batch.iter().filter(|u| large(u) > 0).count();
+                heavy < width && batch.iter().any(|u| large(u) >= 2)
+            }
         };
         if worth { width } else { 0 }
     }
@@ -5669,12 +5673,14 @@ impl DiskSink<'_> {
                 self.wrote(item, &tally);
                 Ok(())
             }
-            Err(e) => {
-                // A failure of the writer's own comes first: it removed
-                // the part file, and nothing of the entry is kept.
-                file.hold()?;
-                self.failed(index, item, e, &tally, dest, part)
-            }
+            // Once the writer let go of the part file, the failure is dealt
+            // with as on this thread. One of the writer's own comes first:
+            // nothing of the entry is kept, and a part file it did not
+            // create, one that was in the way, is not touched.
+            Err(e) => match file.hold()? {
+                true => self.failed(index, item, e, &tally, dest, part),
+                false => Err(e),
+            },
         }
     }
 
