@@ -2523,7 +2523,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             ui.invoke_password_ok("secret".into());
         }
     };
-    main_window::answer_rar_picker(|_| None);
+    main_window::answer_part_picker(|_| None);
     open();
     let weak = ui.as_weak();
     wait_until("the cancelled volume picker", move || {
@@ -2534,7 +2534,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let second = first_choice.path().join("set.part2.rar");
     if !encrypted {
         let first_pick = second.clone();
-        main_window::answer_rar_picker(move |expected| {
+        main_window::answer_part_picker(move |expected| {
             // The first pick is right. Give the same file for the next slot.
             assert!(expected.ends_with("set.part2.rar") || expected.ends_with(last_choice));
             Some(first_pick.clone())
@@ -2549,7 +2549,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         let wrong_folder = tempfile::tempdir().unwrap();
         let wrong_volume = wrong_folder.path().join(last_choice);
         std::fs::copy(&archive, &wrong_volume).unwrap();
-        main_window::answer_rar_picker(move |expected| {
+        main_window::answer_part_picker(move |expected| {
             assert!(expected.ends_with(last_choice), "the earlier pick was lost");
             Some(wrong_volume.clone())
         });
@@ -2568,7 +2568,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let asked = requests.clone();
     let last = second_choice.path().join(last_choice);
     let selected = [second.clone(), last.clone()];
-    main_window::answer_rar_picker(move |expected| {
+    main_window::answer_part_picker(move |expected| {
         let name = expected.file_name().unwrap().to_str().unwrap();
         asked.borrow_mut().push(name.to_string());
         match name {
@@ -2595,7 +2595,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     };
     assert_eq!(*requests.borrow(), expected_picks);
     assert_eq!(ui.get_mode(), Mode::Fresh);
-    assert!(ui.get_relocated_rar() && !ui.get_kept_only());
+    assert!(ui.get_relocated_parts() && !ui.get_kept_only());
     assert!(
         ui.get_remove_archive(),
         "the ordinary extraction default stays enabled"
@@ -2682,7 +2682,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     for path in &selected {
         std::fs::rename(path, folder.join(path.file_name().unwrap())).unwrap();
     }
-    main_window::answer_rar_picker(move |expected| {
+    main_window::answer_part_picker(move |expected| {
         assert!(expected.ends_with("set.part2.rar") || expected.ends_with(last_choice));
         Some(folder.join(expected.file_name().unwrap()))
     });
@@ -2729,7 +2729,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         }
     }
     ui.hide().unwrap();
-    main_window::answer_rar_picker(|_| None);
+    main_window::answer_part_picker(|_| None);
 }
 
 #[test]

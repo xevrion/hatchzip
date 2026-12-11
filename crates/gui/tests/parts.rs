@@ -1,0 +1,411 @@
+//! A split archive whose later parts are in another folder, opened in the
+//! main window without a display: a `.zip.001` set, whose names don't say
+//! how many parts it has, and a native split ZIP (`.z01` ... `.zip`). The
+//! window asks for the part it can't find, uses the one picked, frees every
+//! part where it is, and a cancelled prompt leaves every file as it was.
+//!
+//! The backend can be installed once per process, so this is one test.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use hatchzip_core::session::{self, Output, State};
+use hatchzip_gui::backend::Drops;
+use hatchzip_gui::settings::Settings;
+use hatchzip_gui::{MainWindow, Mode, Phase, Screen, main_window};
+use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalSize, Timer, TimerMode};
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+fn files() -> Files {
+    let mut files = Files::new();
+    for i in 0..4 {
+        files.insert(format!("game/data/block{i}.pak"), noise(70_000, i + 1));
+    }
+    files.insert("game/readme.txt".into(), b"read me\n".repeat(500));
+    files
+}
+
+/// A ZIP of `files`, stored, so its parts are as large as the files.
+fn zip_bytes(files: &Files) -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in files {
+        w.start_file(name.as_str(), stored).unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// `a/game.zip.001` and `.002`, and `b/game.zip.003` and `.004`.
+fn numbered_set(root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let bytes = zip_bytes(&files());
+    let parts: Vec<PathBuf> = bytes
+        .chunks(bytes.len().div_ceil(4))
+        .enumerate()
+        .map(|(i, chunk)| {
+            let path = if i < 2 { &a } else { &b }.join(format!("game.zip.{:03}", i + 1));
+            std::fs::write(&path, chunk).unwrap();
+            path
+        })
+        .collect();
+    assert_eq!(parts.len(), 4);
+    (parts[0].clone(), parts)
+}
+
+/// `a/game.z01`, and every later segment, the `.zip` too, in `b`: a native
+/// split ZIP cut at every local header and at the central directory.
+fn split_zip(root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let u16_at = |b: &[u8], i: usize| usize::from(u16::from_le_bytes([b[i], b[i + 1]]));
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let zip = zip_bytes(&files());
+    let eocd = zip.len() - 22;
+    assert_eq!(u32_at(&zip, eocd), 0x0605_4b50);
+    let (count, cd_at) = (u16_at(&zip, eocd + 10), u32_at(&zip, eocd + 16));
+    let mut records = Vec::new();
+    let mut at = cd_at;
+    for _ in 0..count {
+        let len = 46 + u16_at(&zip, at + 28) + u16_at(&zip, at + 30) + u16_at(&zip, at + 32);
+        records.push((zip[at..at + len].to_vec(), u32_at(&zip, at + 42)));
+        at += len;
+    }
+    // A segment starts at every local header and at the central directory.
+    let mut starts: Vec<usize> = records.iter().map(|(_, h)| *h).collect();
+    starts.push(cd_at);
+    starts.sort_unstable();
+    let place = |p: usize| {
+        let d = starts.partition_point(|&x| x <= p) - 1;
+        (d, p - starts[d])
+    };
+    let mut joined = zip[..cd_at].to_vec();
+    let mut cd_size = 0;
+    for (record, header) in &records {
+        let (disk, off) = place(*header);
+        let mut r = record.clone();
+        r[34..36].copy_from_slice(&(disk as u16).to_le_bytes());
+        r[42..46].copy_from_slice(&(off as u32).to_le_bytes());
+        cd_size += r.len();
+        joined.extend(r);
+    }
+    let last = starts.len() - 1;
+    joined.extend(0x0605_4b50u32.to_le_bytes());
+    joined.extend((last as u16).to_le_bytes());
+    joined.extend((last as u16).to_le_bytes());
+    joined.extend((count as u16).to_le_bytes());
+    joined.extend((count as u16).to_le_bytes());
+    joined.extend((cd_size as u32).to_le_bytes());
+    joined.extend(0u32.to_le_bytes());
+    joined.extend(0u16.to_le_bytes());
+    let n = starts.len();
+    assert!(n >= 4, "{n} segments");
+    let parts: Vec<PathBuf> = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let end = starts.get(i + 1).copied().unwrap_or(joined.len());
+            let name = if i + 1 == n {
+                "game.zip".to_string()
+            } else {
+                format!("game.z{:02}", i + 1)
+            };
+            let path = if i == 0 { &a } else { &b }.join(name);
+            std::fs::write(&path, &joined[start..end]).unwrap();
+            path
+        })
+        .collect();
+    (parts[0].clone(), parts)
+}
+
+fn tree(root: &Path) -> Files {
+    fn visit(root: &Path, dir: &Path, out: &mut Files) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, out);
+            } else {
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy();
+                out.insert(rel.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = Files::new();
+    visit(root, root, &mut out);
+    out
+}
+
+fn snapshot(parts: &[PathBuf]) -> Vec<(PathBuf, Vec<u8>)> {
+    parts
+        .iter()
+        .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+        .collect()
+}
+
+fn assert_unchanged(before: &[(PathBuf, Vec<u8>)]) {
+    for (path, data) in before {
+        assert_eq!(&std::fs::read(path).unwrap(), data, "{}", path.display());
+    }
+}
+
+/// Nothing named after the first part but the part itself: no journal, no
+/// saved index.
+fn assert_no_side_files(first: &Path) {
+    let name = first.file_name().unwrap().to_string_lossy().into_owned();
+    let side: Vec<_> = std::fs::read_dir(first.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&name) && *n != name)
+        .collect();
+    assert!(side.is_empty(), "{side:?}");
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool + 'static) {
+    let ok = Rc::new(Cell::new(false));
+    let start = Instant::now();
+    let timer = Timer::default();
+    let o = ok.clone();
+    timer.start(TimerMode::Repeated, Duration::from_millis(5), move || {
+        if done() {
+            o.set(true);
+            let _ = slint::quit_event_loop();
+        } else if start.elapsed() > Duration::from_secs(60) {
+            let _ = slint::quit_event_loop();
+        }
+    });
+    while !ok.get() && start.elapsed() <= Duration::from_secs(60) {
+        slint::run_event_loop().unwrap();
+    }
+    assert!(ok.get(), "timed out waiting for {what}");
+}
+
+fn click(ui: &MainWindow, label: &str) {
+    let _ = ui.window().take_snapshot();
+    let element = ElementHandle::find_by_accessible_label(ui, label)
+        .next()
+        .unwrap_or_else(|| panic!("no control labelled {label:?}"));
+    let p = element.absolute_position();
+    let s = element.size();
+    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
+fn window() -> (MainWindow, Drops) {
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    (ui, drops)
+}
+
+fn drop_on(drops: &Drops, path: &Path) {
+    (drops.on_drop.borrow().as_ref().unwrap())(path.to_path_buf());
+}
+
+/// Answers the prompt with the file of the name asked for in `folder`, and
+/// records the names asked for.
+fn pick_from(folder: &Path) -> Rc<RefCell<Vec<String>>> {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (seen, folder) = (asked.clone(), folder.to_path_buf());
+    main_window::answer_part_picker(move |expected| {
+        let name = expected.file_name().unwrap();
+        seen.borrow_mut().push(name.to_string_lossy().into_owned());
+        Some(folder.join(name)).filter(|p| p.is_file())
+    });
+    asked
+}
+
+/// One set: the prompt cancelled, then answered and the set extracted in
+/// place. `asked` is the part the window has to ask for, `refused` what
+/// its error says once the prompt is cancelled.
+fn flow(build: fn(&Path) -> (PathBuf, Vec<PathBuf>), asked: &str, refused: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, parts) = build(tmp.path());
+    let before = snapshot(&parts);
+    let (ui, drops) = window();
+
+    let cancelled = Rc::new(RefCell::new(Vec::new()));
+    let seen = cancelled.clone();
+    main_window::answer_part_picker(move |expected| {
+        let name = expected.file_name().unwrap().to_string_lossy();
+        seen.borrow_mut().push(name.into_owned());
+        None
+    });
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the cancelled part prompt", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert_eq!(*cancelled.borrow(), [asked]);
+    // The window starts the engine's sentence with a capital.
+    assert!(
+        ui.get_error_text().to_lowercase().contains(refused),
+        "{}",
+        ui.get_error_text()
+    );
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+
+    let b = tmp.path().join("b");
+    let requests = pick_from(&b);
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the set with its picked part", move || {
+        let ui = w.unwrap();
+        matches!(ui.get_screen(), Screen::Error)
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert_eq!(*requests.borrow(), [asked]);
+    assert_eq!(ui.get_mode(), Mode::Fresh);
+    assert!(ui.get_relocated_parts());
+    assert!(ui.get_plan().fits, "{:?}", ui.get_plan());
+    assert_unchanged(&before);
+
+    let output = PathBuf::from(ui.get_output().as_str());
+    click(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(tree(&output), files());
+    for part in &parts {
+        assert!(!part.exists(), "{} should be freed", part.display());
+    }
+    assert_no_side_files(&first);
+    ui.hide().unwrap();
+}
+
+/// A part with the set's name past where the archive ends is refused, not
+/// extracted and deleted with the rest, and the window does not ask for
+/// the part after it.
+fn stray_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, mut parts) = numbered_set(tmp.path());
+    let stray = tmp.path().join("b/game.zip.005");
+    std::fs::write(&stray, b"stale-data").unwrap();
+    parts.push(stray);
+    let before = snapshot(&parts);
+    let (ui, drops) = window();
+    let requests = pick_from(&tmp.path().join("b"));
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the refused stray part", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(ui.get_screen(), Screen::Error);
+    assert_eq!(*requests.borrow(), ["game.zip.003"]);
+    assert!(
+        ui.get_error_text()
+            .contains("game.zip.005 is named as a part of"),
+        "{}",
+        ui.get_error_text()
+    );
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+    ui.hide().unwrap();
+}
+
+/// A run on picked parts that stopped goes on with the parts where it found
+/// them: opening the first part again asks for nothing.
+fn resume_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, parts) = numbered_set(tmp.path());
+    let out = tmp.path().join("out");
+    let (_, paths) = session::locate(&first).unwrap();
+    let State::Fresh(job, output) = session::open_in_place_volumes(
+        &paths,
+        &[parts[2].clone()],
+        Output::Named(out.clone()),
+        None,
+        &Default::default(),
+    )
+    .unwrap() else {
+        panic!("expected a fresh run");
+    };
+    drop(session::begin(&job, &paths, output, false, None).unwrap());
+    drop(job);
+
+    let (ui, drops) = window();
+    let requests = pick_from(&tmp.path().join("b"));
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until("the resume plan", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error || (ui.get_mode() == Mode::Resume && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    click(&ui, "Resume extraction");
+    let w = ui.as_weak();
+    wait_until("the resumed extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(tree(&out), files());
+    for part in &parts {
+        assert!(!part.exists(), "{} should be freed", part.display());
+    }
+    assert_no_side_files(&first);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn parts_in_another_folder() {
+    let data = tempfile::tempdir().unwrap();
+    // SAFETY: no other thread exists yet in this one-test binary.
+    unsafe { std::env::set_var("HATCHZIP_STATE_DIR", data.path().join("state")) };
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: false,
+        threading: true,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    drop(MainWindow::new().unwrap());
+    slint::select_bundled_translation("en").unwrap();
+
+    // The set reads as ending early; the part after the last one found may
+    // be elsewhere, and once cancelled the reason it did not open is shown.
+    flow(numbered_set, "game.zip.003", "game.zip.003 was not found");
+    // The `.zip` holds the index, so it is known to be missing.
+    flow(split_zip, "game.zip", "part game.zip is still missing");
+    stray_flow();
+    resume_flow();
+}

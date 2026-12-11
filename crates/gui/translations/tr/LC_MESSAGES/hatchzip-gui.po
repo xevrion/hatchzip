@@ -629,11 +629,11 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunları bir kez işaretleyin."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "{} adlı RAR parçasını seçin"
+msgid "Select part {}"
+msgstr "{} adlı parçayı seçin"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "{} RAR parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "{} parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "Çıkarma, hasarlı öğeler dışında tamamlandı."
