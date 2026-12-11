@@ -21,8 +21,10 @@ android {
         minSdk = 30
         // Play's current requirement.
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes both from the tag (ci/version.sh); a local build keeps
+        // these.
+        versionCode = (findProperty("hatchzip.versionCode") as String?)?.toInt() ?: 1
+        versionName = findProperty("hatchzip.versionName") as String? ?: "0.1.0"
 
         // The emulator job runs these with `am instrument`; see ci/emulator.sh.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
