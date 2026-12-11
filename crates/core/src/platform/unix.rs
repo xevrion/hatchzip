@@ -737,8 +737,11 @@ mod tests {
             0 => format!("{:#x}", st.f_type as i64),
             _ => io::Error::last_os_error().to_string(),
         };
-        let kernel = fs::read_to_string("/proc/version").unwrap_or_default();
-        format!("file system {kind} at {}, {}", dir.display(), kernel.trim())
+        let kernel = match fs::read_to_string("/proc/version") {
+            Ok(v) => v.trim().to_string(),
+            Err(e) => format!("no /proc/version: {e}"),
+        };
+        format!("file system {kind} at {}, {kernel}", dir.display())
     }
 
     /// The second decoding of a damaged entry must read the archive from the
