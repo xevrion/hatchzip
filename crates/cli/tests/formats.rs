@@ -549,16 +549,17 @@ fn split_into(dir: &Path, archive: PathBuf, parts: usize) -> PathBuf {
     split(&bytes, &dir.join(archive.file_name().unwrap()), parts).remove(0)
 }
 
-/// A file named like the next part of a `.7z.001` or `.zip.001` set that
-/// starts past where the archive's own data ends, such as a part left from
-/// another download, is not taken into the set: `check` and `extract` stop
-/// with every part, that file included, as it was.
+/// A file named like the next part of a `.7z.001`, `.zip.001` or `.tar.001`
+/// set that starts past where the archive's own data ends, such as a part
+/// left from another download, is not taken into the set: `check` and
+/// `extract` stop with every part, that file included, as it was.
 #[test]
 fn a_stray_file_past_the_end_of_a_split_set_is_refused() {
     let files = sample_files();
-    let builds: [fn(&Path, &Files) -> PathBuf; 2] = [
+    let builds: [fn(&Path, &Files) -> PathBuf; 3] = [
         |d, f| sevenz_of(d, "game.7z", f, true),
         |d, f| zip_of(d, "game.zip", f),
+        |d, f| tar_of(d, "game.tar", f),
     ];
     for build in builds {
         let tmp = TempDir::new().unwrap();
@@ -589,6 +590,26 @@ fn a_stray_file_past_the_end_of_a_split_set_is_refused() {
         assert_tree(&out, &files);
         assert_consumed(&first);
     }
+}
+
+/// A tar's last part can hold nothing but the zeros after its last entry:
+/// the end blocks and the padding to a whole record. That part belongs to
+/// the set and is extracted and removed with it.
+#[test]
+fn a_tar_part_of_only_end_zeros_belongs_to_the_set() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let mut bytes = tar_bytes_of(&files);
+    bytes.resize(bytes.len().next_multiple_of(10240) + 10240, 0);
+    let cut = bytes.len() - 10240;
+    let first = tmp.path().join("game.tar.001");
+    fs::write(&first, &bytes[..cut]).unwrap();
+    fs::write(tmp.path().join("game.tar.002"), &bytes[cut..]).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&first, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&first);
+    assert!(!tmp.path().join("game.tar.002").exists());
 }
 
 #[test]
