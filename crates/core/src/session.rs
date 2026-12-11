@@ -463,8 +463,16 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
             crate::platform::path_identity(&dest)
                 .is_ok_and(|d| (d.file, d.volume) == (a.file, a.volume))
         });
+        // By prefix: each progress file is written through `<name>.tmp`.
         let at = folded(&dest);
-        let is_progress = at.0.is_some() && progress.contains(&at);
+        let is_progress = at.0.is_some()
+            && progress.iter().any(|(dir, name)| {
+                *dir == at.0
+                    && name
+                        .as_ref()
+                        .zip(at.1.as_ref())
+                        .is_some_and(|(p, d)| d.starts_with(p.as_str()))
+            });
         if is_archive || is_progress {
             bail!(
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
@@ -527,12 +535,9 @@ fn open_held_progress(
     if let Some(given) = only {
         check_same_selection(&journal, given)?;
     }
+    // A writable resume checks the file again once it holds it locked,
+    // before anything is cut (see `Journal::reopen_storage`).
     let mut job = Job::resume(&journal, tail, writable, password, reads.clone())?;
-    // Asked again now that the run holds the file locked: until then
-    // another one may have been cutting it.
-    if writable {
-        HeldIdentity::load(paths)?.check(file, &journal)?;
-    }
     job.punch_beside(&journal.output);
     check_no_links_on_the_way(&job, &journal.output)?;
     if writable {
@@ -558,11 +563,32 @@ pub(crate) fn load_held(
         );
     }
     identity.check(file, &journal)?;
-    journal.held = Some(
-        file.try_clone()
-            .with_context(|| format!("opening {}", name.display()))?,
-    );
+    let file = file
+        .try_clone()
+        .with_context(|| format!("opening {}", name.display()))?;
+    held_test_change(&file);
+    journal.held = Some(crate::journal::Held { file, identity });
     Ok((journal, tail))
+}
+
+/// Lets the test suite change the held archive between the check made
+/// before the run takes its lock and the one made after:
+/// `HATCHZIP_HELD_CHANGE_AFTER_CHECK=<offset>` turns over the byte there.
+fn held_test_change(file: &fs::File) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(at) = std::env::var("HATCHZIP_HELD_CHANGE_AFTER_CHECK")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let mut b = [0u8; 1];
+    if crate::platform::read_exact_at(file, &mut b, at).is_ok() {
+        b[0] ^= 0xff;
+        let _ = crate::platform::write_all_at(file, &b, at);
+    }
 }
 
 /// Drops the progress of an extraction of an archive handed over open
@@ -578,7 +604,7 @@ pub fn discard_held(paths: &Paths) -> Result<()> {
              was modified"
         );
     }
-    paths.remove()
+    crate::restore::discard_held(paths)
 }
 
 /// Whether a run by path could take any of `paths` for its own progress
@@ -1989,6 +2015,12 @@ fn begin_with(
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.
     if job.storage.is_held() {
+        // Only an archive about to be cut is written to, with no change,
+        // to find out whether the handle may cut it. A kept one is never
+        // written to, which would change its times.
+        if !keep_archive {
+            job.storage.check_cuttable()?;
+        }
         HeldIdentity::capture(&job.storage)?.save(paths)?;
         if !keep_archive {
             job.storage.release_held();

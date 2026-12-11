@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::archive::bound_volume::VolumeBinding;
 use crate::archive::names::NameEncoding;
@@ -316,7 +317,11 @@ pub struct Journal {
     /// finish works on, once [`HeldIdentity::check`] said it is the one
     /// this journal was written for. Nothing is then opened by name.
     #[serde(skip)]
-    pub(crate) held: Option<fs::File>,
+    pub(crate) held: Option<Held>,
+    /// Loaded from a held run's progress files ([`Paths::held`]): its
+    /// archive is only ever reached through [`Self::held`].
+    #[serde(skip)]
+    pub(crate) held_run: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -531,22 +536,108 @@ impl Paths {
 /// it changes it, so that a later run handed a file can tell whether it is
 /// the same one. The front end reopens the document it recorded; this
 /// checks what it got, in the order `docs/android.md` gives, and refuses on
-/// the first field that does not match. The device number is not compared:
-/// Android's shared storage gives the same file another one after a
-/// restart.
+/// the first field that does not match. The device number is recorded but
+/// not compared: Android's shared storage gives the same file another one
+/// after a restart.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HeldIdentity {
     /// The inode number, or the file ID on Windows.
     file: u64,
+    /// The device or volume number. Never compared, see above.
+    volume: u64,
     /// The archive's first bytes as they were, which survive the cuts from
     /// the end; see [`VolumeBinding`].
     binding: VolumeBinding,
+    /// Bytes near where the run has got to, which nothing changes until the
+    /// journal moves on: just below the cut, or just past a stream's resume
+    /// point (see [`near_range`]). The first bytes say nothing about a file
+    /// that only shares them with the archive, nor about a compressed tar
+    /// streamed from its first byte. Written again before every journal
+    /// save that moves the cut or the resume point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    near: Option<Sample>,
+}
+
+/// Bytes of the archive and their SHA-256.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct Sample {
+    at: u64,
+    len: u64,
+    sha256: [u8; 32],
+}
+
+/// How much [`HeldIdentity::near`] covers.
+const NEAR: u64 = 16 * 1024;
+
+/// Where [`HeldIdentity::near`] samples for a journal in this state. Below
+/// the cut nothing is changed, except the bytes a streamed unit frees, which
+/// all lie below its resume point. `None` where nothing unchanged is left.
+fn near_range(
+    keep: bool,
+    original: u64,
+    committed: u64,
+    resume: Option<&Resume>,
+) -> Option<(u64, u64)> {
+    let (start, end) = if keep {
+        (original.saturating_sub(NEAR), original)
+    } else if let Some(r) = resume {
+        let start = r.bit / 8;
+        (start, committed.min(start.saturating_add(NEAR)))
+    } else {
+        (committed.saturating_sub(NEAR), committed)
+    };
+    (start < end).then_some((start, end))
+}
+
+/// The held archive a journal's run works on once
+/// [`HeldIdentity::check`] accepted it, with what it was checked against,
+/// which is asked again under the run's lock ([`Journal::reopen_storage`]).
+pub(crate) struct Held {
+    pub(crate) file: fs::File,
+    pub(crate) identity: HeldIdentity,
 }
 
 impl HeldIdentity {
     pub(crate) fn capture(storage: &Storage) -> Result<Self> {
-        let (file, binding) = storage.held_identity()?;
-        Ok(Self { file, binding })
+        let (id, binding) = storage.held_identity()?;
+        let original = storage.original_len();
+        let mut identity = Self {
+            file: id.file,
+            volume: id.volume,
+            binding,
+            near: None,
+        };
+        identity.near = identity.sample(storage, near_range(false, original, original, None))?;
+        Ok(identity)
+    }
+
+    fn sample(&self, storage: &Storage, range: Option<(u64, u64)>) -> Result<Option<Sample>> {
+        let Some((at, end)) = range else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; (end - at) as usize];
+        storage.read_first_at(&mut bytes, at)?;
+        Ok(Some(Sample {
+            at,
+            len: end - at,
+            sha256: Sha256::digest(&bytes).into(),
+        }))
+    }
+
+    /// Samples [`Self::near`] again for `journal` as it is about to be
+    /// saved, and writes the record. Before the journal save: until it
+    /// lands, the bytes sampled are unchanged under the journal before it
+    /// too, since the cut and the resume point only move on.
+    pub(crate) fn note(paths: &Paths, storage: &Storage, journal: &Journal) -> Result<()> {
+        let mut identity = Self::load(paths)?;
+        let range = near_range(
+            journal.keep,
+            journal.parts[0].1,
+            journal.committed_len,
+            journal.resume.as_ref(),
+        );
+        identity.near = identity.sample(storage, range)?;
+        identity.save(paths)
     }
 
     pub(crate) fn save(&self, paths: &Paths) -> Result<()> {
@@ -573,21 +664,24 @@ impl HeldIdentity {
         let name = paths_name(journal);
         let not_it = |why: String| {
             anyhow!(
-                "{name} is not the file this extraction began on: {why}. Open the archive the                  extraction began on to continue it, or discard the extraction. Nothing was                  modified"
+                "{name} is not the file this extraction began on: {why}. Open the archive the \
+                 extraction began on to continue it, or discard the extraction. Nothing was \
+                 modified"
             )
         };
-        let id = crate::platform::file_identity(file).with_context(|| format!("reading {name}"))?;
+        let reading = || format!("reading {name}");
+        let id = crate::platform::file_identity(file).with_context(reading)?;
         if id.file != self.file {
             return Err(not_it(format!(
                 "its file number is {}, not {}",
                 id.file, self.file
             )));
         }
+        if crate::platform::file_link_count(file).with_context(reading)? != 1 {
+            return Err(not_it("it has another hard link".to_string()));
+        }
         let original = journal.parts[0].1;
-        let len = file
-            .metadata()
-            .with_context(|| format!("reading {name}"))?
-            .len();
+        let len = file.metadata().with_context(reading)?.len();
         // A crash between a journal save and the cut that follows leaves
         // the archive longer than the journal's length, never shorter. An
         // interrupted restore may have appended past it.
@@ -609,9 +703,10 @@ impl HeldIdentity {
             return Err(not_it(format!("its length is {len} bytes, not {expected}")));
         }
         // The bytes nothing has changed yet: below the cut, and below the
-        // unit whose archive bytes are freed as it streams. Neither is
-        // there once every unit is out, or while a compressed stream that
-        // starts the archive is half extracted; the other fields have to do.
+        // unit whose archive bytes are freed as it streams. None are left
+        // once every unit is out, or while a compressed stream that starts
+        // the archive is half extracted; the sample near the resume point
+        // covers that one.
         let unchanged = if journal.done {
             0
         } else if journal.keep {
@@ -623,31 +718,55 @@ impl HeldIdentity {
             }
             n
         };
-        let n = unchanged.min(len).min(VolumeBinding::SAMPLED as u64) as usize;
-        if n == 0 {
-            return Ok(());
-        }
-        let mut start = vec![0; n];
-        crate::platform::read_exact_at(file, &mut start, 0)
-            .with_context(|| format!("reading {name}"))?;
-        // An interrupted restore wrote over these; they come back first.
-        for (at, bytes) in journal.restoring.iter().flatten() {
-            let at = *at as usize;
-            if at < n {
-                let end = (at + bytes.len()).min(n);
-                start[at..end].copy_from_slice(&bytes[..end - at]);
+        let n = unchanged.min(len).min(VolumeBinding::SAMPLED as u64);
+        if n > 0 {
+            let start = read_original(file, 0, n, journal).with_context(reading)?;
+            if !self.binding.matches_start(&start) {
+                return Err(not_it(
+                    "its first bytes are not the ones the extraction began with".to_string(),
+                ));
             }
         }
-        if !self.binding.matches_start(&start) {
-            return Err(not_it(
-                "its first bytes are not the ones the extraction began with".to_string(),
-            ));
-        }
-        if crate::platform::file_link_count(file).with_context(|| format!("reading {name}"))? != 1 {
-            return Err(not_it("it has another hard link".to_string()));
+        if let Some(near) = &self.near {
+            let end = near.at.saturating_add(near.len);
+            // Emptied after its last commit, as a run that gets to the end
+            // leaves it: there is nothing left to compare, and nothing is
+            // cut any more.
+            let emptied = journal.done && len < end;
+            if !emptied {
+                if len < end {
+                    return Err(not_it(format!(
+                        "its length is {len} bytes, shorter than the {end} the extraction left"
+                    )));
+                }
+                let bytes =
+                    read_original(file, near.at, near.len, journal).with_context(reading)?;
+                if <[u8; 32]>::from(Sha256::digest(&bytes)) != near.sha256 {
+                    return Err(not_it(format!(
+                        "its bytes at {} are not the ones the extraction left there",
+                        near.at
+                    )));
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// Reads `len` bytes of `file` at `at` as the run left them: bytes an
+/// interrupted restore wrote over come back first.
+fn read_original(file: &fs::File, at: u64, len: u64, journal: &Journal) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; len as usize];
+    crate::platform::read_exact_at(file, &mut bytes, at)?;
+    for (from, saved) in journal.restoring.iter().flatten() {
+        let (from, to) = (*from, from + saved.len() as u64);
+        let (lo, hi) = (from.max(at), to.min(at + len));
+        if lo < hi {
+            bytes[(lo - at) as usize..(hi - at) as usize]
+                .copy_from_slice(&saved[(lo - from) as usize..(hi - from) as usize]);
+        }
+    }
+    Ok(bytes)
 }
 
 fn paths_name(journal: &Journal) -> String {
@@ -743,6 +862,31 @@ impl Journal {
 
     /// Whether the archive is still there to work on. One handed over open
     /// is, through its handle.
+    /// The archive's storage for a run that goes on with this journal:
+    /// opened by its recorded paths, or for an archive handed over open
+    /// through [`Self::held`]. A held one opened for writing is checked
+    /// again once the run holds it locked, and only then may it be changed:
+    /// until the lock, another run may have been cutting it.
+    pub(crate) fn reopen_storage(&self, writable: bool) -> Result<Storage> {
+        match &self.held {
+            Some(held) => {
+                let (name, len) = &self.parts[0];
+                let storage = Storage::reopen_held(&held.file, name, writable, *len)?;
+                if writable {
+                    held.identity.check(&held.file, self)?;
+                    storage.release_held();
+                }
+                Ok(storage)
+            }
+            None if self.held_run => bail!(
+                "the extraction of {} was handed its archive open, and only goes on with the \
+                 file it is handed again. Nothing was modified",
+                self.parts[0].0.display()
+            ),
+            None => Storage::from_parts(self.active_parts(), writable),
+        }
+    }
+
     pub(crate) fn archive_present(&self) -> bool {
         self.held.is_some() || self.active_parts()[0].0.exists()
     }
@@ -899,6 +1043,7 @@ impl Journal {
             damaged: Vec::new(),
             names,
             held: None,
+            held_run: paths.identity.is_some(),
         };
         journal.save(paths)?;
         Ok(journal)
@@ -953,6 +1098,7 @@ impl Journal {
         }
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        journal.held_run = paths.identity.is_some();
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
         // the point.

@@ -371,11 +371,19 @@ fn first_run(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
 }
 
 fn assert_emptied(l: &Layout, point: &str) {
-    assert_eq!(
-        fs::metadata(&l.away).unwrap().len(),
-        0,
-        "{point}: the held archive was not emptied"
-    );
+    assert_finished(l, point, true);
+}
+
+/// The run is over: no progress files, nothing by the name. `emptied` says
+/// whether the run that ended it got to empty the archive itself.
+fn assert_finished(l: &Layout, point: &str, emptied: bool) {
+    if emptied {
+        assert_eq!(
+            fs::metadata(&l.away).unwrap().len(),
+            0,
+            "{point}: the held archive was not emptied"
+        );
+    }
     assert!(!l.paths().any_exist(), "{point}: progress files were left");
     assert_eq!(
         fs::read(&l.name).unwrap(),
@@ -450,7 +458,13 @@ fn a_crashed_held_run_resumes_in_place() {
                 );
             }
             assert_tree(&l.out, &files);
-            assert_emptied(&l, point);
+            // A run that got past its last commit is finished without
+            // touching the archive again; the front end deletes it.
+            let finished = said_all
+                .last()
+                .unwrap()
+                .contains("finished after the last commit");
+            assert_finished(&l, point, !finished);
         }
     }
 }
@@ -624,11 +638,202 @@ fn a_held_run_resumes_when_only_the_device_number_changed() {
     crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
     let at = l.paths().identity.unwrap();
     let mut identity: serde_json::Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
-    let dev = &mut identity["binding"]["id"][0];
+    let dev = &mut identity["volume"];
     let other = dev.as_u64().expect("the device number is recorded") + 1;
     *dev = other.into();
     fs::write(&at, serde_json::to_vec(&identity).unwrap()).unwrap();
     assert_resumes(tmp.path(), &l, &files);
+}
+
+fn gz_bytes(files: &Files) -> Vec<u8> {
+    use flate2::write::GzEncoder;
+    // Not level 1, which zlib-rs writes as one deflate block: a stream
+    // resumes only at block ends.
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar_bytes(files)).unwrap();
+    gz.finish().unwrap()
+}
+
+fn journal_json(l: &Layout) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(l.paths().journal).unwrap()).unwrap()
+}
+
+fn identity_json(l: &Layout) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(l.paths().identity.unwrap()).unwrap()).unwrap()
+}
+
+fn flip(path: &Path, at: u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.read_exact(&mut b).unwrap();
+    b[0] ^= 0xff;
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(&b).unwrap();
+}
+
+/// Another version of the file that shares the archive's start is not the
+/// archive: the bytes just below the cut, sampled at each commit, differ.
+#[test]
+fn a_held_run_handed_a_file_changed_below_the_cut_is_refused() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let committed = journal_json(&l)["committed_len"].as_u64().unwrap();
+    // Past what the prefix's fingerprints cover.
+    assert!(committed > 70_000, "the crash left too little: {committed}");
+    flip(&l.away, committed - 1);
+    assert_refused(tmp.path(), &l, &l.away.clone(), "its bytes at");
+    flip(&l.away, committed - 1);
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// A compressed tar is one stream from its first byte, so once its start
+/// is freed the prefix says nothing: the sample just past the resume point
+/// is what tells the archive from another file. The run is taken up again
+/// and again until done.
+#[test]
+fn a_crashed_held_tar_gz_resumes_and_refuses_another_file() {
+    let files = files();
+    let bytes = gz_bytes(&files);
+    let stream = [
+        ("HATCHZIP_STREAM_STEP", "1024"),
+        ("HELD_IN_PLACE", "1"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ];
+
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.tar.gz");
+    l.put_archive(&bytes);
+    let said_all = crash_until_done(tmp.path(), &l, &stream, "stream-after-journal");
+    assert!(
+        said_all.len() > 2,
+        "the stream crashed {} times",
+        said_all.len() - 1
+    );
+    assert!(said_all.iter().any(|s| s.contains("resumed")));
+    assert_tree(&l.out, &files);
+    assert_emptied(&l, "tar.gz");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.tar.gz");
+    l.put_archive(&bytes);
+    let mut env = stream.to_vec();
+    env.push(("HATCHZIP_CRASH_AT", "stream-after-journal"));
+    assert!(!first_run(tmp.path(), &l, &env).status.success());
+    let journal = journal_json(&l);
+    assert_eq!(
+        journal["resume"]["unit"].as_u64(),
+        Some(0),
+        "the stream does not start the archive: {journal}"
+    );
+    let near = identity_json(&l)["near"]["at"].as_u64().expect("no sample");
+    flip(&l.away, near);
+    assert_refused(tmp.path(), &l, &l.away.clone(), "its bytes at");
+    flip(&l.away, near);
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// The file is checked again once the run holds it locked, before anything
+/// is cut: here it changes between the two checks, as another run cutting it
+/// would change it, and the run, the restore alike, stops with nothing cut.
+#[test]
+fn a_held_file_changed_before_the_lock_is_refused_under_it() {
+    let files = files();
+    for mode in ["extract", "restore"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.zip");
+        crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+        let len = fs::metadata(&l.away).unwrap().len();
+        let journal = fs::read(l.paths().journal).unwrap();
+        let out = snapshot(&l.out);
+        let refused = spawn(
+            tmp.path(),
+            &l,
+            &[
+                ("HATCHZIP_HELD_CHANGE_AFTER_CHECK", "0"),
+                ("HELD_MODE", mode),
+            ],
+        );
+        assert!(
+            !refused.status.success(),
+            "{mode}: went on:\n{}",
+            said(&refused)
+        );
+        assert!(
+            said(&refused).contains("its first bytes"),
+            "{mode}: unexpected refusal: {}",
+            said(&refused)
+        );
+        assert_eq!(fs::metadata(&l.away).unwrap().len(), len, "{mode}: cut");
+        assert_eq!(fs::read(l.paths().journal).unwrap(), journal, "{mode}");
+        assert_eq!(snapshot(&l.out), out, "{mode}: the output changed");
+        flip(&l.away, 0);
+        assert_resumes(tmp.path(), &l, &files);
+    }
+}
+
+/// Crashes a held in-place ZIP run right after each journal save until the
+/// journal says every unit is out, which leaves the archive not yet emptied.
+fn crashed_after_the_last_commit(root: &Path, l: &Layout, bytes: &[u8]) {
+    l.put_archive(bytes);
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "after-journal"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+        ("HELD_IN_PLACE", "1"),
+    ];
+    for _ in 0..100 {
+        let out = spawn(root, l, &env);
+        if !l.name.exists() {
+            fs::write(&l.name, DECOY).unwrap();
+        }
+        assert!(!out.status.success(), "the run finished:\n{}", said(&out));
+        if journal_json(l)["done"] == serde_json::Value::Bool(true) {
+            return;
+        }
+    }
+    panic!("the journal never got to its last commit");
+}
+
+/// Past its last commit a held run is finished without cutting or emptying
+/// the archive, whatever file it is handed: nothing is left of the archive
+/// to tell it from another file closely enough. Another file is still
+/// refused, and left alone.
+#[test]
+fn a_held_run_past_its_last_commit_is_finished_without_cutting() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_after_the_last_commit(tmp.path(), &l, &zip_bytes(&files));
+    let left = fs::read(&l.away).unwrap();
+
+    let other = tmp.path().join("elsewhere").join("other.bin");
+    fs::write(&other, &left).unwrap();
+    assert_refused(tmp.path(), &l, &other, "its file number is");
+    assert_eq!(fs::read(&other).unwrap(), left, "another file was changed");
+    fs::remove_file(&other).unwrap();
+
+    let done = spawn(tmp.path(), &l, &[]);
+    assert_ok(&done);
+    assert!(
+        said(&done).contains("finished after the last commit"),
+        "{}",
+        said(&done)
+    );
+    assert_eq!(
+        fs::read(&l.away).unwrap(),
+        left,
+        "the finish changed the archive"
+    );
+    assert_tree(&l.out, &files);
+    assert_finished(&l, "done", false);
 }
 
 /// A crashed held run gives back what is left of the archive through the

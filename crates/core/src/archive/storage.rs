@@ -237,14 +237,48 @@ impl Storage {
         Self::held(file, name, writable, Some(original))
     }
 
-    /// What tells this file from another later: its file number and a
-    /// binding of its first bytes. Taken before anything is cut.
-    pub(crate) fn held_identity(&self) -> Result<(u64, VolumeBinding)> {
+    /// What tells this file from another later: its file and volume
+    /// numbers and a binding of its first bytes. Taken before anything is
+    /// cut.
+    pub(crate) fn held_identity(&self) -> Result<(platform::Identity, VolumeBinding)> {
         let first = self.first();
         let id = platform::file_identity(&first)
-            .and_then(|id| Ok((id.file, VolumeBinding::capture(&first)?)))
+            .and_then(|id| Ok((id, VolumeBinding::capture(&first)?)))
             .with_context(|| format!("identifying {}", self.primary().display()))?;
         Ok(id)
+    }
+
+    /// Reads `buf.len()` bytes of the first volume at `offset`, as they are
+    /// on disk, with no saved tail in the way.
+    pub(crate) fn read_first_at(&self, buf: &mut [u8], offset: u64) -> Result<()> {
+        platform::read_exact_at(&self.first(), buf, offset)
+            .with_context(|| format!("reading {}", self.primary().display()))
+    }
+
+    /// Whether the file system holding the first volume keeps its file
+    /// number for as long as the file lives (see
+    /// `platform::keeps_file_numbers`).
+    pub(crate) fn keeps_file_numbers(&self) -> Result<bool> {
+        platform::keeps_file_numbers(&self.first())
+            .with_context(|| format!("reading {}", self.primary().display()))
+    }
+
+    /// Truncates the first volume to the length it has, which changes no
+    /// byte. For an archive handed over open that is about to be cut: a
+    /// handle opened for writing may still be refused a cut by what serves
+    /// it, and this finds out before anything is recorded or written.
+    pub(crate) fn check_cuttable(&self) -> Result<()> {
+        let first = self.first_alone();
+        first
+            .metadata()
+            .and_then(|m| platform::set_len_now(&first, m.len()))
+            .with_context(|| {
+                format!(
+                    "{} cannot be shortened through the file it was handed over as. Extract it \
+                     while keeping it. Nothing was modified",
+                    self.primary().display()
+                )
+            })
     }
 
     fn held(file: &File, name: &Path, writable: bool, original: Option<u64>) -> Result<Self> {

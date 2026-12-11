@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
-use crate::archive::storage::{Storage, Tail};
+use crate::archive::storage::Tail;
 use crate::archive::{self, Kind};
 use crate::engine::{self, Job};
 use crate::fsutil;
@@ -307,7 +307,7 @@ fn restore_loaded(
         engine::crash_point("restore-written");
 
         let found = match &journal.held {
-            Some(file) => reopen_held(file, &primary),
+            Some(held) => reopen_held(&held.file, &primary),
             None => reopen(&primary, &job, keep, new_last.as_deref()),
         };
         if !matches!(&found, Ok(f) if *f == expected) {
@@ -390,6 +390,19 @@ fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Rest
     Ok(restored)
 }
 
+/// See [`session::discard_held`]. The journal is read as far as it can be:
+/// files the extraction replaced go back where they were, as far as no file
+/// extracted holds their paths, and the list of damaged entries is left in
+/// the output folder, since the journal that recorded them goes. A journal
+/// that can't be read has nothing to put back.
+pub(crate) fn discard_held(paths: &Paths) -> Result<()> {
+    if let Ok((mut journal, _)) = Journal::load(paths) {
+        put_back(&mut journal, paths, false)?;
+        engine::leave_damaged_list(&journal, &journal.output);
+    }
+    paths.remove()
+}
+
 /// Moves the files the extraction replaced back where they were (see
 /// [`replace::put_back`]) and returns how many stay aside. The journal
 /// first says the move aside is undone, so if this is interrupted, no run
@@ -461,18 +474,14 @@ fn reopen_held(file: &fs::File, name: &Path) -> Result<Vec<(PathBuf, Kind, u64)>
 /// archive for writing does this first, so `extract` continues and `restore`
 /// starts over.
 pub(crate) fn recover(journal: &mut Journal, paths: &Paths) -> Result<()> {
-    let Some(undo) = journal.restoring.take() else {
+    if journal.restoring.is_none() {
         return Ok(());
-    };
-    let mut storage = match &journal.held {
-        Some(file) => {
-            let (name, len) = &journal.parts[0];
-            let storage = Storage::reopen_held(file, name, true, *len)?;
-            storage.release_held();
-            storage
-        }
-        None => Storage::from_parts(journal.active_parts(), true)?,
-    };
+    }
+    // Opened while the journal still says a restore was under way, which
+    // the check of a held archive needs: the restore wrote over some of
+    // the bytes it compares and appended past the cut.
+    let mut storage = journal.reopen_storage(true)?;
+    let undo = journal.restoring.take().unwrap_or_default();
     if let Some(ids) = journal.volume_bindings()? {
         storage = storage.with_volume_bindings(ids);
     }

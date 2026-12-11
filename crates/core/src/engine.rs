@@ -923,16 +923,7 @@ impl Job {
                 }
             }
         }
-        let mut storage = match &journal.held {
-            Some(file) => {
-                let (name, len) = &journal.parts[0];
-                // `journal.held` is only set once the file was checked.
-                let storage = Storage::reopen_held(file, name, writable, *len)?;
-                storage.release_held();
-                storage
-            }
-            None => Storage::from_parts(journal.active_parts(), writable)?,
-        };
+        let mut storage = journal.reopen_storage(writable)?;
         if journal.selected_volumes() {
             storage = storage.with_volume_selection();
         }
@@ -1504,14 +1495,37 @@ impl Job {
                     .into(),
             );
         }
-        self.format.refuses_in_place().or_else(|| {
-            self.storage.hard_linked().map(|path| {
-                format!(
-                    "{} has another hard link, which extracting in place would empty as well",
-                    path.display()
-                )
+        self.format
+            .refuses_in_place()
+            .or_else(|| {
+                self.storage.hard_linked().map(|path| {
+                    format!(
+                        "{} has another hard link, which extracting in place would empty as well",
+                        path.display()
+                    )
+                })
             })
-        })
+            .or_else(|| self.held_refusal())
+    }
+
+    /// Why an archive handed over open is not extracted in place: a run
+    /// that stopped is taken up only for a file with the same file number,
+    /// and FAT and exFAT, as on most SD cards, can give the same file
+    /// another one after a remount, which would leave it cut with nothing
+    /// able to continue or restore it.
+    fn held_refusal(&self) -> Option<String> {
+        if !self.storage.is_held() {
+            return None;
+        }
+        match self.storage.keeps_file_numbers() {
+            Ok(true) => None,
+            Ok(false) => Some(format!(
+                "{} is on a FAT or exFAT file system, which may give it another file number \
+                 after a restart, and a stopped extraction in place could then not be continued",
+                self.storage.primary().display()
+            )),
+            Err(e) => Some(format!("{e:#}")),
+        }
     }
 
     /// What the solid blocks of at least `min` bytes of output say about
@@ -3411,6 +3425,7 @@ impl Run<'_> {
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
         self.job.resume = None;
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         crash_point("after-journal");
 
@@ -3831,6 +3846,7 @@ impl Run<'_> {
         }
 
         self.journal.resume = Some(point.clone());
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
@@ -4183,6 +4199,7 @@ impl Run<'_> {
         let start = point.unit;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
@@ -4432,6 +4449,17 @@ impl Run<'_> {
             }
         }
         Ok((!interrupted).then_some(all))
+    }
+
+    /// For an archive handed over open, samples the bytes near where the
+    /// journal about to be saved has got to (see
+    /// [`crate::journal::HeldIdentity::note`]). A kept archive never
+    /// changes, so its sample from the start stands.
+    fn note_held(&self) -> Result<()> {
+        if !self.job.storage.is_held() || self.journal.keep {
+            return Ok(());
+        }
+        crate::journal::HeldIdentity::note(&self.paths, &self.job.storage, &self.journal)
     }
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
@@ -5088,21 +5116,23 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
     }
+    // An archive handed over open is held locked and checked once more for
+    // the rest, but never cut or emptied here: past the last commit
+    // nothing tells it from another file closely enough, and whoever
+    // handed it over deletes it.
+    let _held = if journal.held_run {
+        Some(journal.reopen_storage(true)?)
+    } else {
+        None
+    };
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out);
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
-    if journal.done && !journal.keep {
-        if let Some(file) = &journal.held {
-            // Locked, then emptied through the handle, as a run that gets
-            // to the end does: whoever handed it over deletes it.
-            let (name, len) = &journal.parts[0];
-            let storage = Storage::reopen_held(file, name, true, *len)?;
-            storage.release_held();
-            storage.remove()?;
-        } else if let Some(ids) = volume_bindings {
+    if journal.done && !journal.keep && !journal.held_run {
+        if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
             for (part, _) in &journal.parts {

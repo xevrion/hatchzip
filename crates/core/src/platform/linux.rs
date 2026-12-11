@@ -181,6 +181,21 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     }
 }
 
+/// Whether the file system `file` is on keeps a file's number for as long
+/// as the file lives. FAT and exFAT have no inodes: the kernel makes the
+/// numbers up as files are looked up, and the same file can get another one
+/// after a remount, as an SD card gets on every insertion.
+pub fn keeps_file_numbers(file: &File) -> io::Result<bool> {
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(!matches!(st.f_type as u32, MSDOS | EXFAT))
+}
+
 // From statfs(2) and the kernel's magic.h.
 const NETWORK: [u32; 14] = [
     0x6969,      // NFS
