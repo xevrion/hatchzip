@@ -425,6 +425,44 @@ fn names_outside_the_output_folder_are_refused() {
     assert!(list.contains("outside the output folder"), "{list}");
 }
 
+/// Clears the UTF-8 flag (general purpose bit 11) in every local and
+/// central header, as writers that leave UTF-8 names unmarked do.
+fn unflag_names(bytes: &mut [u8]) {
+    let u16_at = |b: &[u8], o: usize| usize::from(u16::from_le_bytes([b[o], b[o + 1]]));
+    let (spans, cd) = layout(bytes);
+    let mut flags: Vec<usize> = spans.iter().map(|s| s.1 as usize + 6).collect();
+    let mut at = cd as usize;
+    while bytes[at..].starts_with(b"PK\x01\x02") {
+        flags.push(at + 8);
+        at += 46 + u16_at(bytes, at + 28) + u16_at(bytes, at + 30) + u16_at(bytes, at + 32);
+    }
+    for f in flags {
+        bytes[f + 1] &= !0x08;
+    }
+}
+
+/// A name that is valid UTF-8 but not flagged as such is read as UTF-8, as
+/// an extraction through the index reads it, not as CP437.
+#[test]
+fn utf8_names_without_the_flag_match_a_normal_extraction() {
+    let tmp = TempDir::new().unwrap();
+    let entries = vec![
+        entry("日本語/説明.txt", b"stored".to_vec(), STORED),
+        entry("резюме.txt", b"deflated ".repeat(1000), DEFLATED),
+    ];
+    let mut full = zip_bytes(&entries, false);
+    unflag_names(&mut full);
+    let (o, out) = run(tmp.path(), "unflagged.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let want = expected(&entries, &["日本語/説明.txt", "резюме.txt"]);
+    assert_eq!(files_in(&out), want, "{}", text(&o));
+
+    let archive = write(tmp.path(), "whole.zip", &full);
+    let whole = tmp.path().join("whole");
+    assert_ok(&extract(&archive, &whole, &[]));
+    assert_eq!(files_in(&whole), want);
+}
+
 #[test]
 fn encrypted_entries_are_skipped_and_the_rest_salvaged() {
     let tmp = TempDir::new().unwrap();
