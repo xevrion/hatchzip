@@ -19,6 +19,7 @@ use slint::{CloseRequestResponse, ComponentHandle, LogicalPosition, ModelRc, Tim
 use crate::backend::Drops;
 use crate::drag::{self, Drag, Dragged};
 use crate::entries::{self, Entries, EntriesModel};
+use crate::run_archive::{self, FileType};
 use crate::runner::Runner;
 use crate::settings::{self, AfterExtracting, Appearance, Destination, Settings};
 use crate::settings_window as sw;
@@ -202,6 +203,11 @@ struct Summary {
 struct App {
     ui: slint::Weak<MainWindow>,
     entries: RefCell<Option<Rc<EntriesModel>>>,
+    pending_launch: RefCell<Option<run_archive::Plan>>,
+    editing: RefCell<Option<run_archive::Staged>>,
+    edit_generation: Cell<u64>,
+    edit_changed: Cell<Option<crate::zip_edit::Fingerprint>>,
+    quit_after_edit: Cell<bool>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
     name: RefCell<String>,
@@ -296,6 +302,7 @@ type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
 type RarAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
+type TestEditor = Box<dyn FnOnce(&Path)>;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -305,6 +312,7 @@ thread_local! {
     static PICKED_RAR: RefCell<Option<RarAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
+    static TEST_EDITOR: RefCell<Option<TestEditor>> = const { RefCell::new(None) };
 }
 
 /// Makes "Extract selected…" take its folder from `answer` instead of
@@ -323,6 +331,13 @@ pub fn answer_rar_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
 /// drop anywhere.
 pub fn watch_drags(watch: impl Fn(Vec<String>) + 'static) {
     DRAGGED.with(|d| *d.borrow_mut() = Some(Box::new(watch)));
+}
+
+/// Edits the next opened document in a window test instead of opening a
+/// native editor. Returning models the editor closing.
+#[doc(hidden)]
+pub fn edit_opened_document(editor: impl FnOnce(&Path) + 'static) {
+    TEST_EDITOR.with(|test| *test.borrow_mut() = Some(Box::new(editor)));
 }
 
 /// The system's drag of entries out of the tree is over. It kept the
@@ -425,6 +440,11 @@ pub fn build(
     let app = Rc::new(App {
         ui: ui.as_weak(),
         entries: RefCell::new(None),
+        pending_launch: RefCell::new(None),
+        editing: RefCell::new(None),
+        edit_generation: Cell::new(0),
+        edit_changed: Cell::new(None),
+        quit_after_edit: Cell::new(false),
         runner,
         archive: RefCell::new(None),
         name: RefCell::new(String::new()),
@@ -583,6 +603,24 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_extract_selected(move || a.extract_selected());
     let a = app.clone();
+    ui.on_open_entry(move |row| a.open_entry(row));
+    let a = app.clone();
+    ui.on_open_entry_confirm(move || a.finish_open_entry(true));
+    let a = app.clone();
+    ui.on_open_entry_cancel(move || a.finish_open_entry(false));
+    let a = app.clone();
+    ui.on_finish_editing(move || a.check_edit(true));
+    let a = app.clone();
+    ui.on_save_edit(move || a.finish_edit(true));
+    let a = app.clone();
+    ui.on_keep_edit(move || a.finish_edit(false));
+    let a = app.clone();
+    ui.on_cancel_edit(move || {
+        a.edit_changed.set(None);
+        a.quit_after_edit.set(false);
+        a.ui().set_edit_save_asked(false);
+    });
+    let a = app.clone();
     ui.on_open_archive(move || a.pick_archive());
     let a = app.clone();
     ui.on_change_output(move || a.pick_output());
@@ -657,13 +695,13 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_pack_back(move || a.pack_back());
     let a = app.clone();
     ui.on_quit(move || {
-        if a.runner.may_close() && a.pack_may_close() {
+        if a.runner.may_close() && a.pack_may_close() && a.edit_may_close() {
             let _ = slint::quit_event_loop();
         }
     });
     let a = app.clone();
     ui.window().on_close_requested(move || {
-        if a.runner.may_close() && a.pack_may_close() {
+        if a.runner.may_close() && a.pack_may_close() && a.edit_may_close() {
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         } else {
@@ -688,9 +726,15 @@ impl App {
     }
 
     fn open(&self, path: PathBuf) {
-        if self.runner.running() || self.packing.running() {
+        if self.editing.borrow().is_some() {
+            let text = self.ui().global::<Messages>().invoke_finish_edit_first();
+            self.notify(&text, false);
             return;
         }
+        if self.runner.running() || self.packing.running() || self.ui().get_open_entry_preparing() {
+            return;
+        }
+        self.finish_open_entry(false);
         // A folder dropped on the window is one to pack.
         if path.is_dir() {
             self.open_pack(path);
@@ -1448,6 +1492,9 @@ impl App {
     /// Shows `folder` on the pack screen and works out its plan. The folder
     /// is kept unless the person asks otherwise, every time.
     fn open_pack(&self, folder: PathBuf) {
+        if self.editing.borrow().is_some() || self.ui().get_open_entry_preparing() {
+            return;
+        }
         let ui = self.ui();
         self.runner.clear_queue();
         self.runner.forget_request();
@@ -2034,9 +2081,289 @@ impl App {
         self.start_extraction(task, request);
     }
 
+    fn can_open_entry(&self) -> bool {
+        let ui = self.ui();
+        ui.get_screen() == Screen::Opened
+            && self.mode.get() == Mode::Fresh
+            && ui.get_task().phase == Phase::Idle
+            && !ui.get_relocated_rar()
+            && !ui.get_open_entry_preparing()
+            && self.editing.borrow().is_none()
+            && !self.runner.running()
+            && !self.packing.running()
+    }
+
+    fn open_entry(&self, row: i32) {
+        if !self.can_open_entry() || self.pending_launch.borrow().is_some() || self.wait_for_drop()
+        {
+            return;
+        }
+        let Some(plan) = usize::try_from(row)
+            .ok()
+            .and_then(|row| self.entries.borrow().as_ref()?.open_plan(row))
+        else {
+            return;
+        };
+        if plan.kind == FileType::Document {
+            self.stage_entry(plan);
+            return;
+        }
+        let ui = self.ui();
+        let messages = ui.global::<Messages>();
+        ui.set_open_entry_name(plan.entry.to_string_lossy().as_ref().into());
+        ui.set_open_entry_scope(match &plan.folder {
+            Some(folder) => messages.invoke_run_folder(folder.to_string_lossy().as_ref().into()),
+            None => messages.invoke_run_whole(),
+        });
+        *self.pending_launch.borrow_mut() = Some(plan);
+        ui.set_open_entry_asked(true);
+    }
+
+    fn finish_open_entry(&self, confirmed: bool) {
+        let plan = self.pending_launch.borrow_mut().take();
+        self.ui().set_open_entry_asked(false);
+        if confirmed
+            && self.can_open_entry()
+            && !self.wait_for_drop()
+            && let Some(plan) = plan
+        {
+            self.stage_entry(plan);
+        }
+    }
+
+    fn stage_entry(&self, plan: run_archive::Plan) {
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        let source = drag::Source {
+            archive,
+            password: self.password.borrow().clone(),
+            keep_free: self.keep_free.get(),
+        };
+        self.ui().set_open_entry_preparing(true);
+        std::thread::spawn(move || {
+            let staged = run_archive::stage(&source, &plan);
+            post(move |app| {
+                app.ui().set_open_entry_preparing(false);
+                match staged {
+                    Ok(staged) if staged.can_update() => app.begin_edit(staged),
+                    Ok(staged) => {
+                        std::thread::spawn(move || {
+                            let result = staged.launch(platform::open_archive_entry);
+                            post(move |app| match result {
+                                Ok(None) => {}
+                                Ok(Some(path)) => {
+                                    let text = app
+                                        .ui()
+                                        .global::<Messages>()
+                                        .invoke_open_entry_kept(platform::shown_path(&path).into());
+                                    app.notify(&text, false);
+                                }
+                                Err(error) => app.notify(&sentence(&format!("{error:#}")), true),
+                            });
+                        });
+                    }
+                    Err(error) => app.notify(&sentence(&format!("{error:#}")), true),
+                }
+            });
+        });
+    }
+
+    fn begin_edit(&self, staged: run_archive::Staged) {
+        let (archive, file, kind) = staged.open_args();
+        let generation = self.edit_generation.get().wrapping_add(1);
+        self.edit_generation.set(generation);
+        *self.editing.borrow_mut() = Some(staged);
+        let ui = self.ui();
+        ui.set_editing_entry(true);
+        ui.set_edit_entry_name(
+            file.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref()
+                .into(),
+        );
+        if let Some(editor) = TEST_EDITOR.with(|test| test.borrow_mut().take()) {
+            editor(&file);
+            self.check_edit(false);
+            return;
+        }
+        std::thread::spawn(move || {
+            let result = platform::open_archive_entry(&archive, &file, kind);
+            post(move |app| {
+                if app.edit_generation.get() != generation || app.editing.borrow().is_none() {
+                    return;
+                }
+                match result {
+                    Ok(run_archive::Launch::Exited) => app.check_edit(false),
+                    Ok(run_archive::Launch::Untracked) => {}
+                    Err(error) => {
+                        app.take_edit();
+                        app.notify(&sentence(&format!("{error:#}")), true);
+                    }
+                }
+            });
+        });
+    }
+
+    fn edit_may_close(&self) -> bool {
+        if self.ui().get_open_entry_preparing() {
+            return false;
+        }
+        if self.editing.borrow().is_none() {
+            return true;
+        }
+        self.quit_after_edit.set(true);
+        self.check_edit(true);
+        false
+    }
+
+    fn check_edit(&self, finish: bool) {
+        let ui = self.ui();
+        if ui.get_open_entry_preparing() || ui.get_edit_save_asked() {
+            return;
+        }
+        let Some((file, before)) = self
+            .editing
+            .borrow()
+            .as_ref()
+            .and_then(run_archive::Staged::edit_baseline)
+        else {
+            return;
+        };
+        ui.set_open_entry_preparing(true);
+        std::thread::spawn(move || {
+            let result = crate::zip_edit::fingerprint(&file);
+            post(move |app| {
+                let ui = app.ui();
+                ui.set_open_entry_preparing(false);
+                match result {
+                    Ok(now) if now != before => {
+                        app.edit_changed.set(Some(now));
+                        ui.set_edit_save_asked(true);
+                    }
+                    Ok(_) if finish => {
+                        if let Some(staged) = app.take_edit() {
+                            if app.quit_after_edit.get() {
+                                // The external app may still have it open.
+                                staged.keep();
+                            } else {
+                                staged.cleanup();
+                            }
+                        }
+                        app.quit_after_finishing_edit();
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        app.notify(&sentence(&format!("{error:#}")), true);
+                        if finish {
+                            if let Some(staged) = app.take_edit() {
+                                staged.keep();
+                            }
+                            app.quit_after_finishing_edit();
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn take_edit(&self) -> Option<run_archive::Staged> {
+        let ui = self.ui();
+        ui.set_editing_entry(false);
+        ui.set_edit_save_asked(false);
+        self.edit_changed.set(None);
+        self.editing.borrow_mut().take()
+    }
+
+    fn quit_after_finishing_edit(&self) -> bool {
+        if self.quit_after_edit.replace(false) {
+            let _ = slint::quit_event_loop();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn finish_edit(&self, save: bool) {
+        let Some(observed) = self.edit_changed.get() else {
+            return;
+        };
+        let Some(staged) = self.take_edit() else {
+            return;
+        };
+        if !save {
+            let kept = staged.keep();
+            self.show_kept_copy(&kept);
+            self.quit_after_finishing_edit();
+            return;
+        }
+        self.ui().set_open_entry_preparing(true);
+        let (archive, _, _) = staged.open_args();
+        // A read handle held by the preview can prevent replacement on Windows.
+        let job = self.job.replace(SharedJob::default());
+        std::thread::spawn(move || {
+            if let Ok(mut previous) = job.lock() {
+                previous.take();
+            }
+            let result = staged.save(observed);
+            let kept = if result.is_ok() {
+                staged.cleanup()
+            } else {
+                Some(staged.keep())
+            };
+            post(move |app| {
+                let ui = app.ui();
+                ui.set_open_entry_preparing(false);
+                match result {
+                    Ok(()) => {
+                        if !app.quit_after_finishing_edit() {
+                            app.open(archive);
+                            let message = ui.global::<Messages>().invoke_edit_saved();
+                            app.notify(&message, false);
+                        }
+                    }
+                    Err(error) => {
+                        // Stay open on failure so the edited copy's path is visible.
+                        app.quit_after_edit.set(false);
+                        app.open(archive);
+                        let detail = ui.global::<Messages>().invoke_open_entry_kept(
+                            kept.as_deref()
+                                .map(platform::shown_path)
+                                .unwrap_or_default()
+                                .into(),
+                        );
+                        app.notify(
+                            &format!("{}\n{detail}", sentence(&format!("{error:#}"))),
+                            true,
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    fn show_kept_copy(&self, kept: &Path) {
+        let text = self
+            .ui()
+            .global::<Messages>()
+            .invoke_open_entry_kept(platform::shown_path(kept).into());
+        self.notify(&text, false);
+    }
+
     /// Entries dragged out are still being extracted from the archive, which
     /// a run must not change or journal under them: says so and returns true.
     fn wait_for_drop(&self) -> bool {
+        if self.editing.borrow().is_some() {
+            let text = self.ui().global::<Messages>().invoke_finish_edit_first();
+            self.notify(&text, false);
+            return true;
+        }
+        if self.ui().get_open_entry_preparing() {
+            let text = self.ui().global::<Messages>().invoke_open_entry_preparing();
+            self.notify(&text, false);
+            return true;
+        }
         if !drag::busy() {
             return false;
         }
@@ -2056,6 +2383,7 @@ impl App {
             || self.packing.running()
             || self.mode.get() != Mode::Fresh
             || self.ui().get_relocated_rar()
+            || self.ui().get_open_entry_preparing()
         {
             return;
         }
@@ -2194,7 +2522,10 @@ impl App {
     }
 
     fn test(&self) {
-        if self.packing.running() {
+        if self.packing.running()
+            || self.ui().get_open_entry_preparing()
+            || self.editing.borrow().is_some()
+        {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {

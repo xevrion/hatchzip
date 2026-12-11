@@ -59,7 +59,7 @@ pub struct NoSpace;
 
 impl std::fmt::Display for NoSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("there is not enough free space for the dragged entries")
+        f.write_str("there is not enough free space for the temporary extraction")
     }
 }
 
@@ -138,14 +138,23 @@ pub fn extracted(work: &Path, entry: &Path) -> PathBuf {
 /// among them, into [`output`] of `work`, keeping the archive. The run's
 /// journal goes in `work` too and is gone once it is done.
 pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<PathBuf> {
+    extract_temporary(source, Some(entries), work)
+}
+
+/// Like a drag, but a caller can request the whole archive when the program
+/// to run is at its root.
+pub(crate) fn extract_temporary(
+    source: &Source,
+    entries: Option<&[PathBuf]>,
+    work: &Path,
+) -> Result<PathBuf> {
     let _busy = Busy::start();
     let (primary, beside) = session::locate(&source.archive)?;
     // That run may be shortening the archive, and its journal is what it
     // trusts; a drag must not read the one or touch the other.
     if beside.any_exist() {
         bail!(
-            "this archive is partially extracted. Resume or restore it first, then drag the \
-             entries again. Nothing was modified"
+            "this archive is partially extracted. Resume or restore it first. Nothing was modified"
         );
     }
     fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))?;
@@ -166,7 +175,7 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
         &primary,
         &paths,
         Output::Computed(output(work)),
-        Some(entries),
+        entries,
         false,
         source.password.as_deref(),
         &reads,
@@ -196,7 +205,7 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     };
     match run.execute()? {
         Outcome::Finished(_) => Ok(out),
-        Outcome::Paused => bail!("the extraction of the dragged entries stopped"),
+        Outcome::Paused => bail!("the temporary extraction stopped"),
     }
 }
 

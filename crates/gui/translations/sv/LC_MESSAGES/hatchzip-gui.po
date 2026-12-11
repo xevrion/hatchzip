@@ -810,3 +810,51 @@ msgstr "Be om stöd efter en stor uppackning"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "En rad under resultatet när en uppackning frigör 5 GB eller mer, högst en gång var 30:e dag. Sponsorsidan öppnas bara när du klickar."
+
+msgid "Open from archive…"
+msgstr "Öppna från arkivet…"
+
+msgid "Extract and run"
+msgstr "Packa upp och kör"
+
+msgid "Only run programs from sources you trust."
+msgstr "Kör bara program från källor du litar på."
+
+msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
+msgstr "Packa upp till en permanent mapp om du vill behålla programmets ändringar."
+
+msgid "Run program"
+msgstr "Kör programmet"
+
+msgid "Preparing a temporary copy…"
+msgstr "Förbereder en tillfällig kopia…"
+
+msgid "Temporary files remain in {}."
+msgstr "Tillfälliga filer finns kvar i {}."
+
+msgid "{} will be extracted to a temporary folder without changing the archive."
+msgstr "{} packas upp till en tillfällig mapp utan att arkivet ändras."
+
+msgid "The archive will be kept and its contents will be extracted to a temporary folder."
+msgstr "Arkivet behålls och innehållet packas upp till en tillfällig mapp."
+
+msgid "Finish editing…"
+msgstr "Slutför redigeringen…"
+
+msgid "Update the archive?"
+msgstr "Uppdatera arkivet?"
+
+msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
+msgstr "Filen har ändrats. Uppdatera den i ZIP-filen eller behåll den redigerade kopian utanför arkivet."
+
+msgid "Keep temporary copy"
+msgstr "Behåll tillfällig kopia"
+
+msgid "Update archive"
+msgstr "Uppdatera arkivet"
+
+msgid "Finish editing the open file before opening or extracting another one."
+msgstr "Slutför redigeringen av den öppna filen innan du öppnar eller packar upp en annan."
+
+msgid "The edited file was saved to the archive."
+msgstr "Den redigerade filen sparades i arkivet."

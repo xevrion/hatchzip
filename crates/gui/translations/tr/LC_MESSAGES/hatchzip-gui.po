@@ -810,3 +810,51 @@ msgstr "Büyük bir çıkarmadan sonra destek iste"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "Bir çıkarma 5 GB veya daha fazla yer açtığında sonucun altında tek bir satır, 30 günde en fazla bir kez. Destek sayfası yalnızca tıklandığında açılır."
+
+msgid "Open from archive…"
+msgstr "Arşivden aç…"
+
+msgid "Extract and run"
+msgstr "Çıkar ve çalıştır"
+
+msgid "Only run programs from sources you trust."
+msgstr "Yalnızca güvendiğiniz kaynaklardan gelen programları çalıştırın."
+
+msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
+msgstr "Programın yaptığı değişiklikleri saklamak istiyorsanız dosyaları kalıcı bir klasöre çıkarın."
+
+msgid "Run program"
+msgstr "Programı çalıştır"
+
+msgid "Preparing a temporary copy…"
+msgstr "Geçici bir kopya hazırlanıyor…"
+
+msgid "Temporary files remain in {}."
+msgstr "Geçici dosyalar {} konumunda kaldı."
+
+msgid "{} will be extracted to a temporary folder without changing the archive."
+msgstr "{} arşiv değiştirilmeden geçici bir klasöre çıkarılacak."
+
+msgid "The archive will be kept and its contents will be extracted to a temporary folder."
+msgstr "Arşiv korunacak ve içeriği geçici bir klasöre çıkarılacak."
+
+msgid "Finish editing…"
+msgstr "Düzenlemeyi bitir…"
+
+msgid "Update the archive?"
+msgstr "Arşiv güncellensin mi?"
+
+msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
+msgstr "Dosya değişti. ZIP içindeki girdisini güncelleyin veya düzenlenen kopyayı arşivin dışında tutun."
+
+msgid "Keep temporary copy"
+msgstr "Geçici kopyayı tut"
+
+msgid "Update archive"
+msgstr "Arşivi güncelle"
+
+msgid "Finish editing the open file before opening or extracting another one."
+msgstr "Başka bir dosyayı açmadan veya çıkarmadan önce açık dosyanın düzenlemesini bitirin."
+
+msgid "The edited file was saved to the archive."
+msgstr "Düzenlenen dosya arşive kaydedildi."

@@ -12,6 +12,31 @@ pub fn download_url(asset: &str) -> String {
     format!("{RELEASES}/download/{asset}")
 }
 
+pub(crate) const RUN_ARCHIVE_PROGRAMS: bool = cfg!(windows);
+
+#[cfg(not(windows))]
+pub(crate) fn open_archive_entry(
+    _archive: &std::path::Path,
+    file: &std::path::Path,
+    kind: crate::run_archive::FileType,
+) -> anyhow::Result<crate::run_archive::Launch> {
+    use crate::run_archive::{FileType, Launch};
+    use anyhow::Context;
+    if kind != FileType::Document {
+        anyhow::bail!("running Windows programs is only available on Windows");
+    }
+    open::that(file).with_context(|| format!("opening {}", file.display()))?;
+    Ok(Launch::Untracked)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn mark_replacement(
+    _original: &std::path::Path,
+    _replacement: &std::path::Path,
+) -> anyhow::Result<()> {
+    Ok(())
+}
+
 // Each variant is used by a different platform module.
 #[allow(dead_code)]
 pub enum ShellMenuName {

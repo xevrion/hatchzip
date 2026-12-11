@@ -874,3 +874,51 @@ msgstr "طلب الدعم بعد استخراج كبير"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "سطر واحد أسفل النتيجة بعد أن يحرر الاستخراج 5 GB أو أكثر، مرة واحدة كل 30 يومًا على الأكثر. لا يفتح صفحة الرعاية إلا عند النقر عليه."
+
+msgid "Open from archive…"
+msgstr "افتح من الأرشيف…"
+
+msgid "Extract and run"
+msgstr "استخرج وشغّل"
+
+msgid "Only run programs from sources you trust."
+msgstr "لا تشغّل إلا البرامج من مصادر تثق بها."
+
+msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
+msgstr "استخرج الملفات إلى مجلد دائم إذا أردت الاحتفاظ بتغييرات البرنامج."
+
+msgid "Run program"
+msgstr "شغّل البرنامج"
+
+msgid "Preparing a temporary copy…"
+msgstr "جارٍ إعداد نسخة مؤقتة…"
+
+msgid "Temporary files remain in {}."
+msgstr "بقيت الملفات المؤقتة في {}."
+
+msgid "{} will be extracted to a temporary folder without changing the archive."
+msgstr "سيُستخرج {} إلى مجلد مؤقت دون تغيير الأرشيف."
+
+msgid "The archive will be kept and its contents will be extracted to a temporary folder."
+msgstr "سيُحتفظ بالأرشيف وسيُستخرج محتواه إلى مجلد مؤقت."
+
+msgid "Finish editing…"
+msgstr "إنهاء التحرير…"
+
+msgid "Update the archive?"
+msgstr "هل تريد تحديث الأرشيف؟"
+
+msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
+msgstr "تغيّر الملف. حدّث مدخله في ملف ZIP أو احتفظ بالنسخة المحرّرة خارج الأرشيف."
+
+msgid "Keep temporary copy"
+msgstr "الاحتفاظ بالنسخة المؤقتة"
+
+msgid "Update archive"
+msgstr "تحديث الأرشيف"
+
+msgid "Finish editing the open file before opening or extracting another one."
+msgstr "أكمل تحرير الملف المفتوح قبل فتح ملف آخر أو استخراجه."
+
+msgid "The edited file was saved to the archive."
+msgstr "تم حفظ الملف المحرّر في الأرشيف."

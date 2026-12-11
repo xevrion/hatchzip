@@ -826,3 +826,51 @@ msgstr "Просить о поддержке после большого изв�
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "Одна строка под результатом, когда извлечение освобождает 5 GB или больше, не чаще раза в 30 дней. Страница поддержки открывается только по щелчку."
+
+msgid "Open from archive…"
+msgstr "Открыть из архива…"
+
+msgid "Extract and run"
+msgstr "Распаковать и запустить"
+
+msgid "Only run programs from sources you trust."
+msgstr "Запускайте программы только из надёжных источников."
+
+msgid "Extract to a permanent folder instead if you want to keep changes made by the program."
+msgstr "Чтобы сохранить изменения программы, распакуйте файлы в постоянную папку."
+
+msgid "Run program"
+msgstr "Запустить программу"
+
+msgid "Preparing a temporary copy…"
+msgstr "Подготовка временной копии…"
+
+msgid "Temporary files remain in {}."
+msgstr "Временные файлы остались в {}."
+
+msgid "{} will be extracted to a temporary folder without changing the archive."
+msgstr "{} будет распакован во временную папку без изменения архива."
+
+msgid "The archive will be kept and its contents will be extracted to a temporary folder."
+msgstr "Архив будет сохранён, а его содержимое распаковано во временную папку."
+
+msgid "Finish editing…"
+msgstr "Завершить редактирование…"
+
+msgid "Update the archive?"
+msgstr "Обновить архив?"
+
+msgid "The file changed. Update its entry in the ZIP or keep the edited copy outside the archive."
+msgstr "Файл изменился. Обновите его в ZIP или сохраните изменённую копию вне архива."
+
+msgid "Keep temporary copy"
+msgstr "Оставить временную копию"
+
+msgid "Update archive"
+msgstr "Обновить архив"
+
+msgid "Finish editing the open file before opening or extracting another one."
+msgstr "Завершите редактирование открытого файла, прежде чем открывать или извлекать другой."
+
+msgid "The edited file was saved to the archive."
+msgstr "Изменённый файл сохранён в архиве."
