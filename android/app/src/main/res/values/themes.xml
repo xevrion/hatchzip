@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws everything; this only sets the window before it does. -->
+    <style name="Theme.HatchZip" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
