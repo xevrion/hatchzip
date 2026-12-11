@@ -764,6 +764,19 @@ impl Storage {
         Ok(())
     }
 
+    /// Checksums must see real EOF and read errors, even where the joined
+    /// archive reader would fill a gap with zeros.
+    pub(crate) fn checksum_reader(&self, index: usize) -> io::Result<impl Read + '_> {
+        if index == 0 {
+            Ok(VolumeReader::First {
+                storage: self,
+                offset: 0,
+            })
+        } else {
+            File::open(&self.parts[index].path).map(VolumeReader::Later)
+        }
+    }
+
     /// A reader of the joined archive. With a tail, the archive ends where
     /// the tail does: a split ZIP's index is served rewritten, and can be
     /// shorter or longer than the bytes it stands for. Every other tail ends
@@ -800,6 +813,24 @@ impl Storage {
     pub fn expect_reads(&self, total: u64) {
         self.reads.done.store(0, Ordering::Relaxed);
         self.reads.total.store(total, Ordering::Relaxed);
+    }
+}
+
+enum VolumeReader<'a> {
+    First { storage: &'a Storage, offset: u64 },
+    Later(File),
+}
+
+impl Read for VolumeReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::First { storage, offset } => {
+                let n = platform::read_at(&storage.first(), buf, *offset)?;
+                *offset += n as u64;
+                Ok(n)
+            }
+            Self::Later(file) => file.read(buf),
+        }
     }
 }
 
