@@ -4,10 +4,8 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
-import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.OpenableColumns
-import dev.hatchzip.app.engine.FakeEngine
 import java.io.File
 
 /** The persisted grants, through the content resolver. */
@@ -71,17 +69,6 @@ class Documents(private val resolver: ContentResolver) {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         } ?: uri.lastPathSegment ?: "archive"
-}
-
-/** What the fake engine needs from a raw descriptor, through ParcelFileDescriptor. */
-object AndroidDescriptors : FakeEngine.Descriptors {
-    override fun size(fd: Int): Long {
-        val pfd = ParcelFileDescriptor.adoptFd(fd)
-        // statSize is -1 for anything but a regular file.
-        return pfd.statSize.also { pfd.detachFd() }
-    }
-
-    override fun close(fd: Int) = ParcelFileDescriptor.adoptFd(fd).close()
 }
 
 /** Download/HatchZip, from the system rather than a hard-coded /sdcard. */

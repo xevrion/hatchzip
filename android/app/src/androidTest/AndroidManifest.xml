@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The test APK only. Nothing here reaches the app's own manifest, so the
+  permission check on the app APKs is unaffected.
+
+  TestDocumentsProvider and GrantActivity are route (b) of GrantRoutesTest: a
+  documents provider owned by the test package, which hands the app a
+  persistable grant the way the system picker or "Open with" would.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <activity
+            android:name="dev.hatchzip.app.testing.GrantActivity"
+            android:exported="true" />
+
+        <provider
+            android:name="dev.hatchzip.app.testing.TestDocumentsProvider"
+            android:authorities="dev.hatchzip.app.test.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>
