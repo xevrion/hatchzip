@@ -42,9 +42,12 @@ FEATURES = [
     "7z-solid-single-block",
     "rar-skip-damaged",
     "tar-links-and-stray-part",
+    "held-extract",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
 GUI_FEATURES = {"gui-pack-resume"}
+# Driven through crates/core/examples/held_drive.rs, an archive handed over open.
+HELD_FEATURES = {"held-extract"}
 
 
 def scratch_root() -> Path:
@@ -66,6 +69,12 @@ def binary() -> Path:
 def gui_driver() -> Path:
     """crates/gui/examples/pack_drive.rs: the main window on Slint's testing backend."""
     name = "pack_drive.exe" if os.name == "nt" else "pack_drive"
+    return target_dir() / "debug" / "examples" / name
+
+
+def held_driver() -> Path:
+    """crates/core/examples/held_drive.rs: extracts an archive it holds open after renaming it away."""
+    name = "held_drive.exe" if os.name == "nt" else "held_drive"
     return target_dir() / "debug" / "examples" / name
 
 
@@ -140,6 +149,9 @@ def cmd_launch(args) -> None:
     if args.gui:
         cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", f"-j{args.jobs}"]
         built = gui_driver()
+    elif args.held:
+        cmd = ["cargo", "build", "-p", "hatchzip-core", "--example", "held_drive", f"-j{args.jobs}"]
+        built = held_driver()
     else:
         cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
         if args.features:
@@ -166,7 +178,7 @@ def cmd_launch(args) -> None:
         {
             "ok": True,
             "binary": str(built),
-            "version": None if args.gui else tool_version([str(binary()), "--version"]),
+            "version": None if args.gui or args.held else tool_version([str(binary()), "--version"]),
             "rustc": tool_version(["rustc", "--version"]),
             "profile": "debug (crash and batch knobs only exist in debug builds)",
             "build_seconds": round(time.time() - started, 1),
@@ -419,6 +431,14 @@ def require_binary() -> None:
         fail(f"no binary at {b}", "run: hatchzip-ctl launch")
     if b.stat().st_mtime < newest_source_mtime():
         fail(f"{b} is older than the sources", "run: hatchzip-ctl launch (or doctor to see why)")
+
+
+def require_held_driver() -> None:
+    d = held_driver()
+    if not d.exists():
+        fail(f"no held-file driver at {d}", "run: hatchzip-ctl launch --held")
+    if d.stat().st_mtime < newest_source_mtime():
+        fail(f"{d} is older than the sources", "run: hatchzip-ctl launch --held")
 
 
 def require_gui_driver() -> None:
@@ -1423,7 +1443,68 @@ def drive_tar_links_and_stray_part(r: Run) -> dict:
     return {"links": links, "split_set": split}
 
 
+def drive_held_extract(r: Run) -> dict:
+    """An archive opened and renamed away at once, then extracted through the
+    open handle while it is kept. A run killed mid-way is refused when run
+    again, with nothing touched and a stranger's file at the old name; an
+    extraction in place is refused. Nothing may read or delete by the name."""
+    drv = str(held_driver())
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+
+    def setup(tag: str):
+        archive = r.work / f"sample-{tag}.zip"
+        how = make_zip(r.src, archive)
+        moved = r.work / f"moved-away-{tag}.bin"
+        progress = r.dir / f"progress-{tag}"
+        out = r.dir / f"out-{tag}"
+        return archive, moved, progress, out, how, sha256_file(archive)
+
+    def side_files(archive: Path) -> list:
+        return progress_files(archive)
+
+    # A clean run, keeping the archive.
+    archive, moved, progress, out, how, sha = setup("clean")
+    r.notes.append(f"archives written by {how}")
+    r.run("open, rename away, extract held, keep it", [drv, archive, moved, progress, out], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+    r.check("nothing recreated the archive's old name", not archive.exists())
+    r.check("the held archive is kept byte for byte", moved.exists() and sha256_file(moved) == sha)
+    r.check("no progress files left, none next to the name", not (progress / "journal").exists() and side_files(archive) == [], side_files(archive))
+    cmp = compare_trees(r.src, out)
+    r.check("output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(out))
+
+    # Killed mid-way, then run again with a decoy at the old name.
+    archive, moved, progress, out, _, sha = setup("crash")
+    crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "2"}
+    first = r.run("held run killed after the 3rd journal write", [drv, archive, moved, progress, out], env_extra=crash, expect="nonzero")
+    r.check("the run was killed, not finished", first.returncode != 0, first.returncode)
+    r.check("the journal is in the run's own progress folder", (progress / "journal").exists())
+    r.check("nothing next to the old name", side_files(archive) == [], side_files(archive))
+    r.check("the held archive is unchanged after the crash", sha256_file(moved) == sha)
+    if (progress / "journal").exists():
+        r.save("journal-after-crash.json", (progress / "journal").read_text())
+    decoy = b"a stranger's file at the archive's old name\n"
+    archive.write_bytes(decoy)
+    before = {p: sha256_file(p) for p in (moved, archive, progress / "journal", progress / "tail") if p.exists()}
+    before_out = manifest(out) if out.exists() else ""
+    second = r.run("run again: refused, a held run is not continued yet", [drv, archive, moved, progress, out], expect="nonzero")
+    r.check("the refusal says why", "cannot yet continue" in second.stdout, second.stdout.strip()[-300:])
+    after = {p: sha256_file(p) for p in before}
+    r.check("the refusal touched nothing: archive, decoy, journal", after == before)
+    r.check("the refusal touched no output", (manifest(out) if out.exists() else "") == before_out)
+
+    # In place is refused before anything is written.
+    archive, moved, progress, out, _, sha = setup("in-place")
+    third = r.run("ask for an extraction in place: refused", [drv, archive, moved, progress, out, "--in-place"], expect="nonzero")
+    r.check("the refusal says why", "while keeping it" in third.stdout, third.stdout.strip()[-300:])
+    r.check("the held archive is unchanged", sha256_file(moved) == sha)
+    r.check("no journal was written", not (progress / "journal").exists())
+    return {"comparison": cmp}
+
+
 DRIVERS = {
+    "held-extract": drive_held_extract,
     "split-across-dirs": drive_split_across_dirs,
     "gui-pack-resume": drive_gui_pack,
     "zip-extract": drive_zip,
@@ -1455,6 +1536,8 @@ def cmd_drive(args) -> None:
         )
     if args.feature in GUI_FEATURES:
         require_gui_driver()
+    elif args.feature in HELD_FEATURES:
+        require_held_driver()
     else:
         require_binary()
     log(f"driving {args.feature}")
@@ -1553,6 +1636,7 @@ def main() -> None:
     s.add_argument("--jobs", type=int, default=2, help="cargo -j value (default 2; the machine is shared)")
     s.add_argument("--gui", action="store_true", help="build the desktop app's headless pack driver instead (for gui-* features)")
     s.add_argument("--features", help="cargo features for the CLI, such as rar (needs a C++ compiler; for rar-* features)")
+    s.add_argument("--held", action="store_true", help="build the core's held-file driver instead (for held-* features)")
     s.add_argument("--dry-run", action="store_true", help="print the build command and paths, build nothing")
     s.set_defaults(fn=cmd_launch)
 
