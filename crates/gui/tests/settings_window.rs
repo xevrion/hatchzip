@@ -302,8 +302,8 @@ fn every_setting_applies_at_once_and_is_saved() {
     settings.set_section(section);
 
     // The language, which the window words itself in at once.
-    settings.set_language_index(2);
-    settings.invoke_choose_language(2);
+    settings.set_language_index(3);
+    settings.invoke_choose_language(3);
     assert_eq!(
         settings.get_language_names().row_data(0).unwrap(),
         "Usar el idioma del sistema"

@@ -4,6 +4,7 @@ The desktop app is translated with Slint's `@tr()` and gettext catalogs. Each la
 
 | Language | Folder |
 |---|---|
+| العربية (Arabic) | `ar` |
 | Español | `es` |
 | हिन्दी (Hindi) | `hi` |
 | Русский (Russian) | `ru` |

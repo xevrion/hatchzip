@@ -495,8 +495,8 @@ fn nested_flow() {
     inside_window(&ui, "Extract and remove 1 archive inside");
     ui.invoke_open_settings();
     let settings_window = main_window::settings_window().expect("Settings opens");
-    settings_window.set_language_index(2);
-    settings_window.invoke_choose_language(2);
+    settings_window.set_language_index(3);
+    settings_window.invoke_choose_language(3);
     let spanish = ui
         .global::<hatchzip_gui::Messages>()
         .invoke_inside_count_remove(1, "1".into());

@@ -1,0 +1,876 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ar\n"
+"Plural-Forms: nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5);\n"
+
+msgid "Name"
+msgstr "الاسم"
+
+msgid "Size"
+msgstr "الحجم"
+
+msgid "File"
+msgstr "ملف"
+
+msgid "Open…"
+msgstr "فتح…"
+
+msgid "Quit"
+msgstr "إنهاء"
+
+msgid "Settings"
+msgstr "الإعدادات"
+
+msgid "Verify archive before extracting"
+msgstr "التحقق من الأرشيف قبل الاستخراج"
+
+msgid "Remove the archive during extraction"
+msgstr "حذف الأرشيف أثناء الاستخراج"
+
+msgid "Close the progress window when extraction completes"
+msgstr "إغلاق نافذة التقدم عند اكتمال الاستخراج"
+
+msgid "Language"
+msgstr "اللغة"
+
+msgid "Use the system language"
+msgstr "استخدام لغة النظام"
+
+msgid "Help"
+msgstr "مساعدة"
+
+msgid "Check for updates"
+msgstr "التحقق من وجود تحديثات"
+
+msgid "About HatchZip"
+msgstr "حول HatchZip"
+
+msgid "Version {}"
+msgstr "الإصدار {}"
+
+msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
+msgstr "يستخرج الأرشيفات الكبيرة في مكانها. يُحذف الأرشيف تدريجيًا أثناء الاستخراج، لذا لا تلزم إلا مساحة الملفات المستخرجة."
+
+msgid "Licensed under MIT or Apache-2.0"
+msgstr "مرخّص بموجب MIT أو Apache-2.0"
+
+msgid "Drop the archive to open it"
+msgstr "أفلت الأرشيف لفتحه"
+
+msgid "Drop an archive here"
+msgstr "أفلت أرشيفًا هنا"
+
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "يحذف HatchZip الأرشيف أثناء الاستخراج، لذا لا تحتاج إلا إلى مساحة للملفات."
+
+msgid "Open archive…"
+msgstr "فتح أرشيف…"
+
+msgid "Open another archive…"
+msgstr "فتح أرشيف آخر…"
+
+msgid "All entries have been extracted."
+msgstr "تم استخراج كل العناصر."
+
+msgid "This archive is empty."
+msgstr "هذا الأرشيف فارغ."
+
+msgid "Extract to"
+msgstr "الاستخراج إلى"
+
+msgid "Browse…"
+msgstr "استعراض…"
+
+msgid "Reserved space"
+msgstr "المساحة المحجوزة"
+
+msgid "GB. Enter a number, such as 2 or 0.5."
+msgstr "أدخل رقمًا بوحدة GB، مثل 2 أو 0.5."
+
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "يُحذف الأرشيف تدريجيًا أثناء استخراج الملفات. يمكن استئناف الاستخراج إذا انقطع، ويمكن غالبًا استعادة الأرشيف."
+
+msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
+msgstr "يبقى الأرشيف دون تغيير، لذا تلزم مساحة لكل الملفات المستخرجة. يمكن استئناف الاستخراج إذا انقطع."
+
+msgid "Test"
+msgstr "اختبار"
+
+msgid "Restore archive"
+msgstr "استعادة الأرشيف"
+
+msgid "Extract"
+msgstr "استخراج"
+
+msgid "Resume extraction"
+msgstr "استئناف الاستخراج"
+
+msgid "Finish"
+msgstr "إتمام"
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "أو اسحب أرشيفًا إلى هذه النافذة. التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، والأرشيفات المقسّمة."
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "أو اسحب أرشيفًا إلى هذه النافذة. التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، RAR، والأرشيفات المقسّمة."
+
+msgid "Opening {}…"
+msgstr "جارٍ فتح {}…"
+
+msgid "Unable to open {}"
+msgstr "تعذّر فتح {}"
+
+msgid "This archive is partially extracted to {}."
+msgstr "استُخرج هذا الأرشيف جزئيًا إلى {}."
+
+msgid " The archive is kept."
+msgstr " يُحتفظ بالأرشيف."
+
+msgid "All entries have been extracted to {}. Select Finish to remove the remaining temporary files."
+msgstr "تم استخراج كل العناصر إلى {}. حدد «إتمام» لحذف الملفات المؤقتة المتبقية."
+
+msgid "Show in the Explorer context menu"
+msgstr "إظهار في القائمة المختصرة لمستكشف الملفات"
+
+msgid "Show in the file manager's context menu"
+msgstr "إظهار في القائمة المختصرة لمدير الملفات"
+
+msgid "Show in the Finder context menu"
+msgstr "إظهار في القائمة المختصرة لـ Finder"
+
+msgid "Open archive"
+msgstr "فتح أرشيف"
+
+msgid "Archives"
+msgstr "الأرشيفات"
+
+msgid "All files"
+msgstr "كل الملفات"
+
+msgid "Select destination folder"
+msgstr "تحديد مجلد الوجهة"
+
+msgid "Context menu entries added."
+msgstr "تمت إضافة عناصر القائمة المختصرة."
+
+msgid "Context menu entries removed."
+msgstr "تمت إزالة عناصر القائمة المختصرة."
+
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "انقل HatchZip إلى مجلد «التطبيقات» وافتحه من هناك، ثم فعّل هذا الخيار مرة أخرى."
+
+msgid "No entries remaining"
+msgstr "لا توجد عناصر متبقية"
+
+msgid "Reading archive… {}%"
+msgstr "جارٍ قراءة الأرشيف… {}%"
+
+msgid "{} archive"
+msgstr "أرشيف {}"
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "لا توجد عناصر"
+msgstr[1] "عنصر واحد"
+msgstr[2] "عنصران"
+msgstr[3] "{} عناصر"
+msgstr[4] "{} عنصرًا"
+msgstr[5] "{} عنصر"
+
+msgid "{} in {} remaining"
+msgstr "المتبقي {0} في {1}"
+
+msgid "{} uncompressed"
+msgstr "الحجم بعد فك الضغط: {}"
+
+msgid "Disk space"
+msgstr "مساحة القرص"
+
+msgid "Calculating…"
+msgstr "جارٍ الحساب…"
+
+msgid "Back"
+msgstr "رجوع"
+
+msgid "Cancel"
+msgstr "إلغاء"
+
+msgid "Close"
+msgstr "إغلاق"
+
+msgid "Pausing…"
+msgstr "جارٍ الإيقاف المؤقت…"
+
+msgid "Pause"
+msgstr "إيقاف مؤقت"
+
+msgid "Resume"
+msgstr "استئناف"
+
+msgid "Check again"
+msgstr "إعادة التحقق"
+
+msgid "Retry"
+msgstr "إعادة المحاولة"
+
+msgid "Open folder"
+msgstr "فتح المجلد"
+
+msgid "Password required"
+msgstr "كلمة المرور مطلوبة"
+
+msgid "Password"
+msgstr "كلمة المرور"
+
+msgid "Incorrect password."
+msgstr "كلمة المرور غير صحيحة."
+
+msgid "OK"
+msgstr "موافق"
+
+msgid "Replace or skip files"
+msgstr "استبدال الملفات أو تخطيها"
+
+msgid "Keep both"
+msgstr "الاحتفاظ بكليهما"
+
+msgid "Skip"
+msgstr "تخطٍّ"
+
+msgid "Replace"
+msgstr "استبدال"
+
+msgid "Enter the password for {}."
+msgstr "أدخل كلمة المرور لـ {}."
+
+msgid "Available"
+msgstr "المتاح"
+
+msgid "Required, archive removed"
+msgstr "المطلوب، مع حذف الأرشيف"
+
+msgid "Required, archive kept"
+msgstr "المطلوب، مع الاحتفاظ بالأرشيف"
+
+msgid "Reserved"
+msgstr "المحجوز"
+
+msgid "Available after extraction"
+msgstr "المتاح بعد الاستخراج"
+
+msgid "Not enough"
+msgstr "غير كافٍ"
+
+msgid "Restore complete"
+msgstr "اكتملت الاستعادة"
+
+msgid "Restore failed"
+msgstr "تعذّرت الاستعادة"
+
+msgid "Restoring {}"
+msgstr "جارٍ استعادة {}"
+
+msgid "Test complete"
+msgstr "اكتمل الاختبار"
+
+msgid "Test failed"
+msgstr "فشل الاختبار"
+
+msgid "Testing {}"
+msgstr "جارٍ اختبار {}"
+
+msgid "Extraction complete"
+msgstr "اكتمل الاستخراج"
+
+msgid "Extraction paused"
+msgstr "الاستخراج متوقف مؤقتًا"
+
+msgid "Extraction failed"
+msgstr "تعذّر الاستخراج"
+
+msgid "Insufficient disk space"
+msgstr "مساحة القرص غير كافية"
+
+msgid "Extracting {}"
+msgstr "جارٍ استخراج {}"
+
+msgid "Checking disk space…"
+msgstr "جارٍ التحقق من مساحة القرص…"
+
+msgid "Converting it back to a standard archive. Extracted files are kept."
+msgstr "جارٍ تحويله إلى أرشيف عادي من جديد. يُحتفظ بالملفات المستخرجة."
+
+msgid "Verifying every entry. No files are written."
+msgstr "جارٍ التحقق من كل عنصر. لا تُكتب أي ملفات."
+
+msgid "Pausing after the current batch…"
+msgstr "جارٍ الإيقاف المؤقت بعد الدفعة الحالية…"
+
+msgid "Verifying archive before extracting…"
+msgstr "جارٍ التحقق من الأرشيف قبل الاستخراج…"
+
+msgid "Progress is saved. The extraction can be resumed now or later."
+msgstr "تم حفظ التقدم. يمكن استئناف الاستخراج الآن أو لاحقًا."
+
+msgid "All entries were extracted. The archive was kept."
+msgstr "تم استخراج كل العناصر. تم الاحتفاظ بالأرشيف."
+
+msgid "All entries were extracted. The archive was removed."
+msgstr "تم استخراج كل العناصر. تم حذف الأرشيف."
+
+msgid "Test passed: 1 entry verified."
+msgid_plural "Test passed: {} entries verified."
+msgstr[0] "نجح الاختبار: لم يُتحقق من أي عنصر."
+msgstr[1] "نجح الاختبار: تم التحقق من عنصر واحد."
+msgstr[2] "نجح الاختبار: تم التحقق من عنصرين."
+msgstr[3] "نجح الاختبار: تم التحقق من {} عناصر."
+msgstr[4] "نجح الاختبار: تم التحقق من {} عنصرًا."
+msgstr[5] "نجح الاختبار: تم التحقق من {} عنصر."
+
+msgid "'{}' already exists in {}."
+msgstr "«{0}» موجود بالفعل في {1}."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "«استبدال» يحذف الملف الموجود عند اكتمال الاستخراج. «تخطٍّ» يُبقي عليه، ولا يُحتفظ بنسخة الأرشيف. «الاحتفاظ بكليهما» يُبقي عليه ويضيف نسخة الأرشيف برقم بعد اسمها."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "«استبدال» يحذف الملف الموجود عند اكتمال الاستخراج. «تخطٍّ» يُبقي عليه. «الاحتفاظ بكليهما» يُبقي عليه ويضيف نسخة الأرشيف برقم بعد اسمها."
+
+msgid "Do the same for the next file"
+msgid_plural "Do the same for the next {} files"
+msgstr[0] "تطبيق الإجراء نفسه على الملفات التالية ({})"
+msgstr[1] "تطبيق الإجراء نفسه على الملف التالي"
+msgstr[2] "تطبيق الإجراء نفسه على الملفين التاليين"
+msgstr[3] "تطبيق الإجراء نفسه على الملفات التالية ({})"
+msgstr[4] "تطبيق الإجراء نفسه على الملفات التالية ({})"
+msgstr[5] "تطبيق الإجراء نفسه على الملفات التالية ({})"
+
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "ظهرت ملفات في الوجهة بعد أن تحقق منها HatchZip. لم يُعدَّل أي شيء. حاول مرة أخرى."
+
+msgid "Destination: {}"
+msgstr "الوجهة: {}"
+
+msgid "{} of {}"
+msgstr "{0} من {1}"
+
+msgid "Archive remaining: {}"
+msgstr "المتبقي من الأرشيف: {}"
+
+msgid "Waiting for disk"
+msgstr "في انتظار القرص"
+
+msgid "{}/s, {} remaining"
+msgstr "{0}/s، المتبقي {1}"
+
+msgid "less than 5 seconds"
+msgstr "أقل من 5 ثوانٍ"
+
+msgid "{} second"
+msgid_plural "{} seconds"
+msgstr[0] "{} ثانية"
+msgstr[1] "ثانية واحدة"
+msgstr[2] "ثانيتان"
+msgstr[3] "{} ثوانٍ"
+msgstr[4] "{} ثانيةً"
+msgstr[5] "{} ثانية"
+
+msgid "{} minute"
+msgid_plural "{} minutes"
+msgstr[0] "{} دقيقة"
+msgstr[1] "دقيقة واحدة"
+msgstr[2] "دقيقتان"
+msgstr[3] "{} دقائق"
+msgstr[4] "{} دقيقةً"
+msgstr[5] "{} دقيقة"
+
+msgid "{} hour"
+msgid_plural "{} hours"
+msgstr[0] "{} ساعة"
+msgstr[1] "ساعة واحدة"
+msgstr[2] "ساعتان"
+msgstr[3] "{} ساعات"
+msgstr[4] "{} ساعةً"
+msgstr[5] "{} ساعة"
+
+msgid "the 1 entry"
+msgid_plural "the {} entries"
+msgstr[0] "لا عناصر"
+msgstr[1] "عنصر واحد"
+msgstr[2] "عنصران"
+msgstr[3] "{} عناصر"
+msgstr[4] "{} عنصرًا"
+msgstr[5] "{} عنصر"
+
+msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
+msgstr "تم حذف تقدم الاستخراج. لم يُعدَّل الأرشيف. الملفات المستخرجة باقية في {}."
+
+msgid "Archive restored. It contains {} not yet extracted. Extracted files remain in {}."
+msgstr "تمت استعادة الأرشيف. لم يُستخرج منه بعد: {0}. الملفات المستخرجة باقية في {1}."
+
+msgid "1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
+msgstr[0] "لم يبقَ أي ملف مستبدل في {1}، لأن الملفات المستخرجة في مساراتها لم تعد موجودة في الأرشيف."
+msgstr[1] "بقي ملف مستبدل واحد في {1}، لأن الملف المستخرج في مساره لم يعد موجودًا في الأرشيف."
+msgstr[2] "بقي ملفان مستبدلان في {1}، لأن الملفين المستخرجين في مساريهما لم يعودا موجودين في الأرشيف."
+msgstr[3] "بقيت {0} ملفات مستبدلة في {1}، لأن الملفات المستخرجة في مساراتها لم تعد موجودة في الأرشيف."
+msgstr[4] "بقي {0} ملفًا مستبدلًا في {1}، لأن الملفات المستخرجة في مساراتها لم تعد موجودة في الأرشيف."
+msgstr[5] "بقي {0} ملف مستبدل في {1}، لأن الملفات المستخرجة في مساراتها لم تعد موجودة في الأرشيف."
+
+msgid "link"
+msgstr "رابط"
+
+msgid "Progress is saved; the extraction can be resumed."
+msgstr "تم حفظ التقدم؛ يمكن استئناف الاستخراج."
+
+msgid "Folder"
+msgstr "مجلد"
+
+msgid "Link"
+msgstr "رابط"
+
+msgid "{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive."
+msgstr "{}. عطّل خيار «حذف الأرشيف أثناء الاستخراج» لاستخراجه مع الاحتفاظ بالأرشيف."
+
+msgid "Sufficient disk space"
+msgstr "مساحة القرص كافية"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "مساحة القرص غير كافية. يلزم {} إضافية."
+
+msgid "Removing the archive during extraction requires only {}."
+msgstr "حذف الأرشيف أثناء الاستخراج لا يتطلب إلا {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "توجد أيضًا مساحة كافية للاحتفاظ بالأرشيف."
+
+msgid "Most of the required space is one solid block, which can only be released after it is fully extracted."
+msgstr "معظم المساحة المطلوبة كتلة مصمتة واحدة (solid block)، ولا يمكن تحريرها إلا بعد استخراجها بالكامل."
+
+msgid "The destination is on another drive, so removing the archive does not free space there."
+msgstr "الوجهة على محرك أقراص آخر، لذا لا يحرر حذف الأرشيف أي مساحة فيه."
+
+msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
+msgstr "لا يستطيع محرك الأقراص هذا تحرير مساحة داخل ملف، لذا يبقى الأرشيف المضغوط كاملًا حتى اكتمال الاستخراج."
+
+msgid "Extract with {} reserved"
+msgstr "استخراج مع حجز {}"
+
+msgid "Extract without a reserve"
+msgstr "استخراج دون حجز مساحة"
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run with {} reserved, with {} left once it finishes."
+msgstr "المساحة المحجوزة هي العائق الوحيد: يلزم {0} والمتاح {1}، لذا يمكن التشغيل مع حجز {2}، ويبقى {3} بعد الانتهاء."
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run without one, with {} left once it finishes."
+msgstr "المساحة المحجوزة هي العائق الوحيد: يلزم {0} والمتاح {1}، لذا يمكن التشغيل دون حجز، ويبقى {2} بعد الانتهاء."
+
+msgid "Available: {}. Required: {}, plus {} reserved."
+msgstr "المتاح: {0}. المطلوب: {1}، إضافةً إلى {2} محجوزة."
+
+msgid "Settings…"
+msgstr "الإعدادات…"
+
+msgid "General"
+msgstr "عام"
+
+msgid "Extraction"
+msgstr "الاستخراج"
+
+msgid "Integration"
+msgstr "التكامل"
+
+msgid "Advanced"
+msgstr "متقدم"
+
+msgid "Appearance"
+msgstr "المظهر"
+
+msgid "Follows the light or dark setting of the operating system."
+msgstr "يتبع إعداد الوضع الفاتح أو الداكن في نظام التشغيل."
+
+msgid "System"
+msgstr "النظام"
+
+msgid "Light"
+msgstr "فاتح"
+
+msgid "Dark"
+msgstr "داكن"
+
+msgid "After extracting"
+msgstr "بعد الاستخراج"
+
+msgid "The destination folder opens in the file manager when an extraction completes."
+msgstr "يُفتح مجلد الوجهة في مدير الملفات عند اكتمال الاستخراج."
+
+msgid "The result is shown in the window and nothing else is opened."
+msgstr "تُعرض النتيجة في النافذة ولا يُفتح أي شيء آخر."
+
+msgid "Do nothing"
+msgstr "لا شيء"
+
+msgid "Open the folder"
+msgstr "فتح المجلد"
+
+msgid "Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open."
+msgstr "ينطبق على النافذة التي تفتحها القائمة المختصرة. تبقى مفتوحة عند الاختبار أو الإيقاف المؤقت أو الفشل."
+
+msgid "Every entry is read and checked before anything is extracted or removed, which takes longer."
+msgstr "يُقرأ كل عنصر ويُتحقق منه قبل استخراج أي شيء أو حذفه، وهذا يستغرق وقتًا أطول."
+
+msgid "Free space left untouched on the destination drive, so the system and other programs keep room to work."
+msgstr "مساحة حرة تُترك دون استخدام على محرك أقراص الوجهة، ليبقى للنظام والبرامج الأخرى مجال للعمل."
+
+msgid "Default destination"
+msgstr "الوجهة الافتراضية"
+
+msgid "Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive."
+msgstr "يُستخرج كل أرشيف إلى مجلد يحمل اسمه داخل المجلد المختار. يظل الأمر «Extract here» في القائمة المختصرة يستخرج بجوار الأرشيف."
+
+msgid "Each archive is extracted into a folder named after it, next to the archive."
+msgstr "يُستخرج كل أرشيف إلى مجلد يحمل اسمه، بجوار الأرشيف."
+
+msgid "Next to the archive"
+msgstr "بجوار الأرشيف"
+
+msgid "Always in a folder"
+msgstr "دائمًا في مجلد"
+
+msgid "No folder chosen"
+msgstr "لم يُختر أي مجلد"
+
+msgid "When a file already exists"
+msgstr "عند وجود الملف مسبقًا"
+
+msgid "Existing files are replaced. The old copies are kept until the extraction completes, then deleted."
+msgstr "تُستبدل الملفات الموجودة. يُحتفظ بالنسخ القديمة حتى اكتمال الاستخراج، ثم تُحذف."
+
+msgid "Existing files are kept, and the archive's copies of them are not."
+msgstr "يُحتفظ بالملفات الموجودة، ولا يُحتفظ بنسخ الأرشيف منها."
+
+msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
+msgstr "يُعرض كل ملف موجود في الوجهة، مع خيار استبداله أو تخطيه أو الاحتفاظ بكليهما."
+
+msgid "Ask"
+msgstr "السؤال"
+
+msgid "Adds HatchZip's extract and test entries to the right-click menu of archives."
+msgstr "يضيف عنصري الاستخراج والاختبار من HatchZip إلى القائمة المختصرة للأرشيفات."
+
+msgid "Settings file"
+msgstr "ملف الإعدادات"
+
+msgid "Settings are saved here as soon as they change."
+msgstr "تُحفظ الإعدادات هنا فور تغييرها."
+
+msgid "Show in Explorer"
+msgstr "إظهار في مستكشف الملفات"
+
+msgid "Show in Finder"
+msgstr "إظهار في Finder"
+
+msgid "Show in the file manager"
+msgstr "إظهار في مدير الملفات"
+
+msgid "Every setting returns to its default, including the language and the appearance."
+msgstr "يعود كل إعداد إلى قيمته الافتراضية، بما في ذلك اللغة والمظهر."
+
+msgid "Reset all settings…"
+msgstr "إعادة تعيين كل الإعدادات…"
+
+msgid "Reset all settings?"
+msgstr "هل تريد إعادة تعيين كل الإعدادات؟"
+
+msgid "The language, the appearance and every extraction setting return to their defaults. The right-click menu is not changed."
+msgstr "تعود اللغة والمظهر وكل إعدادات الاستخراج إلى قيمها الافتراضية. لا تتغير القائمة المختصرة."
+
+msgid "Reset"
+msgstr "إعادة التعيين"
+
+msgid "Select the default destination folder"
+msgstr "تحديد مجلد الوجهة الافتراضي"
+
+msgid "Archive {} of {}"
+msgstr "الأرشيف {0} من {1}"
+
+msgid "All {} archives completed."
+msgstr "اكتملت كل الأرشيفات ({})."
+
+msgid "Archive {} of {}. 1 more archive has not started."
+msgid_plural "Archive {} of {}. {} more archives have not started."
+msgstr[0] "الأرشيف {0} من {1}. لم يبدأ أي أرشيف آخر بعد."
+msgstr[1] "الأرشيف {0} من {1}. لم يبدأ أرشيف واحد آخر بعد."
+msgstr[2] "الأرشيف {0} من {1}. لم يبدأ أرشيفان آخران بعد."
+msgstr[3] "الأرشيف {0} من {1}. لم تبدأ {2} أرشيفات أخرى بعد."
+msgstr[4] "الأرشيف {0} من {1}. لم يبدأ {2} أرشيفًا آخر بعد."
+msgstr[5] "الأرشيف {0} من {1}. لم يبدأ {2} أرشيف آخر بعد."
+
+msgid "Not started: {}."
+msgstr "لم يبدأ بعد: {}."
+
+msgid "Required: {}. Available: {}."
+msgstr "المطلوب: {0}. المتاح: {1}."
+
+msgid "Test cancelled. The archive was not modified."
+msgstr "تم إلغاء الاختبار. لم يُعدَّل الأرشيف."
+
+msgid "Extraction cancelled. The archive was not modified."
+msgstr "تم إلغاء الاستخراج. لم يُعدَّل الأرشيف."
+
+msgid "{} {}"
+msgstr "{} {}"
+
+msgid "{} {}."
+msgstr "{} {}."
+
+msgid "Extract selected…"
+msgstr "استخراج المحدد…"
+
+msgid "{} item selected. Extracting the selection keeps the archive unchanged."
+msgid_plural "{} items selected. Extracting the selection keeps the archive unchanged."
+msgstr[0] "لم يُحدد أي عنصر. استخراج العناصر المحددة يُبقي الأرشيف دون تغيير."
+msgstr[1] "تم تحديد عنصر واحد. استخراج العناصر المحددة يُبقي الأرشيف دون تغيير."
+msgstr[2] "تم تحديد عنصرين. استخراج العناصر المحددة يُبقي الأرشيف دون تغيير."
+msgstr[3] "تم تحديد {} عناصر. استخراج العناصر المحددة يُبقي الأرشيف دون تغيير."
+msgstr[4] "تم تحديد {} عنصرًا. استخراج العناصر المحددة يُبقي الأرشيف دون تغيير."
+msgstr[5] "تم تحديد {} عنصر. استخراج العناصر المحددة يُبقي الأرشيف دون تغيير."
+
+msgid "The selected entries were extracted. The archive was kept."
+msgstr "تم استخراج العناصر المحددة. تم الاحتفاظ بالأرشيف."
+
+msgid "Extract all"
+msgstr "استخراج الكل"
+
+msgid "Extract {} archive inside"
+msgid_plural "Extract {} archives inside"
+msgstr[0] "استخراج الأرشيفات المضمّنة ({})"
+msgstr[1] "استخراج الأرشيف المضمّن"
+msgstr[2] "استخراج الأرشيفين المضمّنين"
+msgstr[3] "استخراج الأرشيفات المضمّنة ({})"
+msgstr[4] "استخراج الأرشيفات المضمّنة ({})"
+msgstr[5] "استخراج الأرشيفات المضمّنة ({})"
+
+msgid "Extract and remove {} archive inside"
+msgid_plural "Extract and remove {} archives inside"
+msgstr[0] "استخراج الأرشيفات المضمّنة وحذفها ({})"
+msgstr[1] "استخراج الأرشيف المضمّن وحذفه"
+msgstr[2] "استخراج الأرشيفين المضمّنين وحذفهما"
+msgstr[3] "استخراج الأرشيفات المضمّنة وحذفها ({})"
+msgstr[4] "استخراج الأرشيفات المضمّنة وحذفها ({})"
+msgstr[5] "استخراج الأرشيفات المضمّنة وحذفها ({})"
+
+msgid "Only the files this run wrote were checked for archives."
+msgstr "لم يُبحث عن أرشيفات إلا في الملفات التي كتبها هذا التشغيل."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "الحد الأقصى للسحب في المرة الواحدة: {}. استخدم «استخراج المحدد…» لأكثر من ذلك."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "لا يزال استخراج العناصر المسحوبة من الأرشيف جاريًا. حاول مرة أخرى بعد انتهائه."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions."
+msgstr "يضيفها macOS معطّلة. فعّلها مرة واحدة: انقر بزر الماوس الأيمن على أرشيف في Finder، واختر «إجراءات سريعة» ثم «تخصيص…»، وحدد إجراءات HatchZip."
+
+msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
+msgstr "لإظهارها، حددها مرة واحدة من «إجراءات سريعة» ثم «تخصيص…» في Finder."
+
+#: ui/messages.slint
+msgid "Select RAR volume {}"
+msgstr "تحديد جزء RAR رقم {}"
+
+msgid "RAR volume {} is still missing. Reopen the archive to try again."
+msgstr "لا يزال جزء RAR رقم {} مفقودًا. أعد فتح الأرشيف للمحاولة مرة أخرى."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "اكتمل الاستخراج باستثناء العناصر التالفة."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "يوجد {} عنصر تالف في الأرشيف ولم يُستخرج كاملًا."
+msgstr[1] "يوجد عنصر واحد تالف في الأرشيف ولم يُستخرج كاملًا."
+msgstr[2] "يوجد عنصران تالفان في الأرشيف ولم يُستخرجا كاملين."
+msgstr[3] "توجد {} عناصر تالفة في الأرشيف ولم تُستخرج كاملة."
+msgstr[4] "يوجد {} عنصرًا تالفًا في الأرشيف ولم يُستخرج كاملًا."
+msgstr[5] "يوجد {} عنصر تالف في الأرشيف ولم يُستخرج كاملًا."
+
+msgid "This list is saved in {}."
+msgstr "هذه القائمة محفوظة في {}."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "يوجد عنصر تالف في الأرشيف: تعذّر فك ترميز بياناته. يستطيع HatchZip تجاوز العناصر التالفة. يُحفظ ما أمكن فك ترميزه من كل منها في ملف يُضاف إلى اسمه .damaged، وتُستخرج العناصر الأخرى كالمعتاد. يُحتفظ بالأرشيف، لذا لا يضيع شيء."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "يوجد عنصر تالف في الأرشيف: تعذّر فك ترميز بياناته. يستطيع HatchZip تجاوز العناصر التالفة. يُحفظ ما أمكن فك ترميزه من كل منها في ملف يُضاف إلى اسمه .damaged، وتُستخرج العناصر الأخرى كالمعتاد. ثم تُحذف بيانات العناصر التالفة من الأرشيف مع الباقي، فلا يستطيع أي برنامج آخر محاولة قراءتها مرة أخرى. في الكتلة المصمتة (solid block)، تضيع الملفات التي تلي بيانات يتعذّر فك ترميزها دون حفظ أي شيء منها."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: تعذّر فك ترميز أي جزء، لذا لم يُحفظ شيء."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: ضاع دون حفظ أي شيء، لأنه يلي عنصرًا تالفًا في الكتلة المصمتة (solid block) نفسها."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{0}: تم حفظ {1} باسم {2}، لكن بياناته لا تطابق مجموعه الاختباري، لذا جزء منها غير صحيح."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{0}: تم حفظ {1} من {2} باسم {3}، حيث توقف فك ترميز بياناته."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{0}: تم حفظ {1} باسم {2}، لكن فك ترميز بياناته لم يكتمل دون أخطاء حتى النهاية."
+
+msgid "Remove their data and continue"
+msgstr "حذف بياناتها والمتابعة"
+
+msgid "Continue past damaged entries"
+msgstr "المتابعة مع تجاوز العناصر التالفة"
+
+msgid "Pack a folder…"
+msgstr "ضغط مجلد…"
+
+msgid "Required, files kept"
+msgstr "المطلوب، مع الاحتفاظ بالملفات"
+
+msgid "Required, files removed"
+msgstr "المطلوب، مع حذف الملفات"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "حذف الملفات أثناء ضغطها لا يتطلب إلا {}."
+
+msgid "Save as"
+msgstr "حفظ باسم"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "حذف الملفات من المجلد أثناء ضغطها"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "لا يُحذف أي ملف إلا بعد أن يصبح في الأرشيف، ويُكتب فعليًا على القرص، ويُقارن بالأصل. لا تُنقل الملفات إلى سلة المهملات: يصبح ملف ZIP النسخة الوحيدة."
+
+msgid "The folder is left exactly as it is."
+msgstr "يبقى المجلد كما هو تمامًا."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "انقطع ضغط هذا المجلد إلى {}. الملفات التي ضُغطت بالفعل موجودة في الأرشيف ولم تعد في المجلد."
+
+msgid "Packing complete"
+msgstr "اكتمل الضغط"
+
+msgid "Packing paused"
+msgstr "الضغط متوقف مؤقتًا"
+
+msgid "Packing failed"
+msgstr "تعذّر الضغط"
+
+msgid "Packing stopped"
+msgstr "توقف الضغط"
+
+msgid "Putting the files back"
+msgstr "جارٍ إرجاع الملفات"
+
+msgid "Packing {}"
+msgstr "جارٍ ضغط {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "تم حفظ التقدم: الملفات التي ضُغطت حتى الآن موجودة في الأرشيف. يمكن متابعة الضغط الآن أو لاحقًا."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "لم يُحتفظ بأي شيء، ولم يتغير المجلد."
+
+msgid "{} was created. The folder was not changed."
+msgstr "تم إنشاء {}. لم يتغير المجلد."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "تم إنشاء {}. تم حذف الملفات من المجلد."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "تم إرجاع الملفات إلى {}. تم حذف الأرشيف."
+
+msgid "Pack and remove files…"
+msgstr "ضغط الملفات وحذفها…"
+
+msgid "Pack"
+msgstr "ضغط"
+
+msgid "Put the files back"
+msgstr "إرجاع الملفات"
+
+msgid "Continue packing"
+msgstr "متابعة الضغط"
+
+msgid "This is not a backup"
+msgstr "هذه ليست نسخة احتياطية"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "يُحذف كل ملف نهائيًا من {0} أثناء ضغطه، ولا يُنقل إلى سلة المهملات. يصبح {1} النسخة الوحيدة."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "يمكن إيقاف الضغط مؤقتًا ومتابعته لاحقًا، ويمكن إرجاع الملفات من الأرشيف."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "للمتابعة، اكتب اسم المجلد: {}"
+
+msgid "Folder name"
+msgstr "اسم المجلد"
+
+msgid "Remove and pack"
+msgstr "حذف وضغط"
+
+msgid "Select a folder to pack"
+msgstr "تحديد مجلد لضغطه"
+
+msgid "Save the archive as"
+msgstr "حفظ الأرشيف باسم"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{0} في {1} ملف"
+msgstr[1] "{0} في ملف واحد"
+msgstr[2] "{0} في ملفين"
+msgstr[3] "{0} في {1} ملفات"
+msgstr[4] "{0} في {1} ملفًا"
+msgstr[5] "{0} في {1} ملف"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "لم يبقَ أي ملف في المجلد."
+msgstr[1] "لا يزال ملف واحد في المجلد."
+msgstr[2] "لا يزال ملفان في المجلد."
+msgstr[3] "لا تزال {} ملفات في المجلد."
+msgstr[4] "لا يزال {} ملفًا في المجلد."
+msgstr[5] "لا يزال {} ملف في المجلد."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "لم يتغير أي ملف بعد ضغطه."
+msgstr[1] "تغيّر ملف واحد بعد ضغطه، لذا وُضعت نسخة الأرشيف بجواره باسم مرقّم."
+msgstr[2] "تغيّر ملفان بعد ضغطهما، لذا وُضعت نسختا الأرشيف بجوارهما باسمين مرقّمين."
+msgstr[3] "تغيّرت {} ملفات بعد ضغطها، لذا وُضعت نسخ الأرشيف بجوارها بأسماء مرقّمة."
+msgstr[4] "تغيّر {} ملفًا بعد ضغطه، لذا وُضعت نسخة الأرشيف بجواره باسم مرقّم."
+msgstr[5] "تغيّر {} ملف بعد ضغطه، لذا وُضعت نسخة الأرشيف بجواره باسم مرقّم."
+
+msgid "Finish putting the files back"
+msgstr "إتمام إرجاع الملفات"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "انقطع إرجاع الملفات إلى هذا المجلد من {}. الملفات التي أُرجعت بالفعل عادت إلى المجلد."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "تغيّر المجلد بعد عرض خطته، لذا لم يُضغط أي شيء. راجع الخطة مرة أخرى قبل الضغط."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "عملية الضغط هذه لم تعد موجودة، لذا لم يُرجع أي شيء."
+
+msgid "HatchZip saved you {}."
+msgstr "وفّر لك HatchZip مساحة {}."
+
+msgid "Support HatchZip"
+msgstr "دعم HatchZip"
+
+msgid "Hide"
+msgstr "إخفاء"
+
+msgid "Ask for support after a large extraction"
+msgstr "طلب الدعم بعد استخراج كبير"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "سطر واحد أسفل النتيجة بعد أن يحرر الاستخراج 5 GB أو أكثر، مرة واحدة كل 30 يومًا على الأكثر. لا يفتح صفحة الرعاية إلا عند النقر عليه."
