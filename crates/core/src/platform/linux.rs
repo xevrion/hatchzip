@@ -165,24 +165,6 @@ fn lost_flags(path: &Path, meta: &std::fs::Metadata) -> io::Result<Option<String
 /// folder shared from a virtual machine's host, or one that cannot tell a
 /// changed file from an unchanged one, FAT and exFAT.
 pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
-    // From statfs(2) and the kernel's magic.h.
-    const NETWORK: [u32; 14] = [
-        0x6969,      // NFS
-        0xFF53_4D42, // CIFS
-        0xFE53_4D42, // SMB2
-        0x517B,      // SMB
-        0x564C,      // NCP
-        0x0102_1997, // 9p, which WSL mounts Windows drives with
-        0x00C3_6400, // Ceph
-        0x5346_414F, // AFS
-        0x7375_7245, // Coda
-        0x786F_4256, // vboxsf, a VirtualBox shared folder
-        0xBACB_ACBC, // vmhgfs, a VMware shared folder
-        0x0BD0_0BD0, // Lustre
-        0x0116_1970, // GFS2
-        0x7461_636F, // OCFS2
-    ];
-    const FUSE: u32 = 0x6573_5546;
     const MSDOS: u32 = 0x4D44;
     const EXFAT: u32 = 0x2011_BAB0;
     // Fails closed: a file system that cannot be asked is not trusted.
@@ -197,6 +179,26 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
         _ => None,
     }
 }
+
+// From statfs(2) and the kernel's magic.h.
+const NETWORK: [u32; 14] = [
+    0x6969,      // NFS
+    0xFF53_4D42, // CIFS
+    0xFE53_4D42, // SMB2
+    0x517B,      // SMB
+    0x564C,      // NCP
+    0x0102_1997, // 9p, which WSL mounts Windows drives with
+    0x00C3_6400, // Ceph
+    0x5346_414F, // AFS
+    0x7375_7245, // Coda
+    0x786F_4256, // vboxsf, a VirtualBox shared folder
+    0xBACB_ACBC, // vmhgfs, a VMware shared folder
+    0x0BD0_0BD0, // Lustre
+    0x0116_1970, // GFS2
+    0x7461_636F, // OCFS2
+];
+const FUSE: u32 = 0x6573_5546;
+const OVERLAY: u32 = 0x794C_7630;
 
 /// The largest file `dir`'s file system holds, when that is less than any
 /// archive may need: 4 GiB less one byte on FAT.
@@ -258,10 +260,13 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
 /// is only partly inside the range, and file systems such as XFS and ext4
 /// cache files in folios of up to 2 MiB, so the range is widened to 2 MiB
 /// boundaries: the extra pages it drops are read again when next needed.
-/// Dirty pages are written back rather than dropped, so nothing written to
-/// the file is lost. Android has its own, in `android.rs`.
+/// A dirty page is not dropped: the call starts writing it back and leaves
+/// it cached, so nothing written to the file is lost, and what such a page
+/// holds is what was written there, not a misread. Android has its own, in
+/// `android.rs`.
 #[cfg(target_os = "linux")]
 pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    droppable(file)?;
     let (start, end) = folio_bounds(offset, len);
     let (Ok(at), Ok(span)) = (
         libc::off_t::try_from(start),
@@ -276,6 +281,24 @@ pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
     match unsafe { libc::posix_fadvise(file.as_raw_fd(), at, span, libc::POSIX_FADV_DONTNEED) } {
         0 => Ok(()),
         e => Err(io::Error::from_raw_os_error(e)),
+    }
+}
+
+/// Refuses, with `Unsupported`, a file on a file system whose cache the
+/// kernel's own drop does not reach: on FUSE (Android's shared storage
+/// among them) and overlay mounts it drops the upper file's pages and leaves
+/// the lower one's, and on a network share the server and the client keep
+/// caches of their own. The call still succeeds there, so it is asked first.
+pub(crate) fn droppable(file: &File) -> io::Result<()> {
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match st.f_type as u32 {
+        FUSE | OVERLAY => Err(io::ErrorKind::Unsupported.into()),
+        magic if NETWORK.contains(&magic) => Err(io::ErrorKind::Unsupported.into()),
+        _ => Ok(()),
     }
 }
 

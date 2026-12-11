@@ -163,15 +163,19 @@ fn xattr_kind(name: &str) -> Option<&'static str> {
 
 /// The name of the file system `dir` is on, and whether it is local.
 fn file_system(dir: &Path) -> Option<(String, bool)> {
-    let f = File::open(dir).ok()?;
+    file_system_of(&File::open(dir).ok()?).ok()
+}
+
+/// The name of the file system `f` is on, and whether it is local.
+fn file_system_of(f: &File) -> io::Result<(String, bool)> {
     // SAFETY: all zeros is a valid `statfs`, which the call fills.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return None;
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: the kernel fills `f_fstypename` with a terminated name.
     let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
-    Some((
+    Ok((
         kind.to_string_lossy().into_owned(),
         st.f_flags & libc::MNT_LOCAL as u32 != 0,
     ))
@@ -437,8 +441,16 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// no `posix_fadvise`, and `F_NOCACHE` only stops new pages being kept: one
 /// already cached still answers the read. `msync(MS_INVALIDATE)` on a
 /// mapping of the range drops them, without root. `MS_SYNC` writes any page
-/// that is dirty first, so nothing written to the file is lost.
+/// that is dirty first, so nothing written to the file is lost. Refused,
+/// with `Unsupported`, on a network share, whose server keeps a cache this
+/// does not reach, and on a FUSE mount, whose own process may keep one.
 pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    match file_system_of(file)? {
+        (kind, local) if kind.contains("fuse") || !local => {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        _ => {}
+    }
     // SAFETY: sysconf has no preconditions.
     let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
     let start = offset / page * page;

@@ -326,25 +326,17 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, offset)
 }
 
-/// Reads at `offset` from the disk, never from the system's cache. A decoding
-/// that fails is done a second time before HatchZip calls the entry damaged,
-/// and a second read answered from the cache would return whatever wrong
-/// bytes a bad read left there. The range's pages are dropped before the
-/// read, so it has to go to the disk, and after, so they don't answer the
-/// next such read either. Where the system won't drop them (a network
-/// share, say), the read is still made, as it was before: failing it would
-/// stop every run that goes past damage there.
-pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    let len = buf.len() as u64;
-    let kept = |e: io::Error| {
-        if cfg!(debug_assertions) {
-            eprintln!("hatchzip: the cache kept {len} bytes at {offset}: {e}");
-        }
-    };
-    super::drop_cached(file, offset, len).unwrap_or_else(kept);
-    let n = read_at(file, buf, offset)?;
-    super::drop_cached(file, offset, len).unwrap_or_else(kept);
-    Ok(n)
+/// Reads at `offset` from the disk, past the system's cache, and says
+/// whether it did. A decoding that fails is done a second time before
+/// HatchZip calls the entry damaged, and a second read answered from the
+/// cache would return whatever wrong bytes a bad read left there. The
+/// range's pages are dropped right before the read, so it has to go to the
+/// disk. Where they can't be dropped (see [`super::drop_cached`]) the read
+/// is made through the cache and returns `false`, and the engine then takes
+/// nothing that read for proof of damage.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
+    let dropped = super::drop_cached(file, offset, buf.len() as u64).is_ok();
+    Ok((read_at(file, buf, offset)?, dropped))
 }
 
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -744,22 +736,50 @@ mod tests {
         format!("file system {kind} at {}, {kernel}", dir.display())
     }
 
+    /// A folder for a file whose cached pages can be dropped: not tmpfs,
+    /// where the cache is the file and nothing is dropped, nor FUSE, an
+    /// overlay or a share, where [`super::super::drop_cached`] refuses (a
+    /// container's or a developer's `/tmp` can be any of them). The crate's
+    /// own folder is on the disk the source was checked out to.
+    fn disk_dir() -> tempfile::TempDir {
+        const TMPFS: i64 = 0x0102_1994;
+        let candidates = [
+            std::env::temp_dir(),
+            "/var/tmp".into(),
+            env!("CARGO_MANIFEST_DIR").into(),
+        ];
+        for dir in candidates {
+            let Ok(tmp) = tempfile::tempdir_in(&dir) else {
+                continue;
+            };
+            fs::write(tmp.path().join("probe"), [1; 4096]).unwrap();
+            let probe = File::open(tmp.path().join("probe")).unwrap();
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            let c = c_path(tmp.path()).unwrap();
+            let tmpfs =
+                unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0 && st.f_type as i64 == TMPFS;
+            if !tmpfs && super::super::drop_cached(&probe, 0, 1).is_ok() {
+                return tmp;
+            }
+        }
+        panic!("no folder here is on a file system whose cache can be dropped");
+    }
+
     /// The second decoding of a damaged entry must read the archive from the
     /// disk. `mincore` shows it does: dropping a range leaves none of its
     /// pages cached, so a read that follows has to go to the disk, and the
-    /// read leaves none behind for the next one. Pages outside the range
-    /// stay, so a run's other reads are not slowed.
+    /// read reports it went to the disk. Pages outside the range stay, so a
+    /// run's other reads are not slowed.
     #[test]
     fn an_uncached_read_goes_to_the_disk() {
-        let dir = std::env::temp_dir().join(format!("hatchzip-uncached-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("archive");
+        let dir = disk_dir();
+        let path = dir.path().join("archive");
         let bytes: Vec<u8> = (0..8u32 << 20)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
         fs::write(&path, &bytes).unwrap();
         let file = File::open(&path).unwrap();
-        // Written back, since a dirty page is written rather than dropped.
+        // Written back first: a dirty page is not dropped.
         file.sync_all().unwrap();
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         // Starts and ends inside a page, which both have to go as well, and
@@ -778,36 +798,28 @@ mod tests {
         assert!(
             kept.is_empty(),
             "pages left: {kept:?} of {inside:?}, {}",
-            where_(&dir)
+            where_(dir.path())
         );
         assert!(
             cached[0] && cached[cached.len() - 1],
             "pages outside dropped"
         );
 
+        // The read drops the same pages first, and says it did.
         assert_eq!(fs::read(&path).unwrap(), bytes);
         let mut buf = vec![0; len];
-        let n = read_at_uncached(&file, &mut buf, from as u64).unwrap();
-        assert_eq!(n, len);
+        let read = read_at_uncached(&file, &mut buf, from as u64).unwrap();
+        assert_eq!(read, (len, true));
         assert_eq!(buf, bytes[from..from + len]);
-        let cached = cached_pages(&file, bytes.len());
-        let kept: Vec<usize> = inside.clone().filter(|&i| cached[i]).collect();
-        assert!(
-            kept.is_empty(),
-            "the read left pages: {kept:?}, {}",
-            where_(&dir)
-        );
-        assert!(
-            cached[0] && cached[cached.len() - 1],
-            "pages outside dropped"
-        );
 
         // Past the end it reads what is there, as `read_at` does.
         let mut buf = vec![0; 3 * page];
         let end = bytes.len() - page;
-        let n = read_at_uncached(&file, &mut buf, end as u64).unwrap();
+        let (n, past) = read_at_uncached(&file, &mut buf, end as u64).unwrap();
         assert_eq!(buf[..n], bytes[end..]);
-        drop(file);
-        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            past,
+            "a read that runs past the end was taken from the cache"
+        );
     }
 }

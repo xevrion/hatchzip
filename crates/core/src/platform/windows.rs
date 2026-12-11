@@ -918,10 +918,10 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
-/// Reads at `offset` from the disk, never from the system's cache. A decoding
-/// that fails is done a second time before HatchZip calls the entry damaged,
-/// and a second read answered from the cache would return whatever wrong
-/// bytes a bad read left there.
+/// Reads at `offset` from the disk, past the system's cache, and says
+/// whether it did. A decoding that fails is done a second time before
+/// HatchZip calls the entry damaged, and a second read answered from the
+/// cache would return whatever wrong bytes a bad read left there.
 ///
 /// Windows has no call that drops one file's cached pages. Opening it with
 /// `FILE_FLAG_NO_BUFFERING` purges them only when no other handle reads it
@@ -931,20 +931,52 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
 /// and keeps its sharing. Such reads must start and end on a sector boundary
 /// and land in a buffer aligned to one; 4096 bytes is a multiple of every
 /// sector size Windows supports on a fixed disk, so the read covers whole
-/// 4096-byte blocks, into a buffer of its own. Where that handle can't be
-/// made or read (a share that refuses unbuffered reads, say), the read is
-/// made through the cache, as it was before, as on the other systems:
-/// failing it would stop every run that goes past damage there.
-pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    unbuffered_read_at(file, buf, offset).or_else(|e| {
-        if cfg!(debug_assertions) {
-            eprintln!(
-                "hatchzip: read {} bytes at {offset} through the cache: {e}",
-                buf.len()
-            );
+/// 4096-byte blocks, into a buffer of its own.
+///
+/// The read is made through the cache instead, and returns `false`, on a
+/// network share, where the server keeps a cache of its own that no flag
+/// here reaches, and where the file system refuses unbuffered reads. The
+/// engine then takes nothing that read for proof of damage. Any other
+/// error, a bad sector among them, is returned as `read_at` would return it.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    if remote(file) {
+        return Ok((read_at(file, buf, offset)?, false));
+    }
+    match unbuffered_read_at(file, buf, offset) {
+        Ok(n) => Ok((n, true)),
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(|c| c as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+            ) =>
+        {
+            Ok((read_at(file, buf, offset)?, false))
         }
-        read_at(file, buf, offset)
-    })
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `file` is on a network share: only a remote file has a protocol
+/// to report.
+fn remote(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_REMOTE_PROTOCOL_INFO, FileRemoteProtocolInfo, GetFileInformationByHandleEx,
+    };
+    // SAFETY: all zeros is a valid value of the structure, which the call
+    // fills, and its size is passed along.
+    let mut info: FILE_REMOTE_PROTOCOL_INFO = unsafe { std::mem::zeroed() };
+    unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileRemoteProtocolInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        ) != 0
+    }
 }
 
 fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
@@ -1710,10 +1742,11 @@ mod tests {
 
     /// The second decoding of a damaged entry reads through a handle that
     /// bypasses the cache, in whole aligned blocks. Whatever the offset and
-    /// length asked, it returns the bytes `read_at` does, on the archive's
-    /// own handle, written or kept. Windows offers no way to ask which pages
-    /// of a file are cached, so this cannot show the read missed the cache;
-    /// `FILE_FLAG_NO_BUFFERING` is what makes it.
+    /// length asked, the unbuffered read itself (no fallback) returns the
+    /// bytes `read_at` does, on the archive's own handle, written or kept,
+    /// and `read_at_uncached` says it went to the disk. Windows offers no way
+    /// to ask which pages of a file are cached, so this cannot show the read
+    /// missed the cache; `FILE_FLAG_NO_BUFFERING` is what makes it.
     #[test]
     fn an_uncached_read_returns_what_a_cached_one_does() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1735,11 +1768,14 @@ mod tests {
                 (bytes.len(), 10),
             ] {
                 let mut buf = vec![0xaa; len];
-                let n = super::read_at_uncached(file, &mut buf, from as u64).unwrap();
+                let n = super::unbuffered_read_at(file, &mut buf, from as u64).unwrap();
                 let mut want = vec![0xaa; len];
                 let m = super::read_at(file, &mut want, from as u64).unwrap();
                 assert_eq!((n, &buf[..n]), (m, &want[..m]), "{from} {len}");
                 assert_eq!(buf[..n], bytes[from..from + n]);
+                let mut again = vec![0xaa; len];
+                let read = super::read_at_uncached(file, &mut again, from as u64).unwrap();
+                assert_eq!((read, again), ((n, true), buf));
             }
         }
     }

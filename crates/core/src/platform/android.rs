@@ -143,6 +143,7 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// as `fallocate64` above: 32-bit Android's `off_t` would leave any range
 /// past 2 GiB in the cache.
 pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    super::linux::droppable(file)?;
     let (start, end) = super::linux::folio_bounds(offset, len);
     let (Ok(at), Ok(span)) = (i64::try_from(start), i64::try_from(end - start)) else {
         return Err(io::ErrorKind::InvalidInput.into());
