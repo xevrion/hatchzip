@@ -24,6 +24,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
@@ -39,6 +40,7 @@ FEATURES = [
     "tar-stdin",
     "gui-pack-resume",
     "7z-solid-single-block",
+    "rar-skip-damaged",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
 GUI_FEATURES = {"gui-pack-resume"}
@@ -139,6 +141,8 @@ def cmd_launch(args) -> None:
         built = gui_driver()
     else:
         cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
+        if args.features:
+            cmd += ["--features", args.features]
         built = binary()
     env = dict(pinned_env(), CARGO_TARGET_DIR=str(target_dir()))
     plan = {"cmd": cmd, "cwd": str(REPO), "CARGO_TARGET_DIR": str(target_dir()), "binary": str(built)}
@@ -1073,6 +1077,195 @@ def drive_gui_pack(r: Run) -> dict:
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
 
+# ---------------------------------------------------------------- rar
+
+
+def rar_vint(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = v & 0x7F
+        v >>= 7
+        if v == 0:
+            out.append(byte)
+            return bytes(out)
+        out.append(byte | 0x80)
+
+
+def rar_block(body: bytes) -> bytes:
+    """A RAR 5 header: CRC-32 of the size and body, the size, the body."""
+    sized = rar_vint(len(body)) + body
+    return zlib.crc32(sized).to_bytes(4, "little") + sized
+
+
+def rar_piece(name: str, data: bytes, chunk: bytes, before: bool, after: bool) -> bytes:
+    """One piece of a stored file: its header, then `chunk` of `data`."""
+    raw = name.encode()
+    body = rar_vint(2)  # file header
+    body += rar_vint(0x02 | int(before) << 3 | int(after) << 4)  # has data, split flags
+    body += rar_vint(len(chunk))
+    body += rar_vint(0x04)  # CRC-32 present
+    body += rar_vint(len(data))
+    body += rar_vint(0x20)  # attributes
+    body += zlib.crc32(data).to_bytes(4, "little")
+    body += rar_vint(0)  # RAR 5's algorithm, stored
+    body += rar_vint(0)  # Windows
+    body += rar_vint(len(raw)) + raw
+    return rar_block(body) + chunk
+
+
+def make_rar5(src: Path, folder: Path, stem: str, cap: int | None) -> list:
+    """Stored RAR 5, written here: no `rar` is needed. Volumes of at most
+    `cap` bytes named `<stem>.partN.rar`, files running from one into the
+    next as RAR splits them, or one `<stem>.rar` without a cap. UnRAR reads
+    these like any other and checks the real CRC-32s. Returns the volumes."""
+    files = sorted(p for p in src.rglob("*") if p.is_file())
+    limit = cap or (1 << 62)
+    overhead = 8 + 16 + 8
+    volumes = [bytearray()]
+    for p in files:
+        name = p.relative_to(src).as_posix()
+        data = p.read_bytes()
+        header = len(rar_piece(name, data, b"", False, False)) + 2
+        at, first = 0, True
+        while True:
+            if limit - overhead - len(volumes[-1]) < header + 1:
+                volumes.append(bytearray())
+            room = limit - overhead - len(volumes[-1]) - header
+            take = min(len(data) - at, room)
+            last = at + take == len(data)
+            volumes[-1] += rar_piece(name, data, data[at : at + take], not first, not last)
+            at += take
+            first = False
+            if last:
+                break
+            volumes.append(bytearray())
+    multi = len(volumes) > 1
+    paths = []
+    for i, body in enumerate(volumes):
+        main = rar_vint(1) + rar_vint(0)
+        main += rar_vint(0x01 | 0x02) + rar_vint(i) if multi else rar_vint(0)
+        end = rar_vint(5) + rar_vint(0) + rar_vint(int(i + 1 < len(volumes)))
+        path = folder / (f"{stem}.part{i + 1}.rar" if multi else f"{stem}.rar")
+        path.write_bytes(b"Rar!\x1a\x07\x01\x00" + rar_block(main) + bytes(body) + rar_block(end))
+        paths.append(path)
+    return paths
+
+
+def damage_stored(volumes: list, data: bytes, at: int) -> dict:
+    """Flips the byte `at` of `data` where the volumes store it. The 64 bytes
+    from there must be found exactly once, so random data is used."""
+    probe = data[at : at + 64]
+    hits = []
+    for v in volumes:
+        b = bytearray(v.read_bytes())
+        i = b.find(probe)
+        if i >= 0 and b.find(probe, i + 1) < 0:
+            b[i] ^= 0x55
+            v.write_bytes(bytes(b))
+            hits.append({"volume": v.name, "offset": i})
+    if len(hits) != 1:
+        raise RuntimeError(f"the damaged bytes were found {len(hits)} times, expected once")
+    return hits[0]
+
+
+def expected_after_damage(src: Path, to: Path, damaged: str, at: int) -> None:
+    """The output a run past the damage must leave: the source, with the
+    damaged file only as `<name>.damaged` holding every byte, the flipped one
+    included (UnRAR hands out a stored file whole before its CRC-32 fails)."""
+    shutil.copytree(src, to)
+    data = bytearray((to / damaged).read_bytes())
+    data[at] ^= 0x55
+    (to / damaged).unlink()
+    (to / f"{damaged}.damaged").write_bytes(bytes(data))
+
+
+def drive_rar_skip_damaged(r: Run) -> dict:
+    hz = str(binary())
+    damaged, at = "data/random1.bin", 1000
+    list_name = "hatchzip-damaged-entries.txt"
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    expected = r.dir / "expected"
+    expected_after_damage(r.src, expected, damaged, at)
+    r.save("expected-manifest.txt", manifest(expected))
+    results = {}
+
+    def check_done(label: str, out: Path, volumes: list) -> dict:
+        left = [v.name for v in volumes if v.exists()]
+        r.check(f"{label}: every volume is gone", left == [], left)
+        r.check(f"{label}: no progress files left", progress_files(volumes[0]) == [], progress_files(volumes[0]))
+        cmp = compare_trees(expected, out)
+        same = not cmp["missing"] and not cmp["differ"] and cmp["extra"] == [list_name]
+        r.check(
+            f"{label}: every other file byte for byte, {damaged}.damaged holds the decoded bytes, the list is there",
+            same,
+            {k: cmp[k] for k in ("missing", "extra", "differ")},
+        )
+        listing = (out / list_name).read_text() if (out / list_name).exists() else ""
+        r.check(f"{label}: the list names {damaged} and only it", f"\n{damaged}: " in listing and len(listing.splitlines()) == 5, listing)
+        r.save(f"{label}-output-manifest.txt", manifest(out))
+        return cmp
+
+    # One volume, no crash.
+    single_dir = r.work / "single"
+    single_dir.mkdir()
+    single = make_rar5(r.src, single_dir, "sample", None)
+    probe = r.run("list (does this build read RAR?)", [hz, "list", single[0]], expect=(0, 1))
+    if "does not include RAR support" in probe.stdout + probe.stderr:
+        raise Blocked("the binary was built without RAR support: run hatchzip-ctl launch --features rar")
+    hit = damage_stored(single, (r.src / damaged).read_bytes(), at)
+    r.notes.append(f"single volume: flipped byte {at} of {damaged} at {hit}")
+    out1 = r.work / "out-single"
+    run = r.run("extract --skip-damaged, one volume", [hz, "extract", single[0], "-o", out1, "-y", "--keep-free", "1MB", "--skip-damaged"], expect=(6,))
+    r.check("the summary names the damaged file", f"{damaged}: all " in run.stdout + run.stderr, (run.stdout + run.stderr)[-600:])
+    results["single"] = check_done("single", out1, single)
+
+    # Sets of 1 MB volumes. Files are written in name order and extracted
+    # from the last, one to a batch, so the damaged file, first by name, is
+    # the last batch.
+    batches = len(list(p for p in r.src.rglob("*") if p.is_file()))
+    batch = {"HATCHZIP_BATCH_ENTRIES": "1"}
+
+    def fresh_set(label: str) -> tuple:
+        folder = r.work / label
+        folder.mkdir()
+        volumes = make_rar5(r.src, folder, "sample", 1 << 20)
+        hit = damage_stored(volumes, (r.src / damaged).read_bytes(), at)
+        r.notes.append(f"{label}: {len(volumes)} volumes, flipped byte {at} of {damaged} at {hit}")
+        out = r.work / f"out-{label}"
+        return volumes, out, [hz, "extract", volumes[0], "-o", out, "-y", "--keep-free", "1MB"]
+
+    # Without the flag the run stops at the damage; given the flag again,
+    # the same extraction goes past it.
+    volumes, out, cmd = fresh_set("set-stopped")
+    stopped = r.run("set: extract without the flag stops at the damage", cmd, env_extra=batch, expect=(1,))
+    said = stopped.stdout + stopped.stderr
+    r.check("the message names the file and offers --skip-damaged", damaged in said and "--skip-damaged" in said, said[-600:])
+    r.check("nothing of the damaged file is on disk", not (out / damaged).exists() and not (out / f"{damaged}.damaged").exists())
+    r.check("its volume is still there", volumes[0].exists())
+    r.run("set: the same command with --skip-damaged", cmd + ["--skip-damaged"], env_extra=batch, expect=(6,))
+    results["set-stopped"] = check_done("set-stopped", out, volumes)
+
+    # Killed after the second journal write, and at the damaged file's own
+    # batch after it was extracted, before its commit; each resumed with the
+    # same command.
+    for label, point, after in [
+        ("set-crash-early", "after-journal", 1),
+        ("set-crash-at-damage", "after-extract", batches - 1),
+    ]:
+        volumes, out, cmd = fresh_set(label)
+        crash = dict(batch, HATCHZIP_CRASH_AT=point, HATCHZIP_CRASH_AFTER=str(after))
+        r.run(f"{label}: extract --skip-damaged, killed at {point} #{after}", cmd + ["--skip-damaged"], env_extra=crash, expect="nonzero")
+        journal = volumes[0].parent / f"{volumes[0].name}.hatchzip"
+        r.check(f"{label}: the journal and the first volume survive the crash", journal.exists() and volumes[0].exists())
+        if journal.exists():
+            r.save(f"{label}-journal-after-crash.json", journal.read_text())
+        run = r.run(f"{label}: resume, the same command", cmd + ["--skip-damaged"], env_extra=batch, expect=(6,))
+        r.check(f"{label}: the summary names the damaged file", f"{damaged}: all " in run.stdout + run.stderr, (run.stdout + run.stderr)[-600:])
+        results[label] = check_done(label, out, volumes)
+    return {"batches": batches, "comparison": results}
+
+
 DRIVERS = {
     "split-across-dirs": drive_split_across_dirs,
     "gui-pack-resume": drive_gui_pack,
@@ -1083,6 +1276,7 @@ DRIVERS = {
     "pack-remove-sources": drive_pack,
     "tar-stdin": drive_tar_stdin,
     "7z-solid-single-block": drive_7z_single_block,
+    "rar-skip-damaged": drive_rar_skip_damaged,
 }
 
 
@@ -1200,6 +1394,7 @@ def main() -> None:
     s = sub.add_parser("launch", help="build the CLI once into a scratch target dir (cargo build -p hatchzip -j2)")
     s.add_argument("--jobs", type=int, default=2, help="cargo -j value (default 2; the machine is shared)")
     s.add_argument("--gui", action="store_true", help="build the desktop app's headless pack driver instead (for gui-* features)")
+    s.add_argument("--features", help="cargo features for the CLI, such as rar (needs a C++ compiler; for rar-* features)")
     s.add_argument("--dry-run", action="store_true", help="print the build command and paths, build nothing")
     s.set_defaults(fn=cmd_launch)
 
