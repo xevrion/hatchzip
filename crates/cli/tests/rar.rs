@@ -2732,3 +2732,69 @@ fn an_interrupted_restore_can_be_run_again() {
     assert_tree(&out, &sample());
     assert_consumed(&archive);
 }
+
+/// A RAR is decoded on one thread, so with `--writers` its files of 1 MiB
+/// or more are written by writer threads (`crates/core/src/writers.rs`).
+/// Killed as one of them is finished, with others in flight, a resumed run
+/// gives the same files, in one file and across volumes. `rar` writes
+/// solid archives of compressed files only; these are of stored files,
+/// written here, which take the same path through the writers.
+#[test]
+fn writers_killed_in_flight_resume_to_the_same_result() {
+    let mut files = Files::new();
+    for i in 0..5u64 {
+        let len = 1_100_000 + i as usize * 300_000;
+        files.insert(format!("game/big{i}.bin"), noise(len, 70 + i));
+    }
+    files.insert("game/small.txt".into(), b"a small file\n".to_vec());
+    let builds: [(&str, &Build<'_>); 2] = [
+        ("one rar 5 file", &|d: &Path| {
+            write_rar(d, Version::Five, &entries_of(&files), None, Naming::Old)
+        }),
+        ("rar 4 volumes of 1 MB", &|d: &Path| {
+            write_rar(
+                d,
+                Version::Four,
+                &entries_of(&files),
+                Some(1_000_000),
+                Naming::Part,
+            )
+        }),
+    ];
+    for (what, build) in builds {
+        // Each run first without a crash, to show every file is there.
+        for after in [None, Some(0), Some(2), Some(4)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path());
+            let out = tmp.path().join("out");
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let args = [
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--writers",
+                "4",
+            ];
+            if let Some(after) = after {
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_CRASH_AT", "writers-in-flight"),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = hatchzip(&args, &crash);
+                assert!(
+                    crashed.status.code().is_none(),
+                    "{what} #{after}: {}",
+                    text(&crashed)
+                );
+            }
+            assert_ok(&hatchzip(&args, &[]));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
