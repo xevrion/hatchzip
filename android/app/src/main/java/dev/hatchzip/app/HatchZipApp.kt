@@ -3,6 +3,10 @@ package dev.hatchzip.app
 import android.app.Application
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.ui.OrphanGrants
+import dev.hatchzip.app.ui.StartedRun
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
 import java.io.File
 
 class HatchZipApp : Application() {
@@ -17,4 +21,22 @@ class HatchZipApp : Application() {
     val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) }
 
     val outputs: OutputFolder by lazy { OutputFolder(outputParent()) { File(it).exists() } }
+
+    /** Lives as long as the process, like the run it watches. */
+    private val processScope: CoroutineScope = MainScope()
+
+    val runs: RunController by lazy {
+        RunController(engine, grants, Dispatchers.IO, processScope) { ExtractionService.showEnd(this, it) }
+    }
+
+    /**
+     * Hands a run the Check screen just started to the controller and the
+     * foreground service. If Android refuses the service (the app went to
+     * the background while the run started), the run is paused rather than
+     * left going without it.
+     */
+    fun runStarted(run: StartedRun) {
+        runs.adopt(run)
+        if (!ExtractionService.start(this)) runs.pause()
+    }
 }

@@ -204,27 +204,39 @@ class ViewModelTest {
         assertTrue(engine.listRuns().isEmpty())
     }
 
+    /** Hands a started run to a controller, as the app does, and shows it on a Progress screen. */
+    private fun TestScope.watched(run: StartedRun, grants: Grants, into: ViewModelStore = store): Pair<RunController, ProgressViewModel> {
+        val runs = RunController(engine, grants, dispatcher, backgroundScope)
+        runs.adopt(run)
+        return runs to into.create { ProgressViewModel(runs, run) }
+    }
+
     @Test
-    fun leavingProgressPausesTheRun() = runTest(dispatcher) {
+    fun leavingProgressLeavesTheRunGoingToTheEnd() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/photos.zip")
         val run = started(picked(3, "photos.zip", 100 * MB), grants)
         val progress = ViewModelStore()
-        progress.create { ProgressViewModel(engine, grants, dispatcher, run) }
+        val (runs, _) = watched(run, grants, progress)
         advanceTimeBy(500)
         runCurrent()
 
         progress.clear()
+        assertEquals(RunState.Running, engine.progress(run.run).state)
+        advanceTimeBy(3_000)
+        runCurrent()
 
-        assertEquals(RunState.Paused, engine.progress(run.run).state)
+        assertEquals(RunState.Finished, runs.state.value?.progress?.state)
+        assertNull(runs.running)
+        assertTrue(engine.listRuns().isEmpty())
         assertEquals(listOf(3), descriptors.closed)
-        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+        assertTrue(grants.held.isEmpty())
     }
 
     @Test
     fun progressRunsToTheEndThenReleasesEverything() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/photos.zip")
         val run = started(picked(3, "photos.zip", 100 * MB), grants)
-        val vm = store.create { ProgressViewModel(engine, grants, dispatcher, run) }
+        val (_, vm) = watched(run, grants)
         runCurrent()
         assertEquals(RunState.Running, vm.state.value.progress.state)
 
@@ -251,11 +263,13 @@ class ViewModelTest {
     fun pauseStopsTheRunAndKeepsItForLater() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/photos.zip")
         val run = started(picked(3, "photos.zip", 100 * MB), grants)
-        val vm = store.create { ProgressViewModel(engine, grants, dispatcher, run) }
+        val (_, vm) = watched(run, grants)
         advanceTimeBy(500)
         runCurrent()
 
         vm.pause()
+        // The screen's state follows the controller's on the main dispatcher.
+        runCurrent()
         assertTrue(vm.state.value.pausing)
         advanceTimeBy(250)
         runCurrent()
@@ -276,7 +290,7 @@ class ViewModelTest {
     fun aFailedRunShowsTheErrorAndStaysListed() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/broken.zip")
         val run = started(picked(3, "broken.zip", 100 * MB), grants)
-        val vm = store.create { ProgressViewModel(engine, grants, dispatcher, run) }
+        val (_, vm) = watched(run, grants)
         advanceTimeBy(5_000)
         runCurrent()
 
@@ -343,6 +357,78 @@ class ViewModelTest {
         val run = started(picked(3, "photos.zip", 100 * MB), TestGrants())
         assertTrue(engine.finish(run.run) is EngineResult.Err)
         assertTrue(engine.restore(RunId("nope")) is EngineResult.Err)
+    }
+
+    @Test
+    fun aRunOutlivesTheProcessAndHomeKeepsItsGrant() = runTest(dispatcher) {
+        val records = kotlin.io.path.createTempFile("runs", ".tsv").toFile().apply { delete() }
+        val before = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records)
+        descriptors.sizes[3] = 100 * MB
+        val opened = (before.open(3, "content://docs/photos.zip", "photos.zip") as EngineResult.Ok).value
+        val run = (before.start(opened.handle, PARENT) as EngineResult.Ok).value
+        advanceTimeBy(1_000)
+        before.progress(run)
+        advanceTimeBy(500)
+        // The process dies here: nothing is paused, released or finished.
+
+        val grants = TestGrants("content://docs/photos.zip", "content://docs/left-by-a-crash.zip")
+        val after = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records)
+        val home = store.create { HomeViewModel(after, grants, TestDocumentOpener(grants, descriptors), OrphanGrants(after, grants), dispatcher) }
+        advanceUntilIdle()
+
+        val listed = home.state.value.runs.single()
+        assertEquals(run, listed.run)
+        assertEquals(40 * MB, listed.bytesDone)
+        assertEquals(RunState.Paused, after.progress(run).state)
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+
+        // Continue picks up from the saved point and runs to the end.
+        descriptors.sizes[4] = 100 * MB
+        val again = (after.open(4, "content://docs/photos.zip", "photos.zip") as EngineResult.Ok).value
+        assertEquals(run, (after.start(again.handle, PARENT) as EngineResult.Ok).value)
+        advanceTimeBy(1_500)
+        assertEquals(RunState.Finished, after.progress(run).state)
+        assertEquals(EngineResult.Ok(Unit), after.finish(run))
+        assertTrue(FakeEngine(descriptors, { free }, records = records).listRuns().isEmpty())
+        records.delete()
+    }
+
+    @Test
+    fun adoptingTheSameRunAgainReleasesTheHandleItHeld() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val first = started(picked(3, "photos.zip", 100 * MB), grants)
+        val settled = mutableListOf<RunState>()
+        val runs = RunController(engine, grants, dispatcher, backgroundScope) { settled += it.progress.state }
+        runs.adopt(first)
+        runCurrent()
+        // Paused and continued before the poll saw the pause.
+        engine.cancel(first.run)
+        val again = started(picked(4, "photos.zip", 100 * MB, continuing = true), grants)
+        assertEquals(first.run, again.run)
+        runs.adopt(again)
+        runCurrent()
+        assertEquals(listOf(3), descriptors.closed)
+
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(RunState.Finished), settled)
+        assertEquals(listOf(3, 4), descriptors.closed)
+        assertTrue(grants.held.isEmpty())
+        assertTrue(engine.listRuns().isEmpty())
+    }
+
+    @Test
+    fun homeDoesNotOfferTheRunThatIsGoing() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val run = started(picked(3, "photos.zip", 100 * MB), grants)
+        val (runs, _) = watched(run, grants)
+        runCurrent()
+
+        val home = store.create { HomeViewModel(engine, grants, TestDocumentOpener(grants, descriptors), OrphanGrants(engine, grants), dispatcher) { runs.running } }
+        runCurrent()
+
+        assertTrue(home.state.value.runs.isEmpty())
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
     }
 
     @Test

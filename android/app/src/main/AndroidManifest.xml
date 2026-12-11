@@ -30,7 +30,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Owns a run once the engine bridge exists. Not started yet. -->
+        <!-- Keeps the process alive while a run goes, with its notification and Pause. -->
         <service
             android:name=".ExtractionService"
             android:exported="false"

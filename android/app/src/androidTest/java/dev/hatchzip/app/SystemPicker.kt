@@ -46,14 +46,21 @@ object SystemPicker {
     private fun showFile(name: String): Boolean {
         val ui = Device.ui
         if (ui.wait(Until.hasObject(By.text(name)), 4_000)) return true
-        if (Device.click(By.text(Device.FOLDER), 3_000)) return ui.wait(Until.hasObject(By.text(name)), 5_000)
-        // A file the shell made is often not in Recent: go to Downloads in
-        // the list of places, a drawer on a phone-sized screen.
+        // Only a row of the list: when the picker reopens inside the folder,
+        // its name is also in the breadcrumb, which a click does nothing on.
+        if (Device.click(FOLDER_ROW, 3_000) && ui.wait(Until.hasObject(By.text(name)), 5_000)) return true
+        // A file the shell made is often not in Recent, and a folder the
+        // picker reopens in can show its list from before the file was made:
+        // go to Downloads in the list of places, a drawer on a phone-sized
+        // screen, and into the folder from there.
         if (!ui.hasObject(DOWNLOADS_ROOT)) Device.click(By.desc("Show roots"), 3_000)
         if (!Device.click(DOWNLOADS_ROOT, 5_000)) return false
+        // From Downloads the breadcrumb does not name the folder yet.
         if (!Device.click(By.text(Device.FOLDER), 10_000)) return false
         return ui.wait(Until.hasObject(By.text(name)), 10_000)
     }
 
     private val DOWNLOADS_ROOT: BySelector = By.res("android:id/title").text("Downloads")
+
+    private val FOLDER_ROW: BySelector = By.res("android:id/title").text(Device.FOLDER)
 }
