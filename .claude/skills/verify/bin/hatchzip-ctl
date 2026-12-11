@@ -38,10 +38,11 @@ FEATURES = [
     "split-across-dirs",
     "tar-stdin",
     "gui-pack-resume",
+    "gui-split-parts",
     "7z-solid-single-block",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
-GUI_FEATURES = {"gui-pack-resume"}
+GUI_FEATURES = {"gui-pack-resume", "gui-split-parts"}
 
 
 def scratch_root() -> Path:
@@ -63,6 +64,12 @@ def binary() -> Path:
 def gui_driver() -> Path:
     """crates/gui/examples/pack_drive.rs: the main window on Slint's testing backend."""
     name = "pack_drive.exe" if os.name == "nt" else "pack_drive"
+    return target_dir() / "debug" / "examples" / name
+
+
+def parts_driver() -> Path:
+    """crates/gui/examples/parts_drive.rs: the main window asked for a part kept elsewhere."""
+    name = "parts_drive.exe" if os.name == "nt" else "parts_drive"
     return target_dir() / "debug" / "examples" / name
 
 
@@ -135,7 +142,7 @@ def tool_version(argv: list) -> str | None:
 
 def cmd_launch(args) -> None:
     if args.gui:
-        cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", f"-j{args.jobs}"]
+        cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", "--example", "parts_drive", f"-j{args.jobs}"]
         built = gui_driver()
     else:
         cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
@@ -150,7 +157,7 @@ def cmd_launch(args) -> None:
     log(f"building: {' '.join(cmd)} (target {target_dir()})")
     proc = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
     tail = (proc.stderr or "").strip().splitlines()[-15:]
-    if proc.returncode != 0 or not built.exists():
+    if proc.returncode != 0 or not built.exists() or (args.gui and not parts_driver().exists()):
         fail(
             "build failed",
             "fix the compile error shown in build_tail, then run launch again",
@@ -417,11 +424,11 @@ def require_binary() -> None:
 
 
 def require_gui_driver() -> None:
-    d = gui_driver()
-    if not d.exists():
-        fail(f"no GUI driver at {d}", "run: hatchzip-ctl launch --gui")
-    if d.stat().st_mtime < newest_source_mtime():
-        fail(f"{d} is older than the sources", "run: hatchzip-ctl launch --gui")
+    for d in (gui_driver(), parts_driver()):
+        if not d.exists():
+            fail(f"no GUI driver at {d}", "run: hatchzip-ctl launch --gui")
+        if d.stat().st_mtime < newest_source_mtime():
+            fail(f"{d} is older than the sources", "run: hatchzip-ctl launch --gui")
 
 
 def extract_flow(r: Run, kind: str, writer) -> dict:
@@ -1073,7 +1080,136 @@ def drive_gui_pack(r: Run) -> dict:
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
 
+def parts_drive(r: Run, step: str, first: Path, answer, action: str, env_extra: dict | None = None, expect=(0,)) -> dict:
+    """One run of the app's window on `first`; `answer` is the folder the
+    prompt is answered from, or None to cancel it. Returns its last screen."""
+    shot = r.evidence / f"screen-{len(r.commands) + 1:02}-{step.split(':')[0].replace(' ', '-')}.png"
+    proc = r.run(step, [str(parts_driver()), first, answer or "-", action, shot], env_extra=env_extra, expect=expect)
+    try:
+        screen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    screen["shot"] = str(shot) if shot.exists() else None
+    return screen
+
+
+def size_bytes(text: str) -> float | None:
+    """'3.4 MB' as the app shows it, in bytes."""
+    units = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+    try:
+        n, unit = text.split()
+        return float(n) * units[unit]
+    except (ValueError, KeyError):
+        return None
+
+
+def drive_gui_split_parts(r: Run) -> dict:
+    """The app opens the first part of a 7z `.001` set and of a split ZIP
+    whose later half is on a second drive: it asks for the part it can't
+    find, uses the one picked, frees every part where it is. A cancelled
+    prompt and a stray part leave every file as it was, and a run killed
+    partway resumes from the first part alone."""
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    drive_b = SecondDrive(r)
+    a_root = r.work / "drive-a"
+    extra = {"second_drive_is_a_separate_filesystem": drive_b.real, "screens": {}}
+    try:
+        for kind, writer in (("7z", make_7z_split), ("split-zip", make_split_zip)):
+            folder_a, folder_b = a_root / f"{kind}-a", drive_b.mount / f"{kind}-b"
+            parts, how = writer(r.src, folder_a, "512k")
+            r.notes.append(f"{kind}: {len(parts)} parts written by {how}")
+            parts = move_second_half(parts, folder_b)
+            first = parts[0]
+            # A 7z set ends early at its first part on drive B; a split ZIP
+            # is missing its `.zip`, which holds the index.
+            wanted = parts[(len(parts) + 1) // 2].name if kind == "7z" else parts[-1].name
+            before = {p: sha256_file(p) for p in parts}
+            r.save(f"{kind}-parts-before.txt", parts_manifest(parts))
+
+            s = parts_drive(r, f"{kind} cancel: open the first part, cancel the prompt", first, None, "extract")
+            extra["screens"][f"{kind}-cancel"] = s
+            r.check(f"{kind} cancel: the app asked for {wanted}", s.get("asked") == [wanted], s.get("asked"))
+            r.check(f"{kind} cancel: it ends on the error screen naming {wanted}", s.get("screen") == "Error" and wanted.lower() in s.get("error", "").lower(), s.get("error"))
+            r.check(f"{kind} cancel: every part is byte for byte as before", all(p.exists() and sha256_file(p) == h for p, h in before.items()), parts_manifest(parts))
+            r.check(f"{kind} cancel: no progress files were written", side_files_of(first) == [], side_files_of(first))
+            r.check(f"{kind} cancel: no output folder was made", not (folder_a / "sample").exists())
+
+            s = parts_drive(r, f"{kind} pick: open the first part, pick the part on drive B, Extract", first, folder_b, "extract")
+            extra["screens"][f"{kind}-pick"] = s
+            r.check(f"{kind} pick: the app asked only for {wanted}", s.get("asked") == [wanted], s.get("asked"))
+            r.check(f"{kind} pick: the set opened as a fresh run on picked parts", s.get("opened_mode") == "Fresh" and s.get("relocated_parts") is True, {k: s.get(k) for k in ("opened_mode", "relocated_parts", "error")})
+            r.check(f"{kind} pick: the extraction finished", s.get("phase") == "Done", {k: s.get(k) for k in ("phase", "message", "reason")})
+            left = [str(p) for p in parts if p.exists()]
+            r.check(f"{kind} pick: every part is gone from both drives", left == [], left)
+            r.check(f"{kind} pick: no progress files left", side_files_of(first) == [], side_files_of(first))
+            out = Path(s.get("output") or folder_a / "sample")
+            cmp = compare_trees(r.src, out)
+            r.check(f"{kind} pick: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ", "bytes_compared")})
+            r.save(f"{kind}-output-manifest.txt", manifest(out))
+
+        # ---- space: the plan the app shows counts only the output's drive
+        parts, _ = make_7z_split(r.src, a_root / "space-a", "512k")
+        half = (len(parts) + 1) // 2
+        same = []
+        for i, p in enumerate(parts):
+            dest = a_root / ("same-a" if i < half else "same-b") / p.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, dest)
+            same.append(dest)
+        parts = move_second_half(parts, drive_b.mount / "space-b")
+        cross = parts_drive(r, "space two drives: open, pick the part on drive B", parts[0], drive_b.mount / "space-b", "open")
+        one = parts_drive(r, "space one drive: open, pick the part in another folder of drive A", same[0], same[half].parent, "open")
+        extra["screens"]["space-two-drives"], extra["screens"]["space-one-drive"] = cross, one
+        need_cross, need_one = size_bytes(cross.get("plan_in_place", "")), size_bytes(one.get("plan_in_place", ""))
+        extra["app_in_place_two_drives"], extra["app_in_place_one_drive"] = cross.get("plan_in_place"), one.get("plan_in_place")
+        if drive_b.real:
+            r.check("space: the app counts the space freed on drive B for nothing on drive A", need_cross is not None and need_one is not None and need_cross > need_one, {"two_drives": cross.get("plan_in_place"), "one_drive": one.get("plan_in_place")})
+        for p in parts + same:
+            p.unlink()
+
+        # ---- a stray part past the end on drive B is refused
+        parts, _ = make_7z_split(r.src, a_root / "stray-a", "512k")
+        parts = move_second_half(parts, drive_b.mount / "stray-b")
+        last = parts[-1]
+        stray = last.with_name(f"sample.7z.{int(last.suffix[1:]) + 1:03}")
+        stray.write_bytes(b"stale-data")
+        before = {p: sha256_file(p) for p in parts + [stray]}
+        s = parts_drive(r, "stray: open, pick the part on drive B, which has a stray part past the end", parts[0], stray.parent, "extract")
+        extra["screens"]["stray"] = s
+        r.check("stray: refused on the error screen", s.get("screen") == "Error" and f"{stray.name} is named as a part of" in s.get("error", ""), s.get("error"))
+        r.check("stray: every part and the stray file are byte for byte as before", all(p.exists() and sha256_file(p) == h for p, h in before.items()))
+        r.check("stray: no progress files were written", side_files_of(parts[0]) == [], side_files_of(parts[0]))
+
+        # ---- killed partway, then opened again from the first part alone
+        folder_b = drive_b.mount / "crash-b"
+        parts, _ = make_7z_split(r.src, a_root / "crash-a", "512k")
+        parts = move_second_half(parts, folder_b)
+        first = parts[0]
+        crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-extract", "HATCHZIP_CRASH_AFTER": "2"}
+        parts_drive(r, "crash: pick the part on drive B, Extract; killed in the 3rd batch", first, folder_b, "extract", env_extra=crash, expect="nonzero")
+        journal = first.parent / f"{first.name}.hatchzip"
+        r.check("crash: the journal survives next to the first part", journal.exists(), side_files_of(first))
+        if journal.exists():
+            recorded = [Path(p) for p, _ in json.loads(journal.read_text())["parts"]]
+            r.check("crash: the journal records the parts where they are, on both drives", recorded == parts, [str(p) for p in recorded])
+        r.save("crash-parts-after-crash.txt", parts_manifest(parts))
+        s = parts_drive(r, "crash: open the first part again, cancel any prompt, Resume extraction", first, None, "extract", env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+        extra["screens"]["resume"] = s
+        r.check("crash: nothing was asked, the run resumed and finished", s.get("asked") == [] and s.get("opened_mode") == "Resume" and s.get("phase") == "Done", {k: s.get(k) for k in ("asked", "opened_mode", "phase", "error")})
+        left = [str(p) for p in parts if p.exists()]
+        r.check("crash: every part is gone from both drives after the resume", left == [], left)
+        r.check("crash: no progress files left", side_files_of(first) == [], side_files_of(first))
+        out = Path(s.get("output") or first.parent / "sample")
+        cmp = compare_trees(r.src, out)
+        r.check("crash: resumed output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ", "bytes_compared")})
+    finally:
+        drive_b.detach()
+    return extra
+
+
 DRIVERS = {
+    "gui-split-parts": drive_gui_split_parts,
     "split-across-dirs": drive_split_across_dirs,
     "gui-pack-resume": drive_gui_pack,
     "zip-extract": drive_zip,
