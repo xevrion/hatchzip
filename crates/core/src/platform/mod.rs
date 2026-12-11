@@ -44,6 +44,25 @@ pub enum Lookup {
     Other,
 }
 
+/// A folder, inside the output, whose file system can't create a file with
+/// no name, met after the run had chosen to write files that way. Only
+/// Linux makes one.
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct NoUnnamedFiles(pub PathBuf);
+
+impl std::fmt::Display for NoUnnamedFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "'{}' is on a file system that cannot create a file without a name",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for NoUnnamedFiles {}
+
 /// What [`PipeTree::set_folder`] did with a folder's mode and time. Only
 /// Linux makes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -531,27 +531,45 @@ mod pipe {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path, PathBuf};
 
-    use crate::platform::{FolderMeta, Lookup};
+    use crate::platform::{FolderMeta, Lookup, NoUnnamedFiles};
 
     /// Folders kept open at once, besides the output itself. Two more are
     /// open for a moment while a path is walked, and one for the file being
     /// written, so the run holds at most 64.
     const FOLDER_PINS: usize = 60;
 
-    /// File systems where a folder's mode and owner are what decide who may
-    /// rename entries in it, and which take `O_TMPFILE` (overlayfs since
-    /// Linux 6.6). FUSE, network and FAT volumes report modes that mean
-    /// nothing of the kind. ext2, ext3 and ext4 share one magic number.
-    const LOCAL: [i64; 8] = [
+    /// File systems that have taken `O_TMPFILE` for as long as the kernel
+    /// has had it. A folder there that the run can't write to still tells
+    /// nothing about support, so these alone answer yes then. overlayfs
+    /// (only since Linux 6.6) and zfs are left out. ext2, ext3 and ext4
+    /// share one magic number.
+    const ALWAYS_UNNAMED: [i64; 6] = [
         0xEF53,      // ext4
         0x5846_5342, // xfs
         0x9123_683E, // btrfs
         0xF2F5_2010, // f2fs
         0x0102_1994, // tmpfs
-        0x794C_7630, // overlayfs
-        0x2FC1_2FC1, // zfs
         0xCA45_1A4E, // bcachefs
     ];
+
+    /// File systems where a folder's owner, mode and POSIX access list are
+    /// what decide who may rename entries in it. FUSE, network and FAT
+    /// volumes report modes that mean nothing of the kind, and zfs can keep
+    /// NFSv4 access lists that `system.posix_acl_access` doesn't show.
+    const PERMISSIONS_HOLD: [i64; 7] = [
+        0xEF53,      // ext4
+        0x5846_5342, // xfs
+        0x9123_683E, // btrfs
+        0xF2F5_2010, // f2fs
+        0x0102_1994, // tmpfs
+        0xCA45_1A4E, // bcachefs
+        0x794C_7630, // overlayfs
+    ];
+
+    /// The most published files kept open for their hard links, however
+    /// high the system's limit, so a run never takes a large share of the
+    /// system's open files.
+    const FILE_PIN_CEILING: usize = 1 << 16;
 
     const PROC_SUPER_MAGIC: i64 = 0x9FA0;
 
@@ -581,6 +599,7 @@ mod pipe {
         nlink: u32,
         size: u64,
         mtime: (i64, u32),
+        ctime: (i64, u32),
     }
 
     struct Pin {
@@ -597,6 +616,9 @@ mod pipe {
         ident: Ident,
         size: u64,
         mtime: (i64, u32),
+        /// Taken after it got its name, which changes it. Any later change to
+        /// the file, its mode or its links changes it again.
+        ctime: (i64, u32),
         /// The inode itself, kept where there is no birth time to recognize
         /// it by later.
         pin: Option<OwnedFd>,
@@ -715,22 +737,16 @@ mod pipe {
 
         /// A new file with no name in the folder `folder`, which must exist.
         /// A folder whose file system turns out not to take one, which the
-        /// output's own check could not see, is `Unsupported` with the
-        /// folder's path as the message, like a separate volume.
+        /// output's own check could not see, is [`NoUnnamedFiles`].
         pub fn new_file(&mut self, folder: &Path) -> io::Result<File> {
             let dir = self
                 .folder(folder, false, &mut Vec::new())?
                 .ok_or(io::ErrorKind::NotFound)?;
             match open_at(dir, c".", libc::O_TMPFILE | libc::O_RDWR) {
                 Ok(fd) => Ok(File::from(fd)),
-                Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)) => {
-                    let at = if folder.as_os_str().is_empty() {
-                        ".".into()
-                    } else {
-                        folder.to_string_lossy().into_owned()
-                    };
-                    Err(io::Error::new(io::ErrorKind::Unsupported, at))
-                }
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)) => Err(
+                    io::Error::new(e.kind(), NoUnnamedFiles(folder.to_path_buf())),
+                ),
                 Err(e) => Err(e),
             }
         }
@@ -749,7 +765,8 @@ mod pipe {
             };
             // A file is pinned only where nothing else could recognize it
             // later, and only while folders leave room for it.
-            let room = self.pins.len() + self.file_pins + 4 < self.budget;
+            let room = self.file_pins < FILE_PIN_CEILING
+                && self.pins.len() + self.file_pins + 4 < self.budget;
             let pin = if st.ident.btime.is_none() && room {
                 open_at(libc::AT_FDCWD, &proc_path(file.as_raw_fd()), libc::O_PATH).ok()
             } else {
@@ -762,6 +779,7 @@ mod pipe {
                     ident: st.ident,
                     size: st.size,
                     mtime: st.mtime,
+                    ctime: st.ctime,
                     pin,
                 },
             );
@@ -791,7 +809,7 @@ mod pipe {
             let Some(rec) = self.published.get(rel) else {
                 return Ok(None);
             };
-            let (ident, size, mtime) = (rec.ident, rec.size, rec.mtime);
+            let (ident, size, mtime, ctime) = (rec.ident, rec.size, rec.mtime, rec.ctime);
             let pinned = match &rec.pin {
                 Some(pin) => Some(dup(pin.as_raw_fd())?),
                 None => None,
@@ -812,12 +830,15 @@ mod pipe {
                 }
             };
             let st = stat_fd(fd.as_raw_fd())?;
-            // A file with no name left can't be linked to again.
+            // A file with no name left can't be linked to again. All links to
+            // one source are made after this one check, since each changes
+            // its change time.
             let same = st.mode & libc::S_IFMT == libc::S_IFREG
                 && st.nlink > 0
                 && st.ident == ident
                 && st.size == size
-                && st.mtime == mtime;
+                && st.mtime == mtime
+                && st.ctime == ctime;
             Ok(same.then_some(PipeSource { fd, direct }))
         }
 
@@ -1177,7 +1198,9 @@ mod pipe {
         }
         let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
         // SAFETY: `dir` is open and `fs` is filled.
-        if unsafe { libc::fstatfs(dir, &mut fs) } != 0 || !LOCAL.contains(&(fs.f_type as i64)) {
+        if unsafe { libc::fstatfs(dir, &mut fs) } != 0
+            || !PERMISSIONS_HOLD.contains(&(fs.f_type as i64))
+        {
             return false;
         }
         let path = proc_path(dir);
@@ -1215,15 +1238,18 @@ mod pipe {
     /// [`takes_unnamed`] once the probe's error and the file system's type
     /// are known. A plain "not supported" answers no. The kernel checks for
     /// write permission before it checks for support, so a folder this user
-    /// can't write to answers by its file system instead: a known local one
-    /// takes such files, anything else (NFS, CIFS, FUSE, FAT) may not, and
-    /// then the older path is the safe choice. Any other error (no space, a
-    /// read-only volume) answers yes and comes back when a write needs it.
+    /// can't write to answers by its file system instead: one that has always
+    /// taken such files answers yes, anything else (NFS, CIFS, FUSE, FAT, an
+    /// overlayfs older than Linux 6.6) may not, and then the older path is
+    /// the safe choice. Any other error (no space, a read-only volume)
+    /// answers yes and comes back when a write needs it.
     pub(super) fn unnamed_answer(errno: Option<i32>, fs_type: Option<i64>) -> bool {
         match errno {
             None => true,
             Some(libc::EOPNOTSUPP | libc::EISDIR) => false,
-            Some(libc::EACCES | libc::EPERM) => fs_type.is_some_and(|t| LOCAL.contains(&t)),
+            Some(libc::EACCES | libc::EPERM) => {
+                fs_type.is_some_and(|t| ALWAYS_UNNAMED.contains(&t))
+            }
             Some(_) => true,
         }
     }
@@ -1352,6 +1378,7 @@ mod pipe {
             mode: u32::from(st.stx_mode),
             uid: st.stx_uid,
             nlink: st.stx_nlink,
+            ctime: (st.stx_ctime.tv_sec, st.stx_ctime.tv_nsec),
             size: st.stx_size,
             mtime: (st.stx_mtime.tv_sec, st.stx_mtime.tv_nsec),
         })
@@ -1379,9 +1406,12 @@ mod tests {
         assert!(unnamed_answer(None, Some(NFS)));
         assert!(!unnamed_answer(Some(libc::EOPNOTSUPP), Some(EXT4)));
         assert!(!unnamed_answer(Some(libc::EISDIR), Some(EXT4)));
-        // No write permission hides whether it is supported.
+        // No write permission hides whether it is supported: only a file
+        // system that has always had it answers yes then.
         assert!(unnamed_answer(Some(libc::EACCES), Some(EXT4)));
-        assert!(unnamed_answer(Some(libc::EPERM), Some(0x794C_7630)));
+        assert!(unnamed_answer(Some(libc::EPERM), Some(0xCA45_1A4E)));
+        assert!(!unnamed_answer(Some(libc::EACCES), Some(0x794C_7630)));
+        assert!(!unnamed_answer(Some(libc::EACCES), Some(0x2FC1_2FC1)));
         assert!(!unnamed_answer(Some(libc::EACCES), Some(NFS)));
         assert!(!unnamed_answer(Some(libc::EACCES), None));
         // The writes that need room or a writable volume report those.

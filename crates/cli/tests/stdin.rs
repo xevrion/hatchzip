@@ -1228,6 +1228,81 @@ mod unnamed {
         assert_eq!(ino("sub/l2"), ino("src.txt"));
     }
 
+    /// Without birth times the source is the inode kept open; once its name
+    /// is gone (a FIFO in its place) it has no link left and is not linked
+    /// to.
+    #[test]
+    fn a_kept_open_source_whose_name_is_gone_is_not_linked() {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("existing.txt"), b"x").unwrap();
+        let env = [
+            ("HATCHZIP_PIPE_NO_BTIME", "1"),
+            ("HATCHZIP_PIPE_FIFO_SOURCE", "src.txt"),
+        ];
+        let run = pipe(&link_archive(), &out, &[], &env);
+        assert_ok(&run);
+        assert!(!out.join("l1").exists());
+        assert!(!out.join("sub/l2").exists());
+        assert!(
+            stdout(&run).contains("Did not make 5 hard links"),
+            "{}",
+            stdout(&run)
+        );
+    }
+
+    /// With few open files allowed and no birth times, folders take the
+    /// room first; files the run could not keep open are linked to as
+    /// checked copies, and the run completes.
+    #[test]
+    fn hard_links_under_a_low_file_limit_become_checked_copies() {
+        let mut b = tar::Builder::new(Vec::new());
+        for i in 0..100 {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            let data = format!("file {i}\n");
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, format!("d{i:03}/f"), data.as_bytes())
+                .unwrap();
+        }
+        for i in 0..100 {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_mode(0o644);
+            h.set_size(0);
+            b.append_link(&mut h, format!("l{i:03}"), format!("d{i:03}/f"))
+                .unwrap();
+        }
+        let tar = b.into_inner().unwrap();
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "ulimit -n 200; exec \"$0\" extract - -o \"$1\" --keep-free 0",
+                env!("CARGO_BIN_EXE_hatchzip"),
+                out.to_str().unwrap(),
+            ])
+            .env("HATCHZIP_STATE_DIR", state_dir())
+            .env("HATCHZIP_PIPE_NO_BTIME", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&tar).unwrap();
+        let run = child.wait_with_output().unwrap();
+        assert_ok(&run);
+        for i in 0..100 {
+            assert_eq!(
+                fs::read(out.join(format!("l{i:03}"))).unwrap(),
+                format!("file {i}\n").as_bytes()
+            );
+        }
+        assert!(stdout(&run).contains("as copies"), "{}", stdout(&run));
+    }
+
     /// A file whose flush fails never gets its name.
     #[test]
     fn a_failed_flush_publishes_nothing() {

@@ -812,6 +812,17 @@ fn make_folders(
 /// `rel`. Its messages for a separate volume and a replaced folder are the
 /// folder's path inside the output.
 fn tree_error(e: io::Error, out: &Path, rel: &Path) -> anyhow::Error {
+    if let Some(no) = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<platform::NoUnnamedFiles>())
+    {
+        return anyhow!(
+            "{} is on a file system that cannot create a file without a name, which is how \
+             `extract -` writes files on Linux once it has started that way; extraction \
+             stopped. Extract into a folder on another file system",
+            out.join(&no.0).display()
+        );
+    }
     let named = || out.join(e.to_string());
     match e.kind() {
         io::ErrorKind::Unsupported => anyhow!(
@@ -1017,31 +1028,51 @@ fn copy_source(
     }
 }
 
-/// A file flushed after its last change, to its bytes or its mode and time.
-/// It is made only by [`Flushed::new`], after the flush returned, and no
-/// longer gives out the file to change, so only a durable file can be named.
-struct Flushed(File);
+use flushed::Flushed;
 
-impl Flushed {
-    fn new(file: File, shown: &Path) -> Result<Self> {
-        let flushed = if test_knob("HATCHZIP_PIPE_FAIL_FSYNC") {
-            Err(io::Error::other("simulated flush failure"))
-        } else {
-            file.sync_all()
-        };
-        flushed.with_context(|| format!("flushing {}", shown.display()))?;
-        Ok(Self(file))
+/// Kept apart so that nothing else in this file can make a [`Flushed`] or
+/// reach the file inside one.
+mod flushed {
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+
+    use crate::platform;
+
+    /// A file flushed after its last change, to its bytes or its mode and
+    /// time. It is made only by [`Flushed::new`], once the flush returned,
+    /// and gives the file out to nothing but the link that names it, so
+    /// only a durable file can be named.
+    pub(super) struct Flushed(File);
+
+    impl Flushed {
+        pub(super) fn new(file: File, shown: &Path) -> Result<Self> {
+            let flushed = if test_knob("HATCHZIP_PIPE_FAIL_FSYNC") {
+                Err(io::Error::other("simulated flush failure"))
+            } else {
+                file.sync_all()
+            };
+            flushed.with_context(|| format!("flushing {}", shown.display()))?;
+            Ok(Self(file))
+        }
+
+        /// Gives the file the name `rel` in the tree.
+        pub(super) fn publish(&self, tree: &mut platform::PipeTree, rel: &Path) -> io::Result<()> {
+            tree.publish(&self.0, rel)
+        }
+    }
+
+    /// A test knob, read only by debug builds.
+    fn test_knob(name: &str) -> bool {
+        cfg!(debug_assertions) && std::env::var_os(name).is_some()
     }
 }
 
 /// Gives a flushed file its name in the tree.
 fn publish(unnamed: &mut Unnamed, flushed: &Flushed, rel: &Path) -> io::Result<()> {
-    unnamed.tree.publish(&flushed.0, rel)
-}
-
-/// A test knob, read only by debug builds.
-fn test_knob(name: &str) -> bool {
-    cfg!(debug_assertions) && std::env::var_os(name).is_some()
+    flushed.publish(&mut unnamed.tree, rel)
 }
 
 /// A failed read of the stream: the decoder found its data damaged, or the
