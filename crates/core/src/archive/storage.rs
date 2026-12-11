@@ -79,6 +79,9 @@ pub struct Reads {
     /// While above zero, every read goes to the disk rather than the
     /// system's cache: see [`Self::from_disk`].
     from_disk: AtomicUsize,
+    /// Reads made while [`Self::from_disk`] held that the cache may have
+    /// answered all the same: see [`Self::cache_answered`].
+    cache_answered: AtomicU64,
 }
 
 /// Reads go to the disk until this drops: see [`Reads::from_disk`].
@@ -123,6 +126,14 @@ impl Reads {
     pub fn from_disk(self: &Arc<Self>) -> FromDisk {
         self.from_disk.fetch_add(1, Ordering::Relaxed);
         FromDisk(self.clone())
+    }
+
+    /// How many reads asked to go to the disk could not be made past the
+    /// cache, on a network share or a FUSE file system, say (see
+    /// `platform::read_at_uncached`). A decoding that made any of them is no
+    /// proof that the failure before it was not a misread the cache kept.
+    pub fn cache_answered(&self) -> u64 {
+        self.cache_answered.load(Ordering::Relaxed)
     }
 
     pub fn reset(&self) {
@@ -1153,12 +1164,15 @@ impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let from = self.pos;
         let disk = self.reads.from_disk.load(Ordering::Relaxed) > 0;
-        let n = self.read_at_pos(buf, disk).inspect_err(|_| {
+        let (n, cached) = self.read_at_pos(buf, disk).inspect_err(|_| {
             self.reads.gaps.fetch_add(1, Ordering::Relaxed);
         })?;
         misread_once(from, &mut buf[..n]);
-        if !disk {
+        if cached {
             misread_cached(from, &mut buf[..n]);
+            if disk {
+                self.reads.cache_answered.fetch_add(1, Ordering::Relaxed);
+            }
         }
         self.reads.done.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
@@ -1190,7 +1204,8 @@ fn misread_once(from: u64, read: &mut [u8]) {
 /// Lets the test suite have the system's cache hold a wrong byte: the byte
 /// at the archive offset `HATCHZIP_MISREAD_CACHED` names comes back changed
 /// from every read but one that goes to the disk ([`Reads::from_disk`]).
-/// Release builds ignore it.
+/// With `HATCHZIP_CACHE_KEPT` set, no read can go past the cache, as on a
+/// network share. Release builds ignore both.
 fn misread_cached(from: u64, read: &mut [u8]) {
     use std::sync::OnceLock;
     static AT: OnceLock<Option<u64>> = OnceLock::new();
@@ -1206,11 +1221,17 @@ fn misread_cached(from: u64, read: &mut [u8]) {
     }
 }
 
+fn cache_kept() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("HATCHZIP_CACHE_KEPT").is_some()
+}
+
 impl Reader {
     /// `disk` reads past the system's cache: see [`Reads::from_disk`].
-    fn read_at_pos(&mut self, buf: &mut [u8], disk: bool) -> io::Result<usize> {
+    /// Returns how much was read and whether the system's cache may have
+    /// answered the read.
+    fn read_at_pos(&mut self, buf: &mut [u8], disk: bool) -> io::Result<(usize, bool)> {
         if self.pos >= self.len || buf.is_empty() {
-            return Ok(0);
+            return Ok((0, false));
         }
         let live_end = match &self.tail {
             Some(t) if self.pos >= t.start => {
@@ -1219,21 +1240,23 @@ impl Reader {
                 let n = src.len().min(buf.len());
                 buf[..n].copy_from_slice(&src[..n]);
                 self.pos += n as u64;
-                return Ok(n);
+                return Ok((n, false));
             }
             Some(t) => t.start,
             None => self.len,
         };
-        let read_at = match disk {
-            true => platform::read_at_uncached,
-            false => platform::read_at,
+        let read_at = |f: &File, buf: &mut [u8], at| match disk {
+            true => {
+                platform::read_at_uncached(f, buf, at).map(|(n, past)| (n, !past || cache_kept()))
+            }
+            false => platform::read_at(f, buf, at).map(|n| (n, true)),
         };
         let i = self.parts.partition_point(|p| p.start <= self.pos) - 1;
         let part = &self.parts[i];
         let room = (part.start + part.len).min(live_end) - self.pos;
         let room = room.min(buf.len() as u64) as usize;
         let at = self.pos - part.start;
-        let n = if i == 0 {
+        let (n, cached) = if i == 0 {
             let first = self
                 .first
                 .upgrade()
@@ -1246,7 +1269,7 @@ impl Reader {
             }
             match &self.open {
                 Some((_, f)) => read_at(f, &mut buf[..room], at)?,
-                None => 0,
+                None => (0, false),
             }
         };
         let n = if n == 0 {
@@ -1257,7 +1280,7 @@ impl Reader {
             n
         };
         self.pos += n as u64;
-        Ok(n)
+        Ok((n, cached))
     }
 }
 
