@@ -214,16 +214,21 @@ fn units<R: Read + Seek>(
         // trailing one is always a folder's. `\` (0x5C) is also the second
         // byte of characters such as `表` in CP932 and Big5, and a name read
         // in another encoding than it was written in still ends with it. It
-        // marks a folder only when the reading ends in `\` and the entry
-        // holds nothing: as a folder, an entry's bytes would be dropped and
-        // the archive cut behind it.
+        // marks a folder when the entry says it is one, with the DOS folder
+        // attribute or a Unix folder mode, as Windows tools set on `Müll\`
+        // even when they record a size for it. Otherwise only when the
+        // reading ends in `\` and the entry holds nothing: as a folder, a
+        // file's bytes would be dropped and the archive cut behind it.
+        let marked_dir = e.external_attributes() & 0x10 != 0
+            || e.unix_mode().is_some_and(|m| m & 0o170000 == 0o040000);
         let is_dir = match raw.as_deref() {
             None => e.is_dir(),
             Some(raw) => {
                 raw.ends_with(b"/")
                     || (raw.ends_with(b"\\")
-                        && e.size() == 0
-                        && decoded.as_ref().is_none_or(|n| n.ends_with('\\')))
+                        && (marked_dir
+                            || (e.size() == 0
+                                && decoded.as_ref().is_none_or(|n| n.ends_with('\\')))))
             }
         };
         // A name such as `dir/..` resolves to the destination folder itself,

@@ -3252,8 +3252,13 @@ fn names_guards_flow() {
         !ui.get_plan().ready,
         "a setting asks for no plan of the old one"
     );
+    assert_eq!(
+        inside_window(&ui, "Extract selected…").accessible_enabled(),
+        Some(false)
+    );
     ui.invoke_extract();
     ui.invoke_extract_selected();
+    ui.invoke_test();
     drag_row(&ui, "éá.txt");
     assert_eq!(ui.get_task().phase, Phase::Idle);
     assert!(dragged.borrow().is_empty(), "no drag of the old names");

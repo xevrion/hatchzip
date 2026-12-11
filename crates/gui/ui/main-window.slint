@@ -880,7 +880,9 @@ export component MainWindow inherits Window {
                 // archive is kept whatever the Remove setting says.
                 if root.mode == Mode.fresh && root.selection-count > 0: Button {
                     text: @tr("Extract selected…");
-                    enabled: root.keep-free-valid;
+                    // Not while the names are read again, which withholds
+                    // the plan until the tree shows the new reading.
+                    enabled: root.keep-free-valid && root.plan.ready;
                     clicked => {
                         root.extract-selected();
                     }

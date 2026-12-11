@@ -362,6 +362,58 @@ fn a_cp932_name_with_a_backslash_trail_byte_is_a_file() {
 /// Some writers record a size for a folder entry. A name ending in `/` is
 /// a folder whatever its size, in UTF-8 and in a code page alike, so the
 /// files inside it still have it.
+/// A Windows tool writes `Müll\` in CP437 with the DOS folder attribute,
+/// and some record a size for it too. The attribute makes it a folder, so
+/// `Müll\a.txt` has somewhere to go, as on main.
+#[test]
+fn a_backslash_folder_with_the_folder_attribute_stays_a_folder() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        Entry {
+            name: b"M\x81ll\\".to_vec(),
+            utf8: false,
+            extra: Vec::new(),
+            data: b"stray bytes".to_vec(),
+        },
+        Entry {
+            name: b"M\x81ll\\a.txt".to_vec(),
+            utf8: false,
+            extra: Vec::new(),
+            data: b"inside".to_vec(),
+        },
+    ];
+    let mut bytes = zip_bytes(&entries);
+    // The first central header's external attributes, 38 bytes in: the
+    // DOS folder attribute, which the writer above only sets for `/`.
+    let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    bytes[central + 38..central + 42].copy_from_slice(&0x10u32.to_le_bytes());
+    let archive = tmp.path().join("a.zip");
+    fs::write(&archive, bytes).unwrap();
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp437",
+        ],
+        &[],
+    ));
+    assert!(out.join("Müll").is_dir());
+    assert_eq!(fs::read(out.join("Müll/a.txt")).unwrap(), b"inside");
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["Müll/a.txt".to_string()])
+    );
+    assert_consumed(&archive);
+}
+
 #[test]
 fn a_folder_entry_with_a_size_stays_a_folder() {
     for (folder, file) in [

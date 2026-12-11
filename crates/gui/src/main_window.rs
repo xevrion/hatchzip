@@ -268,6 +268,8 @@ struct App {
     names: Cell<Option<NameEncoding>>,
     /// What the tree's names were read as, which the list shows.
     shown_names: Cell<Option<NameEncoding>>,
+    /// The pick the tree was read with, `None` when detected.
+    shown_pick: Cell<Option<NameEncoding>>,
     /// A pick's reading of the names is under way.
     reading_names: Cell<bool>,
     #[cfg(feature = "rar")]
@@ -482,6 +484,7 @@ pub fn build(
         password: RefCell::new(None),
         names: Cell::new(None),
         shown_names: Cell::new(None),
+        shown_pick: Cell::new(None),
         reading_names: Cell::new(false),
         #[cfg(feature = "rar")]
         rar_volumes: RefCell::default(),
@@ -988,6 +991,7 @@ impl App {
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
         self.shown_names.set(loaded.names);
+        self.shown_pick.set(self.names.get());
         ui.set_names_index(names_index(loaded.names));
         ui.set_names_locked(loaded.mode != Mode::Fresh);
         self.selected_run.set(loaded.selected);
@@ -1073,9 +1077,10 @@ impl App {
             }
             Err(e) => e,
         };
-        // Back to the reading the tree shows, not to an earlier pick whose
-        // own reading this one overtook before it was shown.
-        self.names.set(self.shown_names.get());
+        // Back to the pick the tree was read with, `None` if it was
+        // detected, not to an earlier pick whose own reading this one
+        // overtook before it was shown.
+        self.names.set(self.shown_pick.get());
         let ui = self.ui();
         ui.set_names_index(names_index(self.shown_names.get()));
         // Only names the pick made impossible are the encoding's fault. A
@@ -2371,7 +2376,9 @@ impl App {
     }
 
     fn test(&self) {
-        if self.packing.running() {
+        // Nor while the names are being read again: a test reads them as
+        // the tree shows them, and the tree doesn't show the pick yet.
+        if self.packing.running() || self.rereading() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {
@@ -2391,6 +2398,12 @@ impl App {
         let request = Request::Test {
             archive,
             password: self.password.borrow().clone(),
+            // A half-extracted archive is refused for testing, and says so,
+            // whatever was picked.
+            names: match self.mode.get() {
+                Mode::Fresh => self.names.get(),
+                _ => None,
+            },
         };
         self.runner.start(Task::test(&self.name.borrow()), request);
     }

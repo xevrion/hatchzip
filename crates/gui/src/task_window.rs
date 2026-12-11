@@ -109,6 +109,7 @@ pub(crate) fn job_for(
             Request::Test {
                 archive,
                 password: None,
+                names: None,
             },
         ),
     }

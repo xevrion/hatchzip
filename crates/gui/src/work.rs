@@ -87,6 +87,9 @@ pub enum Request {
     Test {
         archive: PathBuf,
         password: Option<String>,
+        /// What a ZIP's names without the UTF-8 flag are read as, as the
+        /// window shows them; `None` detects it.
+        names: Option<NameEncoding>,
     },
     #[cfg(feature = "rar")]
     TestRar {
@@ -293,8 +296,13 @@ pub fn run(
             counters,
             send,
         ),
-        Request::Test { archive, password } => test(
+        Request::Test {
             archive,
+            password,
+            names,
+        } => test(
+            archive,
+            *names,
             Secret {
                 password: password.clone(),
                 ask,
@@ -711,6 +719,7 @@ fn extract(
 
 fn test(
     archive: &Path,
+    names: Option<NameEncoding>,
     secret: Secret,
     counters: &Arc<Counters>,
     send: &dyn Fn(Update),
@@ -723,7 +732,7 @@ fn test(
         Output::Default,
         None,
         false,
-        None,
+        names,
         secret,
         counters,
         send,
@@ -871,6 +880,7 @@ mod tests {
         let mut test = Request::Test {
             archive: "/games/game.zip".into(),
             password: None,
+            names: None,
         };
         assert!(!test.set_keep_free(0));
     }
@@ -903,6 +913,7 @@ mod tests {
         let request = Request::Test {
             archive: archive.clone(),
             password: None,
+            names: None,
         };
         assert_eq!(collect(&request, &counters), ["checking", "paused"]);
         assert!(!session::locate(&archive).unwrap().1.exists());
@@ -1528,6 +1539,7 @@ mod tests {
         let test = Request::Test {
             archive,
             password: None,
+            names: None,
         };
         assert_eq!(
             collect(&test, &counters),
@@ -1852,6 +1864,7 @@ mod tests {
             &Request::Test {
                 archive: archive.clone(),
                 password: None,
+                names: None,
             },
             &counters,
         );
@@ -2056,6 +2069,65 @@ mod tests {
         assert_eq!(std::fs::read_dir(out.join("data")).unwrap().count(), 20);
     }
 
+    /// A stored ZIP of files named by these raw bytes, without the UTF-8
+    /// flag.
+    fn legacy_zip(path: &Path, names: &[&[u8]]) {
+        let (mut out, mut central) = (Vec::new(), Vec::new());
+        for name in names {
+            let offset = out.len() as u32;
+            let mut fixed = Vec::new();
+            for v in [20u16, 0, 0, 0, 0x21] {
+                fixed.extend_from_slice(&v.to_le_bytes());
+            }
+            fixed.extend_from_slice(&crc32fast::hash(name).to_le_bytes());
+            fixed.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            fixed.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            fixed.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            fixed.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&fixed);
+            out.extend_from_slice(name);
+            out.extend_from_slice(name);
+            central.extend_from_slice(b"PK\x01\x02\x14\0");
+            central.extend_from_slice(&fixed);
+            central.extend_from_slice(&[0; 6]);
+            central.extend_from_slice(&0x20u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let start = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+        out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&start.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// A test reads the names as the window shows them. Read as Shift JIS,
+    /// where a lone 0xFF or 0xFE is no character, these two names are the
+    /// same, which is refused; as detected, they test fine.
+    #[test]
+    fn a_test_reads_names_in_the_encoding_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("clash.zip");
+        legacy_zip(&archive, &[b"\xff.txt", b"\xfe.txt"]);
+        let counters = Arc::new(Counters::default());
+        let test = |names| Request::Test {
+            archive: archive.clone(),
+            password: None,
+            names,
+        };
+        assert_eq!(collect(&test(None), &counters).last().unwrap(), "tested 2");
+        let refused = collect(&test(Some(NameEncoding::Cp932)), &counters);
+        assert!(
+            refused.last().unwrap().contains("more than once"),
+            "{refused:?}"
+        );
+    }
+
     #[test]
     fn not_enough_space_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -2089,6 +2161,7 @@ mod tests {
         let request = Request::Test {
             archive: bogus,
             password: None,
+            names: None,
         };
         let updates = collect(&request, &counters);
         assert_eq!(updates.len(), 2);
@@ -2103,6 +2176,7 @@ mod tests {
         let test = Request::Test {
             archive: archive.clone(),
             password: None,
+            names: None,
         };
         let (updates, asked) = collect_asking(&test, &counters, &[Some("nope"), Some("hunter2")]);
         assert_eq!(asked, [false, true], "first needed, then wrong");
