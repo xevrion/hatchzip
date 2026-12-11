@@ -61,15 +61,6 @@ android {
     }
 }
 
-// No release build until the engine bridge is wired in: the only engine so
-// far is FakeEngine in src/debug, which extracts nothing. The release build
-// type above stays configured for when it is.
-androidComponents {
-    beforeVariants(selector().withBuildType("release")) { variant ->
-        variant.enable = false
-    }
-}
-
 // The engine bridge, crates/android, built by cargo-ndk into src/main/jniLibs
 // (ignored by git), where the APK picks it up. It needs cargo-ndk and an NDK
 // r28 or later in ANDROID_NDK_HOME; the unit and screenshot tests don't.

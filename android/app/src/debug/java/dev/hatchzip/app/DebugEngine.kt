@@ -1,15 +1,19 @@
 package dev.hatchzip.app
 
+import android.app.Application
 import android.content.Intent
 import android.os.ParcelFileDescriptor
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.FakeEngine
 
 /**
- * The engine of debug builds until the JNI bridge exists. It lives in
- * src/debug so no release build can ship it.
+ * The engine of debug builds, which the screenshot and emulator tests drive.
+ * It lives in src/debug so no release build can ship it; release builds run
+ * the real engine (src/release).
  */
-internal fun createEngine(): Engine = FakeEngine(AndroidDescriptors, freeBytes = { freeBytesOverride ?: freeBytesAt(it) })
+@Suppress("UNUSED_PARAMETER")
+internal fun createEngine(app: Application): Engine =
+    FakeEngine(AndroidDescriptors, freeBytes = { freeBytesOverride ?: freeBytesAt(it) })
 
 /**
  * The free space the fake reports, when a test set it: the emulator has far
