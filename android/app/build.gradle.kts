@@ -29,8 +29,7 @@ android {
         // The emulator job runs these with `am instrument`; see ci/emulator.sh.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // The two ABIs milestone 1 ships. The native library arrives with
-        // the engine bridge; the filter is here so nothing else slips in.
+        // The two ABIs milestone 1 ships, the ones cargoNdk below builds.
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -62,13 +61,38 @@ android {
     }
 }
 
-// No release build until the engine bridge exists: the only engine so far
-// is FakeEngine in src/debug, which extracts nothing. The release build type
-// above stays configured for when the bridge lands.
+// No release build until the engine bridge is wired in: the only engine so
+// far is FakeEngine in src/debug, which extracts nothing. The release build
+// type above stays configured for when it is.
 androidComponents {
     beforeVariants(selector().withBuildType("release")) { variant ->
         variant.enable = false
     }
+}
+
+// The engine bridge, crates/android, built by cargo-ndk into src/main/jniLibs
+// (ignored by git), where the APK picks it up. It needs cargo-ndk and an NDK
+// r28 or later in ANDROID_NDK_HOME; the unit and screenshot tests don't.
+val abis = listOf("arm64-v8a", "x86_64")
+val cargoNdk by tasks.registering(Exec::class) {
+    description = "Builds libhatchzip_android.so for each ABI"
+    workingDir = rootDir.resolve("../..")
+    commandLine(
+        listOf("cargo", "ndk", "--platform", "30") +
+            abis.flatMap { listOf("-t", it) } +
+            listOf(
+                "-o", file("src/main/jniLibs").path,
+                "build", "--release", "--locked", "-p", "hatchzip-android",
+            ),
+    )
+    // Aligned for 16 KB pages, which newer phones use. NDK r28 does this by
+    // default; saying it keeps an older NDK from shipping 4 KB alignment.
+    val pages = "-C link-arg=-Wl,-z,max-page-size=16384"
+    environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", pages)
+    environment("CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS", pages)
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(cargoNdk)
 }
 
 dependencies {
@@ -83,6 +107,9 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is only stubs on the JVM; NativeEngine's tests
+    // read real JSON.
+    testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 
     // Instrumented tests, run on an emulator by .github/workflows/android.yml.

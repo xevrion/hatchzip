@@ -1,0 +1,146 @@
+package dev.hatchzip.app.engine
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The real engine, through the JNI bridge (crates/android). Every call
+ * blocks: the app makes them off the main thread, as [Engine] says.
+ *
+ * [calls] is the native library; tests give it canned answers.
+ */
+class NativeEngine internal constructor(private val calls: Calls) : Engine {
+    /** Run records go in [stateDir], a folder of the app's own. */
+    constructor(stateDir: String) : this(LibraryCalls) {
+        unit(calls.init(stateDir)).let { if (it is EngineResult.Err) error(it.error.message) }
+    }
+
+    /** The functions of [Native], as an interface tests can stand in for. */
+    internal interface Calls {
+        fun init(stateDir: String): String
+        fun open(fd: Int, documentUri: String, displayName: String): String
+        fun plan(handle: Long, outputParent: String): String
+        fun start(handle: Long, outputParent: String): String
+        fun progress(run: String): String
+        fun cancel(run: String): String
+        fun finish(run: String): String
+        fun listRuns(): String
+        fun restore(run: String): String
+        fun release(handle: Long): String
+    }
+
+    private object LibraryCalls : Calls {
+        override fun init(stateDir: String) = Native.init(stateDir)
+        override fun open(fd: Int, documentUri: String, displayName: String) = Native.open(fd, documentUri, displayName)
+        override fun plan(handle: Long, outputParent: String) = Native.plan(handle, outputParent)
+        override fun start(handle: Long, outputParent: String) = Native.start(handle, outputParent)
+        override fun progress(run: String) = Native.progress(run)
+        override fun cancel(run: String) = Native.cancel(run)
+        override fun finish(run: String) = Native.finish(run)
+        override fun listRuns() = Native.listRuns()
+        override fun restore(run: String) = Native.restore(run)
+        override fun release(handle: Long) = Native.release(handle)
+    }
+
+    override fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive> =
+        call({ calls.open(fd, documentUri, displayName) }) { ok ->
+            val o = ok as JSONObject
+            OpenedArchive(ArchiveHandle(o.getLong("handle")), displayName, o.getLong("size"))
+        }
+
+    override fun plan(archive: ArchiveHandle, outputParent: String): EngineResult<SpacePlan> =
+        call({ calls.plan(archive.id, outputParent) }) { ok ->
+            val o = ok as JSONObject
+            SpacePlan(
+                outputDir = o.getString("outputDir"),
+                neededBytes = o.getLong("needed"),
+                freeBytes = o.getLong("free"),
+                solidBlockBound = o.getBoolean("solidBlockBound"),
+                archiveKeptWhole = o.getBoolean("archiveKeptWhole"),
+                refusedNames = o.getJSONArray("refusedNames").strings(),
+            )
+        }
+
+    override fun start(archive: ArchiveHandle, outputParent: String): EngineResult<RunId> =
+        call({ calls.start(archive.id, outputParent) }) { ok -> RunId(ok as String) }
+
+    override fun progress(run: RunId): Progress =
+        when (val r = call({ calls.progress(run.id) }) { ok -> progressOf(ok as JSONObject) }) {
+            is EngineResult.Ok -> r.value
+            is EngineResult.Err -> Progress(RunState.Failed, 0, 0, 0, 0, 0, r.error)
+        }
+
+    override fun cancel(run: RunId) {
+        call({ calls.cancel(run.id) }) { }
+    }
+
+    override fun finish(run: RunId): EngineResult<Unit> = unit(calls.finish(run.id))
+
+    override fun listRuns(): List<UnfinishedRun> =
+        when (val r = call({ calls.listRuns() }) { ok -> (ok as JSONArray).objects().map(::unfinishedOf) }) {
+            is EngineResult.Ok -> r.value
+            is EngineResult.Err -> emptyList()
+        }
+
+    override fun restore(run: RunId): EngineResult<Unit> = unit(calls.restore(run.id))
+
+    override fun release(archive: ArchiveHandle) {
+        call({ calls.release(archive.id) }) { }
+    }
+
+    private fun unit(json: String): EngineResult<Unit> = call({ json }) { }
+
+    /**
+     * Makes a native call and reads its answer. A malformed answer or an
+     * exception thrown from the library (a panic caught on the Rust side)
+     * becomes an internal error instead of crashing the app.
+     */
+    private fun <T> call(native: () -> String?, read: (Any) -> T): EngineResult<T> {
+        val text = try {
+            native()
+        } catch (e: RuntimeException) {
+            return internal(e.message ?: e.toString())
+        } ?: return internal("The engine gave no answer")
+        return try {
+            val o = JSONObject(text)
+            if (o.has("err")) {
+                val e = o.getJSONObject("err")
+                EngineResult.Err(EngineError(kindOf(e.getString("kind")), e.getString("message")))
+            } else {
+                EngineResult.Ok(read(o.get("ok")))
+            }
+        } catch (e: org.json.JSONException) {
+            internal("The engine's answer could not be read: ${e.message}")
+        }
+    }
+
+    private fun internal(message: String) = EngineResult.Err(EngineError(ErrorKind.Internal, message))
+
+    private fun kindOf(name: String) = ErrorKind.entries.firstOrNull { it.name == name } ?: ErrorKind.Internal
+
+    private fun errorOf(o: JSONObject?) =
+        o?.let { EngineError(kindOf(it.getString("kind")), it.getString("message")) }
+
+    private fun progressOf(o: JSONObject) = Progress(
+        state = RunState.valueOf(o.getString("state")),
+        bytesDone = o.getLong("bytesDone"),
+        bytesTotal = o.getLong("bytesTotal"),
+        filesDone = o.getLong("filesDone"),
+        filesTotal = o.getLong("filesTotal"),
+        bytesFreed = o.getLong("bytesFreed"),
+        error = if (o.isNull("error")) null else errorOf(o.getJSONObject("error")),
+    )
+
+    private fun unfinishedOf(o: JSONObject) = UnfinishedRun(
+        run = RunId(o.getString("run")),
+        displayName = o.getString("displayName"),
+        documentUri = o.getString("documentUri"),
+        outputDir = o.getString("outputDir"),
+        bytesDone = o.getLong("bytesDone"),
+        bytesTotal = o.getLong("bytesTotal"),
+    )
+
+    private fun JSONArray.strings() = List(length()) { getString(it) }
+
+    private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
+}

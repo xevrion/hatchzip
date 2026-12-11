@@ -1,0 +1,29 @@
+[package]
+name = "hatchzip-android"
+description = "The JNI bridge between the HatchZip Android app and hatchzip-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+# `cdylib` is the libhatchzip_android.so the app loads; `rlib` lets the host
+# tests link the bridge. docs/android.md is the design.
+[lib]
+name = "hatchzip_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+# No `rar` feature: RAR is out of milestone 1.
+hatchzip-core.workspace = true
+# Already in the tree through the desktop app's windowing crates.
+jni = "0.22.4"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+zip.workspace = true
