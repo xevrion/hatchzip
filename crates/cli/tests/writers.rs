@@ -23,12 +23,15 @@ fn scratch() -> TempDir {
     TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
 
+/// Everything a run printed, with `/` between the parts of a path on every
+/// system, as the archives name their entries.
 fn text(out: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     )
+    .replace('\\', "/")
 }
 
 fn run(archive: &Path, out: &Path, more: &[&str], env: &[(&str, &str)]) -> Output {
@@ -135,7 +138,7 @@ fn several_writers_extract_solid_blocks_byte_for_byte() {
         &["--writers", "2"],
         &[("HATCHZIP_CRASH_AT", "writers-in-flight")],
     );
-    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    assert!(aborted(&crashed), "{}", text(&crashed));
     assert_ok(&run(&archive, &out, &["--writers", "2"], &[]));
     assert_tree(&out, &files);
     assert_consumed(&archive);
@@ -184,7 +187,7 @@ fn the_commit_waits_for_a_slow_writer() {
     let mut env = slow.to_vec();
     env.extend([("HATCHZIP_CRASH_AT", "before-flush")]);
     let crashed = run(&archive, &out, &["--writers", "4"], &env);
-    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    assert!(aborted(&crashed), "{}", text(&crashed));
     let named = out.join("game/a/large4.bin");
     let len = fs::metadata(&named).map(|m| m.len()).ok();
     assert_eq!(len, Some(files["game/a/large4.bin"].len() as u64));
@@ -196,7 +199,7 @@ fn the_commit_waits_for_a_slow_writer() {
     let mut env = slow.to_vec();
     env.extend([("HATCHZIP_CRASH_AT", "after-journal")]);
     let crashed = run(&archive, &out, &["--writers", "4"], &env);
-    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    assert!(aborted(&crashed), "{}", text(&crashed));
     assert_ok(&run(&archive, &out, &["--writers", "4"], &[]));
     assert_tree(&out, &files);
     assert_consumed(&archive);
@@ -245,7 +248,7 @@ fn auto_uses_the_writers_the_system_gives() {
             ("HATCHZIP_CRASH_AT", "writers-in-flight"),
         ],
     );
-    assert!(crashed.status.code().is_none(), "{}", text(&crashed));
+    assert!(aborted(&crashed), "{}", text(&crashed));
     // Without it, auto is off here, and the run never meets the point.
     let resumed = run(
         &archive,
@@ -315,7 +318,7 @@ fn a_crash_with_files_in_flight_resumes_to_the_same_result() {
             );
             let said = text(&crashed);
             assert!(!crashed.status.success(), "#{after} did not crash: {said}");
-            assert!(crashed.status.code().is_none(), "#{after}: {said}");
+            assert!(aborted(&crashed), "#{after}: {said}");
             for p in side_files(&archive) {
                 assert!(p.exists(), "#{after}: {} is missing", p.display());
             }
@@ -356,11 +359,7 @@ fn a_crash_around_each_commit_resumes_to_the_same_result() {
                     ("HATCHZIP_CRASH_AFTER", &after.to_string()),
                 ],
             );
-            assert!(
-                crashed.status.code().is_none(),
-                "{point}#{after}: {}",
-                text(&crashed)
-            );
+            assert!(aborted(&crashed), "{point}#{after}: {}", text(&crashed));
             // Whatever the crash left, the writers had finished it.
             assert!(parts_left(&out).is_empty(), "{point}#{after}");
             assert_ok(&run(&archive, &out, &["--writers", "4"], &[]));
@@ -479,11 +478,7 @@ fn a_damaged_entry_among_writers_is_saved_and_the_rest_come_out() {
                 ("HATCHZIP_CRASH_AFTER", &after.to_string()),
             ],
         );
-        assert!(
-            crashed.status.code().is_none(),
-            "#{after}: {}",
-            text(&crashed)
-        );
+        assert!(aborted(&crashed), "#{after}: {}", text(&crashed));
         let resumed = run(&archive, &out, &["--writers", "4", "--skip-damaged"], &[]);
         assert_one_damaged(&resumed, &out, &files, &archive);
     }

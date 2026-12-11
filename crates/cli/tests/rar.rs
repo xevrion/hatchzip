@@ -2802,11 +2802,7 @@ fn writers_killed_in_flight_resume_to_the_same_result() {
                     ("HATCHZIP_CRASH_AFTER", n.as_str()),
                 ];
                 let crashed = hatchzip(&args, &crash);
-                assert!(
-                    crashed.status.code().is_none(),
-                    "{what} #{after}: {}",
-                    text(&crashed)
-                );
+                assert!(aborted(&crashed), "{what} #{after}: {}", text(&crashed));
             }
             assert_ok(&hatchzip(&args, &[]));
             assert_tree(&out, &files);
@@ -2836,11 +2832,7 @@ fn writers_go_past_a_damaged_file() {
                     ("HATCHZIP_CRASH_AFTER", n.as_str()),
                 ];
                 let crashed = skip_with(&archive, &out, &more, &crash);
-                assert!(
-                    crashed.status.code().is_none(),
-                    "{what} #{after}: {}",
-                    text(&crashed)
-                );
+                assert!(aborted(&crashed), "{what} #{after}: {}", text(&crashed));
             }
             let run = skip_with(&archive, &out, &more, &[]);
             assert_skipped(&run, &archive, &out, &files, name, Some(&saved));
