@@ -51,6 +51,16 @@ instrument LaunchTest launch || status=1
 
 adb logcat -c
 instrument GrantRoutesTest grant-routes || status=1
+
+# Route a-shell again, from here, where adb shows what am prints on stderr:
+# the reason the shell cannot hand the app a grant.
+adb shell "mkdir -p /sdcard/Download/hatchzip-verify && echo probe > /sdcard/Download/hatchzip-verify/route-a-shell-host.bin"
+adb shell am start -W -a android.intent.action.VIEW \
+    -d content://com.android.externalstorage.documents/document/primary%3ADownload%2Fhatchzip-verify%2Froute-a-shell-host.bin \
+    -n dev.hatchzip.app/.MainActivity \
+    --grant-read-uri-permission --grant-write-uri-permission --grant-persistable-uri-permission 2>&1 |
+    tr -d '\r' | tee "$out/route-a-shell-am.txt" || true
+adb shell rm -f /sdcard/Download/hatchzip-verify/route-a-shell-host.bin
 lines grant_route | tee "$out/grant-routes.jsonl"
 # The whole log, for why a route was refused (ActivityManager, UriGrantsManager).
 adb logcat -d >"$out/logcat-grant-routes.txt"
@@ -59,7 +69,7 @@ adb logcat -d >"$out/logcat-grant-routes.txt"
     echo
     echo '| route | granted | persisted | opened rw | bytes match |'
     echo '|---|---|---|---|---|'
-    jq -r '"| \(.route) | \(.granted) | \(.persisted) | \(.opened_rw) | \(.bytes_match) |"' "$out/grant-routes.jsonl"
+    jq -r '"| \(.route) | \(.granted) | \(.persisted) | \(.opened_rw) | \(.bytes_match) |"' "$out/grant-routes.jsonl" || true
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 adb logcat -c

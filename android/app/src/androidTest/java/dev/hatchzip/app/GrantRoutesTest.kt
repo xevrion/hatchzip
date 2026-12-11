@@ -42,9 +42,14 @@ class GrantRoutesTest {
         Device.launchApp()
         Device.shell("logcat -c")
         val out = Device.shell(viewCommand(uri))
-        // The flags are dropped without a word in the log: the app gets no
-        // grant on API 30 or 36.
-        assertFalse(record("a-shell", uri, sha, out))
+        val r = record("a-shell", uri, sha, out)
+        Device.removeShared(name)
+        // The route was really tried: am parsed the intent and sent it.
+        assertTrue("am start did not try the intent: $out", "Starting: Intent" in out)
+        // No grant of any kind on API 30 or 36: am stops before the app
+        // starts, with the reason on stderr, which this shell does not
+        // capture; ci/emulator.sh runs the same command over adb to log it.
+        assertFalse("The shell gave the app a grant", r.granted)
     }
 
     @Test
@@ -55,10 +60,15 @@ class GrantRoutesTest {
         Device.launchApp()
         Device.shell("logcat -c")
         val out = Device.shell("su 0 " + viewCommand(uri))
-        // Refused by the system on API 30 and 36: "For security reasons, the
-        // system cannot issue a Uri permission grant ... use
-        // startActivityAsCaller() instead" (UriGrantsManagerService).
-        assertFalse(record("a-root", uri, sha, out))
+        val r = record("a-root", uri, sha, out)
+        Device.removeShared(name)
+        assertTrue("su 0 am start did not start the app: $out", "Starting: Intent" in out && "Error" !in out)
+        // Refused by the system on API 30 and 36, and it says so.
+        assertTrue(
+            "The system did not log why it refused the grant",
+            "cannot issue a Uri permission grant" in r.systemLog,
+        )
+        assertFalse("Root gave the app a grant", r.granted)
     }
 
     @Test
@@ -75,7 +85,7 @@ class GrantRoutesTest {
         Device.shell("logcat -c")
         val out = Device.shell("am start -W -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name --es how $how")
         // The provider's owner may grant its own documents.
-        assertTrue(record(route, uri, Device.sha256(TestDocuments.content(name)), out))
+        assertTrue("No persistable read and write grant through $route", record(route, uri, Device.sha256(TestDocuments.content(name)), out).ok)
     }
 
     @Test
@@ -91,8 +101,10 @@ class GrantRoutesTest {
         // the file was picked from (Downloads gives the downloads provider's).
         Device.ui.wait(Until.findObject(By.text("Extract")), 15_000)
         val uri = Device.persistedGrants().singleOrNull() ?: Device.sharedDocument(name)
-        assertTrue(record("c-picker", uri, sha, how.getOrElse { "failed: ${it.message}" }, appTookGrant = true))
+        val r = record("c-picker", uri, sha, how.getOrElse { "failed: ${it.message}" }, appTookGrant = true)
         Device.ui.pressBack()
+        Device.removeShared(name)
+        assertTrue("No persistable read and write grant through the picker", r.ok)
     }
 
     private fun viewCommand(uri: Uri) =
@@ -107,7 +119,9 @@ class GrantRoutesTest {
      * the Start screen's refresh releases persisted grants no run holds, so
      * the grant is persisted only after that refresh has had its turn.
      */
-    private fun record(route: String, uri: Uri, expectedSha: String, how: String, appTookGrant: Boolean = false): Boolean {
+    private class Outcome(val granted: Boolean, val ok: Boolean, val systemLog: String)
+
+    private fun record(route: String, uri: Uri, expectedSha: String, how: String, appTookGrant: Boolean = false): Outcome {
         if (!appTookGrant) Thread.sleep(3_000)
         val grantsHeld = Device.grantDump()
         // Why a grant was refused, in the system's words.
@@ -145,6 +159,6 @@ class GrantRoutesTest {
                 "system_log" to log,
             ),
         )
-        return ok
+        return Outcome(granted, ok, log)
     }
 }

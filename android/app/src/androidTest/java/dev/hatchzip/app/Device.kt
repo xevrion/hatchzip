@@ -57,8 +57,14 @@ object Device {
     fun makeShared(name: String, kib: Int): String {
         shell("mkdir -p $SHARED")
         shell("dd if=/dev/urandom of=$SHARED/$name bs=1024 count=$kib")
+        val size = shell("stat -c %s $SHARED/$name")
+        check(size == (kib * 1024L).toString()) { "The shell could not make $SHARED/$name: size $size" }
         scan(name)
         return sharedSha256(name)
+    }
+
+    fun removeShared(name: String) {
+        shell("rm -f $SHARED/$name")
     }
 
     fun sharedSha256(name: String): String = shell("sha256sum $SHARED/$name").substringBefore(' ')
