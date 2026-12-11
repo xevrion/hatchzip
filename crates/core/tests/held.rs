@@ -187,6 +187,19 @@ fn run_held(l: &Layout) -> anyhow::Result<()> {
     }
 }
 
+/// Opens the held archive only to look, with its progress files where a
+/// run by path would look, and tries to begin an extraction from that.
+fn begin_from_a_look(l: &Layout) -> anyhow::Result<()> {
+    let file = open_and_move(l);
+    let beside = Paths::for_archive(&l.name);
+    let state = open_held(&file, l, &beside, Output::Named(l.out.clone()), false)?;
+    let State::Fresh(job, out) = state else {
+        anyhow::bail!("a held open was not fresh");
+    };
+    session::begin(&job, &beside, out, true, None)?;
+    Ok(())
+}
+
 /// Not a test of its own: the body of the child process.
 #[test]
 fn child() {
@@ -194,7 +207,11 @@ fn child() {
         return;
     };
     let l = Layout::from_env(Path::new(&root));
-    if let Err(e) = run_held(&l) {
+    let ran = match std::env::var("HELD_MODE").as_deref() {
+        Ok("begin-from-a-look") => begin_from_a_look(&l),
+        _ => run_held(&l),
+    };
+    if let Err(e) = ran {
         println!("held run failed: {e:#}");
         std::process::exit(1);
     }
@@ -208,7 +225,8 @@ fn spawn(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
         .env("HATCHZIP_STATE_DIR", &l.state)
         .env_remove("HATCHZIP_CRASH_AT")
         .env_remove("HATCHZIP_CRASH_AFTER")
-        .env_remove("HELD_IN_PLACE");
+        .env_remove("HELD_IN_PLACE")
+        .env_remove("HELD_MODE");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -333,6 +351,20 @@ fn a_crashed_held_run_is_refused_not_resumed() {
             "{point}: the refusal changed files"
         );
         assert!(path_side_files(&l.name).is_empty(), "{point}");
+
+        // Only looking at it still works, and leaves the progress alone.
+        let file = open_and_move(&l);
+        let looked = open_held(&file, &l, &l.paths(), Output::Named(l.out.clone()), false);
+        assert!(
+            matches!(looked, Ok(State::Fresh(..))),
+            "{point}: a look was refused"
+        );
+        drop((looked, file));
+        assert_eq!(
+            snapshot(tmp.path()),
+            before,
+            "{point}: the look changed files"
+        );
     }
 }
 
@@ -375,9 +407,22 @@ fn a_held_open_needs_its_own_progress_folder_and_a_named_output() {
         .err()
         .expect("progress files next to the name were taken");
     assert!(format!("{refused:#}").contains("kept apart"), "{refused:#}");
-    let mut named_like = l.paths();
-    named_like.journal = l.run.join("a.zip.hatchzip");
-    assert!(open_held(&file, &l, &named_like, Output::Named(l.out.clone()), true).is_err());
+    for (journal, tail, folders) in [
+        ("a.zip.hatchzip", "tail", "folders"),
+        ("journal", "a.zip.hatchzip-tail", "folders"),
+        ("journal", "tail", "other.zip.HATCHZIP-FOLDERS"),
+    ] {
+        let named_like = Paths {
+            journal: l.run.join(journal),
+            tail: l.run.join(tail),
+            folders: l.run.join(folders),
+            ..l.paths()
+        };
+        assert!(
+            open_held(&file, &l, &named_like, Output::Named(l.out.clone()), true).is_err(),
+            "{journal} {tail} {folders} were taken"
+        );
+    }
     let refused = open_held(&file, &l, &l.paths(), Output::Default, true)
         .err()
         .expect("an output folder next to the name was taken");
@@ -386,11 +431,34 @@ fn a_held_open_needs_its_own_progress_folder_and_a_named_output() {
         "{refused:#}"
     );
     assert!(!beside.exists() && !l.paths().exists());
-    // Only looking needs neither.
+    // Looking needs a named folder too: none is worked out from the name.
+    assert!(open_held(&file, &l, &beside, Output::Default, false).is_err());
     assert!(matches!(
-        open_held(&file, &l, &beside, Output::Default, false),
+        open_held(&file, &l, &beside, Output::Named(l.out.clone()), false),
         Ok(State::Fresh(..))
     ));
+}
+
+/// A held archive opened only to look was never checked for where its
+/// progress files go, so no extraction begins from it: one that did could
+/// write a journal next to the name, for whatever file is there to take up.
+#[test]
+fn no_extraction_begins_from_a_held_archive_opened_to_look() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    let bytes = zip_bytes(&files);
+    l.put_archive(&bytes);
+    let refused = spawn(tmp.path(), &l, &[("HELD_MODE", "begin-from-a-look")]);
+    assert!(!refused.status.success(), "an extraction began from a look");
+    assert!(
+        said(&refused).contains("opened only to look"),
+        "unexpected refusal: {}",
+        said(&refused)
+    );
+    assert!(path_side_files(&l.name).is_empty());
+    assert!(snapshot(&l.state).is_empty(), "a record was written");
+    assert_eq!(fs::read(&l.away).unwrap(), bytes);
 }
 
 /// A name that says the archive is one part of a split set is refused: the
@@ -487,9 +555,41 @@ fn a_held_archive_is_locked_while_open() {
         );
     }
     drop(held);
-    // A copy of the first descriptor takes the archive once the run is gone.
+    // The lock goes with the run, not with the caller's descriptor: another
+    // program may lock the file again, and so may a copy of the first one.
+    assert_lockable(&l.name);
     let again = first.try_clone().unwrap();
     assert!(open(&again).is_ok());
+}
+
+/// Whether a new opening of `path` can take a lock on all of it, which
+/// fails while any run still holds the file.
+fn assert_lockable(path: &Path) {
+    let other = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    other
+        .try_lock()
+        .unwrap_or_else(|e| panic!("{} is still locked: {e:?}", path.display()));
+}
+
+/// A held open that fails after taking the lock, here on a file that is no
+/// archive, lets go of it at once, though the caller keeps the file open.
+#[test]
+fn a_failed_held_open_lets_go_of_the_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&noise(10_000, 3));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&l.name)
+        .unwrap();
+    assert!(open_held(&file, &l, &l.paths(), Output::Named(l.out.clone()), true).is_err());
+    assert_lockable(&l.name);
+    drop(file);
 }
 
 /// A held archive opened only for reading can't be held for a run, and is

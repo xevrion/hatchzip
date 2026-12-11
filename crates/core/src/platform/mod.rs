@@ -80,7 +80,6 @@ impl Exclusive {
         }
     }
 
-    #[cfg(windows)]
     pub(crate) fn released_by(mut self, release: fn(&fs::File)) -> Self {
         self.release = Some(release);
         self

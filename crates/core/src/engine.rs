@@ -125,8 +125,6 @@ pub struct Job {
     /// Whether the archive's filesystem can free bytes inside a file, and
     /// what punching costs around a range there. Probed once, on first use.
     punch: OnceLock<Option<Punch>>,
-    /// See [`Self::probe_punching_in`].
-    punch_probe: Option<PathBuf>,
     /// The streamed unit a previous run left half done, if any.
     resume: Option<Resume>,
     /// Whether a run may have extracted anything yet. Until it has, what
@@ -771,12 +769,6 @@ impl Job {
         Ok(job)
     }
 
-    /// Where [`Self::punch_support`] probes for an archive handed over open,
-    /// whose name says nothing about where it is: the output folder.
-    pub(crate) fn probe_punching_in(&mut self, out: &Path) {
-        self.punch_probe = Some(out.to_path_buf());
-    }
-
     /// [`Job::open`] without [`Job::check_layout`]. Restore checks what it
     /// rebuilt with this: an archive an older release started on may hold
     /// entries that collide, and giving it back is still the right thing to
@@ -1033,7 +1025,6 @@ impl Job {
             tail_start: opened.tail_start,
             top,
             punch: OnceLock::new(),
-            punch_probe: None,
             resume: None,
             started: false,
             case_clashes: Box::default(),
@@ -1373,21 +1364,15 @@ impl Job {
             if test_knob("HATCHZIP_NO_PUNCH").is_some() {
                 return None;
             }
-            // An archive handed over open is probed next to the output, and
-            // only if it is on that file system: a probe elsewhere says
-            // nothing about it, and its name's folder may not be its own.
-            let held_dir;
-            let dir = if self.storage.is_held() {
-                held_dir = fsutil::existing_ancestor(self.punch_probe.as_deref()?);
-                if !self.storage.on_filesystem_of(&held_dir) {
-                    return None;
-                }
-                held_dir.as_path()
-            } else {
-                match self.storage.primary().parent() {
-                    Some(d) if !d.as_os_str().is_empty() => d,
-                    _ => Path::new("."),
-                }
+            // An archive handed over open is only ever kept for now, so it
+            // is never punched; and its name's folder may not be its own,
+            // so a probe there would say nothing about it.
+            if self.storage.is_held() {
+                return None;
+            }
+            let dir = match self.storage.primary().parent() {
+                Some(d) if !d.as_os_str().is_empty() => d,
+                _ => Path::new("."),
             };
             fsutil::can_punch(dir).then(|| Punch {
                 margin: platform::punch_margin(dir),

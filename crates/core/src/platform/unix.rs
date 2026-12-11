@@ -57,7 +57,8 @@ pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
     loop {
         // SAFETY: the descriptor is open for as long as `file` is.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(file.into());
+            // The caller's descriptor shares this lock and outlives the run.
+            return Ok(super::Exclusive::from(file).released_by(unlock));
         }
         let e = io::Error::last_os_error();
         return match e.raw_os_error() {
@@ -66,6 +67,16 @@ pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
             _ => Err(e),
         };
     }
+}
+
+/// Lets go of the `flock` on `file`'s open file, which every other copy of
+/// its descriptor shares, so the lock goes with the run and not with the
+/// last of them.
+pub(crate) fn unlock(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is. A failure
+    // leaves the lock to the closing of the last copy.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
 }
 
 /// Opens the archive for writing and makes sure no other HatchZip run has it.

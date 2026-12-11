@@ -31,7 +31,10 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
 pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
     super::unix::refuse_append(&file)?;
     match lock(&file) {
-        Ok(()) => Ok(file.into()),
+        // A caller's copy of the descriptor shares this lock and may
+        // outlive the run.
+        Ok(()) => Ok(super::Exclusive::from(file).released_by(super::unix::unlock)),
+        // The stand-in is a file of its own, closed with the run.
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
             let stand_in = lock_in_state_dir(&file)?;
             Ok(super::Exclusive::new(file, Some(stand_in)))

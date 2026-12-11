@@ -207,11 +207,11 @@ impl Storage {
     /// needs `file` opened for reading and writing, and takes the same lock a
     /// run by path takes; split sets are only opened by path.
     pub fn open_held(file: &File, name: &Path, writable: bool) -> Result<Self> {
-        let len = held_len(file, name)?;
-        Self::held(file, name, len, writable)
+        held_len(file, name)?;
+        Self::held(file, name, writable)
     }
 
-    fn held(file: &File, name: &Path, len: u64, writable: bool) -> Result<Self> {
+    fn held(file: &File, name: &Path, writable: bool) -> Result<Self> {
         // The run gets its own descriptor of the same open file, so the
         // caller's stays theirs to close, and a lock taken on one is held
         // by both.
@@ -236,6 +236,8 @@ impl Storage {
         } else {
             (own.into(), None)
         };
+        // Read once locked: until then another run may have been cutting it.
+        let len = held_len(&first, name)?;
         let parts = vec![Part {
             path: name.to_path_buf(),
             start: 0,
@@ -572,6 +574,12 @@ impl Storage {
     /// Whether the archive was handed over open ([`Self::open_held`]).
     pub fn is_held(&self) -> bool {
         self.held
+    }
+
+    /// Whether an archive handed over open was opened for a run: writable,
+    /// locked and claimed, with its progress files checked.
+    pub(crate) fn held_for_a_run(&self) -> bool {
+        self.held && self._claim.is_some()
     }
 
     /// Whether the first volume is on the file system that holds `path`,

@@ -365,22 +365,25 @@ pub fn open(
 /// [`open`] for an archive of one file the caller already opened, as Android
 /// hands over a picked document. `name` is only what the archive is called
 /// in messages and in the journal: nothing opens, reads or deletes a file by
-/// it, so the file may have been renamed or have no path at all. `file`
-/// stays the caller's; the run uses a copy of the descriptor, which a
-/// writable open locks.
+/// it, and no path is worked out from it, so the file may have been renamed
+/// or have no path at all. `file` stays the caller's; the run uses a copy of
+/// the descriptor, which a writable open locks until the run lets go.
 ///
 /// Until the journal can tell that a file handed over is the one a run
-/// began on, a held archive is only ever opened fresh, and only extracted
-/// while it is kept ([`begin`] refuses an extraction in place). So it is
-/// refused here, before anything is read:
+/// began on, a held archive is only opened fresh, and only extracted while
+/// it is kept, from a writable open ([`begin`] refuses anything else; a
+/// read-only open is for listing and checking). So it is refused here,
+/// before anything is read:
 ///
-/// - when `paths` already holds progress, which can't be continued yet;
-/// - for a writable open, when `paths` is where a run by path would look for
-///   progress: next to `name`, or a journal named like one (`.hatchzip`),
-///   so no extraction by path ever takes up a held run's journal;
-/// - for a writable open, without a folder to extract to: the folder next to
-///   `name` ([`Output::Default`]) means nothing for a file with no path;
-/// - when `name` names a volume of a split set, which is only opened by path.
+/// - without a folder to extract to: the folder next to `name`
+///   ([`Output::Default`]) means nothing for a file with no path;
+/// - when `name` names a volume of a split set, which is only opened by path;
+/// - for a writable open, when `paths` already holds progress, which can't
+///   be continued yet (a read-only open ignores it);
+/// - for a writable open, when any of `paths` is where a run by path would
+///   look for progress: next to `name`, or named like those files
+///   (`.hatchzip`, `.hatchzip-tail`, `.hatchzip-folders`), so no extraction
+///   by path ever takes up a held run's progress.
 #[allow(clippy::too_many_arguments)]
 pub fn open_held(
     file: &fs::File,
@@ -392,10 +395,9 @@ pub fn open_held(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    if paths.exists() {
+    if output == Output::Default {
         bail!(
-            "{} has an extraction under way, and HatchZip cannot yet continue one of an archive \
-             it was handed open. Nothing was modified",
+            "name the folder to extract {} to. Nothing was modified",
             name.display()
         );
     }
@@ -407,31 +409,39 @@ pub fn open_held(
         );
     }
     if writable {
-        let path_like = paths
-            .journal
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("hatchzip"));
-        if paths.beside_archive() || path_like {
+        if paths.exists() {
+            bail!(
+                "{} has an extraction under way, and HatchZip cannot yet continue one of an \
+                 archive it was handed open. Nothing was modified",
+                name.display()
+            );
+        }
+        if held_paths_look_like_a_path_run(name, paths) {
             bail!(
                 "the progress files of an archive handed over open must be kept apart from \
                  those of an extraction by path. Nothing was modified"
             );
         }
-        if output == Output::Default {
-            bail!(
-                "name the folder to extract {} to. Nothing was modified",
-                name.display()
-            );
-        }
     }
     let job = Job::open_held(file, name, writable, password, None, reads.clone())?;
-    match open_fresh(job, paths, output, only, writable)? {
-        State::Fresh(mut job, out) => {
-            job.probe_punching_in(&out);
-            Ok(State::Fresh(job, out))
-        }
-        _ => unreachable!("a fresh open is fresh"),
-    }
+    open_fresh(job, paths, output, only, writable)
+}
+
+/// Whether a run by path could take any of `paths` for its own progress
+/// files: they are the ones next to `name`, or named like such files.
+fn held_paths_look_like_a_path_run(name: &Path, paths: &Paths) -> bool {
+    let by_path = Paths::for_archive(name);
+    let mine = [&paths.journal, &paths.tail, &paths.folders];
+    let theirs = [&by_path.journal, &by_path.tail, &by_path.folders];
+    mine.iter().any(|p| {
+        let named_like = p.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy().to_lowercase();
+            [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
+                .iter()
+                .any(|s| n.ends_with(s))
+        });
+        named_like || theirs.iter().any(|t| fsutil::same_path(p, t))
+    })
 }
 
 /// [`open`] for `pack --restore`, the only caller that goes on with an
@@ -1217,6 +1227,11 @@ fn check_collisions(job: &Job, out: &Path) -> Result<()> {
 /// folder is inside the output folder. Names are compared ignoring case, as
 /// a case-insensitive filesystem would.
 fn check_own_files(job: &Job, out: &Path) -> Result<()> {
+    // An archive handed over open has a name, not a folder: nothing is
+    // looked up by it, and the run neither deletes nor rewrites it by name.
+    if job.storage.is_held() {
+        return Ok(());
+    }
     let text = |p: &Path| p.to_string_lossy().to_lowercase();
     let folder = |p: &Path| {
         let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
@@ -1714,6 +1729,14 @@ fn begin_with(
         bail!(
             "{} was handed over open, and HatchZip can only extract such an archive while \
              keeping it for now. Nothing was modified",
+            job.storage.primary().display()
+        );
+    }
+    // Only a writable open was checked for where its progress files go.
+    if job.storage.is_held() && !job.storage.held_for_a_run() {
+        bail!(
+            "{} was opened only to look at it; open it for reading and writing to extract it. \
+             Nothing was modified",
             job.storage.primary().display()
         );
     }
