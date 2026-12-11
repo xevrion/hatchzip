@@ -3032,12 +3032,33 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
         ui.get_screen() == Screen::Opened && ui.get_names_index() == 1 && ui.get_plan().ready
     });
     assert_eq!(row_names(&ui), ["あ.txt"]);
+    // A run that keeps the archive, and Back: the archive is looked at
+    // again with the encoding picked for it, not as detected.
+    let out = dir.path().join("one");
+    click_control(&ui, "Remove the archive during extraction");
+    assert!(!ui.get_remove_archive());
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the kept extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert!(out.join("あ.txt").exists() && one.exists());
+    ui.invoke_back();
+    let w = ui.as_weak();
+    wait_until("the archive to reopen", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 1);
+    assert_eq!(row_names(&ui), ["あ.txt"]);
+    std::fs::remove_dir_all(&out).unwrap();
+    click_control(&ui, "Remove the archive during extraction");
+    assert!(ui.get_remove_archive());
     click_control(&ui, "Extract");
     let w = ui.as_weak();
     wait_until("the extraction", move || {
         w.unwrap().get_task().phase == Phase::Done
     });
-    let out = dir.path().join("one");
     let written: Vec<String> = std::fs::read_dir(&out)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -3045,6 +3066,31 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(written, ["あ.txt"]);
     assert_eq!(std::fs::read(out.join("あ.txt")).unwrap(), b"\x82\xa0.txt");
     assert!(!one.exists());
+    ui.hide().unwrap();
+
+    // Read as Shift JIS, where a lone 0xFF or 0xFE is no character, two
+    // names become the same U+FFFD name, which the engine refuses: the
+    // tree and the list stay as they were, and a notice says why.
+    let clash = dir.path().join("clash.zip");
+    legacy_zip(&clash, &[b"\xff.txt".to_vec(), b"\xfe.txt".to_vec()]);
+    let ui = open_in_window(&clash);
+    let detected = ui.get_names_index();
+    let rows = row_names(&ui);
+    assert!(detected >= 0 && detected != 1, "{detected}");
+    pick_encoding(&ui, "Japanese (Shift JIS / CP932)");
+    let w = ui.as_weak();
+    wait_until("the refused reading", move || {
+        !w.unwrap().get_notice().is_empty()
+    });
+    assert_eq!(
+        ui.get_notice(),
+        "The file names can't be read in that encoding, so they are still shown as before."
+    );
+    assert_eq!(ui.get_names_index(), detected);
+    assert_eq!(row_names(&ui), rows);
+    assert_eq!(ui.get_screen(), Screen::Opened);
+    let w = ui.as_weak();
+    wait_until("the plan again", move || w.unwrap().get_plan().ready);
     ui.hide().unwrap();
 
     // Names marked as UTF-8 say their encoding; there is nothing to pick.

@@ -106,6 +106,9 @@ msgstr "Kiril, Windows (CP1251)"
 msgid "Unicode (UTF-8)"
 msgstr "Unicode (UTF-8)"
 
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Dosya adları bu kodlamayla okunamıyor, bu yüzden önceki gibi gösterilmeye devam ediyor."
+
 msgid "Extract to"
 msgstr "Şuraya çıkar"
 

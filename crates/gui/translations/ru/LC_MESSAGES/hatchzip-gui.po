@@ -106,6 +106,9 @@ msgstr "Кириллица, Windows (CP1251)"
 msgid "Unicode (UTF-8)"
 msgstr "Юникод (UTF-8)"
 
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Имена файлов нельзя прочитать в этой кодировке, поэтому они показаны как прежде."
+
 msgid "Extract to"
 msgstr "Извлечь в"
 

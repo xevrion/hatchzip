@@ -106,6 +106,9 @@ msgstr "सिरिलिक, Windows (CP1251)"
 msgid "Unicode (UTF-8)"
 msgstr "यूनिकोड (UTF-8)"
 
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "फ़ाइल नाम उस एन्कोडिंग में नहीं पढ़े जा सकते, इसलिए वे पहले की तरह ही दिखाए जा रहे हैं।"
+
 msgid "Extract to"
 msgstr "एक्सट्रैक्ट करने का स्थान"
 

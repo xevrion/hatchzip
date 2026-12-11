@@ -194,6 +194,24 @@ fn loaded_state(state: State, file_name: String, password: Option<String>) -> Lo
     }
 }
 
+/// The rows chosen for "Extract selected…", kept while its folder picker is
+/// open.
+struct Only {
+    paths: Vec<PathBuf>,
+    /// The encoding picked when they were chosen; `None` detects it.
+    names: Option<NameEncoding>,
+    /// What the tree's names were read as then, which the paths are in.
+    shown: Option<NameEncoding>,
+}
+
+/// The place of `names` in the encoding list, which follows
+/// [`NameEncoding::ALL`]; -1 hides the list.
+fn names_index(names: Option<NameEncoding>) -> i32 {
+    names
+        .and_then(|n| NameEncoding::ALL.iter().position(|&e| e == n))
+        .map_or(-1, |i| i as i32)
+}
+
 /// Plan threads lock it while they work; the UI thread only swaps in a new
 /// one, so it never waits on them.
 type SharedJob = Arc<Mutex<Option<Job>>>;
@@ -248,6 +266,8 @@ struct App {
     /// The encoding the person picked for the current archive's names, which
     /// a fresh extraction and a drag read them as; `None` while detected.
     names: Cell<Option<NameEncoding>>,
+    /// What the tree's names were read as, which the list shows.
+    shown_names: Cell<Option<NameEncoding>>,
     #[cfg(feature = "rar")]
     rar_volumes: RefCell<Vec<PathBuf>>,
     settings: RefCell<Settings>,
@@ -459,6 +479,7 @@ pub fn build(
         settings_window: RefCell::new(None),
         password: RefCell::new(None),
         names: Cell::new(None),
+        shown_names: Cell::new(None),
         #[cfg(feature = "rar")]
         rar_volumes: RefCell::default(),
         settings: RefCell::new(settings),
@@ -778,6 +799,7 @@ impl App {
             self.output_chosen.set(false);
         }
         self.names.set(names);
+        self.shown_names.set(None);
         ui.set_names_index(-1);
 
         #[cfg(feature = "rar")]
@@ -926,19 +948,6 @@ impl App {
         ui.set_loading_detail("".into());
         let loaded = match result {
             Ok(l) => l,
-            // Names read another way can be ones no file can have; the
-            // archive is fine as detected, so it opens that way again and
-            // the notice says why the pick was not kept.
-            Err(e) if self.names.get().is_some() => {
-                let path = self.archive.borrow().clone();
-                if let Some(path) = path {
-                    let chosen = self.output_chosen.get();
-                    self.open_with(path, None);
-                    self.output_chosen.set(chosen);
-                }
-                self.notify(&sentence(&format!("{e:#}")), true);
-                return;
-            }
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
                 ui.set_screen(Screen::Error);
@@ -973,12 +982,8 @@ impl App {
         );
         ui.set_kept_run(loaded.kept);
         ui.set_selection_count(0);
-        ui.set_names_index(
-            loaded
-                .names
-                .and_then(|n| NameEncoding::ALL.iter().position(|&e| e == n))
-                .map_or(-1, |i| i as i32),
-        );
+        self.shown_names.set(loaded.names);
+        ui.set_names_index(names_index(loaded.names));
         ui.set_names_locked(loaded.mode != Mode::Fresh);
         self.selected_run.set(loaded.selected);
         // A half-extracted archive goes on where it started, and a fresh
@@ -1002,21 +1007,66 @@ impl App {
 
     /// The encoding picked in the list, by its place in
     /// [`NameEncoding::ALL`]: the archive is read again with it, so the
-    /// tree shows the names as they will be extracted.
+    /// tree shows the names as they will be extracted. The view stays up
+    /// meanwhile, so the list keeps its focus for the arrow keys, and only
+    /// Extract waits for the new plan.
     fn choose_names(&self, index: i32) {
-        let Some(&names) = usize::try_from(index)
+        let ui = self.ui();
+        let picked = usize::try_from(index)
             .ok()
             .and_then(|i| NameEncoding::ALL.get(i))
-        else {
+            .copied();
+        let path = self.archive.borrow().clone();
+        let (Some(names), Some(path)) = (picked, path) else {
             return;
         };
-        if self.mode.get() != Mode::Fresh || self.runner.task.borrow().is_some() {
+        if self.mode.get() != Mode::Fresh
+            || self.runner.running()
+            || self.runner.task.borrow().is_some()
+            || self.packing.running()
+            || ui.get_screen() != Screen::Opened
+        {
+            // The list moved before this was asked; it goes back to what
+            // the tree shows.
+            ui.set_names_index(names_index(self.shown_names.get()));
             return;
         }
-        let Some(path) = self.archive.borrow().clone() else {
+        if self.names.get().or(self.shown_names.get()) == Some(names) {
             return;
-        };
-        self.open_with(path, Some(names));
+        }
+        let previous = self.names.replace(Some(names));
+        let generation = self.next_generation();
+        self.next_plan_generation();
+        ui.set_plan(PlanView::default());
+        let mut password = self.password.borrow().clone();
+        std::thread::spawn(move || {
+            let result = load(&path, &mut password, Some(names), &Arc::default());
+            post(move |app| app.names_read(generation, previous, result));
+        });
+    }
+
+    /// The archive is being read again with the encoding just picked, so the
+    /// tree's names are still the earlier reading.
+    fn rereading(&self) -> bool {
+        self.names.get().is_some() && self.names.get() != self.shown_names.get()
+    }
+
+    /// The archive read again with another encoding: shown, or, when its
+    /// names can't be files in it, left as it was with a notice saying so.
+    fn names_read(&self, generation: u64, previous: Option<NameEncoding>, result: Result<Loaded>) {
+        if generation != self.generation.get() {
+            return;
+        }
+        if result.is_ok() {
+            self.loaded(generation, result);
+            return;
+        }
+        self.names.set(previous);
+        let ui = self.ui();
+        ui.set_names_index(names_index(self.shown_names.get()));
+        let text = ui.global::<Messages>().invoke_names_unreadable();
+        self.notify(&text, true);
+        self.refresh_plan();
     }
 
     fn show_summary(&self) {
@@ -2060,7 +2110,15 @@ impl App {
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
-        let only: Vec<PathBuf> = chosen.into_iter().map(PathBuf::from).collect();
+        // Mid re-read, the pick is not yet what the chosen rows are in.
+        if self.rereading() {
+            return;
+        }
+        let only = Only {
+            paths: chosen.into_iter().map(PathBuf::from).collect(),
+            names: self.names.get(),
+            shown: self.shown_names.get(),
+        };
         if let Some(answer) = PICKED.with(|p| p.borrow().as_ref().map(|f| f())) {
             if let Some(dir) = answer {
                 self.extract_only(&archive, only, dir);
@@ -2084,11 +2142,13 @@ impl App {
     }
 
     /// `archive` is the one open when the folder was asked for: the picker
-    /// may not block the window, and the paths belong to that archive.
-    fn extract_only(&self, archive: &Path, only: Vec<PathBuf>, output: PathBuf) {
+    /// may not block the window, and the paths belong to that archive, read
+    /// in the encoding the tree showed then.
+    fn extract_only(&self, archive: &Path, only: Only, output: PathBuf) {
         if self.runner.running()
             || self.mode.get() != Mode::Fresh
             || self.archive.borrow().as_deref() != Some(archive)
+            || self.shown_names.get() != only.shown
             || self.wait_for_drop()
         {
             return;
@@ -2102,12 +2162,11 @@ impl App {
             password: self.password.borrow().clone(),
             here: false,
             existing: self.settings.borrow().existing_files,
-            only: Some(only),
+            only: Some(only.paths),
             nested: None,
             selected_rar: self.selected_rar(),
             skip_damaged: false,
-            // The chosen paths are the names as the tree shows them.
-            names: self.names.get(),
+            names: only.names,
         };
         let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
         self.start_extraction(task, request);
@@ -2131,10 +2190,12 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
+        // Mid re-read, the row's path is still the old reading.
         if self.runner.running()
             || self.packing.running()
             || self.mode.get() != Mode::Fresh
             || self.ui().get_relocated_rar()
+            || self.rereading()
         {
             return;
         }
@@ -2328,7 +2389,14 @@ impl App {
             .archive()
             .or_else(|| self.archive.borrow().clone());
         if let Some(path) = path {
-            self.open(path);
+            // The archive still there after a run of its own, such as one
+            // that kept it or found no room, keeps the encoding picked for
+            // it. A run that paused has the pick in its journal anyway.
+            let names = self
+                .names
+                .get()
+                .filter(|_| self.archive.borrow().as_ref() == Some(&path) && path.is_file());
+            self.open_with(path, names);
         }
     }
 
