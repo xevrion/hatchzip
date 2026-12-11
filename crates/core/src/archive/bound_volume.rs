@@ -88,6 +88,17 @@ impl VolumeBinding {
         Ok(true)
     }
 
+    /// Whether `file` is the volume itself, cut to nothing by the run: a
+    /// volume whose data starts at its first byte, like the first part of a
+    /// `.zip.001` set, is emptied before it is removed. Nothing is left to
+    /// compare, so it is known by its identity, and removing an empty file
+    /// loses no data.
+    pub(crate) fn emptied(&self, file: &File) -> io::Result<bool> {
+        Ok(file.metadata()?.len() == 0
+            && platform::file_id(file)? == self.id
+            && platform::file_link_count(file)? == 1)
+    }
+
     fn check_fingerprint(&self, file: &File, available: u64) -> io::Result<bool> {
         let id = platform::file_id(file)?;
         if self.checked_id.get() == Some(&id) {

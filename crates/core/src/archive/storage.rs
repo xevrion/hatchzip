@@ -218,7 +218,7 @@ impl Storage {
                 .keys()
                 .any(|name| Some(name.as_os_str()) != last_name);
             if given_later {
-                return Err(super::MissingVolume { expected: next }.into());
+                return Err(super::MissingVolume::new(next).into());
             }
             break;
         }
@@ -226,7 +226,7 @@ impl Storage {
         if let Some(last) = last {
             match find(&last, &mut choices, &dirs)? {
                 Some(path) => paths.push(path),
-                None => return Err(super::MissingVolume { expected: last }.into()),
+                None => return Err(super::MissingVolume::new(last).into()),
             }
         }
         if !choices.is_empty() {
@@ -258,13 +258,14 @@ impl Storage {
     }
 
     /// The name the volume after the last one would have, next to the first
-    /// one, for a set whose names say nothing about how many there are. A
-    /// split ZIP's names do: it ends with its `.zip`.
+    /// one, for a set whose names say nothing about how many there are
+    /// (`.001`). A split ZIP's names do: it ends with its `.zip`. RAR
+    /// volumes say themselves whether more follow, and name the next one
+    /// as a [`super::MissingVolume`].
     pub(crate) fn volume_after_last(&self) -> Option<PathBuf> {
-        let naming = VolumeNaming::of_first(self.primary())?;
-        match naming.last() {
-            Some(_) => None,
-            None => naming.volume(self.parts.len()),
+        match VolumeNaming::of_first(self.primary())? {
+            naming @ VolumeNaming::Numbered { .. } => naming.volume(self.parts.len()),
+            _ => None,
         }
     }
 
@@ -882,7 +883,9 @@ fn original_volume_len(
                 if let Some(original_len) = retired {
                     // Nothing remains to extract from this part. A file at
                     // its old name may belong to the user, so leave it alone.
-                    if len > original_len || !binding.matches(&file, stable)? {
+                    if len > original_len
+                        || !(binding.matches(&file, stable)? || binding.emptied(&file)?)
+                    {
                         return Ok(None);
                     }
                 } else {
@@ -987,6 +990,15 @@ pub fn names_first_volume(path: &Path) -> bool {
     VolumeNaming::of_first(path).is_some()
 }
 
+/// The name of the part after the last one found next to `primary`, for a
+/// split set whose names don't say how many parts it has (`.7z.001`). Such
+/// a set that does not read whole may go on in a part kept somewhere else.
+/// `None` for any other archive.
+pub fn part_after_found(primary: &Path) -> Option<PathBuf> {
+    VolumeNaming::of_first(primary)?;
+    Storage::open(primary, false).ok()?.volume_after_last()
+}
+
 /// Whether `primary` is the first segment of a native split ZIP by its name,
 /// `<stem>.z01`.
 pub fn is_split_zip(primary: &Path) -> bool {
@@ -1039,12 +1051,13 @@ fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
         }
         let last = zip.last();
         if !last.exists() {
-            bail!(
+            let why = format!(
                 "{} is missing. It is the last part of this split ZIP and holds its index, so put \
                  it next to {} and try again. Nothing was modified",
                 last.display(),
                 path.display()
             );
+            return Err(super::MissingVolume::because(last, why).into());
         }
         parts.push(last);
         return Ok(parts);

@@ -1064,13 +1064,14 @@ fn check_part_count(parts: &[Part], this: u64) -> Result<()> {
     let first = &parts[0].path;
     if this > n as u64 {
         let missing = storage::split_zip_segment(first, n).unwrap_or_else(|| first.clone());
-        bail!(
+        let why = format!(
             "{} is missing: this split ZIP has {} parts. Put the \
              missing parts next to {} and try again. Nothing was modified",
             missing.display(),
             this + 1,
             first.display()
         );
+        return Err(super::MissingVolume::because(missing, why).into());
     }
     if this < n as u64 {
         bail!(

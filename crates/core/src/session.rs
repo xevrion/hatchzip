@@ -30,11 +30,10 @@ pub fn has_state_dir() -> bool {
     crate::chosen::state_dir().is_some()
 }
 
-/// A complete, explicitly located RAR set, opened for listing and testing.
-#[cfg(feature = "rar")]
+/// A complete split set whose parts were located one by one, opened for
+/// listing and testing.
 pub struct VolumeInspection(Job);
 
-#[cfg(feature = "rar")]
 impl VolumeInspection {
     pub fn entries(&self) -> impl Iterator<Item = &crate::archive::Item> {
         self.0.units.iter().rev().flat_map(|unit| &unit.items)
@@ -60,7 +59,6 @@ impl VolumeInspection {
 /// Opens the first volume and locates subsequent siblings and the explicitly
 /// selected missing volumes. A missing part is reported as a
 /// [`crate::archive::MissingVolume`].
-#[cfg(feature = "rar")]
 pub fn inspect_volumes(
     primary: &Path,
     selected: &[PathBuf],
@@ -85,7 +83,6 @@ pub fn inspect_volumes(
 }
 
 /// Opens the selected set and checks the password required to read it.
-#[cfg(feature = "rar")]
 pub fn inspect_volumes_encrypted(
     primary: &Path,
     selected: &[PathBuf],
@@ -93,15 +90,14 @@ pub fn inspect_volumes_encrypted(
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<VolumeInspection> {
-    with_rar_password(password, ask, |password| {
+    with_password(password, ask, |password| {
         let archive = inspect_volumes(primary, selected, password, reads)?;
         archive.0.check_password()?;
         Ok(archive)
     })
 }
 
-#[cfg(feature = "rar")]
-fn with_rar_password<T>(
+fn with_password<T>(
     password: &mut Option<String>,
     mut ask: impl FnMut(bool) -> Option<String>,
     mut open: impl FnMut(Option<&str>) -> Result<T>,
@@ -519,10 +515,9 @@ fn check_same_names(job: &Job, given: NameEncoding) -> Result<()> {
     }
 }
 
-/// Previews a paused RAR extraction at the locations picked for
+/// Previews a paused extraction of a split set at the locations picked for
 /// its missing volumes. The new paths are recorded only once the remaining
 /// archive opens successfully. Other runs use the ordinary preview.
-#[cfg(feature = "rar")]
 pub fn preview_relocated_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -534,7 +529,7 @@ pub fn preview_relocated_volumes(
     if !journal.can_locate_volumes() {
         return Ok(None);
     }
-    with_rar_password(password, ask, |password| {
+    with_password(password, ask, |password| {
         // A writable run holds the first volume while it updates the
         // archive. Take the same lock before changing its recorded paths.
         let _archive = crate::platform::open_exclusive(&paths.archive)
@@ -589,8 +584,7 @@ pub fn preview_relocated_volumes(
     })
 }
 
-/// How to open a set with explicitly selected RAR volumes.
-#[cfg(feature = "rar")]
+/// How to open a split set with explicitly selected volumes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VolumeOpenMode {
     /// Read-only, with a plan for each mode the filesystem can support.
@@ -599,9 +593,8 @@ pub enum VolumeOpenMode {
     InPlace,
 }
 
-/// Opens a fresh extraction of selected RAR volumes. The files remain
+/// Opens a fresh extraction of selected volumes. The files remain
 /// intact. Reopen the first volume through [`open`] to resume a saved run.
-#[cfg(feature = "rar")]
 pub fn open_kept_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -621,9 +614,8 @@ pub fn open_kept_volumes(
     )
 }
 
-/// Opens a fresh in-place extraction of a RAR set with explicitly located
+/// Opens a fresh in-place extraction of a split set with explicitly located
 /// volumes. Resume a started run from its first volume with [`open`].
-#[cfg(feature = "rar")]
 pub fn open_in_place_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -646,9 +638,8 @@ pub fn open_in_place_volumes(
     Ok(state)
 }
 
-/// Opens or previews a fresh extraction of selected RAR volumes, asking
+/// Opens or previews a fresh extraction of selected volumes, asking
 /// for a password as needed. Reopen the first volume through [`open`] to resume.
-#[cfg(feature = "rar")]
 #[allow(clippy::too_many_arguments)]
 pub fn open_selected_volumes_encrypted(
     paths: &Paths,
@@ -660,7 +651,7 @@ pub fn open_selected_volumes_encrypted(
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<State> {
-    with_rar_password(password, ask, |password| {
+    with_password(password, ask, |password| {
         let state =
             open_selected_volumes(paths, selected, output.clone(), only, mode, password, reads)?;
         if let State::Fresh(job, _) = &state {
@@ -670,7 +661,6 @@ pub fn open_selected_volumes_encrypted(
     })
 }
 
-#[cfg(feature = "rar")]
 fn open_selected_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -693,10 +683,10 @@ fn open_selected_volumes(
         );
     }
     if paths.exists() {
-        bail!("Open the first RAR volume to continue its existing extraction");
+        bail!("Open the first part to continue its existing extraction");
     }
     if !paths.beside_archive() {
-        bail!("The progress files for this RAR set must be next to its first volume");
+        bail!("The progress files for this split archive must be next to its first part");
     }
     let job = Job::open_selected_volumes(
         &paths.archive,

@@ -135,19 +135,62 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// What to say in place of the general advice, where the check that
+    /// found the gap knows more about it.
+    why: Option<String>,
+}
+
+impl MissingVolume {
+    pub(crate) fn new(expected: PathBuf) -> Self {
+        Self {
+            expected,
+            why: None,
+        }
+    }
+
+    pub(crate) fn because(expected: PathBuf, why: String) -> Self {
+        Self {
+            expected,
+            why: Some(why),
+        }
+    }
 }
 
 impl std::fmt::Display for MissingVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} is missing. Put every volume in one folder and try again. Nothing was modified",
-            self.expected.display()
-        )
+        match &self.why {
+            Some(why) => f.write_str(why),
+            None => write!(
+                f,
+                "{} is missing. Put every volume in one folder and try again. Nothing was modified",
+                self.expected.display()
+            ),
+        }
     }
 }
 
 impl std::error::Error for MissingVolume {}
+
+/// A split set whose names don't say how many parts it has (`.7z.001`)
+/// did not read whole from the parts found, so it may go on in a part
+/// that is somewhere else. Added as context to the reason it did not read,
+/// which may be damage instead.
+#[derive(Debug)]
+pub struct PartsEndEarly {
+    /// The part after the last one found, by name, next to the first part.
+    pub next: PathBuf,
+}
+
+impl std::fmt::Display for PartsEndEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was not found next to the first part or next to a part given. If the archive \
+             has more parts, give the path of the next one too. Nothing was modified",
+            self.next.file_name().unwrap_or_default().to_string_lossy()
+        )
+    }
+}
 
 /// A file named like a part of the set starts where the archive's own data
 /// has already ended. The set is whole without it, so no advice about more
