@@ -421,3 +421,69 @@ fn a_name_hatchzip_writes_under_is_refused() {
     assert!(stderr(&run).contains(".hatchzip-pipe"), "{}", stderr(&run));
     assert!(!out.join("x.hatchzip-pipe").exists());
 }
+
+/// A tar whose first entry is a header record of type `kind` holding
+/// `record`, followed by a file `f.txt`.
+fn tar_after_record(kind: u8, record: &[u8]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::new(kind));
+    h.set_path("././@LongLink").unwrap();
+    h.set_mode(0o644);
+    h.set_size(record.len() as u64);
+    h.set_cksum();
+    b.append(&h, record).unwrap();
+    let mut f = tar::Header::new_gnu();
+    f.set_entry_type(tar::EntryType::Regular);
+    f.set_mode(0o644);
+    f.set_size(5);
+    b.append_data(&mut f, "f.txt", &b"hello"[..]).unwrap();
+    b.into_inner().unwrap()
+}
+
+/// One pax record, whose length counts its own digits.
+fn pax_record(key: &str, value: &str) -> Vec<u8> {
+    let rest = format!(" {key}={value}\n");
+    let mut len = rest.len() + 1;
+    while format!("{len}").len() + rest.len() != len {
+        len += 1;
+    }
+    format!("{len}{rest}").into_bytes()
+}
+
+/// Long-name, long-link and pax records come before the entry they belong
+/// to and are held in memory until it is read. Over 1 MiB of them is
+/// refused before their data is read, as it is for a tar file.
+#[test]
+fn an_oversized_header_record_is_refused_before_it_is_read() {
+    let tmp = TempDir::new().unwrap();
+    let big = vec![b'a'; 1 << 20];
+    for kind in [b'L', b'K', b'x', b'g'] {
+        // A global pax record is an entry of its own, so only its data counts.
+        let record = if kind == b'g' {
+            [&big[..], b"a"].concat()
+        } else {
+            big.clone()
+        };
+        let out = tmp.path().join(format!("out-{}", kind as char));
+        let run = pipe(&tar_after_record(kind, &record), &out, &[], &[]);
+        let said = stderr(&run);
+        assert_eq!(run.status.code(), Some(1), "{}: {said}", kind as char);
+        assert!(said.contains("exceed"), "{}: {said}", kind as char);
+        assert!(said.contains("1 MiB"), "{}: {said}", kind as char);
+        assert!(!out.join("f.txt").exists(), "{}", kind as char);
+        assert!(part_files(&out).is_empty(), "{}", kind as char);
+    }
+
+    // Records of a normal size still name their entry.
+    let long = format!("deep/{}", "n".repeat(150));
+    for (kind, record) in [
+        (b'L', format!("{long}\0").into_bytes()),
+        (b'x', pax_record("path", &long)),
+    ] {
+        let out = tmp.path().join(format!("ok-{}", kind as char));
+        let run = pipe(&tar_after_record(kind, &record), &out, &[], &[]);
+        assert_ok(&run);
+        assert_eq!(fs::read(out.join(&long)).unwrap(), b"hello");
+    }
+}
