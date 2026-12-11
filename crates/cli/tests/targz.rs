@@ -1358,3 +1358,44 @@ fn a_point_waits_for_a_slow_writer() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// A writer that fails on a file a point already claims the start of: the
+/// run stops with nothing more cut, the part file keeps what the point
+/// claims, and the next run continues from the point to the same files.
+#[test]
+fn a_writer_failing_past_a_point_keeps_the_part_file() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    // huge.txt is 8 MB, so points lie inside it, one every MiB; its writer
+    // fails after about 4 MB of it, a few points in.
+    let failed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_WRITERS_AUTO", "4"),
+            ("HATCHZIP_WRITER_FULL", "huge.txt"),
+            ("HATCHZIP_WRITER_FULL_AFTER", "30"),
+        ]),
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert_eq!(failed.status.code(), Some(1), "{said}");
+    assert!(said.contains("not enough disk space"), "{said}");
+    let part = out.join(format!("{HUGE}.hatchzip-part"));
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+    let claimed = journal["resume"]["written"].as_u64().unwrap_or(0);
+    assert!(claimed > 0, "no point inside the file: {journal}");
+    assert_eq!(journal["resume"]["stream"]["at"]["file"]["path"], HUGE);
+    let kept = fs::read(&part).unwrap();
+    assert!(kept.len() as u64 >= claimed);
+    assert!(kept[..claimed as usize] == files[HUGE][..claimed as usize]);
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}

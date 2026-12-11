@@ -3908,18 +3908,6 @@ impl Run<'_> {
         Ok(punching)
     }
 
-    /// Extracts a compressed tar, `units[i]`, front to back from `walk`,
-    /// freeing the compressed bytes behind the decoder. Returns the links
-    /// found since the last resume point, for the commit, or `None` if a
-    /// stop request interrupted it; the last point stays in the journal and
-    /// the next run continues there.
-    ///
-    /// Each point follows the order of [`stream_unit`](Self::stream_unit):
-    /// every file written before it is flushed, then the point is journaled,
-    /// with the links found so far, and only then is the archive punched up
-    /// to the byte it restarts in. Files finished after the last point are
-    /// written again on resume, the half-written one is cut back to the
-    /// point.
     /// How many writer threads the stream of `units[i]` gets: as for a
     /// batch ([`Run::writers_for`]), when it holds 2 files or more of
     /// [`writers::MIN_SIZE`].
@@ -3933,12 +3921,24 @@ impl Run<'_> {
         if width >= 2 && large >= 2 { width } else { 0 }
     }
 
-    /// Extracts `units[i]`, a stream, front to back, freeing its archive
-    /// bytes at resume points. Files of [`writers::MIN_SIZE`] or more that
-    /// it begins go to `pool` when there is one. Every point first waits for
-    /// those writers: the file they have open is written and flushed up to
-    /// the point, and every file finished before it is named, before the
-    /// point is flushed, read back and journaled.
+    /// Extracts a compressed tar, `units[i]`, front to back from `walk`,
+    /// freeing the compressed bytes behind the decoder. Returns the links
+    /// found since the last resume point, for the commit, or `None` if a
+    /// stop request interrupted it; the last point stays in the journal and
+    /// the next run continues there.
+    ///
+    /// Each point follows the order of [`stream_unit`](Self::stream_unit):
+    /// every file written before it is flushed, then the point is journaled,
+    /// with the links found so far, and only then is the archive punched up
+    /// to the byte it restarts in. Files finished after the last point are
+    /// written again on resume, the half-written one is cut back to the
+    /// point.
+    ///
+    /// Files of [`writers::MIN_SIZE`] or more that it begins go to `pool`
+    /// when there is one. Every point first waits for those writers: the
+    /// file they have open is written and flushed up to the point, and
+    /// every file finished before it is named, before the point is flushed,
+    /// read back and journaled.
     #[allow(clippy::too_many_arguments)]
     fn stream_solid(
         &mut self,

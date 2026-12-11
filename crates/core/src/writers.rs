@@ -212,6 +212,13 @@ pub(crate) fn run<R>(
         (result, panicked)
     });
     let left = failed.into_inner().unwrap_or_else(|e| e.into_inner()).list;
+    // A stream that stopped for space says how much more it needs; a writer
+    // that met the full disk after it would say less.
+    if let Err(e) = &result
+        && engine::no_room(e).is_some()
+    {
+        return result;
+    }
     if let Some((path, e)) = left.into_iter().next() {
         return Err(e.context(format!("extracting '{}'", path.display())));
     }
@@ -446,16 +453,18 @@ fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) ->
         }
         e
     };
+    let mut chunks = 0;
     for msg in task.chunks.iter() {
         match msg {
             Msg::Data(data) => {
-                if let Some(e) = full_for_test(task) {
+                if let Some(e) = full_for_test(task, chunks) {
                     return Ended::Failed(lost(e.into()));
                 }
                 if let Err(e) = file.write_all(&data) {
                     return Ended::Failed(lost(e.into()));
                 }
                 on_bytes(data.len() as u64);
+                chunks += 1;
             }
             Msg::Hold => {
                 drop(file);
@@ -516,13 +525,20 @@ fn slow_for_test(task: &Task) {
 }
 
 /// Lets the test suite fail a writer as a full disk would, at the file
-/// named `HATCHZIP_WRITER_FULL`. Debug builds only.
-fn full_for_test(task: &Task) -> Option<io::Error> {
+/// named `HATCHZIP_WRITER_FULL`, once it has written as many chunks of it
+/// as `HATCHZIP_WRITER_FULL_AFTER` says (none by default). Debug builds
+/// only.
+fn full_for_test(task: &Task, chunks: usize) -> Option<io::Error> {
     if !cfg!(debug_assertions) {
         return None;
     }
     let name = std::env::var_os("HATCHZIP_WRITER_FULL")?;
-    (task.dest.file_name() == Some(&name)).then(|| io::ErrorKind::StorageFull.into())
+    let after = std::env::var("HATCHZIP_WRITER_FULL_AFTER")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    (task.dest.file_name() == Some(&name) && chunks >= after)
+        .then(|| io::ErrorKind::StorageFull.into())
 }
 
 fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
