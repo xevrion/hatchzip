@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
 
 use common::*;
 use tempfile::TempDir;
@@ -92,6 +93,135 @@ fn every_tar_format_extracts_from_a_pipe() {
             "{}",
             stdout(&run)
         );
+    }
+}
+
+fn append_entry(
+    tar: &mut tar::Builder<Vec<u8>>,
+    path: &str,
+    kind: tar::EntryType,
+    mode: u32,
+    mtime: u64,
+    bytes: &[u8],
+) {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_mode(mode);
+    header.set_mtime(mtime);
+    header.set_size(bytes.len() as u64);
+    tar.append_data(&mut header, path, bytes).unwrap();
+}
+
+fn assert_folder_time(path: &Path, seconds: u64) {
+    assert_eq!(
+        fs::metadata(path).unwrap().modified().unwrap(),
+        UNIX_EPOCH + Duration::from_secs(seconds),
+        "{}",
+        path.display()
+    );
+}
+
+#[cfg(unix)]
+fn assert_folder_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let actual = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(actual, mode, "{}", path.display());
+}
+
+#[test]
+fn folders_created_for_a_file_take_their_last_header() {
+    use tar::EntryType::{Directory, Regular};
+
+    let mut tar = tar::Builder::new(Vec::new());
+    append_entry(&mut tar, "parent/child/file", Regular, 0o644, 0, b"first");
+    append_entry(
+        &mut tar,
+        "parent/child/",
+        Directory,
+        0o755,
+        946_684_800,
+        b"",
+    );
+    append_entry(
+        &mut tar,
+        "parent/child/",
+        Directory,
+        0o500,
+        1_000_000_000,
+        b"",
+    );
+    append_entry(&mut tar, "parent/", Directory, 0o400, 1_100_000_000, b"");
+    append_entry(&mut tar, "parent/child/later", Regular, 0o644, 0, b"later");
+
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let parent = out.join("parent");
+    let child = parent.join("child");
+    assert_ok(&pipe(&tar.into_inner().unwrap(), &out, &[], &[]));
+    assert_folder_time(&parent, 1_100_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_folder_mode(&parent, 0o400);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(fs::read(child.join("file")).unwrap(), b"first");
+    assert_eq!(fs::read(child.join("later")).unwrap(), b"later");
+    assert_folder_time(&child, 1_000_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_folder_mode(&child, 0o500);
+        fs::set_permissions(&child, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[test]
+fn a_new_folder_gets_its_header_under_an_existing_parent() {
+    use tar::EntryType::{Directory, Regular};
+
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let parent = out.join("parent");
+    let existing = out.join("existing");
+    let mut initial = tar::Builder::new(Vec::new());
+    for path in ["parent/", "existing/"] {
+        append_entry(&mut initial, path, Directory, 0o750, 946_684_800, b"");
+    }
+    assert_ok(&pipe(&initial.into_inner().unwrap(), &out, &[], &[]));
+    assert_folder_time(&parent, 946_684_800);
+    #[cfg(unix)]
+    assert_folder_mode(&parent, 0o750);
+
+    let mut tar = tar::Builder::new(Vec::new());
+    append_entry(&mut tar, "parent/new/file", Regular, 0o644, 0, b"new file");
+    for path in ["parent/", "existing/"] {
+        append_entry(&mut tar, path, Directory, 0o700, 1_000_000_000, b"");
+    }
+    append_entry(
+        &mut tar,
+        "parent/new/",
+        Directory,
+        0o700,
+        1_100_000_000,
+        b"",
+    );
+
+    assert_ok(&pipe(&tar.into_inner().unwrap(), &out, &[], &[]));
+    let new = parent.join("new");
+    assert_eq!(fs::read(new.join("file")).unwrap(), b"new file");
+    assert_folder_time(&new, 1_100_000_000);
+    assert!(
+        fs::metadata(&parent).unwrap().modified().unwrap()
+            > UNIX_EPOCH + Duration::from_secs(1_000_000_000),
+        "creating a subfolder should update the parent's mtime"
+    );
+    assert_folder_time(&existing, 946_684_800);
+    #[cfg(unix)]
+    {
+        assert_folder_mode(&new, 0o700);
+        assert_folder_mode(&parent, 0o750);
+        assert_folder_mode(&existing, 0o750);
     }
 }
 

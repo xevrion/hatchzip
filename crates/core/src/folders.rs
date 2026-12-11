@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::archive::{Kind, Unit};
+use crate::archive::{Item, Kind, Unit};
 use crate::{fsutil, platform};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,19 @@ pub struct Folder {
     /// before 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtime: Option<(i64, u32)>,
+}
+
+impl Folder {
+    pub(crate) fn from_item(item: &Item) -> Option<Self> {
+        if item.kind != Kind::Dir || (item.mode.is_none() && item.mtime.is_none()) {
+            return None;
+        }
+        Some(Self {
+            path: item.path.clone(),
+            mode: item.mode,
+            mtime: item.mtime.map(to_epoch),
+        })
+    }
 }
 
 /// What the journal records about the saved list, so a resume uses only the
@@ -46,9 +59,9 @@ pub fn of(units: &[Unit], out: &Path) -> Vec<Folder> {
     let mut folders: Vec<Folder> = Vec::new();
     let mut at: HashMap<&Path, usize> = HashMap::new();
     for item in in_order.into_iter().flat_map(|u| &u.items) {
-        if item.kind != Kind::Dir || (item.mode.is_none() && item.mtime.is_none()) {
+        let Some(folder) = Folder::from_item(item) else {
             continue;
-        }
+        };
         let created = matches!(
             fs::symlink_metadata(out.join(&item.path)),
             Err(e) if e.kind() == io::ErrorKind::NotFound
@@ -56,11 +69,6 @@ pub fn of(units: &[Unit], out: &Path) -> Vec<Folder> {
         if !created {
             continue;
         }
-        let folder = Folder {
-            path: item.path.clone(),
-            mode: item.mode,
-            mtime: item.mtime.map(to_epoch),
-        };
         match at.get(item.path.as_path()) {
             Some(&i) => folders[i] = folder,
             None => {
