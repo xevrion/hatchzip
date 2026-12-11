@@ -35,6 +35,7 @@ class GrantRoutesTest {
         val sha = Device.makeShared(name, 64)
         val uri = Device.sharedDocument(name)
         Device.launchApp()
+        Device.shell("logcat -c")
         val out = Device.shell(viewCommand(uri))
         record("a-shell", uri, sha, out)
     }
@@ -45,29 +46,40 @@ class GrantRoutesTest {
         val sha = Device.makeShared(name, 64)
         val uri = Device.sharedDocument(name)
         Device.launchApp()
+        Device.shell("logcat -c")
         val out = Device.shell("su 0 " + viewCommand(uri))
         record("a-root", uri, sha, out)
     }
 
     @Test
-    fun testPackageProvider() {
-        val name = "route-b.bin"
+    fun testPackageProviderIntent() = testPackageProvider("b-test-provider", "intent")
+
+    @Test
+    fun testPackageProviderGrantCall() = testPackageProvider("b-test-provider-grant-call", "grant")
+
+    /** [how] is "intent" (an ACTION_VIEW with grant flags) or "grant" (Context.grantUriPermission). */
+    private fun testPackageProvider(route: String, how: String) {
+        val name = "$route.bin"
         val uri = TestDocuments.uri(name)
         Device.launchApp()
-        val out = Device.shell("am start -W -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name")
-        record("b-test-provider", uri, Device.sha256(TestDocuments.content(name)), out)
+        Device.shell("logcat -c")
+        val out = Device.shell("am start -W -n dev.hatchzip.app.test/dev.hatchzip.app.testing.GrantActivity --es name $name --es how $how")
+        record(route, uri, Device.sha256(TestDocuments.content(name)), out)
     }
 
     @Test
     fun systemPicker() {
         val name = "route-c.bin"
         val sha = Device.makeShared(name, 64)
-        val uri = Device.sharedDocument(name)
         Device.launchApp()
+        Device.shell("logcat -c")
         Device.click(By.text("Pick an archive"))
         val how = runCatching { SystemPicker.pick(name) }
-        // The app takes the grant itself when it gets the document back.
+        // The app takes the grant itself when it gets the document back. The
+        // URI is the picker's: which provider it names depends on the place
+        // the file was picked from (Downloads gives the downloads provider's).
         Device.ui.wait(Until.findObject(By.text("Extract")), 15_000)
+        val uri = Device.persistedGrants().singleOrNull() ?: Device.sharedDocument(name)
         record("c-picker", uri, sha, how.getOrElse { "failed: ${it.message}" }, appTookGrant = true)
         Device.ui.pressBack()
     }
@@ -87,6 +99,9 @@ class GrantRoutesTest {
     private fun record(route: String, uri: Uri, expectedSha: String, how: String, appTookGrant: Boolean = false) {
         if (!appTookGrant) Thread.sleep(3_000)
         val grantsHeld = Device.grantDump()
+        // Why a grant was refused, in the system's words.
+        val log = Device.shell("logcat -d -s UriGrantsManagerService:V ActivityTaskManager:V ActivityManager:W HatchZipGrant:V")
+            .lines().filter { "hatchzip" in it || "Uri" in it || "ermission" in it }.joinToString("\n").takeLast(2000)
         var granted = false
         val deadline = System.currentTimeMillis() + 10_000
         while (!granted && System.currentTimeMillis() < deadline) {
@@ -115,6 +130,7 @@ class GrantRoutesTest {
                 "problem" to problem,
                 "command_output" to how.take(600),
                 "uri_grants" to grantsHeld,
+                "system_log" to log,
             ),
         )
     }

@@ -1,5 +1,6 @@
 package dev.hatchzip.app
 
+import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -25,9 +26,9 @@ class WalkTest {
         val given = InstrumentationRegistry.getArguments().getString("archive")
         val name = given ?: "walk.zip"
         val sha = if (given == null) Device.makeShared(name, 3 * 1024) else Device.sharedSha256(name).also { Device.scan(name) }
-        val uri = Device.sharedDocument(name)
+        lateinit var uri: Uri
         val ui = Device.ui
-        val result = mutableMapOf<String, Any?>("archive" to name, "uri" to uri.toString(), "sha256_before" to sha)
+        val result = mutableMapOf<String, Any?>("archive" to name, "sha256_before" to sha)
         var step = "start"
         try {
             Device.releaseGrants()
@@ -40,7 +41,12 @@ class WalkTest {
 
             step = "check"
             assertNotNull("The Check screen did not say the archive fits", ui.wait(Until.findObject(By.text("Fits")), 20_000))
-            assertTrue("The app holds no persisted grant on the picked document", Device.hasPersistedGrant(uri))
+            // The picker's URI, which names whichever provider it was picked through.
+            val picked = Device.persistedGrants().singleOrNull()
+            assertNotNull("The app does not hold exactly one persisted grant after the pick", picked)
+            uri = picked!!
+            result["uri"] = uri.toString()
+            assertTrue("The persisted grant is not read and write", Device.hasPersistedGrant(uri))
             Device.screenshot("walk-2-check")
 
             step = "extract"

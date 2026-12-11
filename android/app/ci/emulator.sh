@@ -44,6 +44,8 @@ instrument() {
 
 status=0
 
+instrument LaunchTest launch || status=1
+
 adb logcat -c
 instrument GrantRoutesTest grant-routes || status=1
 lines | tee "$out/grant-routes.jsonl"

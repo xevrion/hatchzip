@@ -13,6 +13,7 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
+import android.util.Log
 import java.io.File
 import kotlin.random.Random
 
@@ -90,26 +91,41 @@ class TestDocumentsProvider : DocumentsProvider() {
 }
 
 /**
- * Started from the shell with `--es name <file>`: writes the document and
- * opens it in the app with a persistable read and write grant, as "Open
- * with" would. It runs as the test package, the provider's owner, which is
- * what lets it grant.
+ * Started from the shell with `--es name <file> --es how intent|grant`:
+ * writes the document and gives the app a persistable read and write grant
+ * on it, either by opening it in the app with the grant flags, as "Open with"
+ * would ("intent"), or with Context.grantUriPermission ("grant"). It runs as
+ * the test package, the provider's owner, which is what lets it grant.
  */
 class GrantActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val name = intent.getStringExtra("name") ?: "route-b.bin"
+        val how = intent.getStringExtra("how") ?: "intent"
         TestDocuments.file(this, name).writeBytes(TestDocuments.content(name))
-        startActivity(
-            Intent(Intent.ACTION_VIEW, TestDocuments.uri(name))
-                .setClassName("dev.hatchzip.app", "dev.hatchzip.app.MainActivity")
-                .addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
-                ),
-        )
+        val uri = TestDocuments.uri(name)
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        try {
+            if (how == "grant") {
+                grantUriPermission("dev.hatchzip.app", uri, flags)
+            } else {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, uri)
+                        .setClassName("dev.hatchzip.app", "dev.hatchzip.app.MainActivity")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or flags),
+                )
+            }
+            Log.i(TAG, "$how: granted $uri")
+        } catch (e: RuntimeException) {
+            // The route's result line carries this; the test decides what it means.
+            Log.w(TAG, "$how: could not grant $uri", e)
+        }
         finish()
+    }
+
+    private companion object {
+        const val TAG = "HatchZipGrant"
     }
 }

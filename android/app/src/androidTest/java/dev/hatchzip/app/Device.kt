@@ -69,6 +69,8 @@ object Device {
     fun sharedDocument(name: String): Uri =
         DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download/$FOLDER/$name")
 
+    fun persistedGrants(): List<Uri> = app.contentResolver.persistedUriPermissions.map { it.uri }
+
     fun hasPersistedGrant(uri: Uri): Boolean =
         app.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
 
