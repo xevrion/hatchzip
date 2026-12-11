@@ -257,6 +257,8 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
 /// wants. The kernel keeps a page that is only partly inside the range, so
 /// the range is widened to whole pages here. Dirty pages are written back
 /// rather than dropped, so nothing written to the file is lost.
+/// Android has its own, in `android.rs`.
+#[cfg(target_os = "linux")]
 pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
     // SAFETY: sysconf has no preconditions.
     let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
