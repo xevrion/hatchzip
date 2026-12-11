@@ -332,12 +332,18 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
 /// bytes a bad read left there. The range's pages are dropped before the
 /// read, so it has to go to the disk, and after, so they don't answer the
 /// next such read either. Where the system won't drop them (a network
-/// share, say), the read is still made, as it was before.
+/// share, say), the read is still made, as it was before: failing it would
+/// stop every run that goes past damage there.
 pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     let len = buf.len() as u64;
-    let _ = super::drop_cached(file, offset, len);
+    let kept = |e: io::Error| {
+        if cfg!(debug_assertions) {
+            eprintln!("hatchzip: the cache kept {len} bytes at {offset}: {e}");
+        }
+    };
+    super::drop_cached(file, offset, len).unwrap_or_else(kept);
     let n = read_at(file, buf, offset)?;
-    let _ = super::drop_cached(file, offset, len);
+    super::drop_cached(file, offset, len).unwrap_or_else(kept);
     Ok(n)
 }
 
