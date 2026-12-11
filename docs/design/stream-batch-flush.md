@@ -10,7 +10,7 @@ For files published by the new publishers (P1 in step 1; P2, P3 and PM later):
 
 1. **Whole under its final name.** After a crash, a kill or a power cut, every file under an entry's final name has all of its bytes and the mode and modified time the archive gives it.
 2. **Nothing a person has is removed or replaced.** A run removes or renames only files it created itself during that run. It never removes anything another run left, and never changes the mode or time of a folder it did not create. Anything else at a path it needs is kept and listed, as `extract -` does today.
-3. **No leftovers where the system allows it.** A killed P1 run leaves nothing. Later publishers confine leftovers to a staging folder of their own, which is listed and never removed (section 4).
+3. **No leftovers where the system allows it.** A killed P1 run leaves no staged files. Folders it created and entries it already published remain. Later publishers confine leftovers to a staging folder of their own, which is listed and never removed (section 4).
 
 **States after a crash.** For each entry the run had reached, exactly one of these holds:
 - the final name is absent;
@@ -26,12 +26,11 @@ Concurrent runs into one folder are allowed on mounts where a run can publish wi
 
 **The output folder.** The path the person gives is resolved once, at start, following any symlinks in it, as `extract -` does today. The folder it names is opened with `O_PATH | O_DIRECTORY` on Linux, which needs only search permission, so a 0300 output works. Nothing below that folder is ever followed through a link.
 
-**R0. Which path a run takes, decided once, before anything is created.** Right after opening the output and before reading the first entry, the run probes the output's mount: it opens `openat(out_fd, ".", O_TMPFILE | O_RDWR, 0600)` and closes it at once. That creates no name and changes nothing visible. The probe also needs `/proc/self/fd` on procfs, checked with `statfs` (`PROC_SUPER_MAGIC`).
-- **P1 run:** the probe succeeds and `/proc` is procfs.
+**R0. Which path a run takes, decided once, before anything is created.** `extract -` creates the output folder first if it does not exist, as today. Then, before reading the first entry, the run probes the output's mount: it opens `openat(out_fd, ".", O_TMPFILE | O_RDWR, 0600)` and closes it at once. That creates no name and changes nothing visible. The probe also needs `/proc/self/fd` on procfs, checked with `statfs` (`PROC_SUPER_MAGIC`).
 - **Main's path:** only on a *positively identified* lack of support: `O_TMPFILE` fails with `EOPNOTSUPP` or `EISDIR` (the kernel or file system has none), or `/proc` is not procfs.
-- Any other probe failure, such as `EACCES`, `EROFS`, `ENOSPC` or `EIO`, is an error, reported as main would report it.
+- **P1 run:** every other probe result, success or any other error (`EACCES`, `EDQUOT`, `ENOSPC`, `EROFS`, `EIO`). The error is not reported by the probe. It comes back only when an operation actually needs to write in that folder. So a 0555 output root with a writable subfolder works, and a rerun that only keeps existing files still completes when there is no space or inode quota left.
 - The choice covers the whole run, whatever the stream turns out to hold: files, only folders, only links, or nothing. A P1 run never switches to main's path, and once a run is on P1, every publish failure other than `EEXIST` is an error. So a run never falls back mid-stream onto main's path, which re-resolves paths and removes `NAME.hatchzip-pipe` leftovers.
-- **Other mounts below the output.** A P1 run that reaches a folder on another mount (`statx` `STATX_MNT_ID` differs) probes that mount the same way, before creating anything in it. If the probe does not succeed, the run stops with an error naming the folder: `<folder> is a separate volume that HatchZip cannot extract a stream into safely together with <output>. Extract into it separately.` Files already published stay whole. That is a behavior change for this rare layout.
+- **Other mounts below the output.** A P1 run that reaches a folder on another mount probes that mount the same way, before creating anything in it. It detects another mount by `STATX_MNT_ID`, or by the device number where the kernel does not report a mount id (before 5.8). Only a positive lack of support counts as failing. If the probe fails, the run stops with an error naming the folder: `<folder> is a separate volume that HatchZip cannot extract a stream into safely together with <output>. Extract into it separately.` Files already published stay whole. That is a behavior change for this rare layout.
 - **Android** keeps main's path in step 1. Its SELinux policy may deny `linkat` through `/proc`, which a P1 run would then report as an error on every run. The #355 probe gains `O_TMPFILE` and `linkat` checks first, and Android moves to P1 only on that evidence.
 - **Decided (Yash, 2026-12-12), from step 2:**
   - `extract -` refuses exFAT on macOS. Measured on macOS 27.0 with throwaway images: exFAT returns `ENOTSUP` for `RENAME_EXCL` and has no hard links or clones. The error, with exit status 1: `<folder> is on a volume that cannot refuse an existing name when a file is renamed into place (exFAT on macOS, for example), so extracting a stream into it could replace a file of yours. Extract into a folder on another volume.`
@@ -41,12 +40,9 @@ Concurrent runs into one folder are allowed on mounts where a run can publish wi
 **Pinned folders (P1 runs).** Every folder below the output is reached one component at a time from the output's descriptor, with `openat(parent_fd, name, O_PATH | O_DIRECTORY | O_NOFOLLOW)`. A missing folder is made with `mkdirat` first. Every create, publish, link and existence check is relative to a pinned folder, never to a path. A folder retargeted, renamed or replaced later does not redirect the run. This replaces `link_on_the_way` in P1 runs.
 - **Identity.** Each pinned folder's identity is recorded with `statx` on its descriptor (`AT_EMPTY_PATH`): device, inode and birth time. The run checks `stx_mask & STATX_BTIME` first; a file system that does not return a birth time is recorded without one.
 - **Budget.** The output's descriptor is held for the whole run and is never evicted. It counts toward a total of 64 descriptors, along with up to two transient descriptors used while walking a path and the one P1 file being written. The remaining 60 hold pinned folders, evicted least recently used.
-- **Reopening an evicted folder.** It is walked again from the output's descriptor and must match its recorded identity, birth time included, or the run stops with an error. Where there is no birth time, folders this run created and still has to set metadata on are never evicted, so the pin is kept rather than failing. If that exceeds the budget, the run raises its soft `RLIMIT_NOFILE` toward the hard limit, and stops with an error only if that is not enough.
+- **Reopening an evicted folder.** It is walked again from the output's descriptor and must match its recorded identity, birth time included, or the run stops with an error. Where there is no birth time, every folder this run created is never evicted, so the pin is kept rather than failing. That includes implicit parents, whose own header can arrive later in the stream. If that exceeds the budget, the run raises its soft `RLIMIT_NOFILE` toward the hard limit, and stops with an error only if that is not enough.
 
-**Folders the run creates.** A folder is created with `mkdirat(parent_fd, name, 0777)`, so the process umask applies, as `create_dir` does today. A folder the archive does not list itself (an implicit parent) keeps that default mode. A folder the archive lists gets its archive mode and time at the end, deepest first, through a descriptor:
-1. Reopen it from its pinned parent with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`.
-2. Check its identity.
-3. Call `fchmod` and `futimens`.
+**Folders the run creates.** A folder is created with `mkdirat(parent_fd, name, 0777)`, so the process umask applies, as `create_dir` does today. A folder the archive does not list itself (an implicit parent) keeps that default mode. A folder the archive lists gets its archive mode and time at the end, deepest first. The run checks the folder's identity on its pin, then sets the mode and time through the pinned handle (see "Metadata goes through the pinned handle" below).
 
 Two conditions gate this:
 - **Only folders this run created.** A folder that already existed never gets the archive's mode or time, even when nothing is created inside it.
@@ -57,6 +53,9 @@ Two conditions gate this:
   - the mount type enforces permissions (ext4, xfs, btrfs, f2fs, tmpfs).
 
   Where any of these fails, the run still writes into the folder, but does not apply archive metadata to it and lists it as "mode and time not set: the parent folder lets others rename entries". A folder whose identity no longer matches at the end is treated the same way.
+- **Trust boundary.** These checks keep other users out. A process running as the extracting user can still put its own folder in place before the first open. Such processes are trusted not to change the output tree while a run is in progress. P3's staging folders will use the same boundary.
+- **Metadata goes through the pinned handle.** The pinned `O_PATH` descriptor is used with `chmod` and `utimensat` on `/proc/self/fd/N`, which act on the pinned inode. So a folder that is searchable but not readable by its owner (umask `0477`, for example) still gets its mode and time. There is no `O_RDONLY` reopen.
+- **Modes are masked with `0o777`.** For files, copies and folders alike, exactly as main does. Setuid, setgid and sticky bits from a tar header are never applied.
 
 This replaces the path-based `folders::apply` in P1 runs.
 
@@ -182,8 +181,10 @@ Step 1 has no staging folders. P1 leaves nothing, and main's path keeps its own 
   - A source that is a kept or pre-existing file, the target of a stopped earlier run, a link entry itself (a chained alias), a folder, or anything not published by this run is not eligible. The alias is not made, and it is listed as "not linked: its source was not written by this run".
   - Copying from archive data instead would need the stream to give the bytes again, which it cannot.
 - **Aliases are grouped by source.** Links are made after every file is published. For each source with one or more aliases:
-  1. Open the source once, beneath its pinned folder, with `O_PATH | O_NOFOLLOW`. An `O_PATH` open never blocks, even on a FIFO.
-  2. `statx` it once. It must be a regular file matching the record; the change time is not compared, since linking changes it. On a mismatch the whole group is listed as not linked.
+  1. **Pinned at publish.** The source is the published inode itself: after its `linkat`, the run keeps an `O_PATH` descriptor on it (by reopening the name it just made and checking its identity). This lets direct aliases link to that exact inode later.
+     - Where the file system reports a birth time, the pin may be dropped to save descriptors, because an identity check with birth time cannot be fooled by inode reuse. The source is then reopened beneath its pinned folder with `O_PATH | O_NOFOLLOW`, which never blocks, even on a FIFO.
+     - Without birth time, pins are kept for every published file while the raised descriptor limit allows. A source whose pin was dropped there is never linked directly. It gets the SHA-256-checked copy below, or the alias is listed as not linked.
+  2. `statx` once. The file must be regular and match the record; the change time is not compared, since linking changes it. On a mismatch the whole group is listed as not linked.
   3. Make every alias of the group from that one descriptor with `linkat(AT_FDCWD, "/proc/self/fd/N", dir_fd, name, AT_SYMLINK_FOLLOW)`. `EEXIST` means that alias is kept.
 
   Direct links assume nothing outside the run writes to a file it has just published. Those bytes are the person's from the moment they have a name, and HatchZip does not lock them.
@@ -191,7 +192,7 @@ Step 1 has no staging folders. P1 leaves nothing, and main's path keeps its own 
   1. Reopen the same inode for reading through `/proc/self/fd/N` with `O_RDONLY`. That happens only after the regular-file check, so it cannot block.
   2. Copy into a new P1 file while computing SHA-256 over the copied bytes.
   3. Compare the result with the hash recorded when the source was written. A mismatch means the source changed after it was published: the copy is discarded and the alias is listed as not linked.
-  4. Otherwise the copy gets the source's recorded mode and time and its own `fsync`, is published, and is listed as "copied, not linked".
+  4. Otherwise the copy gets the source's recorded mode (masked `0o777`) and time and its own `fsync`, is published, and is listed as "copied, not linked".
 
   A source whose mode denies reading (mode `000`, for example) cannot be copied, and the alias is listed as not linked.
 - **Topology after a power cut.** Names are not flushed, so a power cut can keep alias `b` and lose source `a`. A rerun then writes `a` as a new file, and `b` is kept, so the two are separate whole files with identical content. Nothing is short. This weaker outcome is documented rather than paid for with folder flushes.
@@ -205,7 +206,7 @@ Every crash check compares each surviving final file with its source byte for by
 - a failing `fsync`;
 - `EEXIST` on `linkat`;
 - any other `linkat` error, which must stop the run and never switch paths;
-- the R0 probe results: unsupported goes to main's path, while `EACCES`, `EROFS` and `EIO` are errors;
+- the R0 probe results: `EOPNOTSUPP`, `EISDIR` or no procfs goes to main's path, and every other result (`EACCES`, `EDQUOT`, `ENOSPC`, `EIO`) chooses P1;
 - an unflushed fallback copy, which the checker must catch.
 
 An optional Linux CI job replays the stream on ext4 over `dm-log-writes` and checks every recorded crash state for no short or wrong-mode final file.
@@ -213,14 +214,14 @@ An optional Linux CI job replays the stream on ext4 over `dm-log-writes` and che
 **`crates/cli/tests/stdin.rs`** (Linux, P1):
 1. **People's files survive:** `x.hatchzip-pipe`, `report.hatchzip-pipe-backup`, a person's folder `.hatchzip-pipe-0123456789abcdef`, and case variants. All are unchanged after an empty tar, a normal tar, and a killed run rerun. A planted `big.pak.hatchzip-pipe` stays in place and the entry is extracted.
 2. **Two runs, one folder:** two slow pipes of the same archive, plus two archives sharing names. Both exit 0, every final file equals one source whole, and `kept` lists exactly the names the other run won. Repeated 20 times.
-3. **A kill leaves nothing:** `SIGKILL` mid-file, then no new entry exists anywhere in the output, and the rerun completes.
+3. **A kill leaves no staged file:** `SIGKILL` mid-file. Only published entries and created folders exist; nothing is left under a name the archive does not have. The rerun completes.
 4. **R0 dispatch:**
    - a stream of only folders, of only symlinks, and an empty stream each take the path the probe chose and create nothing before it;
    - a knob makes the probe report "unsupported": the whole run uses main's path, with identical output;
    - a knob makes a later `linkat` fail with `EPERM`: the run stops with an error, and no `NAME.hatchzip-pipe` is created or removed;
    - a tmpfs mounted below a P1 output (where the runner allows it) extracts through P1, and a knob reporting it unsupported stops the run before anything is created there.
 5. **Space:** a rerun into a folder already holding every file, with too little space for any of them, skips them all as kept and exits 0.
-6. **Permissions:** entries of mode `000`, `0444` and `0755` publish with that mode and their time.
+6. **Permissions:** entries of mode `000`, `0444` and `0755` publish with that mode and their time. A setuid, setgid and sticky entry (`07755`) publishes as `0755`. A probe on a 0555 output root with a writable subfolder chooses P1, and the run succeeds. A rerun with a full inode quota that only keeps files succeeds. With umask `0477`, created folders still get their archive mode.
 7. **R5:** an archive holding a staging-pattern folder, and a hard link into one, both extract with those entries skipped. `x.hatchzip-pipe` is still refused.
 8. **Counts:** a kept file is counted only as kept.
 9. **Hard links:**
@@ -245,7 +246,7 @@ An optional Linux CI job replays the stream on ext4 over `dm-log-writes` and che
 
 **Drive steps (`tar-stdin`):** on Linux CI, the kill-and-rerun step expects nothing left, and a new two-runs step expects identical output and nothing left. On macOS, behavior is unchanged in step 1.
 
-**Timing:** 2,000 files of 100 B and one 1 GiB file, release builds, main against the branch, on Linux. The SHA-256 per file must not slow either case beyond run-to-run noise. If it does, the copy fallback checks `crc32fast` (also already a dependency) instead, and the doc says so.
+**Timing:** 2,000 files of 100 B and one 1 GiB file, release builds, main against the branch, on Linux, recording what the per-file SHA-256 costs. The copy fallback keeps SHA-256 either way.
 
 Not provable here: a real power cut. The ordering checker, the `dm-log-writes` crash states and the flush order are the evidence.
 
