@@ -40,20 +40,36 @@ jobs:
   # heavy still gets the required check.
   #
   # rust     anything outside the website, the docs, the Android app, the
-  #          Android bridge and the other workflows. Unknown paths count,
-  #          so a new folder runs everything until it's listed.
+  #          Android bridge, the fuzz targets, deny.toml and .github.
+  #          Unknown paths count, so a new folder runs everything until
+  #          it's listed.
   # bridge   crates/android: fmt and clippy only, android.yml runs its tests.
+  # deny     anything Rust, the bridge, or deny.toml on its own.
+  # fuzz     the core or the fuzz targets: they're a workspace of their own
+  #          that nothing else builds, so a core API change could break them
+  #          unseen until main fuzzes.
   # windows  the core, the CLI, platform code and the build setup; the
   #          Windows tests are the slowest, and a GUI or docs change rarely
-  #          behaves differently there. main runs them on every push.
-  # macos    never on a pull request; main and the nightly run cover it.
+  #          behaves differently there.
+  # macos    the macOS and shared Unix platform code, Cargo.lock and the
+  #          toolchain; everything else waits for main and the nightly run.
   # site     the website's own check.
+  #
+  # Any workflow change, or the `full-ci` label, runs everything. The label
+  # is read when the run starts, so after adding it re-run the workflow or
+  # push.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reading the pull request's labels.
+      pull-requests: read
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
       bridge: ${{ steps.diff.outputs.bridge }}
+      deny: ${{ steps.diff.outputs.deny }}
+      fuzz: ${{ steps.diff.outputs.fuzz }}
       site: ${{ steps.diff.outputs.site }}
       tests: ${{ steps.diff.outputs.tests }}
     steps:
@@ -66,30 +82,42 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          rust=false bridge=false windows=false macos=false site=false
+          all() { rust=true bridge=true deny=true fuzz=true windows=true macos=true site=true; }
+          rust=false bridge=false deny=false fuzz=false windows=false macos=false site=false
           if [ "$EVENT" != pull_request ]; then
-            rust=true bridge=true windows=true macos=true site=true
+            all
           else
             changed=$(git diff --name-only "$BASE...$HEAD")
             printf '%s\n' "$changed"
             has() { printf '%s\n' "$changed" | grep -qE "$1"; }
             if printf '%s\n' "$changed" \
-              | grep -vE '^(site/|docs/|android/|crates/android/|\.github/|LICENSE)|\.md$' \
+              | grep -vE '^(site/|docs/|android/|crates/android/|fuzz/|\.github/|LICENSE|deny\.toml$)|\.md$' \
               | grep -q .; then
               rust=true
             fi
-            has '^\.github/workflows/ci\.yml$' && rust=true
             has '^crates/android/' && bridge=true
-            has '^(crates/(core|cli|shell)/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|\.github/workflows/ci\.yml$)' && windows=true
+            has '^deny\.toml$' && deny=true
+            has '^(crates/core/|fuzz/)' && fuzz=true
+            has '^(crates/(core|cli|shell)/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
+            has '^(crates/core/src/platform/(macos|unix)\.rs|crates/(shell|gui)/src/platform/macos\.rs|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
             has '^site/' && site=true
+            has '^\.github/workflows/' && all
+            labels=$(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name')
+            if printf '%s\n' "$labels" | grep -qx full-ci; then echo "full-ci label"; all; fi
           fi
+          if [ "$rust" = true ] || [ "$bridge" = true ]; then deny=true; fi
           tests='{"os":"ubuntu-24.04","features":"rar"},{"os":"ubuntu-24.04","features":""}'
           if [ "$windows" = true ]; then tests="$tests"',{"os":"windows-2025","features":"rar"}'; fi
           if [ "$macos" = true ]; then tests="$tests"',{"os":"macos-15","features":"rar"}'; fi
           {
             echo "rust=$rust"
             echo "bridge=$bridge"
+            echo "deny=$deny"
+            echo "fuzz=$fuzz"
             echo "site=$site"
             echo "tests=[$tests]"
           } | tee -a "$GITHUB_OUTPUT"
@@ -199,7 +227,7 @@ jobs:
   deny:
     name: cargo deny (${{ matrix.name }})
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.bridge == 'true'
+    if: needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -271,6 +299,26 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
 
+  # The fuzz targets still build against the core. Building only: fuzz.yml
+  # fuzzes on main and nightly. Nightly, as cargo-fuzz builds them, with RAR
+  # so the rar target is included.
+  fuzz:
+    name: fuzz targets build
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins --features rar
+
   # The sponsor pages must list what site/support.json says, the same check
   # pages.yml runs before a deploy. Python only, a few seconds.
   site:
@@ -291,7 +339,7 @@ jobs:
   result:
     name: ci result
     if: always()
-    needs: [changes, check, test, deny, android, site]
+    needs: [changes, check, test, deny, android, fuzz, site]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
