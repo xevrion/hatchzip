@@ -1,0 +1,272 @@
+# Checks, against real Microsoft Defender, what happens when the scanner acts
+# on an extracted file in the middle of an in-place run: the read back must
+# stop the run before that entry's bytes are cut from the archive. It is not
+# part of pull request CI. Run it by hand from the Actions tab, or push the
+# current commit to a branch named defender-midrun/<anything>.
+#
+# The archive holds, in this order, 511 head files, the EICAR antivirus test
+# file and 512 tail files. HatchZip works from the end in batches of at most
+# 512 entries, so the tail files are extracted, read back and cut first, then
+# the next batch starts with the test file and goes on through the head
+# files. The run is suspended as soon as the test file appears, and Defender
+# gets 600 s on its own to remove it (the run for pull request 228 gave it
+# 150 s). If it is still there, Defender is asked to scan it and then to
+# remediate it, and the run resumes. The test string is put together at run
+# time and never stored in the repository.
+#
+# What is asserted: the run stops with the read back message for what
+# Defender did (removed, or blocked with error 225), the archive still holds
+# the test file's bytes (hatchzip list, a byte compare of everything the
+# journal keeps, and hatchzip restore), and every other file is intact,
+# either extracted and matching or still in the restored archive.
+name: defender mid-run
+
+on:
+  push:
+    branches: ['defender-midrun/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  defender:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before real-time protection is on, or the build crawls.
+      - name: build
+        run: cargo build --release --locked -p hatchzip
+        shell: bash
+      - name: turn real-time protection on
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Set-MpPreference -DisableIOAVProtection $false
+          Set-MpPreference -DisableBehaviorMonitoring $false
+          foreach ($p in @((Get-MpPreference).ExclusionPath)) { if ($p) { Remove-MpPreference -ExclusionPath $p } }
+          foreach ($p in @((Get-MpPreference).ExclusionProcess)) { if ($p) { Remove-MpPreference -ExclusionProcess $p } }
+          foreach ($p in @((Get-MpPreference).ExclusionExtension)) { if ($p) { Remove-MpPreference -ExclusionExtension $p } }
+          Start-Sleep -Seconds 5
+          $s = Get-MpComputerStatus
+          $s | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled, BehaviorMonitorEnabled, IsTamperProtected, AMProductVersion, AntivirusSignatureVersion | Format-List
+          Get-MpPreference | Select-Object ExclusionPath, ExclusionProcess, ExclusionExtension | Format-List
+          if (-not $s.RealTimeProtectionEnabled) { throw 'real-time protection did not turn on' }
+      - name: extract with the test file removed or blocked mid-run
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hz = Join-Path $env:GITHUB_WORKSPACE 'target\release\hatchzip.exe'
+          $root = 'C:\hzmid'
+          New-Item -ItemType Directory -Force -Path "$root\arch" | Out-Null
+          # The archives sit in a folder the scanner leaves alone, so that
+          # it is the extracted file it acts on, not the archive.
+          Add-MpPreference -ExclusionPath "$root\arch"
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Nt {
+            [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr handle);
+            [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr handle);
+          }
+          '@
+
+          $failures = New-Object Collections.Generic.List[string]
+          function Check([bool]$ok, [string]$what) {
+            if ($ok) { "  ok: $what" } else { "  FAILED: $what"; $failures.Add($what) }
+          }
+          $sha = [Security.Cryptography.SHA256]::Create()
+          function Hash([byte[]]$b, [int]$count = -1) {
+            if ($count -lt 0) { $count = $b.Length }
+            [Convert]::ToHexString($sha.ComputeHash($b, 0, $count))
+          }
+          function Detections() {
+            '--- Defender detections'
+            Get-MpThreatDetection | Sort-Object InitialDetectionTime | Select-Object InitialDetectionTime, LastThreatStatusChangeTime, ActionSuccess, ThreatStatusID, CleaningActionID, CurrentThreatExecutionStatusID, ProcessName, Resources | Format-List | Out-String
+          }
+
+          $test = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-' + 'STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+          $testBytes = [Text.Encoding]::ASCII.GetBytes($test)
+          $eicarName = 'eicar/eicar.com'
+
+          # name -> SHA-256 of what the archive holds for it.
+          $expected = [ordered]@{}
+          $ms = New-Object IO.MemoryStream
+          $z = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
+          function Add([string]$name, [byte[]]$data) {
+            $e = $z.CreateEntry($name, [IO.Compression.CompressionLevel]::NoCompression)
+            $s = $e.Open(); $s.Write($data, 0, $data.Length); $s.Dispose()
+            $expected[$name] = Hash $data
+          }
+          $rng = New-Object Random 23
+          for ($i = 0; $i -lt 511; $i++) {
+            $b = New-Object byte[] (256 * 1024); $rng.NextBytes($b)
+            Add ('head/h{0:D4}.bin' -f $i) $b
+          }
+          Add $eicarName $testBytes
+          for ($i = 0; $i -lt 512; $i++) {
+            $b = New-Object byte[] (4096 + $i); $rng.NextBytes($b)
+            Add ('tail/t{0:D4}.bin' -f $i) $b
+          }
+          $z.Dispose()
+          $zipBytes = $ms.ToArray()
+          $zip = "$root\arch\mid.zip"; $orig = "$root\arch\mid-original.zip"
+          [IO.File]::WriteAllBytes($zip, $zipBytes)
+          [IO.File]::WriteAllBytes($orig, $zipBytes)
+          $len0 = $zipBytes.Length
+          # Where the test file's bytes are in the archive. Stored, so they
+          # appear as they are.
+          $eicarAt = [Text.Encoding]::Latin1.GetString($zipBytes).IndexOf($test, [StringComparison]::Ordinal)
+          "built $zip, $len0 bytes, $($expected.Count) entries; the test file's bytes are at $eicarAt"
+          if ($eicarAt -lt 0) { throw 'test bytes not found in the archive' }
+
+          $out = "$root\out"
+          $final = "$out\eicar\eicar.com"; $part = "$final.hatchzip-part"
+          function Present() { (Test-Path -LiteralPath $final) -or (Test-Path -LiteralPath $part) }
+
+          "=== hatchzip extract $zip -o $out --keep-free 0 -y"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process -FilePath $hz -ArgumentList @('extract', $zip, '-o', $out, '--keep-free', '0', '-y') -NoNewWindow -PassThru -RedirectStandardOutput "$root\stdout.txt" -RedirectStandardError "$root\stderr.txt"
+          $h = $p.Handle
+          $seen = $null
+          # The finished name means HatchZip has closed the file, so nothing of
+          # its own stands in the scanner's way. A part file alone is given a
+          # few seconds to become one.
+          $partSince = $null
+          while (-not $p.HasExited -and -not $seen) {
+            if (Test-Path -LiteralPath $final) { $seen = 'eicar.com' }
+            elseif (Test-Path -LiteralPath $part) {
+              if (-not $partSince) { $partSince = [Diagnostics.Stopwatch]::StartNew() }
+              elseif ($partSince.ElapsedMilliseconds -gt 3000) { $seen = 'eicar.com.hatchzip-part' }
+            }
+            if (-not $seen) { Start-Sleep -Milliseconds 2 }
+          }
+          if (-not $seen) { throw "the run ended before the test file appeared, exit code $($p.ExitCode)" }
+          $r = [Nt]::NtSuspendProcess($h)
+          "suspended (status $r) $($sw.ElapsedMilliseconds) ms into the run, having seen $seen"
+          "  archive is $((Get-Item -LiteralPath $zip).Length) of $len0 bytes; output holds $(@(Get-ChildItem -LiteralPath $out -Recurse -File).Count) files"
+
+          # Defender on its own first, for 600 s.
+          $removedBy = $null
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          $next = 0
+          while ($t.Elapsed.TotalSeconds -lt 600 -and (Present)) {
+            if ($t.Elapsed.TotalSeconds -ge $next) {
+              "  after $([int]$t.Elapsed.TotalSeconds) s: eicar.com exists=$(Test-Path -LiteralPath $final) part exists=$(Test-Path -LiteralPath $part)"
+              $next += 60
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not (Present)) { $removedBy = "Defender on its own, $([int]$t.Elapsed.TotalSeconds) s after the file appeared" }
+          "after $([int]$t.Elapsed.TotalSeconds) s of waiting: eicar.com exists=$(Test-Path -LiteralPath $final) part exists=$(Test-Path -LiteralPath $part)"
+          Detections
+
+          # Then Defender asked to scan the folder, and to act on what it found.
+          $steps = @(
+            @{ label = 'Start-MpScan of the output folder'; run = { Start-MpScan -ScanType CustomScan -ScanPath "$out\eicar" -ErrorAction Continue } },
+            @{ label = 'Remove-MpThreat'; run = { Remove-MpThreat -ErrorAction Continue } }
+          )
+          foreach ($s in $steps) {
+            if ($removedBy) { break }
+            "=== $($s.label)"
+            try { & $s.run } catch { "  $($s.label) failed: $($_.Exception.Message)" }
+            $t = [Diagnostics.Stopwatch]::StartNew()
+            while ($t.Elapsed.TotalSeconds -lt 120 -and (Present)) { Start-Sleep -Milliseconds 500 }
+            "  after $([int]$t.Elapsed.TotalSeconds) s: eicar.com exists=$(Test-Path -LiteralPath $final) part exists=$(Test-Path -LiteralPath $part)"
+            if (-not (Present)) { $removedBy = "Defender after $($s.label)" }
+            Detections
+          }
+          $removed = [bool]$removedBy
+          if (-not $removed) {
+            try { [IO.File]::OpenRead($final).Dispose(); '  the test file still opens' }
+            catch { $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }; '  the test file does not open: HResult=0x{0:X8} win32={1} ({2})' -f $e.HResult, ($e.HResult -band 0xFFFF), $e.Message }
+          }
+          "removed: $removed$(if ($removedBy) { " by $removedBy" })"
+
+          $r = [Nt]::NtResumeProcess($h)
+          "resumed (status $r)"
+          $p.WaitForExit()
+          $code = $p.ExitCode
+          $stderr = (Get-Content -Raw -LiteralPath "$root\stderr.txt") -replace '\s+', ' '
+          "exit code: $code after $($sw.ElapsedMilliseconds) ms"
+          '--- stdout'; Get-Content -LiteralPath "$root\stdout.txt"
+          '--- stderr'; Get-Content -LiteralPath "$root\stderr.txt"
+          '---'
+
+          '=== 1. the run stops with the read back message'
+          Check ($code -eq 1) "exit code 1 (was $code)"
+          if ($removed) {
+            Check ($stderr -match "'eicar\\eicar\.com' disappeared while it was extracted") 'the message says the file disappeared'
+          } else {
+            Check ($stderr -match "'eicar\\eicar\.com' was blocked by antivirus software") 'the message says antivirus software blocked the file'
+          }
+          Check ($stderr -match 'nothing more was cut') 'the message says nothing more was cut'
+
+          '=== 2. the archive still holds the test file'
+          $journal = Get-Content -Raw -LiteralPath "$zip.hatchzip" | ConvertFrom-Json
+          $committed = [long]$journal.committed_len
+          $now = [IO.File]::ReadAllBytes($zip)
+          "  journal committed_len=$committed, archive is $($now.Length) of $len0 bytes"
+          Check ($committed -lt $len0) 'the tail batch was cut before the test file'
+          Check ($eicarAt + $testBytes.Length -le $committed) 'the test file lies inside what the journal keeps'
+          Check ($now.Length -ge $committed) 'the archive is no shorter than what the journal keeps'
+          $same = $now.Length -ge $committed -and (Hash $now $committed) -eq (Hash $zipBytes $committed)
+          Check $same 'the archive up to committed_len is byte for byte the original'
+          $list = & $hz list $zip 2>&1 | Out-String
+          "  hatchzip list exit code $LASTEXITCODE"
+          $lines = @($list -split "`r?`n")
+          $lines | Select-Object -First 3
+          $lines | Where-Object { $_ -match 'eicar' }
+          $lines | Select-Object -Last 3
+          Check ($list -match 'eicar[\\/]eicar\.com') "hatchzip list shows $eicarName"
+
+          '=== 3. every other file is intact'
+          $extracted = @{}
+          foreach ($f in Get-ChildItem -LiteralPath $out -Recurse -File) {
+            $rel = $f.FullName.Substring($out.Length + 1).Replace('\', '/')
+            if ($rel -like 'eicar/*') { "  in the output: $rel, $($f.Length) bytes"; continue }
+            if (-not $expected.Contains($rel)) { "  not an entry, left out: $rel, $($f.Length) bytes"; continue }
+            $hash = Hash ([IO.File]::ReadAllBytes($f.FullName))
+            if ($hash -ne $expected[$rel]) { Check $false "$rel matches the archive" }
+            $extracted[$rel] = $true
+          }
+          "  $($extracted.Count) files extracted and compared"
+          $tailOut = @($extracted.Keys | Where-Object { $_ -like 'tail/*' }).Count
+          "  $tailOut of the 512 tail files are on disk"
+          Check ($tailOut -gt 0) 'files cut from the archive before the test file are on disk'
+
+          '=== hatchzip restore'
+          & $hz restore $zip -o $out
+          "  restore exit code $LASTEXITCODE"
+          Check ($LASTEXITCODE -eq 0) 'hatchzip restore succeeds'
+          $held = @{}
+          $za = [IO.Compression.ZipFile]::OpenRead($zip)
+          foreach ($e in $za.Entries) {
+            if ($e.FullName.EndsWith('/')) { continue }
+            $s = $e.Open(); $m = New-Object IO.MemoryStream; $s.CopyTo($m); $s.Dispose()
+            $hash = Hash $m.ToArray()
+            if ($hash -ne $expected[$e.FullName]) { Check $false "$($e.FullName) in the restored archive matches the original" }
+            $held[$e.FullName] = $true
+          }
+          $za.Dispose()
+          "  the restored archive holds $($held.Count) entries"
+          Check ($held.Contains($eicarName)) "the restored archive holds $eicarName byte for byte"
+          $lost = @($expected.Keys | Where-Object { -not $held.Contains($_) -and -not $extracted.Contains($_) })
+          Check ($lost.Count -eq 0) "every entry is either extracted intact or in the restored archive (missing: $($lost -join ', '))"
+
+          $outcome = if ($removed) { "removed by $removedBy" } else { 'not removed; blocked (error 225) only' }
+          @(
+            '### Defender mid-run',
+            "- Test file: $outcome",
+            "- Exit code $code; message: $($stderr.Trim())",
+            "- Archive: committed_len $committed of $len0 bytes; test file at $eicarAt; restored archive holds $($held.Count) entries",
+            "- Output: $($extracted.Count) files compared intact",
+            "- Failed checks: $($failures.Count)"
+          ) -join "`n" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          if ($failures.Count) { throw "$($failures.Count) checks failed: $($failures -join '; ')" }
+          'all checks passed'
