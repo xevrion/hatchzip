@@ -351,6 +351,15 @@ fn earlier(kind: Option<io::ErrorKind>) -> anyhow::Error {
     }
 }
 
+/// Keeps in `kept` the error a batch stops with, of `e` and what it holds:
+/// the first, unless that only stands in for a writer's failure and `e` is
+/// the failure itself, or any other error.
+pub(crate) fn keep_failure(kept: &mut Option<anyhow::Error>, e: anyhow::Error) {
+    if kept.as_ref().is_none_or(|k| stands_in(k) && !stands_in(&e)) {
+        *kept = Some(e);
+    }
+}
+
 /// Whether `e` is only [`earlier`]'s stand-in.
 fn stands_in(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
@@ -705,6 +714,40 @@ mod tests {
         // Met here, or left for `run` to return.
         assert!(ran.as_ref().is_ok_and(|met| *met) || ran.is_err());
         assert_eq!(seen.load(Ordering::Relaxed), 0);
+    }
+
+    /// Units decoded side by side: the one whose writer failed returns the
+    /// failure, the others stand-ins, in whatever order they come.
+    #[test]
+    fn the_failure_itself_is_kept_over_stand_ins() {
+        let real = || {
+            anyhow::Error::from(io::Error::from(io::ErrorKind::StorageFull))
+                .context("extracting 'game/b/large2.bin'")
+        };
+        let stand_in =
+            || earlier(Some(io::ErrorKind::StorageFull)).context("extracting 'game/a/large1.bin'");
+        for order in [
+            [false, true, false],
+            [true, false, false],
+            [false, false, true],
+        ] {
+            let mut kept = None;
+            for is_real in order {
+                keep_failure(&mut kept, if is_real { real() } else { stand_in() });
+            }
+            let kept = format!("{:#}", kept.unwrap());
+            assert!(kept.contains("large2.bin"), "{order:?}: {kept}");
+        }
+        // With no failure itself among them, the first stand-in is kept.
+        let mut kept = None;
+        keep_failure(&mut kept, stand_in());
+        keep_failure(&mut kept, earlier(None).context("other"));
+        assert!(format!("{:#}", kept.unwrap()).contains("large1.bin"));
+        // Two errors of the units' own: the first is kept, as before.
+        let mut kept = None;
+        keep_failure(&mut kept, anyhow!("first"));
+        keep_failure(&mut kept, real());
+        assert_eq!(format!("{:#}", kept.unwrap()), "first");
     }
 
     #[test]
