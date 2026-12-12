@@ -210,6 +210,8 @@ class RunControllerTest {
             store.clear()
         } finally {
             Dispatchers.resetMain()
+            // A pick the test took holds its grant in this process-wide map.
+            GrantsInUse.clear()
         }
     }
 
