@@ -539,3 +539,227 @@ fn flush(out: &Path, rels: &[&Path]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::{Duration, SystemTime};
+
+    use ::zip::write::{SimpleFileOptions, ZipWriter};
+
+    use super::*;
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    fn pair(names: &[&str]) -> Option<(String, String)> {
+        let p = paths(names);
+        case_pair(&p).map(|(a, b)| {
+            let mut v = [a, b].map(|p| p.to_string_lossy().replace('\\', "/"));
+            v.sort();
+            (v[0].clone(), v[1].clone())
+        })
+    }
+
+    #[test]
+    fn case_pair_finds_files_and_folders() {
+        assert_eq!(pair(&["a.txt", "b.txt", "dir/c"]), None);
+        assert_eq!(
+            pair(&["Report.PDF", "x", "report.pdf"]),
+            Some(("Report.PDF".into(), "report.pdf".into()))
+        );
+        assert_eq!(
+            pair(&["Docs/a.txt", "docs/b.txt"]),
+            Some(("Docs".into(), "docs".into()))
+        );
+    }
+
+    #[test]
+    fn case_pair_ignores_one_path_listed_twice_and_shared_folders() {
+        assert_eq!(pair(&["x", "x"]), None);
+        assert_eq!(pair(&["dir/a", "dir/b", "dir/sub/c"]), None);
+        assert_eq!(pair(&[]), None);
+    }
+
+    #[test]
+    fn free_name_skips_taken_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        assert_eq!(free_name(&path), dir.path().join("report (2).pdf"));
+        fs::write(dir.path().join("report (2).pdf"), b"").unwrap();
+        fs::create_dir(dir.path().join("report (3).pdf")).unwrap();
+        assert_eq!(free_name(&path), dir.path().join("report (4).pdf"));
+    }
+
+    #[test]
+    fn free_name_without_an_extension_and_for_dotfiles() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            free_name(&dir.path().join("notes")),
+            dir.path().join("notes (2)")
+        );
+        assert_eq!(
+            free_name(&dir.path().join(".bashrc")),
+            dir.path().join(".bashrc (2)")
+        );
+        assert_eq!(
+            free_name(&dir.path().join("sub").join("a.b.c")),
+            dir.path().join("sub").join("a.b (2).c")
+        );
+    }
+
+    #[test]
+    fn same_bytes_compares_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = |name: &str, bytes: &[u8]| {
+            let p = dir.path().join(name);
+            fs::write(&p, bytes).unwrap();
+            p
+        };
+        // Longer than one read, differing only in the last byte.
+        let mut long = vec![7u8; (1 << 16) + 10];
+        let a = f("a", &long);
+        let b = f("b", &long);
+        *long.last_mut().unwrap() = 8;
+        let c = f("c", &long);
+        let short = f("short", &long[..100]);
+        let empty = f("empty", b"");
+        let empty2 = f("empty2", b"");
+        assert!(same_bytes(&a, &b).unwrap());
+        assert!(!same_bytes(&a, &c).unwrap());
+        assert!(!same_bytes(&a, &short).unwrap());
+        assert!(same_bytes(&empty, &empty2).unwrap());
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        assert!(!same_bytes(&a, &sub).unwrap());
+        assert!(same_bytes(&a, &dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn remove_emptied_with_no_folder_is_fine() {
+        let out = tempfile::tempdir().unwrap();
+        remove_emptied(out.path()).unwrap();
+    }
+
+    #[test]
+    fn remove_emptied_removes_nested_empty_folders() {
+        let out = tempfile::tempdir().unwrap();
+        let aside = folder(out.path());
+        fs::create_dir_all(aside.join("a/b/c")).unwrap();
+        fs::create_dir_all(aside.join("d")).unwrap();
+        remove_emptied(out.path()).unwrap();
+        assert!(fs::symlink_metadata(&aside).is_err());
+    }
+
+    #[test]
+    fn remove_emptied_never_removes_a_file() {
+        let out = tempfile::tempdir().unwrap();
+        let aside = folder(out.path());
+        fs::create_dir_all(aside.join("a/b")).unwrap();
+        fs::create_dir_all(aside.join("empty/inner")).unwrap();
+        fs::write(aside.join("a/b/kept.txt"), b"mine").unwrap();
+        assert!(remove_emptied(out.path()).is_err());
+        assert_eq!(fs::read(aside.join("a/b/kept.txt")).unwrap(), b"mine");
+        // Only the folders with nothing in them went.
+        assert!(fs::symlink_metadata(aside.join("empty")).is_err());
+    }
+
+    fn sample_zip(dir: &Path) -> PathBuf {
+        let path = dir.join("in.zip");
+        let mut w = ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts =
+            SimpleFileOptions::default().compression_method(::zip::CompressionMethod::Stored);
+        for name in ["top.txt", "sub/deep.bin", "new.txt"] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(b"from the archive").unwrap();
+        }
+        w.add_directory("sub/", opts).unwrap();
+        w.finish().unwrap();
+        path
+    }
+
+    fn existing(out: &Path, rel: &str, bytes: &[u8], mtime: SystemTime) {
+        let p = out.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    fn mtime(p: &Path) -> SystemTime {
+        fs::symlink_metadata(p).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn set_aside_then_put_back_restores_contents_and_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = sample_zip(tmp.path());
+        let out = tmp.path().join("out");
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        existing(&out, "top.txt", b"mine, top", when);
+        existing(
+            &out,
+            "sub/deep.bin",
+            b"mine, deep",
+            when + Duration::from_secs(60),
+        );
+        existing(&out, "unrelated.txt", b"not in the archive", when);
+
+        let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
+        let mut found = found(&job, &out);
+        found.sort();
+        assert_eq!(found, paths(&["sub/deep.bin", "top.txt"]));
+        check(&job, &out, &found).unwrap();
+
+        set_aside(&job, &out, true).unwrap();
+        let aside = folder(&out);
+        assert!(fs::symlink_metadata(out.join("top.txt")).is_err());
+        assert!(fs::symlink_metadata(out.join("sub/deep.bin")).is_err());
+        assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
+        assert_eq!(fs::read(aside.join("sub/deep.bin")).unwrap(), b"mine, deep");
+        assert!(set_aside_holds(&out, Path::new("top.txt")));
+        assert!(!set_aside_holds(&out, Path::new("new.txt")));
+        assert_eq!(
+            fs::read(out.join("unrelated.txt")).unwrap(),
+            b"not in the archive"
+        );
+        // A second run, as a resume does, finds nothing left to move.
+        set_aside(&job, &out, true).unwrap();
+        assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
+
+        assert_eq!(put_back(&out, false).unwrap(), 0);
+        assert!(fs::symlink_metadata(&aside).is_err());
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine, top");
+        assert_eq!(fs::read(out.join("sub/deep.bin")).unwrap(), b"mine, deep");
+        assert_eq!(mtime(&out.join("top.txt")), when);
+        assert_eq!(
+            mtime(&out.join("sub/deep.bin")),
+            when + Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn put_back_leaves_a_file_whose_path_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = sample_zip(tmp.path());
+        let out = tmp.path().join("out");
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        existing(&out, "top.txt", b"mine", when);
+        let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
+        set_aside(&job, &out, true).unwrap();
+        fs::write(out.join("top.txt"), b"extracted").unwrap();
+
+        assert_eq!(put_back(&out, false).unwrap(), 1);
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"extracted");
+        assert_eq!(fs::read(folder(&out).join("top.txt")).unwrap(), b"mine");
+
+        assert_eq!(put_back(&out, true).unwrap(), 0);
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine");
+        assert!(fs::symlink_metadata(folder(&out)).is_err());
+    }
+}
