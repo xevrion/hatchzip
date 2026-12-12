@@ -24,12 +24,12 @@ use hatchzip_core::archive::{
     BlockRestarts, Damaged, Kind, MissingVolume, PasswordNeeded, Restarts, WrongPassword,
 };
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
-use hatchzip_core::human;
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, Waited, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum};
 use hatchzip_core::writers::Writers;
+use hatchzip_core::{human, shown_path};
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -1181,7 +1181,7 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
         say!(
             "{DIM}partly extracted: the other entries are already in {}. Run `hatchzip extract` \
              to finish, or `hatchzip restore` to stop.{DIM:#}",
-            j.output.display()
+            shown_path(&j.output)
         );
     }
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
