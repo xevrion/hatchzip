@@ -215,6 +215,40 @@ class RunControllerTest {
         }
     }
 
+    /**
+     * The end notification says what the Progress screen would: the end
+     * message of a finished run when there is one, since the person may
+     * have left that screen.
+     */
+    @Test
+    fun theEndNotificationCarriesTheEndMessage() {
+        fun ended(state: RunState, message: Message? = null, error: EngineError? = null) =
+            endMessage(ActiveRun(run, Progress(state, 10, 10, 1, 1, 0, error), message = message))
+        val left = Message.Text(R.string.run_emptied_left, listOf("a.zip"))
+        assertEquals(left, ended(RunState.Finished, left))
+        assertEquals(Message.Text(R.string.progress_finished), ended(RunState.Finished))
+        assertEquals(Message.Text(R.string.notification_paused), ended(RunState.Paused))
+        val io = EngineError(ErrorKind.Io, "disk")
+        assertEquals(Message.Failed(io), ended(RunState.Failed, error = io))
+        assertEquals(Message.Text(R.string.progress_stopped), ended(RunState.Failed))
+        assertNull(ended(RunState.Running))
+    }
+
+    /** A Finished run whose document was not the emptied archive hands its end message to the notification. */
+    @Test
+    fun aLeftArchiveReachesTheEndNotification() {
+        val dispatcher = StandardTestDispatcher()
+        var settled: ActiveRun? = null
+        runTest(dispatcher) {
+            val runs = RunController(engine = Finished(emptied = true), grants = TestGrants(run.uri), io = dispatcher, scope = this, deleteEmptied = { _, _ ->
+                Deletion.NotTheArchive
+            }, scan = {}) { settled = it }
+            runs.adopt(run)
+            advanceUntilIdle()
+        }
+        assertEquals(Message.Text(R.string.run_emptied_left, listOf("a.zip")), endMessage(checkNotNull(settled)))
+    }
+
     private val cut = UnfinishedRun(RunId("c"), "cut.zip", "content://docs/cut.zip", "/out/cut", 5, 10, inPlace = true)
     private val kept = UnfinishedRun(RunId("k"), "kept.zip", "content://docs/kept.zip", "/out/kept", 5, 10)
 
@@ -355,6 +389,27 @@ class RunControllerTest {
             assertTrue("forget k" in again.calls)
             assertNull(home.state.value.opened)
             assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip", kept.outputDir)), home.state.value.message)
+        }
+    }
+
+    /**
+     * A kept run whose document still has its persisted grant but can't be
+     * opened, as when its SD card or USB drive is out: the run stays, so it
+     * can continue once the drive is back.
+     */
+    @Test
+    fun aKeptRunOnADriveThatIsOutIsKept() {
+        val unmounted = IllegalStateException("The archive could not be opened.", java.io.FileNotFoundException("Missing root"))
+        val engine = Finished(listed = listOf(kept))
+        val grants = TestGrants(kept.documentUri)
+        home(engine, grants, Opener(unmounted)) { home ->
+            home.continueRun(kept)
+            advanceUntilIdle()
+            assertFalse("forget k" in engine.calls)
+            assertNull(home.state.value.opened)
+            assertEquals(listOf(kept), home.state.value.runs)
+            assertTrue(kept.documentUri in grants.held)
+            assertEquals(Message.Text(R.string.home_unreachable_kept, listOf("kept.zip")), home.state.value.message)
         }
     }
 

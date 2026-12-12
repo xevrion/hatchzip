@@ -17,6 +17,11 @@
     <string name="check_needed">Gereken alan</string>
     <string name="check_free">Kullanılabilir</string>
     <string name="check_refused_names">Android bu adları kabul etmiyor, bu yüzden hiçbir şey değiştirilmedi:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">%d ad değiştirilecek</item>
+        <item quantity="other">%d ad değiştirilecek</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s yerine %2$s</string>
     <string name="check_solid_block">Bu arşivdeki büyük bir blok ancak tamamen çıkarıldıktan sonra boşaltılabilir.</string>
     <string name="check_kept_whole">Bu arşiv sonuna kadar bütün kalır.</string>
     <string name="check_kept_shared">Bu arşivi paylaşan uygulama HatchZip\'in yalnızca okumasına izin veriyor, bu yüzden arşiv korunur.</string>

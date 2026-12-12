@@ -342,6 +342,14 @@ pub struct Journal {
     /// ([`crate::engine::finish_emptied`]) are left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
+    /// Entries extracted under another name, because the output refuses
+    /// the archive's ([`crate::renames::Renames`]): the archive's path and
+    /// the name its last part gets. A resume and a restore use these, never
+    /// names chosen again. No version of its own: a build without renaming
+    /// refuses those names when it opens the archive, before anything is
+    /// modified, and a desktop build never writes any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed: Vec<(PathBuf, String)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1068,6 +1076,8 @@ pub struct Plan {
     pub names: Option<NameEncoding>,
     /// See [`Journal::leave_archive`].
     pub leave_archive: bool,
+    /// See [`Journal::renamed`].
+    pub renamed: Vec<(PathBuf, String)>,
 }
 
 /// Whether reading names as `names` needs [`NAMES_VERSION`]: CP437 is
@@ -1386,6 +1396,7 @@ impl Journal {
             held_run: paths.identity.is_some(),
             leave_archive: plan.leave_archive,
             emptied: false,
+            renamed: plan.renamed,
         };
         journal.save(paths)?;
         Ok(journal)

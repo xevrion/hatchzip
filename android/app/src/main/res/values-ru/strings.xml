@@ -17,6 +17,13 @@
     <string name="check_needed">Нужно места</string>
     <string name="check_free">Доступно</string>
     <string name="check_refused_names">Android не допускает эти имена, поэтому ничего не изменено:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">Будет изменено %d имя</item>
+        <item quantity="few">Будут изменены %d имени</item>
+        <item quantity="many">Будет изменено %d имён</item>
+        <item quantity="other">Будет изменено %d имени</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s станет %2$s</string>
     <string name="check_solid_block">Один большой блок этого архива можно освободить только после его полного извлечения.</string>
     <string name="check_kept_whole">Этот архив остаётся целым до конца.</string>
     <string name="check_kept_shared">Приложение, которое поделилось этим архивом, разрешает HatchZip только читать его, поэтому архив сохраняется.</string>

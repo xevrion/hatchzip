@@ -17,6 +17,11 @@
     <string name="check_needed">Utrymme som behövs</string>
     <string name="check_free">Tillgängligt</string>
     <string name="check_refused_names">Android tillåter inte de här namnen, så inget har ändrats:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">%d namn ändras</item>
+        <item quantity="other">%d namn ändras</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s till %2$s</string>
     <string name="check_solid_block">Ett stort block i det här arkivet kan frigöras först när hela blocket har packats upp.</string>
     <string name="check_kept_whole">Det här arkivet förblir helt till slutet.</string>
     <string name="check_kept_shared">Appen som delade det här arkivet låter bara HatchZip läsa det, så arkivet behålls.</string>

@@ -26,5 +26,5 @@ Preconditions:
 
 ## Gotchas
 
-- Compressed tars (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`) extract from the front through resumable decoders and are not covered here.
+- Compressed tars (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`) extract from the front through resumable decoders and are covered by `tar-compressed-extract`, not here.
 - An empty file in the tree is part of the comparison: it must exist in the output with length 0.

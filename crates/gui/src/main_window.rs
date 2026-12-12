@@ -23,6 +23,7 @@ use crate::backend::Drops;
 use crate::drag::{self, Drag, Dragged};
 use crate::entries::{self, Entries, EntriesModel};
 use crate::open_entry;
+use crate::progress::{self, Progress};
 use crate::runner::Runner;
 use crate::settings::{self, AfterExtracting, Appearance, Destination, Settings};
 use crate::settings_window as sw;
@@ -525,8 +526,10 @@ pub fn build(
     }
 
     let weak = ui.as_weak();
+    let icon = Progress::default();
     let runner = Runner::install(move |task: &Task| {
         if let Some(ui) = weak.upgrade() {
+            icon.show(ui.window(), task);
             // Through `show_task`: it also keeps File > Open in step with
             // whether the run is writing.
             show_task(&ui, text::localize(task, &ui.global::<Messages>()));
@@ -536,6 +539,12 @@ pub fn build(
             if task.plan.ready {
                 ui.set_plan(task.plan.clone());
             }
+        }
+    });
+    let weak = ui.as_weak();
+    runner.when_ended(move || {
+        if let Some(ui) = weak.upgrade() {
+            progress::ask_attention(ui.window());
         }
     });
     let app = Rc::new(App {
@@ -2471,6 +2480,7 @@ impl App {
                             && !Arc::ptr_eq(&previous, &staged)
                         {
                             app.retained_copies.borrow_mut().push(previous);
+                            app.prune_retained_copies();
                         }
                     }
                     Err(error)
@@ -2490,6 +2500,16 @@ impl App {
         self.retained_copies
             .borrow_mut()
             .extend(self.open_copies.borrow_mut().drain().map(|(_, copy)| copy));
+        self.prune_retained_copies();
+    }
+
+    fn prune_retained_copies(&self) {
+        // A copy another thread still holds is about to go to a viewer.
+        open_entry::prune_retained(
+            &mut self.retained_copies.borrow_mut(),
+            |copy| copy.len(),
+            |copy| Arc::strong_count(copy) == 1 && copy.remove(),
+        );
     }
 
     fn close_previews(&self) {

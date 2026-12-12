@@ -219,6 +219,18 @@ fun CheckScreen(
                         Text(stringResource(R.string.check_refused_names), style = MaterialTheme.typography.bodyMedium)
                         plan.refusedNames.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
+                    if (plan.renamedCount > 0) {
+                        Text(
+                            pluralStringResource(R.plurals.check_renamed_names, plan.renamedCount, plan.renamedCount),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        plan.renamedNames.forEach {
+                            Text(
+                                stringResource(R.string.check_renamed_name, it.from, it.to),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
                     if (plan.solidBlockBound) {
                         Text(
                             stringResource(R.string.check_solid_block),

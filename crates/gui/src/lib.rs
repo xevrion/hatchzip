@@ -12,6 +12,7 @@ mod open_entry;
 mod pack;
 mod password;
 mod platform;
+mod progress;
 mod replace;
 pub mod report;
 mod runner;

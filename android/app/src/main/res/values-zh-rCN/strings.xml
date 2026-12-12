@@ -17,6 +17,10 @@
     <string name="check_needed">所需空间</string>
     <string name="check_free">可用</string>
     <string name="check_refused_names">Android 不接受这些名称，因此未做任何更改：</string>
+    <plurals name="check_renamed_names">
+        <item quantity="other">将更改 %d 个名称</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s 改为 %2$s</string>
     <string name="check_solid_block">此压缩包中有一个大块，只有将其完全解压后才能释放。</string>
     <string name="check_kept_whole">此压缩包会保持完整，直到解压结束。</string>
     <string name="check_kept_shared">分享此压缩包的应用只允许 HatchZip 读取它，因此会保留压缩包。</string>

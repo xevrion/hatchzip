@@ -65,7 +65,27 @@ class RunController(
     private val polls = mutableMapOf<RunId, Pair<Job, StartedRun>>()
 
     /** The run that is going right now, if any. */
-    val running: RunId? get() = _state.value?.takeIf { it.running }?.run?.run
+    val running: RunId? get() = going?.run
+
+    /** The run that is going right now, as the Progress screen shows it. */
+    val going: StartedRun? get() = _state.value?.takeIf { it.running }?.run
+
+    /**
+     * One extraction at a time: a second run would be watched instead of the
+     * first, and the service would stop when it ended while the first kept
+     * going with no foreground service. So [start], which leads to a new
+     * run, only runs when none is going; otherwise the going run is handed
+     * to [show]. True when [start] ran.
+     */
+    fun startIfIdle(show: (StartedRun) -> Unit, start: () -> Unit): Boolean {
+        val now = going
+        if (now != null) {
+            show(now)
+            return false
+        }
+        start()
+        return true
+    }
 
     /** Takes over a run the engine has just started. */
     fun adopt(run: StartedRun) {

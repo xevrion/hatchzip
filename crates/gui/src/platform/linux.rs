@@ -143,6 +143,10 @@ pub fn drag_out(_window: &slint::Window, _drag: crate::drag::Drag) -> bool {
     false
 }
 
+/// No progress on the launcher here: the desktops that show one each want
+/// their own D-Bus interface. The end of a run still marks the window urgent.
+pub fn show_progress(_window: &slint::Window, _shown: crate::progress::Indicator) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

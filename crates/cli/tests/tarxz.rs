@@ -828,45 +828,87 @@ fn restore_refuses_a_partly_freed_tar_xz() {
     }
 }
 
-/// SHA-256 checks are refused on opening, keeping the archive unmodified
-/// whether it would be extracted in place or kept.
-#[test]
-fn a_sha256_xz_is_refused_before_anything_is_touched() {
-    let files = files();
-    let tmp = TempDir::new().unwrap();
-    let archive = tmp.path().join("game.tar.xz");
+/// The same 1 MiB blocks as [`build`], each checked with SHA-256
+/// (`xz --check=sha256`).
+fn build_sha256(dir: &Path, files: &Files) -> PathBuf {
+    let path = dir.join("game.tar.xz");
     let mut opts = XzOptions::with_preset(0);
     opts.set_block_size(Some(NonZeroU64::new(BLOCK).unwrap()));
     opts.set_check_sum_type(CheckType::Sha256);
     let mut w = XzWriter::new(Vec::new(), opts).unwrap();
-    w.write_all(&tar_bytes(&files)).unwrap();
-    fs::write(&archive, w.finish().unwrap()).unwrap();
+    w.write_all(&tar_bytes(files)).unwrap();
+    fs::write(&path, w.finish().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn a_sha256_tar_xz_extracts_in_place_and_survives_crashes() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build_sha256(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+
+    crash_at_every_point(|d| build_sha256(d, &files), &files, &[0, 4]);
+}
+
+/// A block whose SHA-256 does not match stops the run before its bytes are
+/// freed: refused on opening, and on a resume whose scan finds it, with the
+/// journal and the archive as they were.
+#[test]
+fn a_damaged_sha256_block_is_refused_before_it_is_freed() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build_sha256(tmp.path(), &files);
     let good = fs::read(&archive).unwrap();
     let out = tmp.path().join("out");
 
-    let run = extract(&archive, &out, &[]);
-    // Valid archive, unsupported check: not damage, and the CLI says so by
-    // its generic failure status rather than the damaged one.
-    assert_eq!(run.status.code(), Some(1));
+    let mut bytes = good.clone();
+    let at = good.len() / 8 + 10_000;
+    for b in &mut bytes[at..at + 64] {
+        *b ^= 0x5A;
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert_eq!(run.status.code(), Some(4));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("SHA-256"), "{stderr}");
     assert!(stderr.contains("nothing was changed"), "{stderr}");
-    assert_eq!(fs::read(&archive).unwrap(), good);
-
-    let kept = hatchzip(
-        &[
-            "extract",
-            archive.to_str().unwrap(),
-            "-o",
-            out.to_str().unwrap(),
-            "--keep-archive",
-            "--yes",
-        ],
-        &[],
-    );
-    assert!(!kept.status.success(), "kept or not, sha256 is refused");
-    assert_eq!(fs::read(&archive).unwrap(), good);
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
     assert!(!side_files(&archive)[0].exists());
+    assert!(!out.exists());
+
+    // Damage past the last resume point of a crashed run.
+    fs::write(&archive, &good).unwrap();
+    let crash = stream_env(&[
+        ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+        ("HATCHZIP_CRASH_AFTER", "4"),
+    ]);
+    assert!(!extract(&archive, &out, &crash).status.success());
+    let journal_before = fs::read(&side_files(&archive)[0]).unwrap();
+    let byte = resume_byte(&archive).unwrap() as usize;
+    let mut bytes = fs::read(&archive).unwrap();
+    let at = bytes.len() - 20_000;
+    assert!(at > byte);
+    let saved = bytes[at..at + 64].to_vec();
+    for b in &mut bytes[at..at + 64] {
+        *b ^= 0x5A;
+    }
+    fs::write(&archive, &bytes).unwrap();
+    let run = extract(&archive, &out, &stream_env(&[]));
+    // Here the flip may break the LZMA2 data before the check is reached;
+    // either way the scan stops the resume.
+    assert!(!run.status.success());
+    assert_eq!(fs::read(&archive).unwrap(), bytes, "the archive changed");
+    assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), journal_before);
+
+    bytes[at..at + 64].copy_from_slice(&saved);
+    fs::write(&archive, &bytes).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
 }
 
 /// One stream only: xz archives concatenated one after the other are
