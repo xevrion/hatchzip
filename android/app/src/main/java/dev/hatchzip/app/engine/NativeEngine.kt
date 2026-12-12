@@ -24,7 +24,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         fun init(stateDir: String): String
         fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
         fun plan(handle: Long, outputDir: String, password: String): String
-        fun start(handle: Long, outputDir: String, password: String): String
+        fun start(handle: Long, outputDir: String, password: String, outputTree: String): String
         fun progress(run: String): String
         fun cancel(run: String): String
         fun finish(run: String): String
@@ -44,7 +44,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
             Native.open(fd, documentUri, displayName, onPrimaryStorage)
         override fun plan(handle: Long, outputDir: String, password: String) = Native.plan(handle, outputDir, password)
-        override fun start(handle: Long, outputDir: String, password: String) = Native.start(handle, outputDir, password)
+        override fun start(handle: Long, outputDir: String, password: String, outputTree: String) =
+            Native.start(handle, outputDir, password, outputTree)
         override fun progress(run: String) = Native.progress(run)
         override fun cancel(run: String) = Native.cancel(run)
         override fun finish(run: String) = Native.finish(run)
@@ -107,11 +108,12 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
                 solidBlockBound = o.getBoolean("solidBlockBound"),
                 archiveKeptWhole = o.getBoolean("archiveKeptWhole"),
                 refusedNames = o.getJSONArray("refusedNames").strings(),
+                keptForOtherVolume = o.optBoolean("keptForOtherVolume", false),
             )
         }
 
-    override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> =
-        call({ calls.start(archive.id, outputDir, password.orEmpty()) }) { ok -> RunId(ok as String) }
+    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?): EngineResult<RunId> =
+        call({ calls.start(archive.id, outputDir, password.orEmpty(), outputTreeUri.orEmpty()) }) { ok -> RunId(ok as String) }
 
     override fun progress(run: RunId): Progress =
         when (val r = call({ calls.progress(run.id) }) { ok -> progressOf(ok as JSONObject) }) {
@@ -218,6 +220,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         inPlace = o.optBoolean("inPlace", false),
         treeUri = if (o.isNull("treeUri")) null else o.optString("treeUri"),
         partNames = o.optJSONArray("partNames")?.strings() ?: emptyList(),
+        outputTreeUri = if (o.isNull("outputTreeUri")) null else o.optString("outputTreeUri"),
     )
 
     private fun JSONArray.strings() = List(length()) { getString(it) }

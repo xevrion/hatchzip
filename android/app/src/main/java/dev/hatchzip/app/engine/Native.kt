@@ -19,7 +19,8 @@ internal object Native {
     /** [password] is "" for none. */
     @JvmStatic external fun plan(handle: Long, outputDir: String, password: String): String
 
-    @JvmStatic external fun start(handle: Long, outputDir: String, password: String): String
+    /** [password] and [outputTree] are "" for none. */
+    @JvmStatic external fun start(handle: Long, outputDir: String, password: String, outputTree: String): String
 
     @JvmStatic external fun progress(run: String): String
 

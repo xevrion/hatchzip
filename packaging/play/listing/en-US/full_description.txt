@@ -5,7 +5,7 @@ Extracting an archive normally needs free space for the archive and for everythi
 How it works
 - Pick an archive with Android's own file picker.
 - HatchZip checks the free space and tells you whether the files will fit before it changes anything.
-- Tap Extract. The files go into Download/HatchZip, in a folder named after the archive.
+- Tap Extract. The files go into Download/HatchZip, or a folder you choose on your phone or SD card, in a folder named after the archive.
 - Pause at any time. If Android closes the app or the phone restarts, open HatchZip again and choose Continue to pick up where it stopped, or Restore to turn the half-extracted archive back into a normal archive holding the files that are still in it.
 
 Formats
@@ -14,13 +14,12 @@ Formats
 
 Not in this version
 - RAR archives.
-- Extracting to a folder other than Download/HatchZip, or to an SD card.
 - Opening an archive from another app through Open with or Share.
 - Extracting several archives at once.
 - Languages other than English.
 
 Permissions and privacy
-- No storage permission and no All files access. HatchZip opens only the archive you pick, through Android's file picker, and writes only to Download/HatchZip.
+- No storage permission and no All files access. HatchZip opens only the archive you pick, through Android's file picker, and writes only to Download/HatchZip or a folder you choose in Android's folder picker.
 - No internet permission. The app cannot connect to any network, so nothing you extract leaves your phone.
 - No ads, no accounts, no analytics.
 - It asks to show a notification, so you can see progress and pause while the screen is off.

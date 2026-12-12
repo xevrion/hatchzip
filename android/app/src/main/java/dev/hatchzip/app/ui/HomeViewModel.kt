@@ -76,7 +76,7 @@ class OrphanGrants(private val engine: Engine, private val grants: Grants) {
     @Synchronized
     fun sweepOnce() {
         if (done) return
-        grants.keepOnly(engine.listRuns().map { it.grantUri }.toSet())
+        grants.keepOnly(engine.listRuns().flatMap { it.grantUris }.toSet())
         done = true
     }
 }
@@ -141,10 +141,16 @@ class HomeViewModel(
      * volumes again through the folder grant it kept.
      */
     fun open(uri: String, takeGrant: Boolean, continuing: Boolean) {
-        val set = _state.value.runs.firstOrNull { continuing && it.documentUri == uri && it.treeUri != null }
+        val run = _state.value.runs.firstOrNull { continuing && it.documentUri == uri }
+        // A run that goes on writes through the output folder grant it began with.
+        val outputTree = run?.outputTreeUri
         openWith {
-            if (set != null) return@openWith openFromFolder(set.treeUri!!, set.displayName, set.partNames, continuing = true)
-            val picked = documents.open(uri, takeGrant, continuing)
+            val set = run?.takeIf { it.treeUri != null }
+            if (set != null) {
+                return@openWith openFromFolder(set.treeUri!!, set.displayName, set.partNames, continuing = true)
+                    .copy(outputTreeUri = outputTree)
+            }
+            val picked = documents.open(uri, takeGrant, continuing).copy(outputTreeUri = outputTree)
             if (!continuing && isMisnamedSplitZipPart(picked.displayName)) {
                 documents.discard(picked)
                 throw OpenFailed(R.string.split_bad_zip_name)
@@ -211,7 +217,8 @@ class HomeViewModel(
         // A split set is found again through its folder grant, as open does.
         if (run.inPlace || run.treeUri != null) return open(run.documentUri, takeGrant = false, continuing = true)
         openWith(onFail = { dropProgress(run, R.string.home_unreadable_dropped) }) {
-            documents.openReadOnly(run.documentUri).copy(continuing = true, sharedReadOnly = false)
+            documents.openReadOnly(run.documentUri)
+                .copy(continuing = true, sharedReadOnly = false, outputTreeUri = run.outputTreeUri)
         }
     }
 
@@ -250,7 +257,7 @@ class HomeViewModel(
                     } else {
                         pending = picked
                         // Until the Check screen lets go of it (CheckViewModel.onCleared).
-                        GrantsInUse.hold(picked.grantUri)
+                        picked.grantUris.forEach(GrantsInUse::hold)
                         _state.update { it.copy(opening = false, opened = picked) }
                     }
                 }
@@ -271,7 +278,7 @@ class HomeViewModel(
             when (val attempt = withContext(io) { restoreOpen(run) }) {
                 is RestoreAttempt.Done -> when (val result = attempt.result) {
                     is EngineResult.Ok -> {
-                        withContext(io) { grants.releaseUnlessARunHolds(run.grantUri, engine) }
+                        withContext(io) { grants.releaseUnlessARunHolds(run.grantUris, engine) }
                         val message = when (result.value) {
                             Restored.Rebuilt -> Message.Text(R.string.home_restored, listOf(run.displayName))
                             Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName))
@@ -310,7 +317,7 @@ class HomeViewModel(
         val result = withContext(io) { engine.forget(run.run) }
         val message = when (result) {
             is EngineResult.Ok -> {
-                withContext(io) { grants.releaseUnlessARunHolds(run.grantUri, engine) }
+                withContext(io) { grants.releaseUnlessARunHolds(run.grantUris, engine) }
                 if (why == null) {
                     Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
                 } else {
@@ -336,7 +343,7 @@ class HomeViewModel(
      */
     private fun settleFinished(run: UnfinishedRun): Boolean {
         if (engine.finish(run.run) is EngineResult.Err) return false
-        grants.releaseUnlessARunHolds(run.grantUri, engine)
+        grants.releaseUnlessARunHolds(run.grantUris, engine)
         if (!run.started) {
             _state.update {
                 it.copy(message = Message.Text(R.string.home_closed_before_start, listOf(run.displayName)))
@@ -414,7 +421,7 @@ class HomeViewModel(
         synchronized(lock) {
             cleared = true
             pending?.let {
-                GrantsInUse.letGo(it.grantUri)
+                it.grantUris.forEach(GrantsInUse::letGo)
                 documents.discard(it)
             }
             pending = null

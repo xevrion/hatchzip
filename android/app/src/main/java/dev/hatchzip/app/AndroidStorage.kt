@@ -142,6 +142,35 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         return Folder(files, taken)
     }
 
+    override fun takeFolder(treeUri: String): ChosenFolder? {
+        val tree = Uri.parse(treeUri)
+        val taken = GRANT_READ_WRITE and heldModes(tree).inv()
+        try {
+            resolver.takePersistableUriPermission(tree, GRANT_READ_WRITE)
+        } catch (_: SecurityException) {
+            return null
+        }
+        val path = treeFolderPath(
+            tree.authority,
+            DocumentsContract.getTreeDocumentId(tree),
+            Environment.getExternalStorageDirectory().path,
+        )
+        // The engine writes by path, which scoped storage allows in some
+        // folders and not others; trying is the only way to know.
+        if (path == null || !createsFiles(File(path))) {
+            if (taken != 0) grants.release(treeUri, taken)
+            return null
+        }
+        return ChosenFolder(treeUri, path, taken)
+    }
+
+    private fun createsFiles(dir: File): Boolean = try {
+        val probe = File(dir, ".hatchzip-probe-${System.nanoTime()}")
+        probe.createNewFile().also { probe.delete() }
+    } catch (_: Exception) {
+        false
+    }
+
     override fun openSet(
         treeUri: String,
         parts: List<Pair<String, String?>>,

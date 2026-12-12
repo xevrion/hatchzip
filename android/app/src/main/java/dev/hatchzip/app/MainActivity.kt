@@ -169,7 +169,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         if (homeState.opened == null) return@LaunchedEffect
         val picked = homeVm.takeOpened() ?: return@LaunchedEffect
         val entry = nav.push(Screen.Check(picked))
-        ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs) })[CheckViewModel::class.java]
+        ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs, app.documents) })[CheckViewModel::class.java]
     }
 
     LaunchedEffect(shared) {
@@ -211,12 +211,18 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         Screen.LicenseTexts -> LicenseTextsScreen()
         is Screen.Check -> {
             val vm: CheckViewModel = viewModel(top) {
-                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs)
+                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs, app.documents)
             }
             val state by vm.state.collectAsStateWithLifecycle()
+            // Another output folder than Download/HatchZip, through a grant of its own.
+            val outputPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                vm.folderChosen(uri?.toString())
+            }
             CheckScreen(
                 state = state,
                 onPassword = vm::submitPassword,
+                onChooseFolder = { if (vm.choosingFolder()) outputPicker.launch(null) },
+                onDefaultFolder = vm::useDefaultFolder,
                 onExtract = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

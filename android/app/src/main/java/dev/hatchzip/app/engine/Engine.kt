@@ -42,9 +42,16 @@ interface Engine {
      * or continues an unfinished run, which keeps the folder it started in.
      * [password] is proved again before anything is written. The engine
      * never writes it down, so continuing a run after the app was killed
-     * needs it again.
+     * needs it again. [outputTreeUri] is the grant on a folder the person
+     * chose for the output, recorded with the run until it ends; null for
+     * the default folder in Download.
      */
-    fun start(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<RunId>
+    fun start(
+        archive: ArchiveHandle,
+        outputDir: String,
+        password: String? = null,
+        outputTreeUri: String? = null,
+    ): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */
     fun progress(run: RunId): Progress
@@ -162,6 +169,12 @@ data class SpacePlan(
     val archiveKeptWhole: Boolean = false,
     /** The first names Android refuses; when not empty, nothing can be extracted. */
     val refusedNames: List<String> = emptyList(),
+    /**
+     * The output folder is on another volume than the archive (an SD card),
+     * where cutting the archive frees nothing: it is kept, and the space
+     * needed is for every file.
+     */
+    val keptForOtherVolume: Boolean = false,
 ) {
     val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
 
@@ -219,9 +232,14 @@ data class UnfinishedRun(
     /** For a split set, the folder grant its volumes are found through again, and every volume's name. */
     val treeUri: String? = null,
     val partNames: List<String> = emptyList(),
+    /** The grant on the output folder the person chose; null for the default one. */
+    val outputTreeUri: String? = null,
 ) {
     /** The persisted grant this run holds: the folder's for a split set. */
     val grantUri: String get() = treeUri ?: documentUri
+
+    /** Every persisted grant this run holds: the archive's, and the output folder's if one was chosen. */
+    val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
 }
 
 /** How [Engine.restore] ended. */

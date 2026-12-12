@@ -41,6 +41,7 @@ class FakeEngine(
         val name: String,
         val outputDir: String,
         val total: Long,
+        val outputTreeUri: String? = null,
     ) {
         var state = RunState.Paused
         var base = 0L
@@ -92,10 +93,10 @@ class FakeEngine(
         )
     }
 
-    override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> = synchronized(lock) {
+    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?): EngineResult<RunId> = synchronized(lock) {
         val a = archives[archive.id] ?: return unknownArchive()
         passwordRefusal(a, password)?.let { return it }
-        val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputDir), a.size)
+        val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputDir), a.size, outputTreeUri)
             .also { runs[it.id.id] = it }
         if (run.state == RunState.Running) return err(ErrorKind.Internal, "This run is already going")
         run.state = RunState.Running
@@ -156,7 +157,7 @@ class FakeEngine(
     override fun listRuns(): List<UnfinishedRun> = synchronized(lock) {
         runs.values.onEach { doneOf(it) }
             .filter { it.state != RunState.Finished }
-            .map { UnfinishedRun(it.id, it.name, it.uri, it.outputDir, doneOf(it), it.total) }
+            .map { UnfinishedRun(it.id, it.name, it.uri, it.outputDir, doneOf(it), it.total, outputTreeUri = it.outputTreeUri) }
     }
 
     override fun restore(run: RunId): EngineResult<Restored> = synchronized(lock) {
@@ -203,7 +204,7 @@ class FakeEngine(
         val file = records ?: return
         savedAt = clock()
         val text = runs.values.joinToString("") { r ->
-            listOf(r.id.id, r.uri, r.name, r.outputDir, r.total.toString(), doneOf(r).toString(), r.state.name)
+            listOf(r.id.id, r.uri, r.name, r.outputDir, r.total.toString(), doneOf(r).toString(), r.state.name, r.outputTreeUri.orEmpty())
                 .joinToString("\t") { URLEncoder.encode(it, "UTF-8") } + "\n"
         }
         val tmp = File(file.path + ".tmp")
@@ -216,8 +217,8 @@ class FakeEngine(
         val file = records?.takeIf { it.exists() } ?: return
         for (line in file.readLines()) {
             val f = line.split("\t").map { URLDecoder.decode(it, "UTF-8") }
-            if (f.size != 7) continue
-            val r = Run(RunId(f[0]), f[1], f[2], f[3], f[4].toLong())
+            if (f.size !in 7..8) continue
+            val r = Run(RunId(f[0]), f[1], f[2], f[3], f[4].toLong(), f.getOrNull(7)?.ifEmpty { null })
             r.base = f[5].toLong()
             r.state = RunState.valueOf(f[6]).let { if (it == RunState.Running) RunState.Paused else it }
             runs[r.id.id] = r

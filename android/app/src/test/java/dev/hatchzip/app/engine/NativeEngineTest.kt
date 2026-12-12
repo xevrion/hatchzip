@@ -15,7 +15,7 @@ class NativeEngineTest {
         override fun plan(handle: Long, outputParent: String, password: String) =
             """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
                 """"archiveKeptWhole":false,"refusedNames":["CON"]}}"""
-        override fun start(handle: Long, outputParent: String, password: String) = """{"ok":"00ff00ff00ff00ff"}"""
+        override fun start(handle: Long, outputParent: String, password: String, outputTree: String) = """{"ok":"00ff00ff00ff00ff"}"""
         override fun progress(run: String) =
             """{"ok":{"state":"Paused","bytesDone":1,"bytesTotal":2,"filesDone":3,"filesTotal":4,""" +
                 """"bytesFreed":5,"error":null}}"""
@@ -65,7 +65,7 @@ class NativeEngineTest {
                 return """{"err":{"kind":"PasswordNeeded","message":"this archive is password protected"}}"""
             }
 
-            override fun start(handle: Long, outputParent: String, password: String): String {
+            override fun start(handle: Long, outputParent: String, password: String, outputTree: String): String {
                 seen += password
                 return """{"err":{"kind":"WrongPassword","message":"incorrect password"}}"""
             }
@@ -157,7 +157,7 @@ class NativeEngineTest {
     @Test
     fun anUnexpectedShapeOrStateIsNotACrash() {
         val engine = NativeEngine(object : Canned() {
-            override fun start(handle: Long, outputParent: String, password: String) = """{"ok":{"not":"a string"}}"""
+            override fun start(handle: Long, outputParent: String, password: String, outputTree: String) = """{"ok":{"not":"a string"}}"""
             override fun progress(run: String) =
                 """{"ok":{"state":"Exploded","bytesDone":1,"bytesTotal":2,"filesDone":0,"filesTotal":4,""" +
                     """"bytesFreed":0,"error":null}}"""

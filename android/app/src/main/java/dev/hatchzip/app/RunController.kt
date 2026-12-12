@@ -74,10 +74,10 @@ class RunController(
         // its pause was seen) replaces its poll, which gives back the
         // archive handle it held.
         synchronized(polls) {
-            GrantsInUse.hold(run.grantUri)
+            run.grantUris.forEach(GrantsInUse::hold)
             polls.remove(run.run)?.let { (job, old) ->
                 job.cancel()
-                GrantsInUse.letGo(old.grantUri)
+                old.grantUris.forEach(GrantsInUse::letGo)
                 if (old.archive != run.archive) scope.launch(io + NonCancellable) { engine.release(old.archive) }
             }
             _state.value = ActiveRun(run, Progress(RunState.Running, 0, 0, 0, 0, 0))
@@ -118,7 +118,7 @@ class RunController(
     }
 
     private fun settle(run: StartedRun, p: Progress) {
-        if (p.state != RunState.Running) GrantsInUse.letGo(run.grantUri)
+        if (p.state != RunState.Running) run.grantUris.forEach(GrantsInUse::letGo)
         when (p.state) {
             RunState.Finished -> {
                 // The engine stops at an emptied archive. The document goes
@@ -144,8 +144,8 @@ class RunController(
                 engine.release(run.archive)
                 val r = engine.finish(run.run)
                 if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = Message.Failed(r.error)) else it }
-                // A split set's folder grant goes with the run.
-                grants.releaseUnlessARunHolds(run.grantUri, engine)
+                // A split set's folder grant and a chosen output folder's go with the run.
+                grants.releaseUnlessARunHolds(run.grantUris, engine)
                 scan(filesUnder(run.outputDir))
             }
             // A failed or paused run keeps its journal and its grant, so it

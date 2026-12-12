@@ -33,6 +33,10 @@
     <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
     <string name="check_kept_whole">This archive stays whole until the end.</string>
     <string name="check_kept_shared">The app that shared this archive only lets HatchZip read it, so the archive is kept.</string>
+    <string name="check_choose_folder">Choose another folder</string>
+    <string name="check_default_folder">Use Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip can\'t create files in that folder, so the output stays where it was. Choose a folder on this phone or its SD card, such as one inside Download or Documents.</string>
+    <string name="check_kept_other_volume">The output folder is on other storage than the archive, where cutting the archive would free nothing. So the archive is kept, and the space needed is room for every file.</string>
     <string name="action_extract">Extract</string>
     <string name="check_fits">Fits</string>
     <string name="check_needs_more">Needs %1$s more</string>

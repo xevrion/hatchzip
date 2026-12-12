@@ -54,10 +54,42 @@ data class PickedArchive(
     val set: PickedSet? = null,
     /** Where the document is under /storage/emulated, when it is on shared storage ([sharedPath]). */
     val sharedPath: String? = null,
+    /** For a run being continued, the grant on the output folder it began with, if one was chosen. */
+    val outputTreeUri: String? = null,
 ) {
     /** The persisted grant this pick holds: the folder's for a split set. */
     val grantUri: String get() = set?.treeUri ?: uri
+
+    /** Every persisted grant this pick holds: [grantUri], and a continued run's output folder. */
+    val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
 }
+
+/**
+ * An output folder the person chose with ACTION_OPEN_DOCUMENT_TREE: the
+ * grant on [treeUri], which the run holds until it ends, and the [path] the
+ * engine writes to. [grantModesTaken] are the modes this choice took, given
+ * back if no run takes the folder.
+ */
+data class ChosenFolder(val treeUri: String, val path: String, val grantModesTaken: Int)
+
+/**
+ * The path of the folder a tree grant names, for the engine, which writes
+ * by path: only folders of the phone's own storage provider have one,
+ * `/storage/emulated/0/...` ([primaryRoot]) for the phone's storage and
+ * `/storage/<volume>/...` for an SD card or USB drive. Null for any other
+ * provider (a cloud drive), which has no path to write to.
+ */
+fun treeFolderPath(authority: String?, treeDocumentId: String, primaryRoot: String): String? {
+    if (authority != EXTERNAL_STORAGE) return null
+    val volume = treeDocumentId.substringBefore(':', "")
+    val rel = treeDocumentId.substringAfter(':', "").trim('/')
+    if (volume.isEmpty() || '/' in volume || volume == "." || volume == "..") return null
+    if (rel.split('/').any { it == "." || it == ".." }) return null
+    val root = if (volume == "primary") primaryRoot.trimEnd('/') else "/storage/$volume"
+    return if (rel.isEmpty()) root else "$root/$rel"
+}
+
+private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
 
 data class PickedSet(val treeUri: String, val later: List<SetPart>)
 
@@ -67,7 +99,20 @@ data class PickedSet(val treeUri: String, val later: List<SetPart>)
  * that folder's grant.
  */
 fun Grants.releaseUnlessARunHolds(uri: String, engine: Engine) {
-    if (!GrantsInUse.holds(uri) && engine.listRuns().none { it.grantUri == uri }) release(uri)
+    if (!GrantsInUse.holds(uri) && engine.listRuns().none { uri in it.grantUris }) release(uri)
+}
+
+/** [releaseUnlessARunHolds] for every grant a run that ended held. */
+fun Grants.releaseUnlessARunHolds(uris: List<String>, engine: Engine) = uris.forEach { releaseUnlessARunHolds(it, engine) }
+
+/**
+ * Gives back the modes [chosen] took on an output folder no run took, or
+ * none if a run or a screen still uses that folder.
+ */
+fun Grants.releaseChosen(chosen: ChosenFolder, engine: Engine) {
+    if (chosen.grantModesTaken == 0 || GrantsInUse.holds(chosen.treeUri)) return
+    if (engine.listRuns().any { chosen.treeUri in it.grantUris }) return
+    release(chosen.treeUri, chosen.grantModesTaken)
 }
 
 /**
@@ -173,6 +218,13 @@ interface DocumentOpener {
      */
     fun listFolder(treeUri: String, takeGrant: Boolean): Folder =
         error("split archives are not supported here")
+
+    /**
+     * Takes the grant on the folder [treeUri] names for the output, and
+     * checks the app can create files in it by path. Null, with any grant
+     * it took given back, when the folder has no path or refuses files.
+     */
+    fun takeFolder(treeUri: String): ChosenFolder? = null
 
     /**
      * Opens the volumes of a split set "rw", first to last: [parts] maps each
