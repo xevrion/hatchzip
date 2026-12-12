@@ -55,8 +55,17 @@ impl fmt::Display for Sha512Sum {
 fn from_hex<const N: usize>(text: &str, kind: &str) -> Result<[u8; N]> {
     let text = text.trim();
     if text.len() != 2 * N || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        // A SHA-512 where a SHA-256 was asked for is a common mix-up, and
+        // the checksum file next to the archive takes either.
+        let sha512 = N == 32 && text.len() == 128 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        let hint = if sha512 {
+            ". It is a SHA-512, which is checked when saved next to the archive \
+             as ARCHIVE.sha512 (the archive's name followed by .sha512)"
+        } else {
+            ""
+        };
         bail!(
-            "a {kind} is {} hexadecimal digits, and {text:?} is not",
+            "a {kind} is {} hexadecimal digits, and \"{text}\" is not{hint}",
             2 * N
         );
     }
@@ -446,6 +455,43 @@ fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bad_hex_is_quoted_plainly() {
+        let error = "abc".parse::<Sha256Sum>().unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "a SHA-256 is 64 hexadecimal digits, and \"abc\" is not"
+        );
+        let error = "a\\b".parse::<Sha512Sum>().unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "a SHA-512 is 128 hexadecimal digits, and \"a\\b\" is not"
+        );
+    }
+
+    #[test]
+    fn a_sha512_given_as_sha256_points_to_the_sidecar() {
+        let sha512 = "ab".repeat(64);
+        let error = sha512.parse::<Sha256Sum>().unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "a SHA-256 is 64 hexadecimal digits, and \"{sha512}\" is not. It is a \
+                 SHA-512, which is checked when saved next to the archive as \
+                 ARCHIVE.sha512 (the archive's name followed by .sha512)"
+            )
+        );
+        // Not every 128 characters are a SHA-512.
+        let error = "z"
+            .repeat(128)
+            .parse::<Sha256Sum>()
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("SHA-512"), "{error}");
+        // A SHA-512 is what Sha512Sum wants.
+        sha512.parse::<Sha512Sum>().unwrap();
+    }
 
     #[test]
     fn held_volume_sha256_survives_rename_and_replacement() {
