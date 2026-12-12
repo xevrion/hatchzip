@@ -217,6 +217,24 @@ impl Settings {
         }
     }
 
+    /// Where one compressed file (`game.img.xz`) goes whose own default,
+    /// the folder its archive is in, is `next_to`: straight into the chosen
+    /// default folder, not a folder named after the archive's.
+    pub fn output_for_file(&self, next_to: &Path) -> PathBuf {
+        self.default_folder()
+            .map_or_else(|| next_to.to_path_buf(), Path::to_path_buf)
+    }
+
+    /// [`Self::output_for`] or [`Self::output_for_file`], as `one_file`
+    /// says the archive extracts to.
+    pub fn output_for_archive(&self, next_to: &Path, one_file: bool) -> PathBuf {
+        if one_file {
+            self.output_for_file(next_to)
+        } else {
+            self.output_for(next_to)
+        }
+    }
+
     /// Where an archive goes whose own default, a folder named after it
     /// next to it, is `next_to`.
     pub fn output_for(&self, next_to: &Path) -> PathBuf {
@@ -620,6 +638,21 @@ mod tests {
         // Always in a folder, with none chosen yet: next to the archive.
         s.destination_folder = None;
         assert_eq!(s.output_for(next_to), next_to);
+    }
+
+    #[test]
+    fn one_compressed_file_goes_straight_into_the_default_folder() {
+        let next_to = Path::new("/home/me/Downloads");
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        assert_eq!(s.output_for_archive(next_to, true), next_to);
+        s.destination = Destination::Folder;
+        s.destination_folder = Some(dir.path().to_path_buf());
+        assert_eq!(s.output_for_archive(next_to, true), dir.path());
+        assert_eq!(
+            s.output_for_archive(next_to, false),
+            dir.path().join("Downloads")
+        );
     }
 
     #[test]

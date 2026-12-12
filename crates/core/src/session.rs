@@ -1193,8 +1193,10 @@ fn open_fresh(
             output
         }
         Output::Default => {
-            let output = default_output(job.storage.primary());
-            refuse_linked_default(&output)?;
+            let output = default_output_for(job.storage.primary(), job.format_name);
+            if !crate::archive::extracts_one_file(job.format_name) {
+                refuse_linked_default(&output)?;
+            }
             output
         }
     };
@@ -1275,7 +1277,8 @@ fn check_same_selection(journal: &Journal, given: &[PathBuf]) -> Result<()> {
 /// record the journal is never followed, whatever its format says: a
 /// planted one can claim to come from a release that kept no record.
 pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result<()> {
-    let default = default_output(primary);
+    let one_file = crate::archive::extracts_one_file(&journal.format);
+    let default = default_output_for(primary, &journal.format);
     let in_default = fsutil::same_path(&default, &journal.output);
     if let Some(o) = given.path()
         && !fsutil::same_path(&std::path::absolute(o)?, &journal.output)
@@ -1293,8 +1296,9 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
         crate::chosen::chose(primary, &journal.output)
     };
     if chosen {
-        // A folder the person names is theirs to choose, link or not.
-        if in_default && !named {
+        // A folder the person names is theirs to choose, link or not, and
+        // so is the folder the archive itself is in.
+        if in_default && !named && !one_file {
             refuse_linked_default(&default)?;
         }
         return Ok(());
@@ -1682,6 +1686,28 @@ pub fn retarget(job: &Job, out: &Path) -> Result<PathBuf> {
     check_collisions(job, &out)?;
     job.check_case(&out)?;
     Ok(out)
+}
+
+/// Where an archive of `format` at `primary` is extracted when nobody says:
+/// [`default_output`], except that one compressed file (`game.img.xz`) is
+/// written next to its archive, as `xz -d` writes it. A folder holding one
+/// file named almost like the folder would add nothing but a step. The
+/// file's own name is checked like any entry's: one already there is
+/// refused, or skipped, replaced or kept beside as asked.
+pub fn default_output_for(primary: &Path, format: &str) -> PathBuf {
+    if crate::archive::extracts_one_file(format) {
+        return match primary.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+    }
+    default_output(primary)
+}
+
+/// [`default_output_for`] with the format read from the file's signature,
+/// for a front end that names the folder before the archive is opened.
+pub fn default_output_detected(primary: &Path) -> PathBuf {
+    default_output_for(primary, crate::archive::detect(primary).unwrap_or_default())
 }
 
 /// `game.zip`, `game.7z.001`, `game.tar.gz`, `game.part1.rar` and `game.z01`
@@ -2578,6 +2604,26 @@ mod tests {
         assert!(check_spelling(out, &out.join("Src/Makefile"), &mut listed).is_ok());
         // HFS+ hands back the decomposed form of what was created composed.
         assert!(check_spelling(out, &out.join("Src/cafe\u{301}.txt"), &mut listed).is_ok());
+    }
+
+    /// One compressed file goes next to its archive; a tar under the same
+    /// kind of name, and every other archive, gets a folder of its own.
+    #[test]
+    fn one_compressed_file_is_extracted_next_to_its_archive() {
+        let dl = Path::new("/home/me/dl");
+        let at = |n: &str, f: &str| default_output_for(&dl.join(n), f);
+        assert_eq!(at("game.img.xz", "xz"), dl);
+        assert_eq!(at("disk.iso.zst", "zst"), dl);
+        assert_eq!(at("dump.sql.gz", "gz"), dl);
+        assert_eq!(at("notes.bz2", "bz2"), dl);
+        assert_eq!(at("game.tar.gz", "tar.gz"), dl.join("game"));
+        assert_eq!(at("backup.xz", "tar.xz"), dl.join("backup.xz-extracted"));
+        assert_eq!(at("game.tar.xz", "tar.xz"), dl.join("game"));
+        assert_eq!(at("game.zip", "zip"), dl.join("game"));
+        assert_eq!(
+            default_output_for(Path::new("game.img.xz"), "xz"),
+            Path::new(".")
+        );
     }
 
     #[test]
