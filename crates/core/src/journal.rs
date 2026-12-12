@@ -707,10 +707,11 @@ impl HeldIdentity {
         // A crash between a journal save and the cut that follows leaves
         // the archive longer than the journal's length, never shorter. An
         // interrupted restore may have appended past it.
-        let (low, high) = if journal.done {
-            (0, original)
-        } else if journal.keep {
+        // A kept archive is never cut, finished or not.
+        let (low, high) = if journal.keep {
             (original, original)
+        } else if journal.done {
+            (0, original)
         } else if journal.restoring.is_some() {
             (journal.committed_len, u64::MAX)
         } else {
@@ -729,10 +730,10 @@ impl HeldIdentity {
         // once every unit is out, or while a compressed stream that starts
         // the archive is half extracted; the sample near the resume point
         // covers that one.
-        let unchanged = if journal.done {
-            0
-        } else if journal.keep {
+        let unchanged = if journal.keep {
             original
+        } else if journal.done {
+            0
         } else {
             let mut n = journal.committed_len;
             if let Some(r) = &journal.resume {
@@ -754,7 +755,7 @@ impl HeldIdentity {
             // Emptied after its last commit, as a run that gets to the end
             // leaves it: there is nothing left to compare, and nothing is
             // cut any more.
-            let emptied = journal.done && len < end;
+            let emptied = journal.done && !journal.keep && len < end;
             if !emptied {
                 if len < end {
                     return Err(not_it(format!(

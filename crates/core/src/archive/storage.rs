@@ -1078,6 +1078,16 @@ impl Storage {
         self.may_change()?;
         // Never by its name, which may now be another file's.
         if self.held {
+            // Emptying through the handle empties every name the file has,
+            // where deleting a name would leave the others. One made since
+            // the run began is someone's copy.
+            if let Some(other) = self.hard_linked() {
+                bail!(
+                    "{} has another hard link now, which emptying it would empty as well, so it \
+                     was left as it is. Delete it yourself if you no longer need it",
+                    other.display()
+                );
+            }
             let first = self.first_alone();
             platform::set_len_now(&first, 0)
                 .and_then(|()| first.sync_all())

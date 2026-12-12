@@ -821,13 +821,19 @@ fn a_held_journal_moved_on_before_the_lock_is_refused_under_it() {
 /// Crashes a held in-place ZIP run right after each journal save until the
 /// journal says every unit is out, which leaves the archive not yet emptied.
 fn crashed_after_the_last_commit(root: &Path, l: &Layout, bytes: &[u8]) {
+    crashed_after_the_last_commit_of(root, l, bytes, true);
+}
+
+fn crashed_after_the_last_commit_of(root: &Path, l: &Layout, bytes: &[u8], in_place: bool) {
     l.put_archive(bytes);
-    let env = [
+    let mut env = vec![
         ("HATCHZIP_BATCH_ENTRIES", "1"),
         ("HATCHZIP_CRASH_AT", "after-journal"),
         ("HATCHZIP_CRASH_AFTER", "0"),
-        ("HELD_IN_PLACE", "1"),
     ];
+    if in_place {
+        env.push(("HELD_IN_PLACE", "1"));
+    }
     for _ in 0..100 {
         let out = spawn(root, l, &env);
         if !l.name.exists() {
@@ -1651,4 +1657,68 @@ fn a_held_7z_restore_killed_after_writing_is_completed() {
         })
         .unwrap();
     assert!(back > 0 && back < files.len(), "{back} entries came back");
+}
+
+/// A kept archive is never cut, finished or not: past the last commit of a
+/// run that kept it, a file shorter than the archive was is not it.
+#[test]
+fn a_kept_held_run_past_its_last_commit_needs_the_whole_archive() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_after_the_last_commit_of(tmp.path(), &l, &bytes, false);
+    assert_eq!(fs::read(&l.away).unwrap(), bytes);
+    OpenOptions::new()
+        .write(true)
+        .open(&l.away)
+        .unwrap()
+        .set_len(bytes.len() as u64 - 1)
+        .unwrap();
+    assert_refused(tmp.path(), &l, &l.away.clone(), "its length is");
+}
+
+/// Emptying the archive at the end of a run empties every name it has. A
+/// second name made while the run went on is someone's copy: the archive is
+/// left as the last cut left it, and the copy keeps what is there.
+#[test]
+fn a_held_archive_linked_during_the_run_is_not_emptied() {
+    let files = files();
+    // A stub in front of the first entry, as a self-extractor has, which
+    // the last cut leaves for the emptying.
+    let stub = noise(4_096, 77);
+    let mut bytes = stub.clone();
+    bytes.extend(zip_bytes(&files));
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&bytes);
+    let file = open_and_move(&l);
+    let paths = l.paths();
+    let State::Fresh(job, out) =
+        open_held(&file, &l, &paths, Output::Named(l.out.clone()), true).unwrap()
+    else {
+        panic!("not fresh");
+    };
+    let journal = session::begin(&job, &paths, out, false, None).unwrap();
+    let link = tmp.path().join("elsewhere").join("second-name.bin");
+    fs::hard_link(&l.away, &link).unwrap();
+    let stop = AtomicBool::new(false);
+    let run = Run {
+        job,
+        journal,
+        paths,
+        stop: &stop,
+        progress: Progress {
+            on_bytes: Box::new(|_| {}),
+            on_commit: Box::new(|_| {}),
+        },
+        keep_free: 0,
+    };
+    let refused = run.execute().err().expect("the archive was emptied");
+    assert!(
+        format!("{refused:#}").contains("another hard link"),
+        "{refused:#}"
+    );
+    assert_tree(&l.out, &files);
+    assert_eq!(fs::read(&link).unwrap(), stub, "the copy was emptied");
 }
