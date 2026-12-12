@@ -1426,6 +1426,12 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     None
 }
 
+/// Whether an archive in `format` extracts to one file and nothing else: a
+/// compressed file that is not a tar, such as `game.img.xz`.
+pub fn extracts_one_file(format: &str) -> bool {
+    [tarxz::RAW, tarzst::RAW, targz::RAW, tarbz2::RAW].contains(&format)
+}
+
 /// Whether the parts of an archive in `format` can only be extracted from
 /// one folder: a tar, plain or compressed. See [`parts_in_one_folder`].
 pub fn parts_in_one_folder_only(format: &str) -> bool {

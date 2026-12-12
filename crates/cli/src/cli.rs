@@ -695,7 +695,7 @@ pub struct Target {
     /// For extract, - reads a tar or compressed tar from standard input
     #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
     pub archives: Vec<PathBuf>,
-    /// Destination folder [default: a folder named after the archive, next to it].
+    /// Destination folder [default: a folder named after the archive, next to it; for a single compressed file such as game.img.xz, the archive's own folder].
     /// With several archives, each one is extracted into this folder
     #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,

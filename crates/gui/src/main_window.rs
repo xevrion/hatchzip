@@ -308,6 +308,9 @@ struct App {
     /// Where a fresh archive goes next to itself, before the default
     /// destination in Settings applies.
     next_to: RefCell<PathBuf>,
+    /// The archive opened extracts to one file, which `next_to` is the
+    /// folder of, not a folder named after the archive.
+    one_file: Cell<bool>,
     /// The person picked this archive's folder with Browse, so a change of
     /// the default destination leaves it alone.
     output_chosen: Cell<bool>,
@@ -561,6 +564,7 @@ pub fn build(
         selected_run: Cell::new(false),
         output: RefCell::new(PathBuf::new()),
         next_to: RefCell::new(PathBuf::new()),
+        one_file: Cell::new(false),
         output_chosen: Cell::new(false),
         keep_free: Cell::new(settings.keep_free),
         job: RefCell::default(),
@@ -1142,9 +1146,17 @@ impl App {
         self.selected_run.set(loaded.selected);
         // A half-extracted archive goes on where it started, and a fresh
         // one where the person sent it before its names were read again.
+        let one_file = loaded
+            .job
+            .as_ref()
+            .is_some_and(|j| hatchzip_core::archive::extracts_one_file(j.format_name));
+        self.one_file.set(one_file);
         let output = match loaded.mode {
             Mode::Fresh if self.output_chosen.get() => self.output.borrow().clone(),
-            Mode::Fresh => self.settings.borrow().output_for(&loaded.output),
+            Mode::Fresh => self
+                .settings
+                .borrow()
+                .output_for_archive(&loaded.output, one_file),
             _ => loaded.output.clone(),
         };
         ui.set_output(output.display().to_string().into());
@@ -1564,7 +1576,10 @@ impl App {
         {
             return;
         }
-        let output = self.settings.borrow().output_for(&self.next_to.borrow());
+        let output = self
+            .settings
+            .borrow()
+            .output_for_archive(&self.next_to.borrow(), self.one_file.get());
         ui.set_output(output.display().to_string().into());
         *self.output.borrow_mut() = output;
         self.refresh_plan();
