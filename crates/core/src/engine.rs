@@ -5625,7 +5625,7 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        match hard_link(&target, &path) {
+        match hard_link(out, link) {
             Ok(()) => {}
             // A file appeared at the path after the check above. Falling
             // back to a copy would replace it, so this is refused instead.
@@ -5636,6 +5636,17 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                          in place. Run again",
                         path.display()
                     )
+                });
+            }
+            // A folder on the way that is no longer a folder, or any other
+            // real failure: a copy made through the path would read
+            // whatever is there now.
+            Err(e)
+                if !platform::no_hard_links(&e)
+                    && test_knob("HATCHZIP_NO_HARD_LINKS").is_none() =>
+            {
+                return Err(e).with_context(|| {
+                    format!("linking {} to {}", path.display(), target.display())
                 });
             }
             // FAT32 and exFAT have no hard links; a copy is the next best
@@ -5705,12 +5716,14 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
 }
 
 /// Lets the tests take the copy that FAT32 and exFAT get instead of a hard
-/// link on a drive that has them.
-fn hard_link(target: &Path, path: &Path) -> io::Result<()> {
+/// link on a drive that has them. The link is made through the folders as
+/// walked from `out`, so one swapped for a link after [`link_on_the_way`]
+/// looked cannot send it elsewhere.
+fn hard_link(out: &Path, link: &Link) -> io::Result<()> {
     if test_knob("HATCHZIP_NO_HARD_LINKS").is_some() {
         return Err(io::Error::other("simulated: no hard links on this drive"));
     }
-    fs::hard_link(target, path)
+    platform::hard_link_beneath(out, &link.target, &link.path)
 }
 
 /// Makes a symbolic link where nothing is, and replaces nothing: the way a

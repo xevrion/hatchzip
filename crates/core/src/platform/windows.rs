@@ -404,6 +404,20 @@ pub fn names(path: &Path, _meta: &fs::Metadata) -> io::Result<u64> {
     Ok(info.nNumberOfLinks.into())
 }
 
+/// Whether a failed hard link may fall back to a copy. Every error but an
+/// existing name always has here: FAT and exFAT drives fail in more than
+/// one way.
+pub fn no_hard_links(_e: &io::Error) -> bool {
+    true
+}
+
+/// Makes `out/link` a hard link to `out/target`. The engine has already
+/// refused a link on either path; Windows has no call that links through
+/// folder handles.
+pub fn hard_link_beneath(out: &Path, target: &Path, link: &Path) -> io::Result<()> {
+    fs::hard_link(out.join(target), out.join(link))
+}
+
 /// Removes the file or link `name` (components joined by `/`) below `root`
 /// if it is still what `compared` describes. The handle whose identity is
 /// checked is the one the removal goes through, so nothing put at the path
