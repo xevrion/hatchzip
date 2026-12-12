@@ -235,6 +235,21 @@ A single-block file (`xz -T1`) has no restart point except its start, and nothin
 
 libzstd keeps all of this in an opaque `ZSTD_DCtx` with no way to save or restore it. `ruzstd` holds exactly these pieces in `DecoderScratch`, but it is crate-private, so going inside a frame needs a ruzstd fork with save and load; its decoding speed against libzstd is not measured. The `Walker`'s tar half is the shared one; the decoder half is the `ZstdFeed` in `tarzst.rs`, and the journal's `StreamPoint` carries the `zstd` codec tag.
 
+## Formats not supported yet
+
+HatchZip recognises a format by its signature, not by its file name. A file with no signature it knows is read as a ZIP, so these formats are refused with the ZIP reader's message. Checked with `hatchzip check` 0.1.14 on macOS 27.0, on samples made with `hdiutil` and `lz4` 1.11.1; `check` exits with status 1 and prints:
+
+```text
+error: this is not a ZIP archive HatchZip can read: invalid Zip archive: Could not find EOCD
+```
+
+| Format | What HatchZip does | A tool that extracts it |
+|---|---|---|
+| `.dmg` | Refused with the message above (image made with `hdiutil create -format UDZO`). Research on support is in [Disk images (.dmg)](dmg.md). | 7-Zip (`7zz x`, checked with 7-Zip 26.05), or `hdiutil attach` on macOS. |
+| `.iso` | Refused with the message above (image made with `hdiutil makehybrid -iso -joliet`). | 7-Zip (`7zz x`, checked with 7-Zip 26.05). |
+| `.cab` | Not checked: no tool that writes a cabinet file was installed. | 7-Zip lists Cab among the formats it reads (`7zz i`); not checked on a sample. |
+| `.lz4` (a plain file, not `.tar.lz4`) | Refused with the message above. | `lz4 -d`. |
+
 ## Dependency licenses
 
 All candidate crates are permissive: zip (MIT), flate2 (MIT or Apache), zlib-rs and libz-rs-sys (Zlib), zstd and zstd-safe (BSD-3), ruzstd (MIT), lzma-rust2 (Apache-2.0), liblzma (MIT or Apache, building only the 0BSD liblzma sources), sevenz-rust2 (Apache-2.0), lz4_flex (MIT), brotli (BSD-3-Clause and MIT), brotli-decompressor (BSD-3-Clause or MIT), zesven (MIT or Apache), tar (MIT or Apache), bzip2 and libbz2-rs-sys (MIT or Apache), encoding_rs ((Apache-2.0 or MIT) and BSD-3-Clause). No GPL-only, LGPL-only or non-commercial terms appear in any dependency tree.
