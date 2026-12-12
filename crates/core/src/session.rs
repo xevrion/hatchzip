@@ -34,7 +34,7 @@ pub fn front_end_deletes_archives() {
     DELETES_ARCHIVES.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn deletes_archives() -> bool {
+pub(crate) fn deletes_archives() -> bool {
     DELETES_ARCHIVES.load(std::sync::atomic::Ordering::Relaxed)
 }
 

@@ -90,6 +90,15 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         );
     }
     let (journal, tail) = Journal::load(&paths)?;
+    // Only the front end that started it knows the archive is its to delete;
+    // anything else would put back a file that front end holds open.
+    if journal.leave_archive && !session::deletes_archives() {
+        bail!(
+            "{} is being extracted by the app that started it, which deletes the archive \
+             itself. Continue or finish the extraction in that app. Nothing was modified",
+            primary.display()
+        );
+    }
     if journal.shared {
         bail!(
             "{} is being put back into {} by `hatchzip pack --restore`. Run `hatchzip pack \

@@ -4705,6 +4705,9 @@ impl Run<'_> {
             storage.cut_to(0).context("emptying the archive")?;
             storage.sync_first().context("emptying the archive")?;
             drop(storage);
+            // Every unit is committed by now; an archive with none never
+            // commits, so nothing said so yet.
+            journal.done = true;
             return mark_emptied(&mut journal, &paths).map(|()| done);
         }
         // What is left is at most a self-extractor stub in front of the
@@ -4737,8 +4740,11 @@ fn empty_archive(journal: &Journal, file: &File) -> Result<()> {
 /// Journals that every entry is out and the archive holds nothing, which
 /// ends a run left to its front end; see [`finish_emptied`].
 fn mark_emptied(journal: &mut Journal, paths: &Paths) -> Result<()> {
-    // An archive with no entries commits nothing, so nothing said so yet.
-    journal.done = true;
+    // Only a run with every entry out is complete; its callers make sure,
+    // and this is the last line.
+    if !journal.done {
+        bail!("the extraction has entries left to extract, so it is not emptied");
+    }
     journal.emptied = true;
     journal.save(paths)?;
     crash_point("after-emptied");
@@ -4750,14 +4756,7 @@ fn mark_emptied(journal: &mut Journal, paths: &Paths) -> Result<()> {
 /// in the same order as any other run. An archive still at its name may be
 /// left, but only with nothing in it.
 pub fn finish_emptied(paths: &Paths) -> Result<()> {
-    let (journal, _) = Journal::load(paths)?;
-    if !journal.emptied {
-        bail!(
-            "the extraction of {} is not emptied, so it is not finished this way. Nothing was \
-             modified",
-            paths.archive.display()
-        );
-    }
+    let journal = load_emptied(paths)?;
     // Gone, or an empty file of its own at its name; anything else, or a
     // name that can't be looked at, is not the front end's deletion.
     for (part, _) in journal.active_parts() {
@@ -4779,6 +4778,37 @@ pub fn finish_emptied(paths: &Paths) -> Result<()> {
         }
     }
     paths.remove()
+}
+
+/// [`finish_emptied`] for a front end that holds the archive open, as an
+/// app holding only a descriptor does: `archive` is that file, and it must
+/// hold nothing. Its name is not looked at, since it may be another file by
+/// now.
+pub fn finish_emptied_held(paths: &Paths, archive: &File) -> Result<()> {
+    let journal = load_emptied(paths)?;
+    let len = archive
+        .metadata()
+        .context("checking the archive held open. Nothing was modified")?
+        .len();
+    if len > 0 {
+        bail!(
+            "{} still holds {len} bytes. Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    paths.remove()
+}
+
+fn load_emptied(paths: &Paths) -> Result<Journal> {
+    let (journal, _) = Journal::load(paths)?;
+    if !journal.emptied {
+        bail!(
+            "the extraction of {} is not emptied, so it is not finished this way. Nothing was \
+             modified",
+            paths.archive.display()
+        );
+    }
+    Ok(journal)
 }
 
 /// Checks that every file `batch` extracted is whole on disk under its final
@@ -5430,6 +5460,15 @@ pub fn finish_orphaned_leaving(
     if !journal.leave_archive {
         bail!(
             "the extraction of {} deletes its archive itself, so it is finished without one. \
+             Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    // Only a run with every entry out is finished; one with entries left
+    // still needs what the archive holds.
+    if !journal.done {
+        bail!(
+            "the extraction of {} has entries left to extract, so it is resumed, not finished. \
              Nothing was modified",
             journal.active_parts()[0].0.display()
         );
