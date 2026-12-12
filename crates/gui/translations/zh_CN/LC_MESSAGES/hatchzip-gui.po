@@ -76,6 +76,9 @@ msgstr "所有条目均已解压。"
 msgid "This archive is empty."
 msgstr "此压缩包为空。"
 
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "换用其他编码，文件名可能会以不同方式读取。选择一种编码，用它打开压缩包。"
+
 msgid "File name encoding"
 msgstr "文件名编码"
 

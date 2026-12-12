@@ -76,6 +76,9 @@ msgstr "सभी प्रविष्टियाँ एक्सट्रै�
 msgid "This archive is empty."
 msgstr "यह आर्काइव खाली है।"
 
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "किसी दूसरी एन्कोडिंग में फ़ाइल नाम अलग तरह से पढ़े जा सकते हैं। आर्काइव को उसके साथ खोलने के लिए एक चुनें।"
+
 msgid "File name encoding"
 msgstr "फ़ाइल नामों की एन्कोडिंग"
 

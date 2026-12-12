@@ -76,6 +76,9 @@ msgstr "Все элементы извлечены."
 msgid "This archive is empty."
 msgstr "Этот архив пуст."
 
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "В другой кодировке имена файлов могут читаться иначе. Выберите кодировку, чтобы открыть архив в ней."
+
 msgid "File name encoding"
 msgstr "Кодировка имён файлов"
 

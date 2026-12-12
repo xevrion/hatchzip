@@ -76,6 +76,9 @@ msgstr "Alla poster har packats upp."
 msgid "This archive is empty."
 msgstr "Arkivet är tomt."
 
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Filnamnen kan läsas annorlunda med en annan teckenkodning. Välj en för att öppna arkivet med den."
+
 msgid "File name encoding"
 msgstr "Teckenkodning för filnamn"
 

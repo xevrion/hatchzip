@@ -76,6 +76,9 @@ msgstr "Tüm öğeler çıkarıldı."
 msgid "This archive is empty."
 msgstr "Bu arşiv boş."
 
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Dosya adları başka bir kodlamayla farklı okunabilir. Arşivi onunla açmak için birini seçin."
+
 msgid "File name encoding"
 msgstr "Dosya adı kodlaması"
 

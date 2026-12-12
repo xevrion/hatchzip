@@ -239,12 +239,15 @@ fn units<R: Read + Seek>(
             && e.size() > 0
             && decoded.as_ref().is_some_and(|n| !n.ends_with('\\'))
         {
-            return Err(super::NameRefused(anyhow!(
-                "'{name}' is marked as a folder but holds {} bytes, and read this way its name \
+            return Err(super::NameRefused(
+                anyhow!(
+                    "'{name}' is marked as a folder but holds {} bytes, and read this way its name \
                  does not end like a folder's. Read the names in another encoding with \
                  --name-encoding. The archive was not modified",
-                e.size()
-            ))
+                    e.size()
+                ),
+                chosen,
+            )
             .into());
         }
         let is_dir = match raw.as_deref() {
@@ -284,7 +287,7 @@ fn units<R: Read + Seek>(
                     None => anyhow!(
                         "'{name}' would be written outside the destination folder; extraction refused"
                     ),
-                }))
+                }, chosen))
             })?;
         let kind = if is_dir {
             Kind::Dir

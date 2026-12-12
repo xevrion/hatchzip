@@ -654,6 +654,38 @@ export component MainWindow inherits Window {
             wrap: word-wrap;
             horizontal-alignment: center;
         }
+        // A ZIP's names refused as they were read: another encoding may
+        // read them as names that can be files here.
+        if root.names-index >= 0: Text {
+            text: @tr("The file names may read differently in another encoding. Pick one to open the archive with it.");
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if root.names-index >= 0: HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            // The list carries the same label, read once.
+            Text {
+                text: @tr("File name encoding");
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            // Browsing the list, with the arrow keys too, only moves the
+            // pick; Retry opens the archive with it, so the list stays here
+            // and keeps its focus until then.
+            ComboBox {
+                min-width: 240px;
+                accessible-label: @tr("File name encoding");
+                model: root.name-encodings;
+                current-index <=> root.names-index;
+            }
+            Button {
+                text: @tr("Retry");
+                clicked => {
+                    root.names-chosen(root.names-index);
+                }
+            }
+        }
         HorizontalLayout {
             alignment: center;
             padding-top: 6px;

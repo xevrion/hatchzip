@@ -1079,6 +1079,17 @@ impl App {
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
                 ui.set_error_detail("".into());
+                // Names refused as a ZIP's were read: the list goes under
+                // the error, so another reading can be tried. So it does
+                // after a pick that failed for another reason, such as a
+                // password prompt cancelled, to try again.
+                let refused = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<hatchzip_core::archive::NameRefused>())
+                    .and_then(|r| r.1)
+                    .or(self.names.get());
+                ui.set_names_index(names_index(refused));
+                ui.set_names_locked(false);
                 ui.set_screen(Screen::Error);
                 return;
             }
@@ -1150,6 +1161,12 @@ impl App {
         let (Some(names), Some(path)) = (picked, path) else {
             return;
         };
+        // Retry under the list on the error screen: open the archive again
+        // with the pick, the same one too, as after a cancelled prompt.
+        if ui.get_screen() == Screen::Error {
+            self.open_with(path, Some(names));
+            return;
+        }
         if self.mode.get() != Mode::Fresh
             || self.runner.running()
             || self.runner.task.borrow().is_some()

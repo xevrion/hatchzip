@@ -2777,6 +2777,7 @@ fn windows_end_to_end() {
         main_window_flow(scheme, tag);
         names_flow(scheme, tag);
         names_guards_flow();
+        names_refused_flow(scheme, tag);
         tree_accessibility_edges(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
@@ -3261,6 +3262,130 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
         .collect();
     written.sort();
     assert_eq!(written, as_gbk);
+    ui.hide().unwrap();
+}
+
+/// A ZIP whose names, read as detected, can't all be files: the error
+/// screen offers the encoding list at the reading that was refused, and
+/// Retry opens the archive with another. The Japanese names are detected as
+/// Shift JIS, where NEC's `87 54` and IBM's `FA 4A` are both `Ⅰ`, so two
+/// names become the same and are refused. GBK reads them as two different
+/// characters. Browsing the list, with the arrow keys too, keeps the error
+/// screen and the list on it until Retry.
+fn names_refused_flow(scheme: ColorScheme, tag: &str) {
+    slint::select_bundled_translation("en").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("refused.zip");
+    let (nec, ibm) = (b"\x87\x54.txt".to_vec(), b"\xfa\x4a.txt".to_vec());
+    legacy_zip(
+        &archive,
+        &[
+            shift_jis("日本語ファイル.txt"),
+            shift_jis("説明書.txt"),
+            nec.clone(),
+            ibm.clone(),
+        ],
+    );
+    let gbk = |raw: &[u8]| {
+        encoding_rs::GBK
+            .decode_without_bom_handling(raw)
+            .0
+            .into_owned()
+    };
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    ui.global::<Palette>().set_color_scheme(scheme);
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+    let w = ui.as_weak();
+    wait_until("the refusal", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(
+        ui.get_screen(),
+        Screen::Error,
+        "read as {}: {:?}",
+        ui.get_names_index(),
+        row_names(&ui)
+    );
+    assert!(
+        ui.get_error_text().contains("more than once"),
+        "{}",
+        ui.get_error_text()
+    );
+    // The list shows the reading the engine refused, which it says.
+    assert_eq!(ui.get_names_index(), 1);
+    let list = inside_window(&ui, "File name encoding");
+    assert_eq!(
+        list.accessible_value().as_deref(),
+        Some("Japanese (Shift JIS / CP932)")
+    );
+    assert_eq!(list.accessible_enabled(), Some(true));
+    shot(ui.window(), &format!("{tag}-names-refused-1-error"));
+
+    // A pick from the list, then the arrow keys, only move the pick.
+    let still_here = |ui: &MainWindow, index: i32| {
+        let start = Instant::now();
+        wait_until("a moment", move || {
+            start.elapsed() > Duration::from_millis(100)
+        });
+        assert_eq!(ui.get_screen(), Screen::Error);
+        assert_eq!(ui.get_names_index(), index);
+        inside_window(ui, "File name encoding");
+    };
+    pick_encoding(&ui, "Korean (EUC-KR / CP949)");
+    still_here(&ui, 4);
+    for index in [3, 2] {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::UpArrow.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::UpArrow.into(),
+        });
+        still_here(&ui, index);
+    }
+    assert_eq!(
+        inside_window(&ui, "File name encoding")
+            .accessible_value()
+            .as_deref(),
+        Some("Chinese Simplified (GBK)")
+    );
+
+    click_control(&ui, "Retry");
+    let w = ui.as_weak();
+    wait_until("the archive read as GBK", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 2);
+    let rows = row_names(&ui);
+    assert_ne!(gbk(&nec), gbk(&ibm));
+    assert!(
+        rows.contains(&gbk(&nec)) && rows.contains(&gbk(&ibm)),
+        "{rows:?}"
+    );
+    shot(ui.window(), &format!("{tag}-names-refused-2-opened"));
+
+    // The extraction reads the names as picked.
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(
+        ui.get_task().phase,
+        Phase::Done,
+        "{}",
+        ui.get_task().message
+    );
+    let out = dir.path().join("refused");
+    assert_eq!(std::fs::read(out.join(gbk(&nec))).unwrap(), nec);
+    assert_eq!(std::fs::read(out.join(gbk(&ibm))).unwrap(), ibm);
+    assert!(!archive.exists());
     ui.hide().unwrap();
 }
 

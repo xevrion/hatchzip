@@ -568,15 +568,18 @@ pub(crate) fn check_units(
                 return Err(archive::NameRefused(anyhow!(
                     "'{}' cannot be created at this location: {why}. The archive was not modified",
                     item.path.display()
-                ))
+                ), None)
                 .into());
             }
         }
         if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
-            return Err(archive::NameRefused(anyhow!(
-                "'{}' appears more than once in the archive; extraction refused",
-                item.path.display()
-            ))
+            return Err(archive::NameRefused(
+                anyhow!(
+                    "'{}' appears more than once in the archive; extraction refused",
+                    item.path.display()
+                ),
+                None,
+            )
             .into());
         }
     }
@@ -1036,7 +1039,8 @@ impl Job {
 
     fn build(storage: Arc<Storage>, opened: archive::Opened, top: u64) -> Result<Self> {
         let mut units = opened.units;
-        check_units(&mut units, storage.original_len(), opened.tail_start, top)?;
+        check_units(&mut units, storage.original_len(), opened.tail_start, top)
+            .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
         Ok(Self {
             storage,
             format_name: opened.name,
@@ -1380,7 +1384,8 @@ impl Job {
     /// entries it has extracted, and one an older release started on has to
     /// stay resumable and restorable.
     fn check_layout(&self) -> Result<CaseClashes> {
-        check_layout(&self.units).map_err(|e| archive::NameRefused(e).into())
+        check_layout(&self.units)
+            .map_err(|e| archive::NameRefused(e, self.format.name_encoding()).into())
     }
 
     /// `Some(punch)` if holes punched in the archive give its space back.

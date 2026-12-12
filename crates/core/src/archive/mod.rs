@@ -293,9 +293,25 @@ impl std::error::Error for Damaged {}
 /// outside the destination, one this system can't create, one listed twice,
 /// or a file where a folder must be. Found while opening, before anything
 /// was touched. With names read in another encoding, this is the reading
-/// that fails, so the app says so instead of showing the error.
+/// that fails, so the app says so instead of showing the error. The second
+/// field is what a ZIP's names without the UTF-8 flag were read as, when it
+/// has any, so the app can offer another reading.
 #[derive(Debug)]
-pub struct NameRefused(pub anyhow::Error);
+pub struct NameRefused(pub anyhow::Error, pub Option<names::NameEncoding>);
+
+impl NameRefused {
+    /// `error` with `names` noted as the reading, if it is a refusal that
+    /// doesn't say one yet.
+    pub(crate) fn noting(
+        error: anyhow::Error,
+        names: Option<names::NameEncoding>,
+    ) -> anyhow::Error {
+        match error.downcast::<Self>() {
+            Ok(Self(error, read)) => Self(error, read.or(names)).into(),
+            Err(error) => error,
+        }
+    }
+}
 
 impl std::fmt::Display for NameRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
