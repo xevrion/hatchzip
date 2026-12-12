@@ -1,6 +1,6 @@
 //! The few choices remembered between runs. A missing or broken file is
 //! never an error: the app starts with the defaults and overwrites it on the
-//! next change.
+//! next change, keeping a broken one as `settings.json.broken` first.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -256,9 +256,22 @@ impl Settings {
         let new_object = new
             .as_object()
             .expect("a Settings always serializes as a JSON object");
-        // A missing or broken file is replaced whole; there is nothing worth
-        // keeping in it.
-        let mut disk = read_object(path).unwrap_or_else(|| new_object.clone());
+        // A missing or broken file is replaced whole. A broken one is most
+        // likely a hand edit with one typo, so a copy stays beside it for the
+        // user to fix, replacing any older copy.
+        let mut disk = match read_object(path) {
+            Some(disk) => disk,
+            None => {
+                let broken = beside(path, ".broken");
+                match std::fs::copy(path, &broken) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    r => {
+                        r.with_context(|| format!("keeping a copy as {}", broken.display()))?;
+                    }
+                }
+                new_object.clone()
+            }
+        };
         merge(before, new_object, &mut disk);
 
         let json = serde_json::to_vec_pretty(&Value::Object(disk))?;
@@ -453,6 +466,40 @@ mod tests {
         assert_eq!(Settings::load_from(&path), s);
         let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(json.is_object(), "{json}");
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let broken = dir.path().join("settings.json.broken");
+        std::fs::write(&broken, b"an older copy").unwrap();
+        std::fs::write(&path, b"{ \"appearance\": \"dark\", }").unwrap();
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&broken).unwrap(),
+            b"{ \"appearance\": \"dark\", }"
+        );
+        // The file now parses, so the next save leaves the copy alone.
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&broken).unwrap(),
+            b"{ \"appearance\": \"dark\", }"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_leaves_no_broken_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap();
+        assert!(!dir.path().join("settings.json.broken").exists());
     }
 
     #[test]
