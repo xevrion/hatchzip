@@ -233,6 +233,45 @@ class ViewModelTest {
     }
 
     @Test
+    fun aFinishedRunHandsItsFilesToTheMediaScanner() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val out = kotlin.io.path.createTempDirectory("hatchzip-scan").toFile()
+        out.resolve("a/b").mkdirs()
+        out.resolve("a/b/c.jpg").writeText("photo")
+        out.resolve("d.txt").writeText("text")
+        val run = started(picked(3, "photos.zip", 100 * MB), grants).copy(outputDir = out.path)
+        val scanned = mutableListOf<List<String>>()
+        val runs = RunController(engine, grants, dispatcher, backgroundScope, scan = { scanned += it })
+        runs.adopt(run)
+        advanceTimeBy(5_000)
+        runCurrent()
+
+        assertEquals(RunState.Finished, runs.state.value?.progress?.state)
+        assertEquals(
+            listOf(setOf(out.resolve("a/b/c.jpg").path, out.resolve("d.txt").path)),
+            scanned.map { it.toSet() },
+        )
+        out.deleteRecursively()
+    }
+
+    @Test
+    fun aPausedRunIsNotScanned() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val run = started(picked(3, "photos.zip", 100 * MB), grants)
+        val scanned = mutableListOf<List<String>>()
+        val runs = RunController(engine, grants, dispatcher, backgroundScope, scan = { scanned += it })
+        runs.adopt(run)
+        advanceTimeBy(500)
+        runCurrent()
+        runs.pause()
+        advanceTimeBy(1_000)
+        runCurrent()
+
+        assertEquals(RunState.Paused, runs.state.value?.progress?.state)
+        assertTrue(scanned.isEmpty())
+    }
+
+    @Test
     fun progressRunsToTheEndThenReleasesEverything() = runTest(dispatcher) {
         val grants = TestGrants("content://docs/photos.zip")
         val run = started(picked(3, "photos.zip", 100 * MB), grants)

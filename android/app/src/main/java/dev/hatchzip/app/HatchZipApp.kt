@@ -1,6 +1,7 @@
 package dev.hatchzip.app
 
 import android.app.Application
+import android.media.MediaScannerConnection
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.ui.StartedRun
@@ -26,7 +27,13 @@ class HatchZipApp : Application() {
     private val processScope: CoroutineScope = MainScope()
 
     val runs: RunController by lazy {
-        RunController(engine, grants, Dispatchers.IO, processScope) { ExtractionService.showEnd(this, it) }
+        RunController(
+            engine,
+            grants,
+            Dispatchers.IO,
+            processScope,
+            scan = { paths -> MediaScannerConnection.scanFile(this, paths.toTypedArray(), null, null) },
+        ) { ExtractionService.showEnd(this, it) }
     }
 
     /**
