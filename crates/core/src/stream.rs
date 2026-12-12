@@ -1323,6 +1323,237 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("out/f.txt")).unwrap(), b"hello");
     }
 
+    /// A file header with `name` as raw bytes, which `set_path` would refuse
+    /// for `..` and absolute names.
+    fn named(name: &[u8], size: u64) -> Vec<u8> {
+        let mut h = ::tar::Header::new_gnu();
+        h.set_entry_type(::tar::EntryType::Regular);
+        h.as_old_mut().name[..name.len()].copy_from_slice(name);
+        h.set_mode(0o644);
+        h.set_size(size);
+        h.set_cksum();
+        h.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn names_that_leave_the_output_folder_are_refused_before_anything_is_written() {
+        for name in [
+            &b"../evil.txt"[..],
+            b"a/../../evil.txt",
+            b"a/b/../../../evil.txt",
+            b"..",
+            b"..\\evil.txt",
+            b"C:/evil.txt",
+            b"C:\\evil.txt",
+        ] {
+            let shown = String::from_utf8_lossy(name);
+            let stream = [named(name, 5), padded(b"hello"), vec![0; 1024]].concat();
+            let (dir, e) = run(stream);
+            let msg = format!("{e:#}");
+            assert!(
+                msg.contains("outside the destination folder"),
+                "{shown}: {msg}"
+            );
+            assert!(!dir.path().join("evil.txt").exists(), "{shown}");
+            assert!(!dir.path().join("out/evil.txt").exists(), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_absolute_name_lands_inside_the_output_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let stream = [
+            named(b"/hatchzip-abs/f.txt", 5),
+            padded(b"hello"),
+            named(b"//./x/./y.txt", 2),
+            padded(b"hi"),
+            vec![0; 1024],
+        ]
+        .concat();
+        extract(io::Cursor::new(stream), &out, 0).unwrap();
+        assert_eq!(fs::read(out.join("hatchzip-abs/f.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(out.join("x/y.txt")).unwrap(), b"hi");
+        assert!(!Path::new("/hatchzip-abs").exists());
+    }
+
+    #[test]
+    fn check_name_takes_nested_and_dotted_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "f.txt",
+            "a/b/c/d.txt",
+            ".hidden",
+            "a/.config/x",
+            "a..b/c...d",
+            "v1.2.3.tar.gz",
+            "report.hatchzip-part.txt",
+        ] {
+            check_name(Path::new(name), dir.path()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        }
+    }
+
+    #[test]
+    fn check_name_refuses_working_names_and_overlong_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "f.txt.hatchzip-part",
+            "a/F.HATCHZIP-PART/b.txt",
+            "a/f.hatchzip-pipe",
+        ] {
+            let e = check_name(Path::new(name), dir.path()).expect_err(name);
+            assert!(
+                format!("{e:#}").contains("HatchZip gives a file"),
+                "{name}: {e:#}"
+            );
+        }
+        let long = "a".repeat(300);
+        let e = check_name(Path::new(&long), dir.path()).expect_err("an overlong name");
+        assert!(format!("{e:#}").contains("cannot be created"), "{e:#}");
+    }
+
+    #[test]
+    fn check_name_refuses_a_path_that_resolves_outside_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        if platform::create_symlink(&out.join("a"), &elsewhere).is_err() {
+            // Windows without the symlink privilege; nothing to test.
+            return;
+        }
+        for name in ["a/f.txt", "a/b/f.txt"] {
+            let e = check_name(Path::new(name), &out).expect_err(name);
+            assert!(format!("{e:#}").contains("is a link"), "{name}: {e:#}");
+        }
+        // The link itself is a name like any other; replacing it is not a
+        // write through it.
+        check_name(Path::new("a"), &out).unwrap();
+        check_name(Path::new("b/f.txt"), &out).unwrap();
+    }
+
+    /// A 512-byte header with `stored` written as its checksum field.
+    fn with_cksum(mut b: Vec<u8>, stored: u32) -> Vec<u8> {
+        b[148..156].copy_from_slice(format!("{stored:06o}\0 ").as_bytes());
+        b
+    }
+
+    fn unsigned_sum(b: &[u8]) -> u32 {
+        b.iter()
+            .enumerate()
+            .map(|(i, x)| u32::from(if (148..156).contains(&i) { b' ' } else { *x }))
+            .sum()
+    }
+
+    #[test]
+    fn valid_header_needs_the_exact_unsigned_checksum() {
+        let good = block(b'0', "f.txt", 5);
+        assert!(valid_header(&good));
+        // More bytes after the header don't matter, fewer than a block do.
+        assert!(valid_header(&[good.clone(), vec![0xFF; 100]].concat()));
+        assert!(!valid_header(&good[..511]));
+        assert!(!valid_header(&[]));
+
+        let sum = unsigned_sum(&good);
+        assert!(valid_header(&with_cksum(good.clone(), sum)));
+        assert!(!valid_header(&with_cksum(good.clone(), sum + 1)));
+        assert!(!valid_header(&with_cksum(good.clone(), sum - 1)));
+        // One flipped bit in the name.
+        assert!(!valid_header(&broken(good)));
+    }
+
+    #[test]
+    fn valid_header_takes_the_unsigned_sum_only() {
+        // Bytes over 0x7F make the signed sum that some old tars wrote
+        // differ from the unsigned one POSIX asks for.
+        let mut b = block(b'0', "f.txt", 5);
+        b[..5].copy_from_slice("\u{e9}t\u{e9}".as_bytes());
+        let unsigned = unsigned_sum(&b);
+        let signed: i64 = b
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                if (148..156).contains(&i) {
+                    i64::from(b' ')
+                } else {
+                    i64::from(*x as i8)
+                }
+            })
+            .sum();
+        let signed = u32::try_from(signed).unwrap();
+        assert_ne!(signed, unsigned);
+        assert!(valid_header(&with_cksum(b.clone(), unsigned)));
+        // The tar crate's reader refuses a signed sum as well, so taking it
+        // here would only turn "not a tar" into "damaged".
+        assert!(!valid_header(&with_cksum(b, signed)));
+    }
+
+    #[test]
+    fn valid_header_refuses_all_zeros() {
+        assert!(!valid_header(&[0; 512]));
+        assert!(!valid_header(&[0; 1024]));
+        // Zeros with a checksum field that sums the eight spaces alone.
+        assert!(!valid_header(&with_cksum(vec![0; 512], 0)));
+    }
+
+    #[test]
+    fn skip_rest_reads_to_the_next_block() {
+        let mut input = io::Cursor::new(vec![7u8; 2048]);
+        skip_rest(&mut input, 5, 5).unwrap();
+        assert_eq!(input.position(), 507);
+        let mut input = io::Cursor::new(vec![7u8; 2048]);
+        skip_rest(&mut input, 1024, 0).unwrap();
+        assert_eq!(input.position(), 1024);
+        let mut input = io::Cursor::new(Vec::new());
+        skip_rest(&mut input, 0, 0).unwrap();
+    }
+
+    #[test]
+    fn skip_rest_on_a_short_stream_is_a_clear_error() {
+        // A reader that hands out one byte at a time and then ends, as a
+        // pipe that was cut off would.
+        struct Trickle(usize);
+        impl Read for Trickle {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 || buf.is_empty() {
+                    return Ok(0);
+                }
+                self.0 -= 1;
+                buf[0] = 0;
+                Ok(1)
+            }
+        }
+        for available in [0, 1, 300, 511] {
+            let e = skip_rest(&mut Trickle(available), 512, 0).expect_err("cut off");
+            assert!(e.is::<Damaged>(), "{e:#}");
+            assert!(format!("{e:#}").contains("cut off"), "{e:#}");
+        }
+        let e = skip_rest(&mut io::Cursor::new(vec![0; 100]), 5000, 10).expect_err("cut off");
+        assert!(format!("{e:#}").contains("cut off"), "{e:#}");
+
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("the pipe broke"))
+            }
+        }
+        let e = skip_rest(&mut Failing, 512, 0).expect_err("a failed read");
+        assert!(e.is::<Damaged>(), "{e:#}");
+        assert!(format!("{e:#}").contains("the pipe broke"), "{e:#}");
+    }
+
+    #[test]
+    fn skip_rest_refuses_sizes_that_do_not_add_up() {
+        let mut input = io::Cursor::new(vec![0; 1024]);
+        for (size, read) in [(u64::MAX, 0), (u64::MAX - 10, 0), (5, 513)] {
+            let e = skip_rest(&mut input, size, read).expect_err("an invalid size");
+            assert!(e.is::<Damaged>(), "{size} {read}: {e:#}");
+            assert!(format!("{e:#}").contains("size is invalid"), "{e:#}");
+        }
+        assert_eq!(input.position(), 0);
+    }
+
     #[test]
     fn only_hatchzips_exact_working_folder_names_are_skipped() {
         for skipped in [
