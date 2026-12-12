@@ -96,4 +96,25 @@ if [ "$arch" = amd64 ]; then
     chmod +x "$dist/HatchZip-x86_64.AppImage"
     "$dist/HatchZip-x86_64.AppImage" --appimage-extract-and-run --help >/dev/null
     echo "AppImage: starts"
+
+    # The licenses have to travel inside the AppImage, UnRAR's because its
+    # license requires it, and the desktop entry is what menus and
+    # AppImageLauncher read.
+    unpacked=$(mktemp -d)
+    (cd "$unpacked" && "$dist/HatchZip-x86_64.AppImage" --appimage-extract >/dev/null)
+    root="$unpacked/squashfs-root"
+    for f in \
+        usr/share/licenses/hatchzip/LICENSE-MIT \
+        usr/share/licenses/hatchzip/LICENSE-APACHE \
+        usr/share/licenses/hatchzip/LICENSE-UNRAR \
+        usr/share/applications/io.github.xevrion.hatchzip.desktop \
+        io.github.xevrion.hatchzip.desktop; do
+        if [ ! -s "$root/$f" ]; then
+            echo "AppImage: $f is missing or empty" >&2
+            rm -rf "$unpacked"
+            exit 1
+        fi
+    done
+    rm -rf "$unpacked"
+    echo "AppImage: licenses and desktop entry are inside"
 fi

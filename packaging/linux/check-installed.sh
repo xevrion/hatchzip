@@ -41,6 +41,16 @@ done
 gzip -t /usr/share/man/man1/hatchzip.1.gz
 gzip -dc /usr/share/man/man1/hatchzip.1.gz | grep -q '^\.TH' || fail "hatchzip.1.gz is not a man page"
 [ "$(readlink /usr/share/man/man1/hz.1.gz)" = hatchzip.1.gz ] || fail "hz.1.gz does not point at hatchzip.1.gz"
+gzip -t /usr/share/man/man1/hz.1.gz || fail "hz.1.gz does not resolve to a man page"
 [ "$(readlink /usr/bin/hz)" = hatchzip ] || fail "/usr/bin/hz does not point at hatchzip"
+
+# "Open with" comes from the desktop entry, software centres read the
+# metainfo; the two have to list the same types.
+desktop_types=$(sed -n 's/^MimeType=//p' /usr/share/applications/io.github.xevrion.hatchzip.desktop |
+    tr ';' '\n' | sed '/^$/d' | sort)
+metainfo_types=$(sed -n 's:.*<mediatype>\(.*\)</mediatype>.*:\1:p' \
+    /usr/share/metainfo/io.github.xevrion.hatchzip.metainfo.xml | sort)
+[ -n "$desktop_types" ] && [ "$desktop_types" = "$metainfo_types" ] ||
+    fail "the desktop entry and the metainfo list different file types"
 
 echo "check-installed: everything is in place"
