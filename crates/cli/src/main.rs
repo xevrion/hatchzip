@@ -2578,11 +2578,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 confirm_nested(nested.len())?;
             }
             let mut nested_opts = opts.clone();
-            // A nested run is its own extraction: the parent's replace and
-            // skip choices must not touch the files it left.
+            // Keeping the person's files, or keeping both, applies to the
+            // nested archives too: either leaves every existing file as it
+            // was, and a nested run's own check keeps them out of --nested.
+            // Replacing is not carried, since it would overwrite files that
+            // the parent run just wrote.
             nested_opts.replace = false;
-            nested_opts.skip_existing = false;
-            nested_opts.keep_both = false;
             // The parts given were the parent's, never a nested archive's.
             nested_opts.parts.clear();
             // One summary for the phase, not one per archive.
