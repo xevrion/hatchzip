@@ -741,6 +741,34 @@ fn restore_after_a_kill_returns_the_folder() {
     }
 }
 
+/// On FAT and exFAT a file gets its name by first taking it with an empty
+/// file, then renaming over that. A run stopped in between leaves the empty
+/// file at the name. The restore takes it as its own, so the archive's file
+/// ends up under its name with nothing kept beside it.
+#[test]
+fn an_empty_file_left_at_a_name_is_taken_back_by_the_restore() {
+    // SHA-256 of no bytes.
+    const EMPTY: [u8; 32] = [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
+        0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
+        0xb8, 0x55,
+    ];
+    let t = tree();
+    crashed(&t, "pack-after-remove", 3);
+    let gone = t
+        .before
+        .iter()
+        .find(|(rel, n)| {
+            matches!(n, Node::File { sha256, .. } if sha256[..] != EMPTY[..])
+                && !t.src.join(rel).exists()
+        })
+        .map(|(rel, _)| rel.clone())
+        .expect("the pack removed a file before it was killed");
+    fs::File::create(t.src.join(&gone)).unwrap();
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, &format!("an empty file left at {gone}"));
+}
+
 /// `--restore` itself killed at each of its steps, and at both commit
 /// points of the extraction it runs, then run again.
 #[test]

@@ -536,7 +536,8 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
 /// Opens the folder `dirs` below `root`, each folder in turn without
 /// following a link, so whatever is done through the handle happens in
 /// the folder that was walked, even if a folder on the way is swapped for
-/// a link meanwhile.
+/// a link meanwhile. `root` itself is the folder as named, which may be
+/// reached through a link, such as `/tmp` on macOS.
 fn open_beneath<'a>(
     root: &Path,
     dirs: impl Iterator<Item = &'a std::ffi::OsStr>,
@@ -547,7 +548,7 @@ fn open_beneath<'a>(
 
     let mut dir: OwnedFd = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .custom_flags(libc::O_DIRECTORY)
         .open(root)?
         .into();
     for part in dirs {
@@ -775,10 +776,13 @@ pub fn no_hard_links(e: &io::Error) -> bool {
     if cfg!(target_os = "android") && e.raw_os_error() == Some(libc::EACCES) {
         return true;
     }
-    matches!(
-        e.raw_os_error(),
-        Some(libc::EPERM | libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOSYS)
-    )
+    // ENOTSUP and EOPNOTSUPP are one code on Linux and two on macOS.
+    e.raw_os_error().is_some_and(|code| {
+        code == libc::EPERM
+            || code == libc::ENOTSUP
+            || code == libc::EOPNOTSUPP
+            || code == libc::ENOSYS
+    })
 }
 
 /// [`rename_no_replace_fallback`] with the link call and a step run once
@@ -962,6 +966,24 @@ mod tests {
         assert_eq!(fs::read(out.join("real/l")).unwrap(), b"entry");
         let e = hard_link_beneath(&out, Path::new("real/f"), Path::new("real/l")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// An output folder named through a link, as `/tmp` is on macOS, is
+    /// the folder it leads to: only the folders below it must be no link.
+    #[test]
+    fn a_hard_link_is_made_in_an_output_folder_named_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        fs::write(real.join("sub/f"), b"entry").unwrap();
+        let named = dir.path().join("named");
+        std::os::unix::fs::symlink(&real, &named).unwrap();
+
+        hard_link_beneath(&named, Path::new("sub/f"), Path::new("sub/l")).unwrap();
+        assert_eq!(fs::read(real.join("sub/l")).unwrap(), b"entry");
+        let compared = path_identity(&real.join("sub/l")).unwrap();
+        assert!(remove_same(&named, "sub/l", &compared).unwrap());
+        assert!(fs::symlink_metadata(real.join("sub/l")).is_err());
     }
 
     /// Neither helper reaches a file through a link, and creating never

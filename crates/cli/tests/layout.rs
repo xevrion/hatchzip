@@ -1208,6 +1208,21 @@ fn an_unfinished_link_copy_is_made_again() {
     assert!(!archive.exists());
 }
 
+/// The copy is given its name by first taking it with an empty file on
+/// FAT and exFAT. A run stopped before the rename leaves that empty file at
+/// the link's name, and the next run takes it as its own.
+#[test]
+fn an_empty_file_left_at_a_link_name_is_replaced_by_the_link() {
+    for env in [&[("HATCHZIP_NO_HARD_LINKS", "1")][..], &[][..]] {
+        let tmp = TempDir::new().unwrap();
+        let (archive, out) = crashed_before_links(tmp.path());
+        fs::File::create(out.join("h")).unwrap();
+        assert_ok(&extract(&archive, &out, env));
+        assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes(), "{env:?}");
+        assert!(!archive.exists());
+    }
+}
+
 fn linked_bytes() -> Vec<u8> {
     (0..200_000u32).map(|i| (i % 251) as u8).collect()
 }

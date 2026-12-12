@@ -5597,21 +5597,28 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     // holds. Opening it could follow a link or wait on a pipe.
     if let Ok(meta) = &existing {
         let target = out.join(&link.target);
-        let ours = if link.hard {
-            meta.is_file() && (platform::same_file(&path, &target) || same_content(&path, &target))
+        let target_len = fs::symlink_metadata(&target).map_or(0, |m| m.len());
+        if link.hard && empty_name_left(&path, meta, target_len) {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing the empty file {}", path.display()))?;
         } else {
-            // A symlink on Unix, a small text file on Windows: the
-            // platform decides, so a run finds its own link again.
-            platform::symlink_is_ours(&path, &link.target)
-        };
-        if !ours {
-            bail!("a file of yours is already there. Move it away, then run again");
-        }
-        // A hard link already in place is the result wanted: re-making it
-        // would change its inode, mode and modified time, and on FAT32 or
-        // exFAT a copy would be repeated in full.
-        if link.hard {
-            return Ok(());
+            let ours = if link.hard {
+                meta.is_file()
+                    && (platform::same_file(&path, &target) || same_content(&path, &target))
+            } else {
+                // A symlink on Unix, a small text file on Windows: the
+                // platform decides, so a run finds its own link again.
+                platform::symlink_is_ours(&path, &link.target)
+            };
+            if !ours {
+                bail!("a file of yours is already there. Move it away, then run again");
+            }
+            // A hard link already in place is the result wanted: re-making
+            // it would change its inode, mode and modified time, and on
+            // FAT32 or exFAT a copy would be repeated in full.
+            if link.hard {
+                return Ok(());
+            }
         }
     }
     if let Some(parent) = path.parent() {
@@ -5713,6 +5720,18 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
         platform::create_symlink(&path, &link.target)?;
     }
     Ok(())
+}
+
+/// Whether the file at `path` is the empty one a rename that must not
+/// replace takes the name with first on FAT and exFAT
+/// ([`platform::rename_no_replace`]), left by a run that stopped before the
+/// rename, at the path of an entry of `entry_len` bytes. An empty file
+/// with one name holds nothing to lose, so it is taken as the run's own.
+pub(crate) fn empty_name_left(path: &Path, meta: &fs::Metadata, entry_len: u64) -> bool {
+    entry_len > 0
+        && meta.is_file()
+        && meta.len() == 0
+        && platform::names(path, meta).is_ok_and(|n| n <= 1)
 }
 
 /// Lets the tests take the copy that FAT32 and exFAT get instead of a hard

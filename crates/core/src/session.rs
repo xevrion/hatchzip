@@ -1896,6 +1896,29 @@ pub(crate) fn reconcile(
         );
     }
     let mut found = crate::replace::found(job, &out);
+    // The empty file a rename on FAT or exFAT takes the name with first,
+    // left by a run that stopped before the rename. Compared with its
+    // entry it would pass for the person's file, which would leave it at
+    // the name and the archive's copy beside it.
+    if remove_same {
+        let files: std::collections::HashMap<&Path, u64> = job
+            .units
+            .iter()
+            .flat_map(|u| &u.items)
+            .filter(|i| i.kind == crate::archive::Kind::File)
+            .map(|i| (i.path.as_path(), i.size))
+            .collect();
+        found.retain(|rel| {
+            let path = out.join(rel);
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                return true;
+            };
+            let len = files.get(rel.as_path()).copied().unwrap_or(0);
+            !(crate::engine::empty_name_left(&path, &meta, len)
+                && crate::platform::meta_identity(&path, &meta)
+                    .is_ok_and(|id| removed_if_same(&out, rel, &id)))
+        });
+    }
     let mut differ = Vec::new();
     // A half-streamed entry cannot be decoded again from its start. Its
     // finished file under its real name, with no part file left, is what a
