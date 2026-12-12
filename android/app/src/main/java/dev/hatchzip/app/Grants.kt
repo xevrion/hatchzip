@@ -155,18 +155,14 @@ object GrantsInUse {
  * neither the root of a storage volume nor its `Download` folder, nor
  * `Android/data` and `Android/obb`. [path] is the picked document's
  * (see [sharedPath]); null when it is not known, and the picker is tried.
- * Gives the refused folder's name as the person knows it.
  */
-fun folderThePickerRefuses(path: String?): String? {
-    val dir = path?.substringBeforeLast('/', "") ?: return null
-    val m = Regex("""^/storage/emulated/\d+(/.*)?$""").matchEntire(dir) ?: return null
+fun folderThePickerRefuses(path: String?): Boolean {
+    val dir = path?.substringBeforeLast('/', "") ?: return false
+    val m = Regex("""^/storage/emulated/\d+(/.*)?$""").matchEntire(dir) ?: return false
     val rel = m.groupValues[1].trimStart('/')
-    return when {
-        rel.isEmpty() -> "the phone's storage"
-        rel.equals("Download", ignoreCase = true) -> rel
-        Regex("""^Android/(data|obb)(/.*)?$""", RegexOption.IGNORE_CASE).matches(rel) -> rel
-        else -> null
-    }
+    return rel.isEmpty() ||
+        rel.equals("Download", ignoreCase = true) ||
+        Regex("""^Android/(data|obb)(/.*)?$""", RegexOption.IGNORE_CASE).matches(rel)
 }
 
 /** Opens [picked] in the engine, as one file or as a split set. */

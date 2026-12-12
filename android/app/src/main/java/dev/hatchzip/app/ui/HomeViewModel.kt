@@ -168,7 +168,7 @@ class HomeViewModel(
             // The volumes are opened through one grant on their folder, so
             // this one's own grant goes back at once.
             documents.discard(picked)
-            if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath) != null) {
+            if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath)) {
                 _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
                 return@openWith null
             }

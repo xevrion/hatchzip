@@ -23,13 +23,13 @@
     <string name="home_progress_dropped">%1$s ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
     <string name="home_unreadable_dropped">HatchZip artık %1$s dosyasını okuyamıyor, bu yüzden ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
     <string name="home_closed_before_start">HatchZip, %1$s çıkarılmaya başlamadan önce kapatıldı. Hiçbir şey değiştirilmedi.</string>
-    <string name="home_finished_while_closed">%1$s, HatchZip kapanmadan önce tamamlandı. Download içinde hâlâ boş bir %1$s varsa kendiniz silin.</string>
+    <string name="home_finished_while_closed">%1$s, HatchZip kapanmadan önce tamamlandı. Klasöründe hâlâ boş bir %1$s varsa kendiniz silin.</string>
     <string name="home_try_again_kept">Yeniden deneyin; çıkarma işlemi korunuyor.</string>
     <string name="run_emptied_not_deleted">%1$s artık boş ama silinemedi. Kendiniz silin.</string>
-    <string name="run_emptied_left">Boşaltılan %1$s Download içinde bırakıldı. Kendiniz silin.</string>
+    <string name="run_emptied_left">Boşaltılan %1$s olduğu yerde bırakıldı. Kendiniz silin.</string>
     <string name="run_archive_left">%1$s çıkarıldı, ancak HatchZip\'in başka bir dosyadan ayırt edemediği baytlar hâlâ içinde, bu yüzden bırakıldı. Kendiniz silin.</string>
     <string name="forget_title">%1$s geri yüklenemiyor</string>
-    <string name="forget_text">Yerinde çıkarılıyordu, bu yüzden bir kısmı zaten gitti ve bırakıldığı hâliyle bulunamıyor. Çıkarmayı unutmak geri alınamaz: arşivden kalanlar artık kurtarılamaz. Zaten çıkarılmış dosyalar Download/HatchZip içinde kalır. Arşivi taşıdıysanız bunun yerine geri koyun ve ardından geri yükleyin.</string>
+    <string name="forget_text">Yerinde çıkarılıyordu, bu yüzden bir kısmı zaten gitti ve bırakıldığı hâliyle bulunamıyor. Çıkarmayı unutmak geri alınamaz: arşivden kalanlar artık kurtarılamaz. Zaten çıkarılmış dosyalar oldukları yerde kalır. Arşivi taşıdıysanız bunun yerine geri koyun ve ardından geri yükleyin.</string>
     <string name="action_forget">Unut</string>
     <string name="action_keep">Tut</string>
     <string name="run_part_not_deleted">%1$s arşivinin bir parçası artık boş ama silinemedi. Kendiniz silin.</string>
