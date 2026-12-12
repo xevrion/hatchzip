@@ -34,3 +34,4 @@ pub mod support;
 pub mod writers;
 
 pub use engine::human;
+const  SCRATCH:u8=1;
