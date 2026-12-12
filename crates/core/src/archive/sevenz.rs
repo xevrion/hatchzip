@@ -142,30 +142,35 @@ pub fn open(
              every part of the set next to it"
         )
     };
-    let archive = Archive::read(&mut reader, &password).map_err(|e| match e {
-        Error::PasswordRequired => anyhow::Error::new(PasswordNeeded),
-        // The header the start header points at lies past the end of the
-        // data: the file is cut short, or a set is missing its later parts.
-        // Matched by sevenz-rust2's own words; should they change, this is
-        // read as damage instead, and the app asks for no part.
-        Error::Other(ref m) if m == NEXT_HEADER_OUT_OF_RANGE => {
-            anyhow::Error::new(super::CutShort(cut_short()))
-        }
-        Error::BadSignature(_) | Error::UnsupportedVersion { .. } => anyhow!(unreadable(&e)),
-        // sevenz-rust2 0.24.2 refuses a block with no packed stream while
-        // reading the header; 0.24.1 let it through to our own checks. Both
-        // are the same damage, so they read the same.
-        Error::Other(m)
-            if m == "Block has no packed streams"
-                || m == "no packed streams, can't read encoded header" =>
-        {
-            inconsistent()
-        }
-        // An encrypted header that won't parse is almost always the wrong
-        // password; damage can't be told apart from it.
-        _ if !password.is_empty() => anyhow::Error::new(WrongPassword),
-        e => anyhow!(unreadable(&e)),
-    })?;
+    let empty = holds_nothing(&mut reader);
+    let archive = if empty {
+        Archive::default()
+    } else {
+        Archive::read(&mut reader, &password).map_err(|e| match e {
+            Error::PasswordRequired => anyhow::Error::new(PasswordNeeded),
+            // The header the start header points at lies past the end of the
+            // data: the file is cut short, or a set is missing its later parts.
+            // Matched by sevenz-rust2's own words; should they change, this is
+            // read as damage instead, and the app asks for no part.
+            Error::Other(ref m) if m == NEXT_HEADER_OUT_OF_RANGE => {
+                anyhow::Error::new(super::CutShort(cut_short()))
+            }
+            Error::BadSignature(_) | Error::UnsupportedVersion { .. } => anyhow!(unreadable(&e)),
+            // sevenz-rust2 0.24.2 refuses a block with no packed stream while
+            // reading the header; 0.24.1 let it through to our own checks. Both
+            // are the same damage, so they read the same.
+            Error::Other(m)
+                if m == "Block has no packed streams"
+                    || m == "no packed streams, can't read encoded header" =>
+            {
+                inconsistent()
+            }
+            // An encrypted header that won't parse is almost always the wrong
+            // password; damage can't be told apart from it.
+            _ if !password.is_empty() => anyhow::Error::new(WrongPassword),
+            e => anyhow!(unreadable(&e)),
+        })?
+    };
 
     if archive.files.iter().any(|f| f.is_anti_item()) {
         bail!(
@@ -181,7 +186,9 @@ pub fn open(
 
     let (starts, data_end) = block_starts(&archive)?;
     if resuming.is_none() {
-        check_layout(&archive, &mut reader, data_end)?;
+        if !empty {
+            check_layout(&archive, &mut reader, data_end)?;
+        }
         storage.refuse_parts_past(archive_end(&mut reader)?)?;
     }
     let tail_start = resuming.unwrap_or(data_end);
@@ -468,6 +475,23 @@ fn inconsistent() -> anyhow::Error {
         "this 7z archive's header is inconsistent, so the archive is damaged. Copy or download \
          it again; 7-Zip may still extract the entries it can read"
     )
+}
+
+/// Whether the start header is whole and points at no header at all, as
+/// 7-Zip writes an archive of nothing: 32 bytes, its signature and start
+/// header. sevenz-rust2 then reads past the end for a header and calls the
+/// file cut off.
+fn holds_nothing(reader: &mut Reader) -> bool {
+    const SIGNATURE: [u8; 6] = *b"7z\xBC\xAF\x27\x1C";
+    let mut start = [0u8; SIGNATURE_HEADER_SIZE as usize];
+    if reader.seek(SeekFrom::Start(0)).is_err() || reader.read_exact(&mut start).is_err() {
+        return false;
+    }
+    let crc = u32::from_le_bytes(start[8..12].try_into().expect("4 bytes"));
+    start[..6] == SIGNATURE
+        && start[6] == 0
+        && crc32fast::hash(&start[12..]) == crc
+        && start[12..28].iter().all(|&b| b == 0)
 }
 
 /// sevenz-rust2's words for a start header that points past the end of the
@@ -2039,6 +2063,35 @@ mod tests {
         let err = header_starts(&mut storage.reader(None)).unwrap_err();
         assert!(err.to_string().contains("start header"), "{err:#}");
         drop(storage);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 7-Zip's archive of nothing holds nothing; the same bytes with a
+    /// start header that fails its CRC, or that points at a header, are
+    /// not taken for one.
+    #[test]
+    fn only_a_whole_start_header_pointing_nowhere_holds_nothing() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-empty-7z-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut empty = b"7z\xBC\xAF\x27\x1C\x00\x04\x8D\x9B\xD5\x0F".to_vec();
+        empty.resize(32, 0);
+        let mut bad_crc = empty.clone();
+        bad_crc[8] ^= 1;
+        let mut pointing = empty.clone();
+        pointing[20] = 1;
+        let crc = crc32fast::hash(&pointing[12..]).to_le_bytes();
+        pointing[8..12].copy_from_slice(&crc);
+        for (name, bytes, want) in [
+            ("empty", &empty, true),
+            ("bad-crc", &bad_crc, false),
+            ("pointing", &pointing, false),
+            ("short", &empty[..31].to_vec(), false),
+        ] {
+            let path = dir.join(format!("{name}.7z"));
+            fs::write(&path, bytes).unwrap();
+            let storage = Storage::open(&path, false).unwrap();
+            assert_eq!(holds_nothing(&mut storage.reader(None)), want, "{name}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }
