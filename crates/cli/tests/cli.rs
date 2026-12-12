@@ -203,6 +203,44 @@ fn a_tar_cut_inside_a_header_exits_with_4() {
 }
 
 #[test]
+fn a_folder_is_refused_and_pointed_to_pack() {
+    let tmp = TempDir::new().unwrap();
+    let folder = tmp.path().join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.txt"), b"keep me").unwrap();
+    let f = folder.to_str().unwrap();
+
+    for args in [
+        &["list", f][..],
+        &["check", f],
+        &["test", f],
+        &["extract", f, "--keep-free", "0", "-y"],
+    ] {
+        let run = hatchzip(args, &[]);
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains(f), "{args:?}: {said}");
+        assert!(
+            said.contains("is a folder, not an archive"),
+            "{args:?}: {said}"
+        );
+        assert!(said.contains("hatchzip pack"), "{args:?}: {said}");
+        // Nothing was added, removed or changed, and no output folder made.
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["src"], "{args:?}");
+        let inside: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(inside, ["a.txt"], "{args:?}");
+        assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"keep me");
+    }
+}
+
+#[test]
 fn quiet_prints_nothing_on_success() {
     let tmp = TempDir::new().unwrap();
     let (archive, files) = small_zip(tmp.path());

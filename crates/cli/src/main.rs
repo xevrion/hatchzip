@@ -163,6 +163,13 @@ fn open(
     secret: Secret,
     volumes: session::Volumes,
 ) -> Result<(State, Paths)> {
+    // Opened as a file, a folder fails with "Is a directory" and no path.
+    if archive.is_dir() {
+        let path = archive.display();
+        bail!(
+            "{path} is a folder, not an archive. To pack it into a ZIP, run `hatchzip pack {path}`"
+        );
+    }
     let (primary, paths) = locate(archive)?;
     let reads = Arc::new(Reads::default());
     let mut reading = Some(Reading::show(&reads));
