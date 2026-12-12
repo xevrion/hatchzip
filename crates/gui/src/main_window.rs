@@ -319,7 +319,8 @@ struct App {
     /// The encoding the person picked for the current archive's names, which
     /// a fresh extraction and a drag read them as; `None` while detected.
     names: Cell<Option<NameEncoding>>,
-    /// What the tree's names were read as, which the list shows.
+    /// What the tree's names were read as, which the list shows; on the
+    /// error screen, the reading that was refused.
     shown_names: Cell<Option<NameEncoding>>,
     /// The pick the tree was read with, `None` when detected.
     shown_pick: Cell<Option<NameEncoding>>,
@@ -1053,6 +1054,15 @@ impl App {
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
                 ui.set_error_detail("".into());
+                // Names refused as a ZIP's were read: the list goes under
+                // the error, so another reading can be tried.
+                let refused = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<hatchzip_core::archive::NameRefused>())
+                    .and_then(|r| r.1);
+                self.shown_names.set(refused);
+                ui.set_names_index(names_index(refused));
+                ui.set_names_locked(false);
                 ui.set_screen(Screen::Error);
                 return;
             }
@@ -1124,6 +1134,14 @@ impl App {
         let (Some(names), Some(path)) = (picked, path) else {
             return;
         };
+        // The archive couldn't be opened with its names read as the list
+        // shows: open it again with the pick.
+        if ui.get_screen() == Screen::Error {
+            if self.shown_names.get() != Some(names) {
+                self.open_with(path, Some(names));
+            }
+            return;
+        }
         if self.mode.get() != Mode::Fresh
             || self.runner.running()
             || self.runner.task.borrow().is_some()

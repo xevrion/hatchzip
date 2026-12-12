@@ -76,6 +76,9 @@ msgstr "Todas las entradas se han extraído."
 msgid "This archive is empty."
 msgstr "Este archivo está vacío."
 
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Los nombres de archivo pueden leerse de otra forma con otra codificación. Elige una para abrir el archivo con ella."
+
 msgid "File name encoding"
 msgstr "Codificación de los nombres de archivo"
 
