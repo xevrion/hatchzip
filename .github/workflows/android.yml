@@ -5,15 +5,26 @@ name: android
 # the engine bridge lands, see build.gradle.kts), and a check that the merged manifest asks for no permission outside the
 # allowlist. Then runs the app on emulators: its instrumented tests and
 # hatchzip-android-ctl. docs/android.md is the design.
+#
+# A pull request runs it when it changes the app or the bridge. One that
+# changes only the core gets the bridge built and linted by ci.yml's `fmt,
+# clippy`, and the app and emulators here once it's on main.
 on:
   pull_request:
+    paths:
+      - 'android/app/**'
+      - 'crates/android/**'
+      - '.github/workflows/android.yml'
+      # hatchzip-android-ctl uses its archive generators.
+      - '.claude/skills/verify/bin/hatchzip-ctl'
+  push:
+    branches: [main]
     paths:
       - 'android/app/**'
       - 'crates/android/**'
       - 'crates/core/**'
       - 'Cargo.lock'
       - '.github/workflows/android.yml'
-      # hatchzip-android-ctl uses its archive generators.
       - '.claude/skills/verify/bin/hatchzip-ctl'
   workflow_dispatch:
 
@@ -21,9 +32,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the running build for the old one moot.
+# On main every commit finishes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -50,6 +63,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: android-app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The engine bridge: its host tests, then the Android targets and
       # cargo-ndk, which the Gradle build runs to build it per ABI.
       - name: Bridge tests on the host

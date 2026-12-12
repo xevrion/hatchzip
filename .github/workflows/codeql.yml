@@ -12,25 +12,22 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
-  # It isn't a required check, so a pull request that only changes the
-  # website or the docs can skip it.
-  pull_request:
-    paths-ignore:
-      - 'site/**'
-      - 'docs/**'
-      - '**/*.md'
-  # Weekly, so new queries run against code that hasn't changed.
+  # Not on pull requests: it takes a quarter of an hour, isn't a required
+  # check, and its findings land in code scanning either way. A pull request
+  # gets analysed once it's on main.
+  # Nightly, so new queries run against code that hasn't changed.
   schedule:
-    - cron: '41 5 * * 3'
+    - cron: '41 5 * * *'
   workflow_dispatch:
 
 # Each job asks for exactly what it needs below.
 permissions: {}
 
-# A new push to the same branch makes the running analysis for the old one moot.
+# Every commit on main gets its analysis; a manual run on another branch
+# makes the one before it moot.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   analyze:
