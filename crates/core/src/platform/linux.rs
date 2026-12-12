@@ -290,7 +290,40 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    let known = unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } == 0;
+    // A debug build can take this path on any file system, so the tests
+    // see that it runs.
+    let as_fat = crate::engine::test_knob("HATCHZIP_FLUSH_AS_FAT").is_some();
+    if !known || as_fat || syncfs_leaves_drive_cache(st.f_type as u32) {
+        flush_drive_cache(&f)?;
+    }
     Ok(())
+}
+
+/// The `fsync` of the output folder that empties the drive's write cache
+/// on FAT and exFAT; see [`syncfs_leaves_drive_cache`].
+#[cfg(target_os = "linux")]
+fn flush_drive_cache(folder: &File) -> io::Result<()> {
+    if crate::engine::test_knob("HATCHZIP_FAIL_DRIVE_CACHE_FLUSH").is_some() {
+        return Err(io::Error::other("simulated drive cache flush failure"));
+    }
+    folder.sync_all()
+}
+
+/// Whether `syncfs` on a file system of this kind writes the batch out to
+/// the drive without asking the drive to empty its own write cache. On ext4,
+/// XFS and Btrfs its `sync_fs` step does; FAT has no such step, and exFAT's
+/// does not always issue one. There a file's `fsync` (`fat_file_fsync`,
+/// `exfat_file_fsync`) ends with a cache flush of the whole device, and so
+/// does one of the output folder: once `syncfs` has waited for every write,
+/// that one flush covers the batch, as one per file would.
+#[cfg(target_os = "linux")]
+fn syncfs_leaves_drive_cache(kind: u32) -> bool {
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+    matches!(kind, MSDOS | EXFAT)
 }
 
 /// Flushes a file a batch has finished writing, where `SYNC_EACH_FILE` says
@@ -1514,6 +1547,22 @@ mod tests {
             "32-bit offsets on armeabi-v7a:\n{}",
             found.join("\n")
         );
+    }
+
+    /// FAT and exFAT get a flush of the drive's cache after the batch's
+    /// `syncfs`; file systems whose `syncfs` issues one do not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_batch_on_fat_or_exfat_also_flushes_the_drive_cache() {
+        use super::syncfs_leaves_drive_cache;
+        assert!(syncfs_leaves_drive_cache(0x4D44));
+        assert!(syncfs_leaves_drive_cache(0x2011_BAB0));
+        for kind in [0xEF53, 0x5846_5342, 0x9123_683E, 0x0102_1994] {
+            assert!(!syncfs_leaves_drive_cache(kind), "{kind:#x}");
+        }
+        // And the call itself, on whatever the temporary folder is.
+        let dir = tempfile::tempdir().unwrap();
+        super::sync_batch(dir.path()).unwrap();
     }
 
     /// Which answers to the `O_TMPFILE` check keep a run on files with no

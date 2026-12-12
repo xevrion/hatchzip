@@ -238,3 +238,41 @@ fn a_file_gone_before_the_flush_stops_the_run_with_nothing_cut() {
         assert_consumed(&archive);
     }
 }
+
+/// On Linux a batch on FAT or exFAT is flushed with `syncfs` and then an
+/// `fsync` of the output folder, which empties the drive's write cache
+/// there. Taken on any file system and made to fail, that flush must stop
+/// the run before anything is cut. Other systems flush each file instead
+/// and have no such step.
+#[test]
+fn the_drive_cache_flush_after_a_batch_runs_before_the_cut() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = zip(tmp.path(), &files);
+    let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let knobs = [
+        ("HATCHZIP_FLUSH_AS_FAT", "1"),
+        ("HATCHZIP_FAIL_DRIVE_CACHE_FLUSH", "1"),
+    ];
+    let run = extract(&archive, &out, &knobs);
+    if std::env::consts::OS != "linux" {
+        assert_ok(&run);
+        assert_tree(&out, &files);
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("simulated drive cache flush failure"),
+        "{stderr}"
+    );
+    assert!(
+        fs::read(&archive).unwrap() == original,
+        "the archive was cut"
+    );
+
+    assert_ok(&extract(&archive, &out, &[("HATCHZIP_FLUSH_AS_FAT", "1")]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}

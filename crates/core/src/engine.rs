@@ -5919,18 +5919,37 @@ fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
         bail!("simulated link folder flush failure");
     }
     platform::sync_batch(out).with_context(|| format!("flushing {}", out.display()))?;
-    if !platform::SYNC_EACH_FILE {
-        return Ok(());
-    }
     let dirs: BTreeSet<PathBuf> = links
         .iter()
         .flat_map(|link| link.path.ancestors().skip(1))
         .map(|dir| out.join(dir))
         .collect();
-    for dir in dirs {
-        fsutil::sync_dir(&dir)?;
+    // A folder on another mount below `out`, where a hard link falls back
+    // to a copy with `EXDEV`, is not reached by `sync_batch(out)`. Flushed
+    // here rather than as the link is made, so a resume that finds the
+    // link already in place flushes its name as well.
+    let (elsewhere, here): (Vec<_>, Vec<_>) = dirs.into_iter().partition(|dir| {
+        test_knob("HATCHZIP_LINKS_ON_OTHER_FS").is_some() || !fsutil::same_filesystem(dir, out)
+    });
+    for dir in &elsewhere {
+        flush_folder_elsewhere(dir)?;
+    }
+    if !platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    for dir in &here {
+        fsutil::sync_dir(dir)?;
     }
     Ok(())
+}
+
+/// Flushes a link's folder that is on another file system than the
+/// output. A debug build can be told to fail it, so the tests see it run.
+fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
+    if test_knob("HATCHZIP_FAIL_OTHER_FS_FLUSH").is_some() {
+        bail!("simulated flush failure of {}", dir.display());
+    }
+    fsutil::sync_dir(dir)
 }
 
 fn make_link(link: &Link, out: &Path) -> Result<()> {
@@ -6050,11 +6069,11 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                 let mut file = create_part(&part)?;
                 let copied = fs::File::open(&target)
                     .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
-                    // Linux flushes the copy with its folder's `syncfs`.
-                    .and_then(|()| match platform::SYNC_EACH_FILE {
-                        true => file.sync_all(),
-                        false => Ok(()),
-                    });
+                    // Flushed before it has the name, even on Linux: the
+                    // `syncfs` of the output does not reach a copy on
+                    // another mount below it, which is where a hard link
+                    // fails with `EXDEV`.
+                    .and_then(|()| platform::flush_link_copy(&file));
                 drop(file);
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
@@ -6912,7 +6931,7 @@ fn flush_created_folders(created: &[PathBuf]) -> Result<()> {
 }
 
 /// Settings only the test suite uses. Release builds ignore them.
-fn test_knob(name: &str) -> Option<u32> {
+pub(crate) fn test_knob(name: &str) -> Option<u32> {
     if !cfg!(debug_assertions) {
         return None;
     }
