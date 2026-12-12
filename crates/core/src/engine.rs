@@ -4716,24 +4716,20 @@ impl Run<'_> {
 }
 
 /// Cuts a run's archive, which is one file (see `Journal::create`), to
-/// nothing and flushes that. A link put at its name since is not followed:
-/// what it points to was never the archive. Nor is a file with another
-/// name, which an archive never has here (see `Job::in_place_refusal`):
-/// cutting it would cut that other file too.
-fn empty_archive(journal: &Journal) -> Result<()> {
+/// nothing and flushes that, through `file`, the archive as its front end
+/// holds it open. Not a file with another name, which an archive never has
+/// here (see `Job::in_place_refusal`): cutting it would cut that other file
+/// too.
+fn empty_archive(journal: &Journal, file: &File) -> Result<()> {
     let part = &journal.parts[0].0;
-    let file = match platform::open_existing_no_follow(part) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        opened => opened.with_context(|| format!("emptying {}", part.display()))?,
-    };
-    if platform::file_link_count(&file).is_ok_and(|n| n > 1) {
+    if platform::file_link_count(file).is_ok_and(|n| n > 1) {
         bail!(
             "{} has another name now, so it is not the archive this extraction emptied. Nothing \
              was modified",
             part.display()
         );
     }
-    platform::set_len_now(&file, 0)
+    platform::set_len_now(file, 0)
         .and_then(|()| file.sync_all())
         .with_context(|| format!("emptying {}", part.display()))
 }
@@ -5408,6 +5404,44 @@ fn meddle(out: &Path, on_disk: &Path) {
 /// has its links and side files left to deal with; `session::open` hands
 /// one over only once every entry is journaled as extracted.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished> {
+    // The name proves nothing about which file is there now, so only the
+    // front end that holds the archive open empties it.
+    if journal.leave_archive && !journal.emptied {
+        bail!(
+            "every entry of {} is extracted, and the archive is left for the app that started \
+             the extraction to empty with the file it holds open. Finish it in that app. Nothing \
+             was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    finish_orphaned_with(journal, paths, None)
+}
+
+/// [`finish_orphaned`] for a run whose front end deletes the archive itself
+/// ([`crate::session::begin_leaving_archive`]): `archive` is the archive as
+/// that front end holds it open, which is what gets emptied. Nothing is
+/// opened by the name in the journal, which may be another file by now.
+/// Stops at [`Journal::emptied`], as the run would have.
+pub fn finish_orphaned_leaving(
+    journal: &mut Journal,
+    paths: &Paths,
+    archive: &File,
+) -> Result<Finished> {
+    if !journal.leave_archive {
+        bail!(
+            "the extraction of {} deletes its archive itself, so it is finished without one. \
+             Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    finish_orphaned_with(journal, paths, Some(archive))
+}
+
+fn finish_orphaned_with(
+    journal: &mut Journal,
+    paths: &Paths,
+    archive: Option<&File>,
+) -> Result<Finished> {
     let volume_bindings = journal.volume_bindings()?;
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
@@ -5437,10 +5471,10 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out);
-    if journal.leave_archive {
+    if let Some(archive) = archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
-        empty_archive(journal)?;
+        empty_archive(journal, archive)?;
         mark_emptied(journal, paths)?;
         return Ok(done);
     }
