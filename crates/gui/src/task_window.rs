@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::Result;
+use hatchzip_core::archive;
 use hatchzip_core::session::{self, Output};
 use slint::{CloseRequestResponse, ComponentHandle};
 
@@ -26,7 +27,11 @@ use crate::{Messages, Palette, TaskWindow};
 pub fn output_for(kind: &TaskKind, primary: &Path, settings: &Settings) -> Option<PathBuf> {
     match kind {
         TaskKind::ExtractHere => Some(primary.parent().unwrap_or(Path::new(".")).to_path_buf()),
-        TaskKind::ExtractTo => Some(settings.output_for(&session::default_output(primary))),
+        TaskKind::ExtractTo => {
+            let one_file = archive::detect(primary).is_some_and(archive::extracts_one_file);
+            let next_to = session::default_output_detected(primary);
+            Some(settings.output_for_archive(&next_to, one_file))
+        }
         TaskKind::ExtractFiles(folder) => folder.clone(),
         TaskKind::Test => None,
     }
@@ -159,7 +164,7 @@ pub(crate) fn nested_job(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let out = session::default_output(&primary);
+    let out = session::default_output_detected(&primary);
     (
         Task::extract(&name, Some(&out), keep_archive),
         Request::Extract {

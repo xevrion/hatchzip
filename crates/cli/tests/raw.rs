@@ -199,30 +199,55 @@ fn several_blocks_or_frames_extract_in_place() {
     }
 }
 
-/// With no `-o`, the file goes into the folder an archive of an unknown
-/// kind gets: its name with `-extracted`.
+/// With no `-o`, the file is written next to its archive, as `xz -d`
+/// writes it, and the archive is freed in place as usual.
 #[test]
-fn the_default_output_is_a_folder_next_to_the_archive() {
-    let data = noise(300_000, 5);
-    let tmp = TempDir::new().unwrap();
-    let archive = Codec::Xz.build(tmp.path(), &data);
-    assert_ok(&keep_default(&archive));
-    let out = tmp.path().join("disk.img.xz-extracted");
-    assert_file(&out, &data);
+fn the_default_output_is_next_to_the_archive() {
+    let data = image();
+    for codec in [Codec::Xz, Codec::Zstd, Codec::Gz, Codec::Bz2] {
+        let tmp = TempDir::new().unwrap();
+        let archive = codec.build(tmp.path(), &data);
+        assert_ok(&default_run(&archive, &[], &stream_env(&[])));
+        assert_consumed(&archive);
+        assert_file(tmp.path(), &data);
+    }
 }
 
-fn keep_default(archive: &Path) -> std::process::Output {
-    hatchzip(
-        &[
-            "extract",
-            archive.to_str().unwrap(),
-            "--keep-archive",
-            "--keep-free",
-            "0",
-            "--yes",
-        ],
-        &[],
-    )
+/// A file already at that name is the person's: it is refused as any entry
+/// in the way is, with nothing changed, and the usual choices apply.
+#[test]
+fn a_file_already_next_to_the_archive_is_not_replaced_unasked() {
+    let data = image();
+    let tmp = TempDir::new().unwrap();
+    let archive = Codec::Xz.build(tmp.path(), &data);
+    let original = fs::read(&archive).unwrap();
+    let theirs = tmp.path().join("disk.img");
+    fs::write(&theirs, b"mine").unwrap();
+    let refused = default_run(&archive, &[], &[]);
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(&theirs).unwrap(), b"mine");
+    assert_eq!(fs::read(&archive).unwrap(), original);
+    assert_no_side_files(&archive);
+
+    assert_ok(&default_run(&archive, &["--skip-existing"], &[]));
+    assert_eq!(fs::read(&theirs).unwrap(), b"mine");
+
+    let archive = Codec::Xz.build(tmp.path(), &data);
+    assert_ok(&default_run(&archive, &["--replace"], &stream_env(&[])));
+    assert!(fs::read(&theirs).unwrap() == data);
+    assert_consumed(&archive);
+}
+
+fn default_run(archive: &Path, extra: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+    let mut args = vec![
+        "extract",
+        archive.to_str().unwrap(),
+        "--keep-free",
+        "0",
+        "--yes",
+    ];
+    args.extend_from_slice(extra);
+    hatchzip(&args, env)
 }
 
 #[test]
@@ -669,4 +694,33 @@ fn sha256_checked_blocks_extract_in_place() {
     assert_ok(&extract(&archive, &out, &stream_env(&[])));
     assert_file(&out, &data);
     assert_consumed(&archive);
+}
+
+/// The output folder is the one the archive and its progress files are in;
+/// a crash at any step of a point resumes there and touches nothing else.
+#[test]
+fn a_crash_next_to_the_archive_resumes_there() {
+    let data = image();
+    for point in [
+        "stream-after-sync",
+        "stream-after-journal",
+        "stream-after-punch",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = Codec::Xz.build(tmp.path(), &data);
+        let neighbour = tmp.path().join("notes.txt");
+        fs::write(&neighbour, b"leave me").unwrap();
+        let crash = stream_env(&[("HATCHZIP_CRASH_AT", point), ("HATCHZIP_CRASH_AFTER", "1")]);
+        assert!(
+            !default_run(&archive, &[], &crash).status.success(),
+            "{point}"
+        );
+        assert_ok(&default_run(&archive, &[], &stream_env(&[])));
+        assert_consumed(&archive);
+        assert!(
+            fs::read(tmp.path().join("disk.img")).unwrap() == data,
+            "{point}"
+        );
+        assert_eq!(fs::read(&neighbour).unwrap(), b"leave me", "{point}");
+    }
 }
