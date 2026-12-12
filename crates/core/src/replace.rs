@@ -294,12 +294,13 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-/// Moves `from` to a name next to `to` that nothing has, replacing nothing.
-fn move_beside(from: &Path, to: &Path) -> Result<()> {
+/// Moves `from` to a name next to `to` that nothing has, replacing nothing,
+/// and returns that name.
+fn move_beside(from: &Path, to: &Path) -> Result<PathBuf> {
     for _ in 0..16 {
         let beside = free_name(to);
         match platform::rename_no_replace(from, &beside) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(beside),
             // Taken since it was looked for.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => {
@@ -322,9 +323,10 @@ fn move_beside(from: &Path, to: &Path) -> Result<()> {
 /// [`settle`] in a folder the run shares with its person, where what is at
 /// a path now may be a file of theirs: nothing is replaced unless it holds
 /// the same bytes as what replaces it, and nothing is deleted.
-fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
+fn settle_shared(out: &Path, r: &Replace) -> Result<Vec<Beside>> {
     let aside = folder(out);
     let mut done: Vec<&Path> = Vec::new();
+    let mut moved = Vec::new();
     for rel in r.keep.iter().chain(&r.both) {
         let from = aside.join(rel);
         if fs::symlink_metadata(&from).is_err() {
@@ -361,7 +363,8 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
                 done.push(rel);
                 continue;
             }
-            move_beside(&to, &to)?;
+            let beside = move_beside(&to, &to)?;
+            moved.push(beside_of(out, rel, &beside));
         }
         match platform::rename_no_replace(&from, &to) {
             Ok(()) => {}
@@ -384,7 +387,25 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
         engine::crash_point("settle");
         done.push(rel);
     }
-    flush(out, &done)
+    flush(out, &done)?;
+    Ok(moved)
+}
+
+/// An archive's copy that [`settle`] renamed to make room for a file of the
+/// person's, both relative to the output folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Beside {
+    /// The entry's path, where the person's file is now.
+    pub entry: PathBuf,
+    /// Where the archive's copy went, such as `report (2).pdf`.
+    pub beside: PathBuf,
+}
+
+fn beside_of(out: &Path, rel: &Path, beside: &Path) -> Beside {
+    Beside {
+        entry: rel.to_path_buf(),
+        beside: beside.strip_prefix(out).unwrap_or(beside).to_path_buf(),
+    }
 }
 
 /// Removes the folder once nothing is left in it, for a run in a shared
@@ -476,7 +497,10 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
 /// name differs from the entry's only in case; no file of the person's is,
 /// and whatever can't go back stays in the folder with an error, before
 /// [`remove`] could take it.
-pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
+///
+/// Returns the archive's copies it renamed. One renamed by an earlier run
+/// that stopped before finishing is not among them.
+pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside>> {
     if shared {
         return settle_shared(out, r);
     }
@@ -484,6 +508,7 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
     let mut names = Names::default();
     let chosen = r.keep.iter().map(|p| (p, false));
     let mut done: Vec<&Path> = Vec::new();
+    let mut moved = Vec::new();
     for (rel, both) in chosen.chain(r.both.iter().map(|p| (p, true))) {
         let from = aside.join(rel);
         if fs::symlink_metadata(&from).is_err() {
@@ -517,6 +542,7 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
                     platform::shown_path(&beside)
                 )
             })?;
+            moved.push(beside_of(out, rel, &beside));
         } else if to != entry && fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()) {
             // A rename over a name that differs only in case keeps the name
             // that was there on APFS, so the extracted copy, which is being
@@ -536,7 +562,8 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
         engine::crash_point("settle");
         done.push(rel);
     }
-    flush(out, &done)
+    flush(out, &done)?;
+    Ok(moved)
 }
 
 /// `out.join(rel)` with the name the file there has on disk, for messages:
@@ -877,6 +904,34 @@ mod tests {
         settle(out, &r, false).unwrap();
         assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
         assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
+    }
+
+    /// The name the archive's copy got is the one reported, past a
+    /// `(2)` that is taken.
+    #[test]
+    fn settle_reports_where_each_copy_went() {
+        let out = tempfile::tempdir().unwrap();
+        let out = out.path();
+        fs::create_dir_all(folder(out)).unwrap();
+        fs::write(folder(out).join("b.txt"), b"mine").unwrap();
+        fs::write(out.join("b.txt"), b"extracted").unwrap();
+        fs::write(out.join("b (2).txt"), b"older").unwrap();
+        let r = Replace {
+            moved: true,
+            keep: vec![],
+            both: vec![PathBuf::from("b.txt")],
+        };
+        let moved = settle(out, &r, false).unwrap();
+        assert_eq!(
+            moved,
+            vec![Beside {
+                entry: PathBuf::from("b.txt"),
+                beside: PathBuf::from("b (3).txt"),
+            }]
+        );
+        assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
+        // Run again after it finished, nothing is left to rename.
+        assert_eq!(settle(out, &r, false).unwrap(), Vec::new());
     }
 
     #[test]

@@ -223,7 +223,7 @@ fn check_describes_the_existing_file_policy() {
                     };
                     format!(
                         "note: {count} existing {noun} will be kept, and the archive's {copies} \
-                         added beside {them} as name (2).ext"
+                         added beside {them} under a new name such as name (2).ext"
                     )
                 }
                 _ => {
@@ -774,8 +774,8 @@ fn keeping_both_adds_the_archives_copies_beside_existing_files() {
     let said = String::from_utf8_lossy(&run.stdout);
     assert!(
         said.contains(
-            "3 existing files will be kept, and the archive's copies added beside them as \
-             name (2).ext"
+            "3 existing files will be kept, and the archive's copies added beside them under \
+             a new name such as name (2).ext"
         ),
         "{said}"
     );
