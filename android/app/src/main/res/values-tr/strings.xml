@@ -22,6 +22,9 @@
     <string name="check_fits">Sığıyor</string>
     <string name="check_needs_more">%1$s daha gerekiyor</string>
     <string name="check_cannot">Çıkarılamıyor</string>
+    <string name="check_password">Şifre</string>
+    <string name="check_password_needed">Şifre gerekli</string>
+    <string name="check_password_wrong">Yanlış şifre.</string>
     <string name="progress_title">Çıkarılıyor</string>
     <string name="progress_bytes">%1$s, %3$s içinden %2$s</string>
     <plurals name="progress_files">

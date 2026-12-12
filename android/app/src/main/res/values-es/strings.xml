@@ -22,6 +22,9 @@
     <string name="check_fits">Cabe</string>
     <string name="check_needs_more">Faltan %1$s</string>
     <string name="check_cannot">No se puede extraer</string>
+    <string name="check_password">Contraseña</string>
+    <string name="check_password_needed">Se necesita contraseña</string>
+    <string name="check_password_wrong">Contraseña incorrecta.</string>
     <string name="progress_title">Extrayendo</string>
     <string name="progress_bytes">%1$s, %2$s de %3$s</string>
     <plurals name="progress_files">

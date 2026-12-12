@@ -10,9 +10,10 @@ How it works
 
 Formats
 - ZIP, 7z and tar, including .tar.gz, .tar.bz2, .tar.xz and .tar.zst.
+- Password-protected ZIP and 7z archives. HatchZip checks the password before it changes anything, and never saves it: after a restart it asks again.
 
 Not in this version
-- RAR, split archives and password-protected archives.
+- RAR and split archives.
 - Extracting to a folder other than Download/HatchZip, or to an SD card.
 - Opening an archive from another app through Open with or Share.
 - Extracting several archives at once.

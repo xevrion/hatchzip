@@ -30,14 +30,21 @@ interface Engine {
      * The space plan for extracting [archive] into [outputDir]. The app
      * chooses the folder (OutputFolder); the engine checks it, as session
      * checks a folder the desktop was given.
+     *
+     * An encrypted archive answers [ErrorKind.PasswordNeeded] without a
+     * [password] and [ErrorKind.WrongPassword] with one that doesn't open it;
+     * the plan proves the password, so a wrong one is caught here.
      */
-    fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan>
+    fun plan(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<SpacePlan>
 
     /**
      * Starts extracting in place into [outputDir] on the engine's own thread,
      * or continues an unfinished run, which keeps the folder it started in.
+     * [password] is proved again before anything is written. The engine
+     * never writes it down, so continuing a run after the app was killed
+     * needs it again.
      */
-    fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId>
+    fun start(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */
     fun progress(run: RunId): Progress
@@ -90,6 +97,10 @@ enum class ErrorKind {
     Mismatch,
     Io,
     Internal,
+    /** The archive is encrypted and no password was given. */
+    PasswordNeeded,
+    /** The password given doesn't open the archive. */
+    WrongPassword,
 }
 
 data class OpenedArchive(

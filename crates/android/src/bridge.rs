@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result};
-use hatchzip_core::archive::Kind;
 use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::{self, Kind};
 use hatchzip_core::engine::{self, Job, Outcome, Progress as EngineProgress, Run};
 use hatchzip_core::journal::{Journal, Paths};
 use hatchzip_core::session::{self, Output, State};
@@ -43,6 +43,10 @@ pub enum ErrorKind {
     Mismatch,
     Io,
     Internal,
+    /// The archive is encrypted and no password was given.
+    PasswordNeeded,
+    /// The password given doesn't open the archive.
+    WrongPassword,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -62,6 +66,12 @@ impl BridgeError {
     /// The core refuses with an error that says what to do and that nothing
     /// was modified; anything the system failed at carries an I/O error.
     fn from_core(e: &anyhow::Error) -> Self {
+        if e.chain().any(|c| c.is::<archive::PasswordNeeded>()) {
+            return Self::new(ErrorKind::PasswordNeeded, format!("{e:#}"));
+        }
+        if e.chain().any(|c| c.is::<archive::WrongPassword>()) {
+            return Self::new(ErrorKind::WrongPassword, format!("{e:#}"));
+        }
         let io = e
             .chain()
             .any(|c| c.downcast_ref::<std::io::Error>().is_some());
@@ -425,8 +435,15 @@ impl Bridge {
     }
 
     /// The space plan for extracting into `output_dir`, the folder the app
-    /// chose, or the one a recorded run of the same document began in.
-    pub fn plan(&self, handle: i64, output_dir: &Path) -> BridgeResult<Plan> {
+    /// chose, or the one a recorded run of the same document began in. An
+    /// encrypted archive needs its `password` here already: the plan proves
+    /// it, so a wrong one is caught on the Check screen, not in the run.
+    pub fn plan(
+        &self,
+        handle: i64,
+        output_dir: &Path,
+        password: Option<&str>,
+    ) -> BridgeResult<Plan> {
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
         let paths = self.paths(&key, &archive.name);
@@ -440,11 +457,12 @@ impl Bridge {
             Output::Named(output.clone()),
             None,
             false,
-            None,
+            password,
             &reads,
         ))?;
         let (job, out, resuming, keep) = match state {
             State::Fresh(job, out) => {
+                check_password(&job)?;
                 // A read-only open skips the checks of the folder; the app
                 // can't see every file other apps made there, so the folder
                 // is checked here as start will check it.
@@ -454,6 +472,7 @@ impl Bridge {
                 (job, out, false, keep)
             }
             State::Resume(job, journal) => {
+                check_password(&job)?;
                 archive.vouch(&job);
                 (job, journal.output.clone(), true, journal.keep)
             }
@@ -483,8 +502,16 @@ impl Bridge {
 
     /// Begins a run, or goes on with one the journal records, on a thread of
     /// its own. Returns the run's id, which is the same for every run of
-    /// the same document.
-    pub fn start(&self, handle: i64, output_dir: &Path) -> BridgeResult<String> {
+    /// the same document. The `password` of an encrypted archive is proved
+    /// before anything is written or cut, and only the run's thread holds it:
+    /// it is never written down, so a run resumed after the app was killed
+    /// needs it again.
+    pub fn start(
+        &self,
+        handle: i64,
+        output_dir: &Path,
+        password: Option<&str>,
+    ) -> BridgeResult<String> {
         let _changing = lock(&self.changing);
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
@@ -508,11 +535,12 @@ impl Bridge {
             Output::Named(output.clone()),
             None,
             true,
-            None,
+            password,
             &reads,
         ))?;
         let (job, journal) = match state {
             State::Fresh(job, out) => {
+                check_password(&job)?;
                 archive.vouch(&job);
                 let keep = !archive.in_place(self.in_place, &job);
                 fits(core(session::plan(&job, &out, false, 0, keep))?)?;
@@ -541,6 +569,7 @@ impl Bridge {
                 (job, journal)
             }
             State::Resume(job, journal) => {
+                check_password(&job)?;
                 archive.vouch(&job);
                 // A kill between the journal and the record's mark above
                 // leaves a run that can finish with its record unmarked.
@@ -842,6 +871,16 @@ fn write_record(dir: &Path, record: &Record) -> Result<()> {
 /// it guards are never left half changed.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Decrypts a little of an encrypted archive, as the desktop does before
+/// anything is deleted, so a wrong password is refused up front instead of
+/// failing the run after the archive is partly cut.
+fn check_password(job: &Job) -> BridgeResult<()> {
+    if job.encrypted() {
+        core(job.check_password())?;
+    }
+    Ok(())
 }
 
 fn fits(plan: session::SpacePlan) -> BridgeResult<()> {

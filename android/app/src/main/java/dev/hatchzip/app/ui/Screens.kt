@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -22,6 +24,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -32,7 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +46,9 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.ErrorKind
@@ -148,7 +156,7 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
 }
 
 @Composable
-fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit) {
+fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, onPassword: (String) -> Unit = {}) {
     Page(stringResource(R.string.check_title)) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
@@ -164,6 +172,7 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit) {
                     }
                     OutlinedButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
                 }
+                is CheckState.NeedsPassword -> PasswordPrompt(state, onPassword, onBack)
                 is CheckState.Ready -> {
                     val plan = state.plan
                     Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
@@ -196,6 +205,38 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun PasswordPrompt(state: CheckState.NeedsPassword, onPassword: (String) -> Unit, onBack: () -> Unit) {
+    // remember, never rememberSaveable: the password must not reach the
+    // saved instance state, which outlives the process.
+    var entered by remember(state.archive.handle) { mutableStateOf("") }
+    val submit = { if (entered.isNotEmpty() && !state.checking) onPassword(entered) }
+    Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
+    Text(
+        stringResource(if (state.wrong) R.string.check_password_wrong else R.string.check_password_needed),
+        style = MaterialTheme.typography.bodyLarge,
+    )
+    OutlinedTextField(
+        value = entered,
+        onValueChange = { entered = it },
+        label = { Text(stringResource(R.string.check_password)) },
+        singleLine = true,
+        enabled = !state.checking,
+        isError = state.wrong,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { submit() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (state.checking) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    Button(
+        onClick = submit,
+        enabled = entered.isNotEmpty() && !state.checking,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(stringResource(R.string.action_continue)) }
+    OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_back)) }
 }
 
 @Composable

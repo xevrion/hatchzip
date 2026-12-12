@@ -22,6 +22,9 @@
     <string name="check_fits">Места хватает</string>
     <string name="check_needs_more">Нужно ещё %1$s</string>
     <string name="check_cannot">Невозможно извлечь</string>
+    <string name="check_password">Пароль</string>
+    <string name="check_password_needed">Требуется пароль</string>
+    <string name="check_password_wrong">Неверный пароль.</string>
     <string name="progress_title">Извлечение</string>
     <string name="progress_bytes">%1$s, %2$s из %3$s</string>
     <plurals name="progress_files">

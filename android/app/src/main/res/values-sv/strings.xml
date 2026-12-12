@@ -22,6 +22,9 @@
     <string name="check_fits">Får plats</string>
     <string name="check_needs_more">Behöver %1$s till</string>
     <string name="check_cannot">Kan inte packas upp</string>
+    <string name="check_password">Lösenord</string>
+    <string name="check_password_needed">Lösenord krävs</string>
+    <string name="check_password_wrong">Fel lösenord.</string>
     <string name="progress_title">Packar upp</string>
     <string name="progress_bytes">%1$s, %2$s av %3$s</string>
     <plurals name="progress_files">

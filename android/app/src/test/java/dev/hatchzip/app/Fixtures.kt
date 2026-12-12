@@ -74,3 +74,6 @@ inline fun <reified T : ViewModel> ViewModelStore.create(crossinline make: () ->
 const val MB = 1_000_000L
 const val GB = 1_000 * MB
 const val PARENT = "/storage/emulated/0/Download/HatchZip"
+
+/** The password FakeEngine takes for secret.zip in the tests. */
+const val SECRET = "hunter2"
