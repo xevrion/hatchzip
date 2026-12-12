@@ -1021,6 +1021,11 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
         return Ok("zip");
     }
+    // Before the name: a .tar.lz4 is LZ4 whatever its name says. A tar ends
+    // with zeros, never a koly block.
+    if let Some(why) = not_supported_yet(storage, head, &name)? {
+        return Err(Unsupported(why).into());
+    }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".tar") || lower.contains(".tar.") {
         return Ok("tar");
@@ -1028,6 +1033,101 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     // Anything else gets a ZIP parse: self-extracting archives put an
     // executable in front, so the signature isn't at the start.
     Ok("zip")
+}
+
+/// Why a file in a format people bring but HatchZip doesn't extract yet is
+/// refused, found by its signature. Without this, the ZIP parse that every
+/// unknown file falls through to refuses it with "Could not find EOCD",
+/// which reads like a damaged download.
+///
+/// Only small reads: the head already read, the last 512 bytes and three
+/// 5-byte fields. A file that also ends as a ZIP, such as an ISO with a ZIP
+/// appended, is left to the ZIP parse as before.
+fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Option<anyhow::Error>> {
+    let len = storage.original_len();
+    let mut r = storage.reader(None);
+    let mut at = |offset: u64, buf: &mut [u8]| -> Result<bool> {
+        if len < offset + buf.len() as u64 {
+            return Ok(false);
+        }
+        r.seek(SeekFrom::Start(offset))?;
+        Ok(read_up_to(&mut r, buf)? == buf.len())
+    };
+    let what = if head.starts_with(b"\x04\x22\x4D\x18") {
+        Some((
+            "is LZ4-compressed (.lz4)",
+            "Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that",
+        ))
+    } else if head.starts_with(b"MSCF\0\0\0\0") {
+        Some(("is a cabinet file (.cab)", "7-Zip can extract it"))
+    } else if is_udif(len, &mut at)? {
+        Some((
+            "is a disk image (.dmg)",
+            "7-Zip can extract it, and on macOS hdiutil attach opens it",
+        ))
+    } else if is_iso9660(&mut at)? {
+        Some(("is a disk image (.iso)", "7-Zip can extract it"))
+    } else {
+        None
+    };
+    let Some((is, tool)) = what else {
+        return Ok(None);
+    };
+    if ends_as_a_zip(storage) {
+        return Ok(None);
+    }
+    Ok(Some(anyhow::anyhow!(
+        "{name} {is}, which HatchZip doesn't extract yet. {tool}; see \
+         github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified"
+    )))
+}
+
+/// Whether a file of `len` bytes ends with a UDIF koly block: its magic,
+/// version 4 and its own size of 512.
+fn is_udif(len: u64, at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
+    let mut koly = [0u8; 12];
+    Ok(len >= 512
+        && at(len - 512, &mut koly)?
+        && koly[..4] == *b"koly"
+        && koly[4..8] == 4u32.to_be_bytes()
+        && koly[8..] == 512u32.to_be_bytes())
+}
+
+/// Whether an ISO 9660 volume descriptor sits at sector 16 of 2048 bytes.
+/// Some images put another kind of descriptor first, so the next two
+/// sectors count too.
+fn is_iso9660(at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
+    for offset in [0x8001, 0x8801, 0x9001] {
+        let mut id = [0u8; 5];
+        if at(offset, &mut id)? && id == *b"CD001" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the file ends with a ZIP end record whose comment runs exactly
+/// to the end, as a file made to be read as a ZIP does. A ZIP stored inside
+/// a disk image, with anything after it, doesn't count.
+fn ends_as_a_zip(storage: &Storage) -> bool {
+    const MAX: u64 = 22 + 0xFFFF;
+    let len = storage.original_len();
+    if len < 22 {
+        return false;
+    }
+    let start = len.saturating_sub(MAX);
+    let mut r = storage.reader(None);
+    if r.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut tail = Vec::with_capacity((len - start) as usize);
+    if r.take(len - start).read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    (0..=tail.len() - 22).any(|p| {
+        tail[p..p + 4] == *b"PK\x05\x06"
+            && p + 22 + u16::from_le_bytes([tail[p + 20], tail[p + 21]]) as usize == tail.len()
+    })
 }
 
 /// The file's own name ends with one of `exts`, alone or before a numeric
