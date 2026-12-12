@@ -155,7 +155,7 @@ class HomeViewModel(
             documents.discard(picked)
             if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath) != null) {
                 _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
-                return@deliver null
+                return@openWith null
             }
             _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
             null
