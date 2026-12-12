@@ -1421,7 +1421,7 @@ fn child_runs_a_set_until_it_crashes() {
     bridge.in_place = true;
     let (first, later) = parts(&folder, &names);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
-    let run = bridge.start(opened.handle, Path::new(&out)).unwrap();
+    let run = bridge.start(opened.handle, Path::new(&out), None).unwrap();
     let end = wait(&bridge, &run);
     panic!("the run ended {:?} without crashing", end.state);
 }
@@ -1486,7 +1486,7 @@ fn a_set_finished_after_a_restart_offers_its_emptied_parts() {
     bridge.in_place = true;
     let (first, later) = parts(&folder, &names);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
-    let run = bridge.start(opened.handle, &out).unwrap();
+    let run = bridge.start(opened.handle, &out, None).unwrap();
     let end = bridge.progress(&run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     // Past its last commit the first part is not cut again, as a single
