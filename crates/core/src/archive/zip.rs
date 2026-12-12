@@ -49,30 +49,34 @@ where
         make(),
     ) {
         Ok(zip) => Ok(zip),
-        Err(_) => ZipArchive::new(make()).map_err(|e| {
-            // An archive that starts with an entry but has no index HatchZip
-            // can read is most often a download that stopped early. The
-            // entry may follow the marker a spanned or split ZIP starts with
-            // (`PK\x07\x08`, or `PK00` from a split that needed one part).
-            let mut head = [0; 8];
-            let mut r = make();
-            let read = r.seek(SeekFrom::Start(0)).is_ok() && r.read_exact(&mut head).is_ok();
-            let local = *b"PK\x03\x04";
-            let entry_first = read
-                && (head[..4] == local
-                    || ((head[..4] == *b"PK\x07\x08" || head[..4] == *b"PK00")
-                        && head[4..] == local));
-            let e = anyhow::Error::new(e);
-            match entry_first {
-                true => e.context(super::CutShort(
+        Err(_) => {
+            ZipArchive::new(make()).map_err(|e| {
+                // An archive that starts with an entry but has no index HatchZip
+                // can read is most often a download that stopped early. The
+                // entry may follow the marker a spanned or split ZIP starts with
+                // (`PK\x07\x08`, or `PK00` from a split that needed one part).
+                let mut head = [0; 8];
+                let mut r = make();
+                let read = r.seek(SeekFrom::Start(0)).is_ok() && r.read_exact(&mut head).is_ok();
+                let local = *b"PK\x03\x04";
+                let entry_first = read
+                    && (head[..4] == local
+                        || ((head[..4] == *b"PK\x07\x08" || head[..4] == *b"PK00")
+                            && head[4..] == local));
+                let e = anyhow::Error::new(e);
+                match entry_first {
+                // Damage, so front ends report it as such (exit 4).
+                true => super::Damaged(e.context(super::CutShort(
                     "this ZIP archive has no index HatchZip can read: it may be cut short, \
                      like a download that stopped early. `hatchzip extract --salvage` recovers \
                      the entries that are complete without modifying it"
                         .into(),
-                )),
+                )))
+                .into(),
                 false => e.context("this is not a ZIP archive HatchZip can read"),
             }
-        }),
+            })
+        }
     }
 }
 
