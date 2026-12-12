@@ -45,10 +45,15 @@ pub(crate) fn parse_sfv(content: &str) -> Vec<SfvEntry> {
         if name_str.is_empty() {
             continue;
         }
-        let file_name = Path::new(name_str)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| name_str.to_string());
+        // RapidCRC and TeraCopy write `sub\game.7z.001` for a file in a
+        // folder. `Path::file_name` splits on `\` only on Windows, so
+        // elsewhere the whole line named no volume and was skipped. Both
+        // separators count on every system, as in a SHA-256 list.
+        let file_name = name_str.rsplit(['/', '\\']).next().unwrap_or(name_str);
+        if file_name.is_empty() {
+            continue;
+        }
+        let file_name = file_name.to_string();
 
         entries.push(SfvEntry { file_name, crc32 });
     }
@@ -405,6 +410,28 @@ game.7z.002 4F3D612A
                 file_name: "My Game.7z.003".into(),
                 crc32: 0xA1B2C3D4,
             }
+        );
+    }
+
+    /// A name with a folder in it counts by its last part, whichever
+    /// separator the program that wrote the .sfv used, on every system.
+    #[test]
+    fn a_name_with_a_folder_counts_by_its_last_part() {
+        let content = "sub\\game.7z.001 94E5D4B2\r\n\
+                       \"My Files\\sub/game.7z.002\" 4F3D612A\n\
+                       sub/game.7z.003 A1B2C3D4\n\
+                       sub\\ 01234567\n";
+        let names: Vec<_> = parse_sfv(content)
+            .into_iter()
+            .map(|e| (e.file_name, e.crc32))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("game.7z.001".to_string(), 0x94E5D4B2),
+                ("game.7z.002".to_string(), 0x4F3D612A),
+                ("game.7z.003".to_string(), 0xA1B2C3D4),
+            ]
         );
     }
 
