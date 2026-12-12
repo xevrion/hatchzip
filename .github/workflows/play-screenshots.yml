@@ -41,12 +41,6 @@ jobs:
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
-      # The Kotlin Gradle plugin has failed to resolve on a fresh runner
-      # more than once, failing a build that was fine. Resolving the plugins
-      # first, with one retry after a pause, keeps that from blocking a merge.
-      - name: Resolve the Gradle plugins
-        working-directory: android/app
-        run: gradle --no-daemon help || { sleep 20; gradle --no-daemon help; }
       - name: Build the APKs
         working-directory: android/app
         run: |

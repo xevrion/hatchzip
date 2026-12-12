@@ -81,11 +81,6 @@ jobs:
           echo "name=$name" >>"$GITHUB_OUTPUT"
           echo "versionCode $code, versionName $name, from $GITHUB_REF" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The Kotlin Gradle plugin has failed to resolve on a fresh runner
-      # more than once, failing a build that was fine. Resolving the plugins
-      # first, with one retry after a pause, keeps that from blocking a merge.
-      - name: Resolve the Gradle plugins
-        run: gradle --no-daemon help || { sleep 20; gradle --no-daemon help; }
       - name: Build the release APK and AAB
         env:
           CODE: ${{ steps.version.outputs.code }}
