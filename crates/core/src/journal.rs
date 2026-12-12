@@ -687,6 +687,17 @@ impl HeldIdentity {
         Ok(())
     }
 
+    /// Records `bytes`, which a restore is about to append at the cut
+    /// `at`, as what lies above the cut.
+    pub(crate) fn note_append(&mut self, at: u64, bytes: &[u8]) {
+        let n = bytes.len().min(NEAR as usize);
+        self.above = Some(Sample {
+            at,
+            len: n as u64,
+            sha256: Sha256::digest(&bytes[..n]).into(),
+        });
+    }
+
     pub(crate) fn save(&self, paths: &Paths) -> Result<()> {
         let at = paths
             .identity
@@ -797,23 +808,28 @@ impl HeldIdentity {
                 }
             }
         }
-        // An interrupted restore appended past the cut, and the archive
-        // emptied after its last commit holds nothing there.
-        if let Some(above) = self.above.as_ref().filter(|_| journal.restoring.is_none())
+        // Above the cut: the bytes the last commit was about to cut, or
+        // while a restore is under way the index it appends there. The
+        // archive emptied after its last commit holds nothing there.
+        if let Some(above) = &self.above
             && len > above.at
         {
             let end = above.at.saturating_add(above.len);
-            if len < end {
+            if len >= end {
+                let bytes =
+                    read_original(file, above.at, above.len, journal).with_context(reading)?;
+                if <[u8; 32]>::from(Sha256::digest(&bytes)) != above.sha256 {
+                    return Err(not_it(format!(
+                        "its bytes at {} are not the ones the extraction left past its cut",
+                        above.at
+                    )));
+                }
+            } else if journal.restoring.is_none() {
+                // A restore killed while appending may have written part
+                // of it; nothing else leaves the file there.
                 return Err(not_it(format!(
                     "its length is {len} bytes, neither {} nor at least {end} bytes as the \
                      extraction left it",
-                    above.at
-                )));
-            }
-            let bytes = read_original(file, above.at, above.len, journal).with_context(reading)?;
-            if <[u8; 32]>::from(Sha256::digest(&bytes)) != above.sha256 {
-                return Err(not_it(format!(
-                    "its bytes at {} are not the ones the extraction was about to cut",
                     above.at
                 )));
             }

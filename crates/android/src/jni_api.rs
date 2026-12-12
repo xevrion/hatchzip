@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JString};
-use jni::sys::{jint, jlong};
+use jni::sys::{jboolean, jint, jlong};
 use serde::Serialize;
 use serde_json::json;
 
@@ -76,6 +76,7 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_open<'caller>(
     fd: jint,
     uri: JString<'caller>,
     name: JString<'caller>,
+    primary: jboolean,
 ) -> JString<'caller> {
     // Owned from the first line, so no early return leaks it.
     let file = (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) });
@@ -83,7 +84,7 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_open<'caller>(
         let uri = uri.try_to_string(env)?;
         let name = name.try_to_string(env)?;
         Ok(answer(match file {
-            Some(file) => with_bridge(|b| b.open(file, &uri, &name)),
+            Some(file) => with_bridge(|b| b.open(file, &uri, &name, primary)),
             None => Err(BridgeError::new(
                 ErrorKind::Internal,
                 "no descriptor was handed over",

@@ -5,7 +5,11 @@ import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import java.io.FileNotFoundException
 import java.io.File
 
 /** The persisted grants, through the content resolver. */
@@ -54,8 +58,18 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             throw IllegalStateException("The archive could not be opened.")
         }
         // Nothing can fail after this, so the descriptor always reaches its owner.
-        return PickedArchive(pfd.detachFd(), uri, name, continuing, taken)
+        val fd = pfd.detachFd()
+        return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd))
     }
+
+    override fun delete(uri: String): Boolean =
+        try {
+            DocumentsContract.deleteDocument(resolver, Uri.parse(uri))
+        } catch (_: FileNotFoundException) {
+            true
+        } catch (_: Exception) {
+            false
+        }
 
     override fun discard(picked: PickedArchive) {
         ParcelFileDescriptor.adoptFd(picked.fd).close()
@@ -72,6 +86,24 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             if (c.moveToFirst()) c.getString(0) else null
         } ?: uri.lastPathSegment ?: "archive"
 }
+
+/**
+ * Whether the file behind [fd] is on the phone's own shared storage, the
+ * primary StorageVolume, whatever provider handed it over. The descriptor's
+ * path says so: shared storage is `emulated` under each mount Android serves
+ * it from, and `/data/media` below them. An SD card is never there. A path
+ * that can't be read says no, so the run keeps the archive.
+ */
+fun onPrimaryStorage(fd: Int): Boolean {
+    val path = try {
+        Os.readlink("/proc/self/fd/$fd")
+    } catch (_: ErrnoException) {
+        return false
+    }
+    return PRIMARY.containsMatchIn(path)
+}
+
+private val PRIMARY = Regex("""^(/storage/emulated/\d+/|/mnt/(user|pass_through|installer|androidwritable)/\d+/emulated/\d+/|/data/media/\d+/)""")
 
 /** Download/HatchZip, from the system rather than a hard-coded /sdcard. */
 fun outputParent(): String =
