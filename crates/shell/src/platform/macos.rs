@@ -273,8 +273,12 @@ pub fn is_registered(dirs: &Dirs) -> bool {
     all_actions().all(|a| has_bundle(dirs, a))
 }
 
+/// Whether an earlier version's Quick Actions are there. The first action
+/// is checked alone, as on Linux: requiring all of them would miss an
+/// install from before an action was added, which is the one that needs
+/// registering again.
 pub fn has_archive_entries(dirs: &Dirs) -> bool {
-    ACTIONS.iter().all(|a| has_bundle(dirs, a))
+    has_bundle(dirs, &ACTIONS[0])
 }
 
 #[cfg(test)]
@@ -543,5 +547,28 @@ mod tests {
             plist(&info_plist(&a), "NSServices.0.NSMenuItem.default"),
             "HatchZip: Tom & Jerry <\"'>"
         );
+    }
+
+    /// An install from before an archive action was added lacks that
+    /// action's bundle, and counts as outdated so the app registers again.
+    #[test]
+    fn a_missing_newer_action_counts_as_outdated() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dirs = Dirs {
+            data: tmp.path().join("Library/Services"),
+            config: PathBuf::new(),
+            system_config: Vec::new(),
+        };
+        register(&dirs, Path::new(IN_APP)).unwrap();
+        assert!(!crate::is_outdated(&dirs));
+        let newest = ACTIONS.last().unwrap();
+        assert_ne!(newest.id, ACTIONS[0].id);
+        remove_dir(&bundle(&dirs, newest.id)).unwrap();
+        assert!(!is_registered(&dirs) && crate::is_outdated(&dirs));
+        register(&dirs, Path::new(IN_APP)).unwrap();
+        assert!(is_registered(&dirs) && !crate::is_outdated(&dirs));
+        // Nothing of HatchZip's is nothing to bring up to date.
+        unregister(&dirs).unwrap();
+        assert!(!crate::is_outdated(&dirs));
     }
 }
