@@ -113,7 +113,7 @@ first.
 | App name | [listing/en-US/title.txt](listing/en-US/title.txt) |
 | Short description | [listing/en-US/short_description.txt](listing/en-US/short_description.txt) |
 | Full description | [listing/en-US/full_description.txt](listing/en-US/full_description.txt) |
-| App icon (512 x 512) | `packaging/play/icon-512.png`, still to make ([graphics.md](graphics.md#app-icon)) |
+| App icon (512 x 512) | `packaging/play/icon-512.png`, still to make ([graphics.md](graphics.md#app-icon)). The launcher icon inside the app is already in the build ([graphics.md](graphics.md#launcher-icon-inside-the-app)); the Play icon uses the same drawing and background |
 | Feature graphic (1024 x 500) | [feature-graphic.png](feature-graphic.png), from [feature-graphic.svg](feature-graphic.svg) by `make-feature-graphic.sh` |
 | Phone screenshots | The `play-screenshots` artifact of the **play screenshots** workflow, `phoneScreenshots/01-start` to `04-done` ([Screenshots](#screenshots)) |
 | Video | None |

@@ -141,7 +141,7 @@ class ExtractionService : Service() {
         ensureChannel(this)
         val a = runs.state.value
         val builder = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_hatchzip)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp())
@@ -209,7 +209,7 @@ class ExtractionService : Service() {
             }
             ensureChannel(context)
             val n = Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_stat_hatchzip)
                 .setContentTitle(a.run.displayName)
                 .setContentText(text)
                 .setAutoCancel(true)

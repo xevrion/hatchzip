@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Notification small icon: assets/icon/hatchzip-24.svg in white only, the
+  letters cut out of the box. Android draws status bar icons from the alpha
+  channel alone.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0 0h24v5h-2V3H2v2H0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M2 6h20v18H2zM3 9h3v4h3V9h3v12H9v-5H6v5H3zM13 9h8v3l-5 6h5v3h-8v-3l5-6h-5z" />
+</vector>
