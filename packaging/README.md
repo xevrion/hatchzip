@@ -556,6 +556,14 @@ then publish each one as below. The Flatpak is updated by hand, as
 [flatpak/README.md](flatpak/README.md) describes, since it names the tag's
 commit and needs its crate list regenerated.
 
+The script has offline tests, which run it on a copy of the manifests with
+stand-in checksums and no network. Run them after changing the script or
+the shape of a manifest:
+
+```sh
+python3 -I -m unittest discover packaging/tests
+```
+
 Chocolatey, Flathub and the Snap Store are published as their own READMEs
 describe.
 
