@@ -1711,7 +1711,7 @@ fn a_held_file_changed_just_above_the_cut_is_refused() {
         "the crash came after the cut"
     );
     flip(&l.away, committed);
-    assert_refused(tmp.path(), &l, &l.away.clone(), "was about to cut");
+    assert_refused(tmp.path(), &l, &l.away.clone(), "past its cut");
     flip(&l.away, committed);
     assert_resumes(tmp.path(), &l, &files);
 }
@@ -1748,7 +1748,7 @@ fn a_held_file_grown_past_the_cut_is_refused() {
     let mut grown = fs::read(&l.away).unwrap();
     grown.extend(noise((bytes.len() as u64 - committed) as usize, 99));
     fs::write(&l.away, &grown).unwrap();
-    assert_refused(tmp.path(), &l, &l.away.clone(), "was about to cut");
+    assert_refused(tmp.path(), &l, &l.away.clone(), "past its cut");
     OpenOptions::new()
         .write(true)
         .open(&l.away)
@@ -1801,6 +1801,52 @@ fn a_held_archive_linked_during_the_run_is_not_emptied() {
     );
     assert_tree(&l.out, &files);
     assert_eq!(fs::read(&link).unwrap(), stub, "the copy was emptied");
+}
+
+/// While a restore is under way, what lies above the cut is the index it
+/// appends, recorded before it began. A file handed over then that holds
+/// other bytes there is not the archive, and nothing is written to it.
+#[test]
+fn a_held_file_changed_above_the_cut_during_a_restore_is_refused() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let killed = spawn(
+        tmp.path(),
+        &l,
+        &[
+            ("HELD_MODE", "restore"),
+            ("HATCHZIP_CRASH_AT", "restore-appended"),
+        ],
+    );
+    assert!(!killed.status.success(), "{}", said(&killed));
+    let journal = journal_json(&l);
+    assert!(
+        journal["restoring"].is_array(),
+        "the restore was not caught"
+    );
+    let committed = journal["committed_len"].as_u64().unwrap();
+    assert!(fs::metadata(&l.away).unwrap().len() > committed);
+    flip(&l.away, committed);
+    let before = snapshot(tmp.path());
+    for mode in ["restore", "extract"] {
+        let refused = spawn(
+            tmp.path(),
+            &l,
+            &[("HELD_MODE", mode), ("HELD_FILE", l.away.to_str().unwrap())],
+        );
+        assert!(!refused.status.success(), "{mode}: went on");
+        assert!(
+            said(&refused).contains("past its cut"),
+            "{mode}: {}",
+            said(&refused)
+        );
+        assert_eq!(snapshot(tmp.path()), before, "{mode}: changed files");
+    }
+    flip(&l.away, committed);
+    assert_ok(&spawn(tmp.path(), &l, &[("HELD_MODE", "restore")]));
+    assert!(!l.paths().any_exist());
 }
 
 /// Kills an in-place held run that leaves its archive to the app after its
