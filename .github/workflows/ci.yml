@@ -111,7 +111,12 @@ jobs:
           fi
           if [ "$rust" = true ] || [ "$bridge" = true ]; then deny=true; fi
           tests='{"os":"ubuntu-24.04","features":"rar"},{"os":"ubuntu-24.04","features":""}'
-          if [ "$windows" = true ]; then tests="$tests"',{"os":"windows-2025","features":"rar"}'; fi
+          # Windows in two halves on two runners: its four cores are busy
+          # for about 20 minutes either way, so only more runners help.
+          if [ "$windows" = true ]; then
+            tests="$tests"',{"os":"windows-2025","features":"rar","shard":"1/2"}'
+            tests="$tests"',{"os":"windows-2025","features":"rar","shard":"2/2"}'
+          fi
           if [ "$macos" = true ]; then tests="$tests"',{"os":"macos-15","features":"rar"}'; fi
           {
             echo "rust=$rust"
@@ -158,7 +163,7 @@ jobs:
   # With RAR support on every system, as the releases are built, and on
   # Linux without it too, as `cargo install` and distributions build it.
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.features || 'no rar' }})
+    name: test (${{ matrix.os }}, ${{ matrix.features || 'no rar' }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     needs: [changes, check]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
@@ -176,10 +181,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # nextest runs every test binary at once instead of one after another,
-      # which is most of the wall time: a few binaries (rar, streaming,
-      # tarbz2) take minutes each while the cores sit idle. Each test runs
-      # in its own process, so environment variables a test sets stay with it.
+      # nextest runs the test binaries side by side instead of one after
+      # another, so one with a few slow tests (rar, streaming, tarbz2) no
+      # longer leaves the other cores idle; on Linux and macOS that took
+      # 2 to 3 minutes off. Each test runs in its own process, so
+      # environment variables a test sets stay with it.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.151
@@ -194,13 +200,17 @@ jobs:
       # its symptoms in one run instead of one per push.
       # The runners' disks (ext4, APFS, NTFS) all free punched space, so the
       # punch test must see it happen rather than skip.
-      - run: cargo nextest run --workspace --locked --no-fail-fast --features "$FEATURES"
+      # A shard runs every other test of each binary (`count:1/2`).
+      - run: cargo nextest run --workspace --locked --no-fail-fast --features "$FEATURES" ${SHARD:+--partition "count:$SHARD"}
         shell: bash
         env:
           HATCHZIP_EXPECT_PUNCH: '1'
           FEATURES: ${{ matrix.features }}
-      # nextest doesn't run documentation examples.
-      - run: cargo test --workspace --locked --doc --features "$FEATURES"
+          SHARD: ${{ matrix.shard }}
+      # nextest doesn't run documentation examples. These and the clippy
+      # below run once per system, on the first shard.
+      - if: matrix.shard != '2/2'
+        run: cargo test --workspace --locked --doc --features "$FEATURES"
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
@@ -214,7 +224,7 @@ jobs:
       # The quick check lints Linux only; code behind `cfg(windows)` and
       # `cfg(target_os = "macos")`, and test helpers only Unix tests use,
       # get linted here.
-      - if: runner.os != 'Linux'
+      - if: runner.os != 'Linux' && matrix.shard != '2/2'
         run: cargo clippy --workspace --all-targets --locked --features "$FEATURES" -- -D warnings
         shell: bash
         env:
