@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_not_in_place">HatchZip इस फ़ाइल को उसकी जगह पर नहीं बदल सकता। पहले आर्काइव को इस फ़ोन पर कॉपी करें।</string>
+    <string name="error_refused">HatchZip इस आर्काइव को एक्सट्रैक्ट नहीं कर सकता।</string>
+    <string name="error_no_space">पर्याप्त खाली जगह नहीं है।</string>
+    <string name="error_no_space_more">पर्याप्त खाली जगह नहीं है: %1$s और चाहिए।</string>
+    <string name="error_mismatch">यह फ़ाइल अब वह आर्काइव नहीं है जिससे एक्सट्रैक्शन शुरू हुआ था।</string>
+    <string name="error_io">किसी फ़ाइल को पढ़ना या लिखना विफल रहा।</string>
+    <string name="error_internal">HatchZip के अंदर कुछ गलत हो गया।</string>
+    <string name="error_password_needed">यह आर्काइव पासवर्ड से सुरक्षित है।</string>
+    <string name="error_wrong_password">पासवर्ड गलत है।</string>
+    <string name="error_missing_part">%1$s नहीं मिला। आर्काइव के सभी वॉल्यूम एक फ़ोल्डर में रखें और फिर से कोशिश करें।</string>
+    <string name="error_damaged">यह फ़ाइल खराब है, या यह आर्काइव नहीं है।</string>
+    <string name="error_refused_name">इस आर्काइव का एक नाम यहाँ इस्तेमाल नहीं किया जा सकता।</string>
+    <string name="error_unsupported">यह आर्काइव ऐसी चीज़ इस्तेमाल करता है जिसे HatchZip एक्सट्रैक्ट नहीं कर सकता।</string>
+    <string name="open_failed">आर्काइव खोला नहीं जा सका।</string>
+    <string name="open_read_only">यह ऐप उस फ़ाइल को नहीं बदल सकता। पहले आर्काइव को इस फ़ोन पर कॉपी करें।</string>
+    <string name="home_restored">%1$s फिर से एक सामान्य आर्काइव है</string>
+    <string name="home_only_progress_dropped">केवल %1$s की प्रगति हटाई गई; एक्सट्रैक्ट किया गया फ़ोल्डर Download/HatchZip में रहता है</string>
+    <string name="home_progress_dropped">%1$s की प्रगति हटा दी गई; एक्सट्रैक्ट किया गया फ़ोल्डर Download/HatchZip में रहता है</string>
+    <string name="home_closed_before_start">%1$s का एक्सट्रैक्शन शुरू होने से पहले HatchZip बंद हो गया। कुछ भी नहीं बदला गया।</string>
+    <string name="home_finished_while_closed">HatchZip बंद होने से पहले %1$s पूरा हो गया। अगर Download में अब भी एक खाली %1$s है, तो उसे खुद हटाएँ।</string>
+    <string name="home_try_again_kept">फिर से कोशिश करें; एक्सट्रैक्शन रखा गया है।</string>
+    <string name="run_emptied_not_deleted">%1$s अब खाली है, लेकिन हटाया नहीं जा सका। इसे खुद हटाएँ।</string>
+    <string name="run_emptied_left">खाली हुआ %1$s Download में छोड़ दिया गया। इसे खुद हटाएँ।</string>
+    <string name="run_archive_left">%1$s एक्सट्रैक्ट हो गया, लेकिन इसमें अब भी ऐसे बाइट हैं जिन्हें HatchZip किसी दूसरी फ़ाइल से अलग नहीं पहचान सका, इसलिए इसे छोड़ दिया गया। इसे खुद हटाएँ।</string>
+    <string name="forget_title">%1$s पुनर्स्थापित नहीं किया जा सकता</string>
+    <string name="forget_text">इसे उसी जगह एक्सट्रैक्ट किया जा रहा था, इसलिए इसका कुछ हिस्सा पहले ही जा चुका है, और यह उस हालत में नहीं मिल रहा जिसमें इसे छोड़ा गया था। एक्सट्रैक्शन भूलना पूर्ववत नहीं किया जा सकता: आर्काइव का बचा हुआ हिस्सा फिर वापस नहीं मिल सकेगा। पहले से एक्सट्रैक्ट की गई फ़ाइलें Download/HatchZip में रहती हैं। अगर आपने आर्काइव को हटाकर कहीं और रखा है, तो उसे वापस रखें और फिर पुनर्स्थापित करें।</string>
+    <string name="action_forget">भूल जाएँ</string>
+    <string name="action_keep">रखें</string>
+</resources>

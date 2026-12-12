@@ -14,6 +14,8 @@ import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.SpacePlan
 import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.Message
+import dev.hatchzip.app.ui.OpenFailed
 import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.Dispatchers
@@ -124,7 +126,7 @@ class RunControllerTest {
         val engine = Finished(emptied = true)
         val (_, runs) = settled(engine, Deletion.Failed)
         assertEquals(listOf("delete", "release", "finish r"), engine.calls)
-        assertTrue(runs.state.value?.message.orEmpty().contains("could not be deleted"))
+        assertEquals(R.string.run_emptied_not_deleted, runs.state.value?.message.id())
     }
 
     @Test
@@ -132,7 +134,7 @@ class RunControllerTest {
         val engine = Finished(emptied = true)
         val (_, runs) = settled(engine, Deletion.NotTheArchive)
         assertEquals(listOf("delete", "release", "finish r"), engine.calls)
-        assertTrue(runs.state.value?.message.orEmpty().contains("was left in Download"))
+        assertEquals(R.string.run_emptied_left, runs.state.value?.message.id())
     }
 
     @Test
@@ -141,7 +143,7 @@ class RunControllerTest {
         val (deleted, runs) = settled(engine, Deletion.Deleted(null))
         assertTrue(deleted.isEmpty())
         assertEquals(listOf("release", "finish r"), engine.calls)
-        assertTrue(runs.state.value?.message.orEmpty().contains("Delete it yourself"))
+        assertEquals(R.string.run_archive_left, runs.state.value?.message.id())
     }
 
     /** A document opener whose open fails with [failure], or hands over a descriptor. */
@@ -195,7 +197,7 @@ class RunControllerTest {
             assertTrue("forget c" in engine.calls)
             assertNull(home.state.value.forgetting)
             assertTrue(cut.documentUri !in grants.held)
-            assertTrue(home.state.value.message.orEmpty().contains("was dropped"))
+            assertEquals(R.string.home_progress_dropped, home.state.value.message.id())
         }
     }
 
@@ -203,12 +205,12 @@ class RunControllerTest {
     fun aCutArchiveOutOfReachIsKept() {
         val engine = Finished(listed = listOf(cut))
         val grants = TestGrants(cut.documentUri)
-        val denied = IllegalStateException("The archive could not be opened.", SecurityException("no grant"))
+        val denied = OpenFailed(R.string.open_failed, SecurityException("no grant"))
         home(engine, grants, Opener(denied)) { home ->
             home.restore(cut)
             advanceUntilIdle()
             assertNull(home.state.value.forgetting)
-            assertEquals("The archive could not be opened.", home.state.value.message)
+            assertEquals(Message.Text(R.string.open_failed, detail = "no grant"), home.state.value.message)
             assertTrue(engine.calls.none { it.startsWith("restore") || it.startsWith("forget") })
             assertTrue(cut.documentUri in grants.held)
             assertEquals(listOf(cut), home.state.value.runs)
@@ -296,7 +298,7 @@ class RunControllerTest {
         // After a restart nothing is deleted: the opener fails the test if asked.
         home(engine, grants, Opener()) { home ->
             assertEquals(listOf(open), home.state.value.runs)
-            assertTrue(home.state.value.message.orEmpty().contains("delete it yourself"))
+            assertEquals(R.string.home_finished_while_closed, home.state.value.message.id())
         }
         assertTrue("finish f" in engine.calls)
         assertTrue("finish o" !in engine.calls)
@@ -308,3 +310,5 @@ class RunControllerTest {
         const val INODE = 4242L
     }
 }
+
+private fun Message?.id() = (this as? Message.Text)?.id

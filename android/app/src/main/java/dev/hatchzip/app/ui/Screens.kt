@@ -78,23 +78,17 @@ fun HomeScreen(
     state.forgetting?.let { run ->
         AlertDialog(
             onDismissRequest = onKeepRun,
-            title = { Text("${run.displayName} can't be restored") },
-            text = {
-                Text(
-                    "It was being extracted in place, so part of it is already gone, and it can't be " +
-                        "found as it was left. Forgetting the extraction can't be undone: what is left of " +
-                        "the archive can no longer be recovered. The files already extracted stay in " +
-                        "Download/HatchZip. If you moved the archive, put it back instead, and then restore it.",
-                )
-            },
-            confirmButton = { TextButton(onClick = { onForget(run) }) { Text("Forget") } },
-            dismissButton = { TextButton(onClick = onKeepRun) { Text("Keep") } },
+            title = { Text(stringResource(R.string.forget_title, run.displayName)) },
+            text = { Text(stringResource(R.string.forget_text)) },
+            confirmButton = { TextButton(onClick = { onForget(run) }) { Text(stringResource(R.string.action_forget)) } },
+            dismissButton = { TextButton(onClick = onKeepRun) { Text(stringResource(R.string.action_keep)) } },
         )
     }
     val snackbar = remember { SnackbarHostState() }
+    val resources = LocalContext.current.resources
     LaunchedEffect(state.message) {
         state.message?.let {
-            snackbar.showSnackbar(it)
+            snackbar.showSnackbar(it.text(resources))
             onMessageShown()
         }
     }
@@ -158,7 +152,7 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit) {
                 CheckState.Loading -> Centered { CircularProgressIndicator() }
                 is CheckState.Failed -> {
                     Text(state.name, style = MaterialTheme.typography.titleLarge)
-                    Text(state.error.message, style = MaterialTheme.typography.bodyLarge)
+                    Text(state.error.text(), style = MaterialTheme.typography.bodyLarge)
                     if (state.error.kind == ErrorKind.Refused || state.error.kind == ErrorKind.NotInPlace) {
                         Text(stringResource(R.string.check_nothing_changed), style = MaterialTheme.typography.bodyMedium)
                     }
@@ -256,12 +250,12 @@ fun ProgressScreen(state: ProgressState, onPause: () -> Unit, onDone: () -> Unit
                 }
                 RunState.Finished -> {
                     Text(stringResource(R.string.progress_finished), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    state.message?.let { Text(it.text(), style = MaterialTheme.typography.bodyMedium) }
                     Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_done)) }
                 }
                 RunState.Failed -> {
                     Text(stringResource(R.string.progress_stopped), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
-                    p.error?.let { Text(it.message, style = MaterialTheme.typography.bodyLarge) }
+                    p.error?.let { Text(it.text(), style = MaterialTheme.typography.bodyLarge) }
                     Text(
                         stringResource(R.string.progress_failed_hint),
                         style = MaterialTheme.typography.bodyMedium,

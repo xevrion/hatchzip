@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_not_in_place">HatchZip kan inte ändra den här filen där den ligger. Kopiera först arkivet till den här telefonen.</string>
+    <string name="error_refused">HatchZip kan inte packa upp det här arkivet.</string>
+    <string name="error_no_space">Det finns inte tillräckligt med ledigt utrymme.</string>
+    <string name="error_no_space_more">Det finns inte tillräckligt med ledigt utrymme: %1$s till behövs.</string>
+    <string name="error_mismatch">Den här filen är inte längre arkivet som uppackningen började med.</string>
+    <string name="error_io">Det gick inte att läsa eller skriva en fil.</string>
+    <string name="error_internal">Något gick fel i HatchZip.</string>
+    <string name="error_password_needed">Det här arkivet är lösenordsskyddat.</string>
+    <string name="error_wrong_password">Fel lösenord.</string>
+    <string name="error_missing_part">%1$s saknas. Lägg alla arkivets volymer i en mapp och försök igen.</string>
+    <string name="error_damaged">Den här filen är skadad, eller så är den inget arkiv.</string>
+    <string name="error_refused_name">Ett namn i det här arkivet kan inte användas här.</string>
+    <string name="error_unsupported">Det här arkivet använder något som HatchZip inte kan packa upp.</string>
+    <string name="open_failed">Arkivet kunde inte öppnas.</string>
+    <string name="open_read_only">Den här appen kan inte ändra den filen. Kopiera först arkivet till den här telefonen.</string>
+    <string name="home_restored">%1$s är ett vanligt arkiv igen</string>
+    <string name="home_only_progress_dropped">Bara förloppet för %1$s togs bort; den uppackade mappen ligger kvar i Download/HatchZip</string>
+    <string name="home_progress_dropped">Förloppet för %1$s togs bort; den uppackade mappen ligger kvar i Download/HatchZip</string>
+    <string name="home_closed_before_start">HatchZip stängdes innan uppackningen av %1$s började. Inget har ändrats.</string>
+    <string name="home_finished_while_closed">%1$s blev klart innan HatchZip stängdes. Om en tom %1$s fortfarande ligger i Download, ta bort den själv.</string>
+    <string name="home_try_again_kept">Försök igen; uppackningen behålls.</string>
+    <string name="run_emptied_not_deleted">%1$s är tom nu men kunde inte tas bort. Ta bort den själv.</string>
+    <string name="run_emptied_left">Den tömda %1$s lämnades i Download. Ta bort den själv.</string>
+    <string name="run_archive_left">%1$s packades upp, men den innehåller fortfarande byte som HatchZip inte kunde skilja från en annan fil, så den lämnades. Ta bort den själv.</string>
+    <string name="forget_title">%1$s kan inte återställas</string>
+    <string name="forget_text">Den packades upp på plats, så en del av den är redan borta, och den går inte att hitta som den lämnades. Att glömma uppackningen går inte att ångra: det som är kvar av arkivet kan inte längre återfås. Filerna som redan har packats upp ligger kvar i Download/HatchZip. Om du har flyttat arkivet, lägg tillbaka det i stället och återställ det sedan.</string>
+    <string name="action_forget">Glöm</string>
+    <string name="action_keep">Behåll</string>
+</resources>

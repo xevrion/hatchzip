@@ -14,6 +14,7 @@ import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.Dispatchers
@@ -377,7 +378,7 @@ class ViewModelTest {
 
         assertTrue(home.state.value.runs.isEmpty())
         assertTrue(grants.held.isEmpty())
-        assertEquals("photos.zip is a normal archive again", home.state.value.message)
+        assertEquals(Message.Text(R.string.home_restored, listOf("photos.zip")), home.state.value.message)
         home.messageShown()
         assertNull(home.state.value.message)
     }
@@ -631,7 +632,7 @@ class ViewModelTest {
         advanceUntilIdle()
 
         assertTrue(home.state.value.runs.isEmpty())
-        assertEquals("HatchZip was closed before extracting photos.zip began. Nothing was changed.", home.state.value.message)
+        assertEquals(Message.Text(R.string.home_closed_before_start, listOf("photos.zip")), home.state.value.message)
         assertTrue(grants.held.isEmpty())
     }
 
@@ -653,7 +654,10 @@ class ViewModelTest {
         advanceUntilIdle()
         assertNull(home.state.value.forgetting)
         assertEquals(listOf(run), home.state.value.runs)
-        assertEquals("reading the archive: busy. Try again; the extraction is kept.", home.state.value.message)
+        assertEquals(
+            Message.Failed(EngineError(ErrorKind.Io, "reading the archive: busy"), then = R.string.home_try_again_kept),
+            home.state.value.message,
+        )
         assertEquals(setOf("content://docs/photos.zip"), grants.held)
 
         kind = ErrorKind.NotInPlace

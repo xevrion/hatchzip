@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.DocumentOpener
 import dev.hatchzip.app.Grants
 import dev.hatchzip.app.PickedArchive
+import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
@@ -25,7 +26,7 @@ import kotlinx.coroutines.withContext
 data class HomeState(
     val loading: Boolean = true,
     val runs: List<UnfinishedRun> = emptyList(),
-    val message: String? = null,
+    val message: Message? = null,
     /** True while a picked archive is being opened. */
     val opening: Boolean = false,
     /** An opened archive waiting for the Check screen to take it ([HomeViewModel.takeOpened]). */
@@ -115,7 +116,7 @@ class HomeViewModel(
                 val picked = try {
                     documents.open(uri, takeGrant, continuing)
                 } catch (e: Exception) {
-                    _state.update { it.copy(opening = false, message = e.message ?: "The archive could not be opened.") }
+                    _state.update { it.copy(opening = false, message = openFailed(e)) }
                     return@withContext
                 }
                 synchronized(lock) {
@@ -145,13 +146,12 @@ class HomeViewModel(
                     is EngineResult.Ok -> {
                         withContext(io) { grants.release(run.documentUri) }
                         val message = when (result.value) {
-                            Restored.Rebuilt -> "${run.displayName} is a normal archive again"
-                            Restored.Forgotten ->
-                                "Only the progress of ${run.displayName} was dropped; the extracted folder is left in Download/HatchZip"
+                            Restored.Rebuilt -> Message.Text(R.string.home_restored, listOf(run.displayName))
+                            Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName))
                         }
                         _state.update { it.copy(message = message) }
                     }
-                    is EngineResult.Err -> _state.update { it.copy(message = result.error.message) }
+                    is EngineResult.Err -> _state.update { it.copy(message = Message.Failed(result.error)) }
                 }
                 RestoreAttempt.Gone -> _state.update { it.copy(forgetting = run) }
                 // Opened, but not something the engine can restore (a
@@ -183,9 +183,9 @@ class HomeViewModel(
         val message = when (result) {
             is EngineResult.Ok -> {
                 withContext(io) { grants.release(run.documentUri) }
-                "The progress of ${run.displayName} was dropped; the extracted folder is left in Download/HatchZip"
+                Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
             }
-            is EngineResult.Err -> result.error.message
+            is EngineResult.Err -> Message.Failed(result.error)
         }
         _state.update { it.copy(message = message) }
     }
@@ -207,14 +207,11 @@ class HomeViewModel(
         grants.release(run.documentUri)
         if (!run.started) {
             _state.update {
-                it.copy(message = "HatchZip was closed before extracting ${run.displayName} began. Nothing was changed.")
+                it.copy(message = Message.Text(R.string.home_closed_before_start, listOf(run.displayName)))
             }
         } else if (run.inPlace) {
             _state.update {
-                it.copy(
-                    message = "${run.displayName} finished before HatchZip was closed. If an empty " +
-                        "${run.displayName} is still in Download, delete it yourself.",
-                )
+                it.copy(message = Message.Text(R.string.home_finished_while_closed, listOf(run.displayName)))
             }
         }
         return true
@@ -227,10 +224,10 @@ class HomeViewModel(
         data object Gone : RestoreAttempt
 
         /** The document could not be opened or read for another reason; the run is kept. */
-        data class Failed(val message: String) : RestoreAttempt
+        data class Failed(val message: Message) : RestoreAttempt
 
         /** Opened, but the engine can't restore what it is: offered to drop. */
-        data class Unrestorable(val message: String) : RestoreAttempt
+        data class Unrestorable(val message: Message) : RestoreAttempt
     }
 
     /**
@@ -243,7 +240,7 @@ class HomeViewModel(
         val picked = try {
             documents.open(run.documentUri, takeGrant = false, continuing = true)
         } catch (e: Exception) {
-            if (!isGone(e)) return RestoreAttempt.Failed(e.message ?: "The archive could not be opened.")
+            if (!isGone(e)) return RestoreAttempt.Failed(openFailed(e))
             // A kept archive was never touched, so its progress goes
             // without asking; a cut one is the person's call.
             return if (run.inPlace) RestoreAttempt.Gone else RestoreAttempt.Done(engine.restore(run.run))
@@ -254,16 +251,16 @@ class HomeViewModel(
             // that way; reading it can fail for a moment (Io), and a cut
             // archive is not offered to drop for that.
             is EngineResult.Err -> return if (opened.error.kind == ErrorKind.NotInPlace) {
-                RestoreAttempt.Unrestorable(opened.error.message)
+                RestoreAttempt.Unrestorable(Message.Failed(opened.error))
             } else {
-                RestoreAttempt.Failed("${opened.error.message}. Try again; the extraction is kept.")
+                RestoreAttempt.Failed(Message.Failed(opened.error, then = R.string.home_try_again_kept))
             }
         }
         try {
             val result = engine.restore(run.run)
             val refused = result is EngineResult.Err &&
                 result.error.kind in setOf(ErrorKind.Refused, ErrorKind.Mismatch, ErrorKind.NotInPlace)
-            return if (refused) RestoreAttempt.Unrestorable((result as EngineResult.Err).error.message) else RestoreAttempt.Done(result)
+            return if (refused) RestoreAttempt.Unrestorable(Message.Failed((result as EngineResult.Err).error)) else RestoreAttempt.Done(result)
         } finally {
             engine.release(handle)
         }
@@ -273,7 +270,7 @@ class HomeViewModel(
     private fun isGone(e: Throwable): Boolean =
         generateSequence(e) { it.cause }.any { it is java.io.FileNotFoundException }
 
-    fun showMessage(message: String) = _state.update { it.copy(message = message) }
+    fun showMessage(message: Message) = _state.update { it.copy(message = message) }
 
     fun messageShown() = _state.update { it.copy(message = null) }
 

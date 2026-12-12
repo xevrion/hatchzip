@@ -132,8 +132,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         return try {
             val o = JSONObject(text)
             if (o.has("err")) {
-                val e = o.getJSONObject("err")
-                EngineResult.Err(EngineError(kindOf(e.getString("kind")), e.getString("message")))
+                EngineResult.Err(errorOf(o.getJSONObject("err")))
             } else {
                 EngineResult.Ok(read(o.get("ok")))
             }
@@ -147,8 +146,20 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
 
     private fun kindOf(name: String) = ErrorKind.entries.firstOrNull { it.name == name } ?: ErrorKind.Internal
 
-    private fun errorOf(o: JSONObject?) =
-        o?.let { EngineError(kindOf(it.getString("kind")), it.getString("message")) }
+    private fun errorOf(o: JSONObject) =
+        EngineError(kindOf(o.getString("kind")), o.getString("message"), o.optJSONObject("detail")?.let(::detailOf))
+
+    /** A code this app doesn't know gives no detail: the English message is shown alone. */
+    private fun detailOf(o: JSONObject): ErrorDetail? = when (o.optString("code")) {
+        "noSpace" -> ErrorDetail.NoSpace(if (o.isNull("more")) null else o.getLong("more"))
+        "passwordNeeded" -> ErrorDetail.PasswordNeeded
+        "wrongPassword" -> ErrorDetail.WrongPassword
+        "missingPart" -> ErrorDetail.MissingPart(o.getString("name"))
+        "damaged" -> ErrorDetail.Damaged
+        "refusedName" -> ErrorDetail.RefusedName
+        "unsupported" -> ErrorDetail.Unsupported
+        else -> null
+    }
 
     private fun progressOf(o: JSONObject) = Progress(
         // A state this app doesn't know is treated as an end it can't use.

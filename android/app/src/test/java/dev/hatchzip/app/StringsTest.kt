@@ -29,9 +29,15 @@ class StringsTest {
         data class Plural(val items: Map<String, String>) : Entry
     }
 
+    /** Every string of [dir]: strings.xml and errors.xml. */
     private fun read(dir: String): Map<String, Entry> {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$dir/strings.xml"))
         val out = linkedMapOf<String, Entry>()
+        for (file in listOf("strings.xml", "errors.xml")) read(File(res, "$dir/$file"), out)
+        return out
+    }
+
+    private fun read(file: File, out: MutableMap<String, Entry>) {
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
         val nodes = doc.documentElement.childNodes
         for (i in 0 until nodes.length) {
             val e = nodes.item(i) as? Element ?: continue
@@ -46,10 +52,9 @@ class StringsTest {
                         item.getAttribute("quantity") to item.textContent
                     })
                 }
-                else -> error("$dir: unexpected <${e.tagName}>")
+                else -> error("$file: unexpected <${e.tagName}>")
             }
         }
-        return out
     }
 
     private val placeholder = Regex("%(\\d+\\$)?[sd]")
