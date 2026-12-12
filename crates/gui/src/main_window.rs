@@ -451,18 +451,15 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
-            // TODO(#458): say where the temporary copy goes and point to
-            // Extract selected… once the catalogs can take a new message;
-            // until then that part reaches only the log.
-            eprintln!("dragging entries out: {error:#}");
-            ui.global::<Messages>()
-                .invoke_task_no_space(human(space.short()).into())
-                .to_string()
+        if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            let messages = ui.global::<Messages>();
+            let text = messages.invoke_task_no_space(human(space.short()).into());
+            let detail =
+                messages.invoke_drag_no_space_where(space.folder.display().to_string().into());
+            app.notify_with_detail(&text, &detail, true);
         } else {
-            sentence(&format!("{error:#}"))
-        };
-        app.notify(&text, true);
+            app.notify(&sentence(&format!("{error:#}")), true);
+        }
     });
 }
 
@@ -612,7 +609,10 @@ pub fn build(
             let mut on = dirs.as_ref().is_ok_and(hatchzip_shell::is_registered);
             // Entries from before an update that added more: installers
             // re-register on Windows, but nothing does on macOS and Linux.
-            if !on && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated) {
+            if platform::REPAIRS_SHELL_MENU
+                && !on
+                && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated)
+            {
                 on = shell::register().is_ok();
             }
             post(move |app| {
@@ -1758,7 +1758,7 @@ impl App {
             if let Some(file) = dialog.save_file().await {
                 with_app(|app| {
                     if app.packing.phase.get() == PackPhase::Idle {
-                        *app.packing.chosen.borrow_mut() = Some(file.path().to_path_buf());
+                        *app.packing.chosen.borrow_mut() = Some(zip_named(file.path()));
                         app.plan_pack();
                     }
                 });
@@ -2243,12 +2243,23 @@ impl App {
         if self.wait_for_drop() {
             return;
         }
-        // TODO(#458): a translated line saying the saved folder is gone.
         if asks_for_destination(
             self.mode.get(),
             self.output_chosen.get(),
             &self.settings.borrow(),
         ) {
+            let gone = self
+                .settings
+                .borrow()
+                .missing_folder()
+                .map(Path::to_path_buf);
+            if let Some(gone) = gone {
+                let text = self
+                    .ui()
+                    .global::<Messages>()
+                    .invoke_destination_missing(gone.display().to_string().into());
+                self.notify(&text, true);
+            }
             // The output follows the folder picked; Extract then runs there.
             self.pick_default_folder();
             return;
@@ -2917,9 +2928,40 @@ fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) ->
     mode == Mode::Fresh && !output_chosen && settings.missing_folder().is_some()
 }
 
+/// Some save dialogs (GTK, the portal) do not add the filter's extension to
+/// a typed name, and pack only writes names ending in `.zip`.
+fn zip_named(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        return path.to_path_buf();
+    }
+    let mut named = path.as_os_str().to_owned();
+    named.push(".zip");
+    PathBuf::from(named)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_typed_without_zip_gets_it() {
+        assert_eq!(zip_named(Path::new("/a/site")), Path::new("/a/site.zip"));
+        assert_eq!(
+            zip_named(Path::new("/a/site.7z")),
+            Path::new("/a/site.7z.zip")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.ZIP")),
+            Path::new("/a/site.ZIP")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.zip")),
+            Path::new("/a/site.zip")
+        );
+    }
 
     #[test]
     fn a_removed_default_folder_asks_before_extracting() {

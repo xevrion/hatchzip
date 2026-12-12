@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.ui.Message
+import dev.hatchzip.app.ui.appLocale
 import dev.hatchzip.app.ui.formatBytes
 import dev.hatchzip.app.ui.formatPercent
 import dev.hatchzip.app.ui.text
@@ -169,7 +170,7 @@ class ExtractionService : Service() {
         shownEnd?.let { builder.setWhen(it).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true) }
         return builder
             .setContentTitle(a.run.displayName)
-            .setContentText(getString(R.string.progress_bytes, formatPercent(p.fraction), formatBytes(p.bytesDone), formatBytes(p.bytesTotal)))
+            .setContentText(resources.appLocale().let { l -> getString(R.string.progress_bytes, formatPercent(p.fraction, l), formatBytes(p.bytesDone, l), formatBytes(p.bytesTotal, l)) })
             .setProgress(1000, (p.fraction * 1000).toInt(), p.bytesTotal <= 0)
             .addAction(
                 Notification.Action.Builder(

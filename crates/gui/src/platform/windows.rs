@@ -149,6 +149,11 @@ pub fn shell_menu() -> bool {
     !packaged()
 }
 
+/// The installer registers the menu entries again on every update, so the
+/// app never does it on its own. Doing it from any window that opens would
+/// also point Explorer at whatever program opened it, such as a test.
+pub const REPAIRS_SHELL_MENU: bool = false;
+
 /// The Microsoft Store's page for HatchZip, opened in the Store app.
 const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N7B59N6WPKC";
 

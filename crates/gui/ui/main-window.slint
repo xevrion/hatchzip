@@ -991,7 +991,7 @@ export component MainWindow inherits Window {
             if root.task.phase == Phase.checking: Busy {
                 text: root.task.busy;
             }
-            if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused: Progress {
+            if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space: Progress {
                 task: root.task;
             }
             if root.task.rest != "": Text {

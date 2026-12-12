@@ -385,6 +385,9 @@ msgstr "Restante del archivo: {}"
 msgid "Waiting for disk"
 msgstr "Esperando al disco"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Esperando espacio libre: libera {} más para continuar. El progreso está guardado."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, quedan {}"
 
@@ -654,6 +657,15 @@ msgstr "Solo se comprobaron los archivos que escribió esta ejecución."
 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "Se pueden arrastrar hasta {} a la vez. Usa Extraer selección… para más."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "La copia temporal va en la unidad de {}. Extraer selección… escribe directamente en el destino sin ella."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "La carpeta de destino predeterminada {} no está disponible. Conecta su unidad o elige otra carpeta."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "La carpeta de destino predeterminada {} no está disponible. Conecta su unidad o elige otra carpeta en Ajustes."
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Las entradas arrastradas fuera del archivo todavía se están extrayendo. Inténtalo de nuevo cuando terminen."

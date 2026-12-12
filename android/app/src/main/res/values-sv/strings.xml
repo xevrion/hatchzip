@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">sv</string>
     <string name="home_intro">Packa upp ett arkiv på plats: det krymper medan filerna kommer ut, så det behövs bara utrymme för filerna.</string>
     <string name="home_pick">Välj ett arkiv</string>
     <string name="home_about">Om</string>
@@ -19,6 +20,12 @@
     <string name="check_solid_block">Ett stort block i det här arkivet kan frigöras först när hela blocket har packats upp.</string>
     <string name="check_kept_whole">Det här arkivet förblir helt till slutet.</string>
     <string name="check_kept_shared">Appen som delade det här arkivet låter bara HatchZip läsa det, så arkivet behålls.</string>
+    <string name="check_choose_folder">Välj en annan mapp</string>
+    <string name="check_default_folder">Använd Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip kan inte skapa filer i den mappen, så målet ändras inte. Välj en mapp på telefonen eller dess SD-kort, till exempel en i Download eller Documents.</string>
+    <string name="check_kept_other_volume">Målmappen ligger på en annan lagring än arkivet, där det inte frigör något att korta arkivet. Därför behålls arkivet, och utrymmet som behövs räcker till alla filer.</string>
+    <string name="check_output_grant_lost">HatchZip har inte längre åtkomst till mappen som den här uppackningen skriver till. Välj den mappen igen för att fortsätta, eller gå tillbaka och återställ arkivet.</string>
+    <string name="check_choose_that_folder">Den här uppackningen skriver till %1$s. Välj den mappen för att fortsätta.</string>
     <string name="action_extract">Packa upp</string>
     <string name="check_fits">Får plats</string>
     <string name="check_needs_more">Behöver %1$s till</string>
@@ -57,4 +64,9 @@
     <string name="about_rust">Rust-crates</string>
     <string name="about_android_libs">Android- och Kotlin-bibliotek</string>
     <string name="about_license_texts">Licenstexter</string>
+
+    <string name="split_folder_title">%1$s är en volym av ett arkiv</string>
+    <string name="split_folder_text">Välj mappen som innehåller alla dess volymer. HatchZip öppnar dem genom den mappen, packar upp dem på plats och tar bort varje volym när den är tömd. Åtkomsten till mappen lämnas tillbaka när uppackningen är klar.</string>
+    <string name="split_folder_choose">Välj mapp</string>
+    <string name="split_folder_cancel">Avbryt</string>
 </resources>

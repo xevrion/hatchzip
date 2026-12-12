@@ -165,7 +165,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <p>It does not help when:</p>
 <ul>
 <li>The drive cannot hold the extracted files themselves. Only another or a bigger drive helps then.</li>
-<li>The archive is a 7z made with 7-Zip's default settings. That can be one solid block, which HatchZip can only free once all of it is out, so it needs about as much space as a normal extraction. <code>hatchzip check</code> tells you first, as in the test above.</li>
+<li>The archive is a 7z made with 7-Zip's default settings. A small one, under 512 MiB of contents, is one solid block, which HatchZip frees whole once all of it is out, so it needs about as much space as its contents, as in a normal extraction. A larger one made on 4 or more threads, 7-Zip's default on most computers, frees its space as it goes on a disk that supports it. <code>hatchzip check</code> tells you which first, as in the test above.</li>
 <li>The archive is a solid RAR. HatchZip extracts it only while keeping the archive, which needs the full space.</li>
 <li>The cause is WinRAR's or 7-Zip's temporary folder, or a FAT32 drive refusing a file of 4 GiB or more. Those are not a lack of space on your drive; see the <a href="winrar-not-enough-space.html">WinRAR</a> and <a href="7zip-not-enough-space.html">7-Zip</a> guides.</li>
 <li>You want to keep the archive afterwards.</li>

@@ -364,18 +364,114 @@ pub fn write_promise(source: &Source, entry: &Path, dest: &Path) -> Result<()> {
     let Some(parent) = dest.parent() else {
         bail!("{} has no folder to go in", dest.display());
     };
-    let work = parent.join(format!(
-        ".{PREFIX}{}-{}",
+    let name = format!(
+        "{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    );
+    let work = parent.join(format!(".{PREFIX}{name}"));
+    let record = Record::new(&drop_records(), &name, &work)?;
     let result = extract(source, &[entry.to_path_buf()], &work)
         .and_then(|_| move_into_place(&extracted(&work, entry), dest));
     let cleaned = fs::remove_dir_all(&work);
+    if cleaned.is_ok() {
+        record.remove();
+    }
     // The extraction's error is the one to show: a failed cleanup usually
     // follows from it, and a hidden folder is not worth hiding it for.
     result?;
     cleaned.with_context(|| format!("removing {}", work.display()))
+}
+
+/// Where a drop into a Finder folder notes the hidden folder it works in,
+/// one file per drop. A quit or a crash mid-drop leaves the folder, as big
+/// as the entry, where the person can't see it; the next start removes it.
+fn drop_records() -> PathBuf {
+    std::env::temp_dir().join("hatchzip-drops")
+}
+
+/// The note of one drop's folder, locked while the drop runs so the next
+/// start can tell it from one whose process is gone.
+struct Record {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl Record {
+    fn new(dir: &Path, name: &str, work: &Path) -> Result<Self> {
+        let path = dir.join(name);
+        let file = (|| {
+            fs::create_dir_all(dir)?;
+            let mut file = fs::File::create(&path)?;
+            file.lock()?;
+            std::io::Write::write_all(&mut file, work.to_string_lossy().as_bytes())?;
+            file.sync_all()?;
+            Ok::<_, std::io::Error>(file)
+        })()
+        .with_context(|| format!("noting the drop's folder in {}", path.display()))?;
+        Ok(Self { file, path })
+    }
+
+    fn remove(self) {
+        // Closed first: Windows won't delete a file that is open.
+        drop(self.file);
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Removes the folders of drops whose process quit before it could, as
+/// noted in `records`. A note still locked belongs to a running drop. A
+/// folder goes only if its name is the one this app gave it for that note
+/// and it holds nothing but what an extraction puts there.
+fn clean_drops_in(records: &Path) {
+    let Ok(read) = fs::read_dir(records) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let Ok(mut file) = fs::File::open(&path) else {
+            continue;
+        };
+        if file.try_lock().is_err() {
+            continue;
+        }
+        // Read through the locked handle: on Windows the lock keeps every
+        // other handle out, this process's included.
+        let mut work = String::new();
+        if std::io::Read::read_to_string(&mut file, &mut work).is_err() {
+            continue;
+        }
+        let work = PathBuf::from(work);
+        let expected = format!(".{PREFIX}{}", entry.file_name().to_string_lossy());
+        let ours = work.is_absolute()
+            && work.file_name().is_some_and(|n| *n == *expected)
+            && only_our_layout(&work);
+        // A note whose folder could not be removed stays for the next start.
+        if ours && fs::remove_dir_all(&work).is_err() {
+            continue;
+        }
+        drop(file);
+        let _ = fs::remove_file(&path);
+    }
+}
+
+/// Whether `work` is a real folder holding only what [`extract`] writes.
+fn only_our_layout(work: &Path) -> bool {
+    const OURS: [&str; 4] = ["out", "journal", "tail", "folders"];
+    if !work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Ok(read) = fs::read_dir(work) else {
+        return false;
+    };
+    read.into_iter().all(|e| {
+        e.is_ok_and(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            OURS.iter()
+                .any(|o| name == *o || name.strip_suffix(".tmp") == Some(o))
+        })
+    })
 }
 
 /// Moves an extracted entry into `dest`, refusing if something took the path
@@ -401,6 +497,7 @@ pub fn cleanup() {
 /// Removes old temporary drag and preview folders left by an interrupted run.
 pub fn clean_stale() {
     clean_stale_in(&std::env::temp_dir(), Duration::from_secs(24 * 60 * 60));
+    clean_drops_in(&drop_records());
 }
 
 fn clean_stale_in(dir: &Path, age: Duration) {
@@ -662,6 +759,73 @@ mod tests {
         assert!(err.to_string().contains("already exists"), "{err:#}");
         assert_eq!(fs::read(&dest).unwrap(), b"in the way\n");
         assert_eq!(fs::read(&from).unwrap(), b"dragged\n");
+    }
+
+    #[test]
+    fn a_drop_folder_left_by_a_process_gone_is_removed_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = dir.path().join("records");
+        let dest = dir.path().join("Desktop");
+        fs::create_dir(&dest).unwrap();
+        let folder = |name: &str| {
+            let work = dest.join(format!(".{PREFIX}{name}"));
+            fs::create_dir_all(output(&work).join("game")).unwrap();
+            fs::write(output(&work).join("game/big.bin"), b"partial").unwrap();
+            fs::write(work.join("journal"), b"{}").unwrap();
+            fs::write(work.join("tail.tmp"), b"").unwrap();
+            work
+        };
+        // Left by a crash: the note's lock went with its process.
+        let gone = folder("11-0");
+        drop(Record::new(&records, "11-0", &gone).unwrap());
+        // Still being extracted by a running process.
+        let live = folder("12-0");
+        let running = Record::new(&records, "12-0", &live).unwrap();
+        // A note naming a folder that isn't the one it was made for.
+        let other = folder("13-0");
+        drop(Record::new(&records, "14-0", &other).unwrap());
+        // The right name, but holding something an extraction never writes.
+        let mixed = folder("15-0");
+        fs::write(mixed.join("notes.txt"), b"mine").unwrap();
+        drop(Record::new(&records, "15-0", &mixed).unwrap());
+        let unrelated = dest.join("Photos");
+        fs::create_dir(&unrelated).unwrap();
+        drop(Record::new(&records, "16-0", &unrelated).unwrap());
+
+        clean_drops_in(&records);
+        assert!(!gone.exists(), "the crashed drop's folder is removed");
+        assert!(!records.join("11-0").exists(), "and its note");
+        assert!(live.exists(), "a running drop is left alone");
+        assert!(other.exists(), "a folder of another name is left alone");
+        assert!(mixed.exists(), "a folder with other files is left alone");
+        assert!(unrelated.exists(), "a folder that isn't ours is left alone");
+        for name in ["14-0", "15-0", "16-0"] {
+            assert!(!records.join(name).exists(), "a note of no use goes");
+        }
+        // Once its drop is done, the running one cleans up after itself.
+        fs::remove_dir_all(&live).unwrap();
+        running.remove();
+        assert!(!records.join("12-0").exists());
+    }
+
+    #[test]
+    fn a_finished_drop_leaves_no_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let dest = dir.path().join("readme.txt");
+        write_promise(&source(&archive), Path::new("game/readme.txt"), &dest).unwrap();
+        let mine = format!("{}-", std::process::id());
+        let left: Vec<_> = fs::read_dir(drop_records())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&mine))
+            .filter(|e| {
+                fs::read_to_string(e.path())
+                    .is_ok_and(|t| t.contains(&*dir.path().to_string_lossy()))
+            })
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

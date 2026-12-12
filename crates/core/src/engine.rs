@@ -809,6 +809,44 @@ impl Job {
         Self::open_storage(Storage::open(path, writable)?, password, None, reads)
     }
 
+    /// [`Job::open_held`] for a split set handed over open: see
+    /// [`Storage::open_held_parts`].
+    pub fn open_held_set(
+        first: &fs::File,
+        names: &[PathBuf],
+        later: Vec<fs::File>,
+        writable: bool,
+        password: Option<&str>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        if later.is_empty() {
+            return Self::open_held(first, &names[0], writable, password, None, reads);
+        }
+        let storage = Storage::open_held_parts(first, names, later, writable)?;
+        // A set that ends early reads as a damaged archive; the likely
+        // cause is a part that is not there.
+        let after = storage.volume_after_last();
+        let mut job =
+            Self::open_storage(storage, password, None, reads).map_err(|e| {
+                match after.as_deref().and_then(Path::file_name) {
+                    Some(next)
+                        if !e.is::<archive::PasswordNeeded>()
+                            && !e.is::<archive::WrongPassword>()
+                            && !e.is::<archive::StrayVolume>() =>
+                    {
+                        e.context(format!(
+                            "{} was not found next to the first part. If the archive has more \
+                         parts, put them in one folder. Nothing was modified",
+                            next.to_string_lossy()
+                        ))
+                    }
+                    _ => e,
+                }
+            })?;
+        job.case_clashes = Box::new(job.check_layout()?);
+        Ok(job)
+    }
+
     /// [`Self::open_as_is`] for an archive handed over open, read only.
     pub(crate) fn open_held_as_is(
         file: &fs::File,

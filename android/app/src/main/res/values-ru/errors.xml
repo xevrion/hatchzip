@@ -19,9 +19,9 @@
     <string name="share_unreadable">HatchZip не может открыть то, что передало это приложение.</string>
     <string name="open_read_only">Это приложение не может изменить этот файл. Сначала скопируйте архив на этот телефон.</string>
     <string name="home_restored">%1$s снова обычный архив</string>
-    <string name="home_only_progress_dropped">Сброшен только прогресс %1$s; извлечённая папка остаётся в Download/HatchZip</string>
-    <string name="home_progress_dropped">Прогресс %1$s сброшен; извлечённая папка остаётся в Download/HatchZip</string>
-    <string name="home_unreadable_dropped">HatchZip больше не может прочитать %1$s, поэтому прогресс сброшен; извлечённая папка остаётся в Download/HatchZip</string>
+    <string name="home_only_progress_dropped">Сброшен только прогресс %1$s; извлечённая папка остаётся в %2$s</string>
+    <string name="home_progress_dropped">Прогресс %1$s сброшен; извлечённая папка остаётся в %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip больше не может прочитать %1$s, поэтому прогресс сброшен; извлечённая папка остаётся в %2$s</string>
     <string name="home_closed_before_start">HatchZip был закрыт до начала извлечения %1$s. Ничего не изменено.</string>
     <string name="home_finished_while_closed">Извлечение %1$s завершилось до закрытия HatchZip. Если в Download всё ещё есть пустой %1$s, удалите его сами.</string>
     <string name="home_try_again_kept">Повторите попытку; извлечение сохранено.</string>
@@ -32,4 +32,7 @@
     <string name="forget_text">Он извлекался на месте, поэтому часть его уже удалена, и найти его в том виде, в каком он остался, не удаётся. Забыть извлечение нельзя отменить: оставшуюся часть архива уже не удастся вернуть. Уже извлечённые файлы остаются в Download/HatchZip. Если вы переместили архив, верните его на место и затем восстановите.</string>
     <string name="action_forget">Забыть</string>
     <string name="action_keep">Оставить</string>
+    <string name="run_part_not_deleted">Один том %1$s теперь пуст, но удалить его не удалось. Удалите его сами.</string>
+    <string name="split_bad_zip_name">Имя этого файла не похоже на том разделённого ZIP, тома которого называются .z01, .z02 и так далее, а последний называется .zip. Переименуйте тома так и выберите один снова. Ничего не изменено.</string>
+    <string name="split_move_parts">Android не даёт приложениям открыть папку, в которой лежит %1$s. Переместите все тома архива в отдельную папку внутри Download, например Download/%2$s, и выберите том оттуда. Ничего не изменено.</string>
 </resources>

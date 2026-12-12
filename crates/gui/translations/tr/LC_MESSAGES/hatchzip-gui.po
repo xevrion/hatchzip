@@ -382,6 +382,9 @@ msgstr "Arşiv kalanı: {}"
 msgid "Waiting for disk"
 msgstr "Disk bekleniyor"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Boş alan bekleniyor: devam etmek için {} daha yer açın. İlerleme kaydedildi."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} kaldı"
 
@@ -654,6 +657,15 @@ msgstr "HatchZip'i Uygulamalar klasörüne taşıyın, oradan açın ve bu seçe
 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "Tek seferde en fazla {} dışarı sürüklenebilir. Daha fazlası için Seçimi çıkar… seçeneğini kullanın."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "Geçici kopya {} konumunun bulunduğu sürücüye yazılır. Seçimi çıkar… ise geçici kopya olmadan doğrudan hedefe yazar."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "Varsayılan hedef klasör {} kullanılamıyor. Sürücüsünü bağlayın veya başka bir klasör seçin."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "Varsayılan hedef klasör {} kullanılamıyor. Sürücüsünü bağlayın veya Ayarlar'dan başka bir klasör seçin."
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Arşivden dışarı sürüklenen öğeler hâlâ çıkarılıyor. Bittiğinde tekrar deneyin."

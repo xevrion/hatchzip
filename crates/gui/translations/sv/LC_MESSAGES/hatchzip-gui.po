@@ -385,6 +385,9 @@ msgstr "Kvar av arkivet: {}"
 msgid "Waiting for disk"
 msgstr "Väntar på disken"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Väntar på ledigt utrymme: frigör ytterligare {} för att fortsätta. Förloppet har sparats."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} kvar"
 
@@ -654,6 +657,15 @@ msgstr "HatchZip sökte efter arkiv enbart bland de filer som skrevs vid den hä
 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "Du kan dra ut högst {} åt gången. Använd ”Packa upp markerade…” om du vill packa upp mer."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "Den tillfälliga kopian hamnar på enheten där {} ligger. ”Packa upp markerade…” skriver direkt till målmappen utan någon kopia."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "Den förvalda målmappen {} är inte tillgänglig. Anslut dess enhet eller välj en annan mapp."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "Den förvalda målmappen {} är inte tillgänglig. Anslut dess enhet eller välj en annan mapp i Inställningar."
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Poster som du har dragit ut ur arkivet håller på att packas upp. Försök igen när de är klara."

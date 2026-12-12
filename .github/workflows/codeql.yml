@@ -23,8 +23,10 @@ on:
 # Each job asks for exactly what it needs below.
 permissions: {}
 
-# Every commit on main gets its analysis; a manual run on another branch
-# makes the one before it moot.
+# On main a started analysis is never cancelled, but GitHub keeps only one
+# run waiting per group: during a burst of merges the newest commit always
+# gets analysed and the commits in between may not. A manual run on another
+# branch makes the one before it moot.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

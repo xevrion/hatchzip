@@ -47,10 +47,13 @@ class RunControllerTest {
     ) : Engine {
         val calls = mutableListOf<String>()
 
+        /** Runs the bridge no longer records: finished, forgotten or restored. */
+        private val ended = mutableSetOf<RunId>()
+
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
             EngineResult.Ok(OpenedArchive(ArchiveHandle(1), displayName, 10))
-        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> = error("unused")
-        override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> = error("unused")
+        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> = error("unused")
+        override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> = error("unused")
         override fun progress(run: RunId) = Progress(
             RunState.Finished, 10, 10, 1, 1, if (emptied || left) 10 else 0,
             archiveEmptied = emptied, archiveInode = if (emptied) INODE else 0, archiveLeft = left,
@@ -58,15 +61,18 @@ class RunControllerTest {
         override fun cancel(run: RunId) = Unit
         override fun finish(run: RunId): EngineResult<Unit> {
             calls += "finish ${run.id}"
+            ended += run
             return EngineResult.Ok(Unit)
         }
-        override fun listRuns(): List<UnfinishedRun> = listed.filter { r -> "finish ${r.run.id}" !in calls }
+        override fun listRuns(): List<UnfinishedRun> = listed.filter { it.run !in ended }
         override fun restore(run: RunId): EngineResult<Restored> {
             calls += "restore ${run.id}"
+            ended += run
             return EngineResult.Ok(Restored.Forgotten)
         }
         override fun forget(run: RunId): EngineResult<Unit> {
             calls += "forget ${run.id}"
+            ended += run
             return EngineResult.Ok(Unit)
         }
         override fun release(archive: ArchiveHandle) {
@@ -94,6 +100,29 @@ class RunControllerTest {
             advanceUntilIdle()
         }
         return deleted to runs
+    }
+
+    @Test
+    fun aFolderGrantAnotherRunStillHoldsIsKept() {
+        val tree = "content://tree/Game"
+        val other = UnfinishedRun(
+            RunId("o"), "other.7z.001", "$tree/document/other.7z.001", "/out/other", 5, 10,
+            inPlace = true, treeUri = tree, partNames = listOf("other.7z.001", "other.7z.002"),
+        )
+        val set = run.copy(uri = "$tree/document/a.7z.001", grantUri = tree)
+        fun settle(engine: Finished): TestGrants {
+            val grants = TestGrants(tree)
+            val dispatcher = StandardTestDispatcher()
+            runTest(dispatcher) {
+                RunController(engine, grants, dispatcher, this).adopt(set)
+                advanceUntilIdle()
+            }
+            return grants
+        }
+        // Two sets in one folder share its grant: the one still paused keeps it.
+        assertEquals(setOf(tree), settle(Finished(listed = listOf(other))).held)
+        // Once no run names the folder, its grant goes.
+        assertTrue(settle(Finished()).held.isEmpty())
     }
 
     @Test
@@ -181,6 +210,8 @@ class RunControllerTest {
             store.clear()
         } finally {
             Dispatchers.resetMain()
+            // A pick the test took holds its grant in this process-wide map.
+            GrantsInUse.clear()
         }
     }
 
@@ -323,7 +354,7 @@ class RunControllerTest {
             advanceUntilIdle()
             assertTrue("forget k" in again.calls)
             assertNull(home.state.value.opened)
-            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip")), home.state.value.message)
+            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip", kept.outputDir)), home.state.value.message)
         }
     }
 
@@ -341,6 +372,28 @@ class RunControllerTest {
             advanceUntilIdle()
             assertEquals(listOf("r ${kept.documentUri}", cut.documentUri), documents.opened)
         }
+    }
+
+    @Test
+    fun aFolderGrantAPickOrAWatchedRunUsesIsKept() {
+        val tree = "content://tree/Game"
+        val finished = UnfinishedRun(
+            RunId("f"), "a.7z.001", "$tree/document/a.7z.001", "/out/a", 0, 0,
+            finished = true, inPlace = true, treeUri = tree, partNames = listOf("a.7z.001", "a.7z.002"),
+        )
+        // Set B in the same folder is on the Check screen, or running: the
+        // engine lists neither, but its grant is in use.
+        GrantsInUse.hold(tree)
+        try {
+            val grants = TestGrants(tree)
+            home(Finished(listed = listOf(finished)), grants, Opener()) { }
+            assertEquals(setOf(tree), grants.held)
+        } finally {
+            GrantsInUse.letGo(tree)
+        }
+        val grants = TestGrants(tree)
+        home(Finished(listed = listOf(finished)), grants, Opener()) { }
+        assertTrue(grants.held.isEmpty())
     }
 
     @Test

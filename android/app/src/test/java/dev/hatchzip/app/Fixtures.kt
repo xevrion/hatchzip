@@ -27,6 +27,8 @@ class TestGrants(vararg held: String) : Grants {
     override fun keepOnly(uris: Set<String>) {
         held.retainAll(uris)
     }
+
+    override fun holds(uri: String): Boolean = uri in held
 }
 
 /** Opens documents as numbered descriptors; a grant taken is added to [grants]. */

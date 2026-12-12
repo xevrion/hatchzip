@@ -2,8 +2,8 @@ package dev.hatchzip.app
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -141,7 +141,14 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     val nav: Navigation = viewModel { Navigation() }
     val home = nav.stack.first()
     val homeVm: HomeViewModel = viewModel(home) {
-        HomeViewModel(app.engine, app.grants, app.documents, app.orphanGrants, Dispatchers.IO) { app.runs.running }
+        HomeViewModel(
+            app.engine,
+            app.grants,
+            app.documents,
+            app.orphanGrants,
+            Dispatchers.IO,
+            treeRootsRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+        ) { app.runs.running }
     }
     val top = nav.stack.last()
 
@@ -162,7 +169,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         if (homeState.opened == null) return@LaunchedEffect
         val picked = homeVm.takeOpened() ?: return@LaunchedEffect
         val entry = nav.push(Screen.Check(picked))
-        ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs) })[CheckViewModel::class.java]
+        ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs, app.documents) })[CheckViewModel::class.java]
     }
 
     LaunchedEffect(shared) {
@@ -173,6 +180,11 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) homeVm.open(uri.toString(), takeGrant = true, continuing = false)
+    }
+
+    // A split set's volumes are opened through one grant on their folder.
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        homeVm.folderChosen(uri?.toString())
     }
 
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
@@ -189,6 +201,8 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
                 onKeepRun = homeVm::keepRun,
+                onChooseFolder = { folderPicker.launch(homeState.askFolder?.uri?.let(Uri::parse)) },
+                onSkipFolder = { homeVm.folderChosen(null) },
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
             )
@@ -197,12 +211,18 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         Screen.LicenseTexts -> LicenseTextsScreen()
         is Screen.Check -> {
             val vm: CheckViewModel = viewModel(top) {
-                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs)
+                CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs, app.documents)
             }
             val state by vm.state.collectAsStateWithLifecycle()
+            // Another output folder than Download/HatchZip, through a grant of its own.
+            val outputPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                vm.folderChosen(uri?.toString())
+            }
             CheckScreen(
                 state = state,
                 onPassword = vm::submitPassword,
+                onChooseFolder = { if (vm.choosingFolder()) outputPicker.launch(null) },
+                onDefaultFolder = vm::useDefaultFolder,
                 onExtract = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

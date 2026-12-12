@@ -2181,13 +2181,121 @@ fn volumes_that_disagree_on_encrypted_names_are_refused_untouched() {
     let before = snapshot_dir(tmp.path());
     let out = extract_with(&archive, &tmp.path().join("out"), Some(PW));
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("encrypted file names"),
-        "{}",
-        stderr(&out)
+    let want = format!(
+        "{} belongs to another set (volume 2 does not have encrypted file names, and the \
+         first volume does); put the right volume in its place. Nothing was modified",
+        tmp.path().join("set.part2.rar").display()
     );
+    assert!(stderr(&out).contains(&want), "{}", stderr(&out));
     assert_unchanged(&before);
     refused_untouched(tmp.path(), &out);
+}
+
+type MakeSet = fn(&Path) -> PathBuf;
+type Keep = fn(u64) -> u64;
+
+/// A volume that ends early, as a download that stopped does, is damage
+/// (exit 4) that names the volume and says to download it again, before
+/// anything is touched: cut inside a header, inside a file's data, and
+/// right after a file with no end of archive header.
+#[test]
+fn a_cut_off_volume_says_to_download_it_again_untouched() {
+    let cases: [(&str, MakeSet, &str, Keep); 6] = [
+        (
+            "rar5 single, in the data",
+            |d| write_rar(d, Version::Five, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len / 2,
+        ),
+        (
+            "rar4 single, in the data",
+            |d| write_rar(d, Version::Four, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len / 2,
+        ),
+        (
+            "rar5 single, in the end header",
+            |d| write_rar(d, Version::Five, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len - 3,
+        ),
+        (
+            "rar4 single, before the end header",
+            |d| write_rar(d, Version::Four, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len - 7,
+        ),
+        (
+            "rar5 part7",
+            |d| copy_set("rar5", d),
+            "set.part7.rar",
+            |len| len / 2,
+        ),
+        (
+            "rar4 set.r03",
+            |d| copy_set("rar4", d),
+            "set.r03",
+            |len| len / 2,
+        ),
+    ];
+    for (what, build, volume, keep) in cases {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let path = tmp.path().join(volume);
+        let len = fs::metadata(&path).unwrap().len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(keep(len))
+            .unwrap();
+        let before = snapshot_dir(tmp.path());
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert_eq!(out.status.code(), Some(4), "{what}: {}", stderr(&out));
+        let want = format!(
+            "{} is cut short, like a download that stopped early. Download it again. Nothing \
+             was modified",
+            path.display()
+        );
+        assert!(stderr(&out).contains(&want), "{what}: {}", stderr(&out));
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
+}
+
+/// A volume of another set in this set's place names the volume and says
+/// to put the right one there, before anything is touched (exit 4): one
+/// numbered for another position, and one whose files don't carry on from
+/// the volume before it.
+#[test]
+fn a_volume_of_another_set_is_named_untouched() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar");
+    for (from, to, why) in [
+        (
+            "rar5-solid/set.part2.rar",
+            "set.part3.rar",
+            "this is volume 2 of its set, found in position 3",
+        ),
+        ("rar5-pw/set.part2.rar", "set.part2.rar", "do not line up"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set("rar5", tmp.path());
+        let path = tmp.path().join(to);
+        fs::copy(fixtures.join(from), &path).unwrap();
+        let before = snapshot_dir(tmp.path());
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert_eq!(out.status.code(), Some(4), "{from}: {}", stderr(&out));
+        let err = stderr(&out);
+        let start = format!("{} belongs to another set (", path.display());
+        assert!(err.contains(&start), "{from}: {err}");
+        assert!(err.contains(why), "{from}: {err}");
+        assert!(
+            err.contains("); put the right volume in its place. Nothing was modified"),
+            "{from}: {err}"
+        );
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
 }
 
 /// An archive with encrypted file names can only be listed, and closed

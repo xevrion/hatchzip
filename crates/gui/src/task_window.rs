@@ -46,15 +46,24 @@ pub fn run(mut args: TaskArgs) -> Result<()> {
     // translated messages as the rest, and the picker still runs on the
     // thread that will show it.
     let settings = Settings::saved();
-    // TODO(#458): say this in the window once a translated message exists.
-    if let Some(dir) = missing_destination(&args.kind, &settings) {
-        anyhow::bail!(
-            "the default destination folder {} is not there; connect its drive or choose another folder in Settings",
-            dir.display()
-        );
-    }
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
+    // Refused before anything runs, in a dialog: this window has nowhere
+    // to ask for another folder, and the main() error path shows English
+    // or, with a console, nothing on screen at all.
+    if let Some(dir) = missing_destination(&args.kind, &settings) {
+        let text = ui
+            .global::<Messages>()
+            .invoke_destination_missing_settings(dir.display().to_string().into());
+        eprintln!("hatchzip-gui: {text}");
+        rfd::MessageDialog::new()
+            .set_title("HatchZip")
+            .set_description(text.as_str())
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        return Ok(());
+    }
     if args.kind == TaskKind::ExtractFiles(None) {
         let title = ui.global::<Messages>().invoke_destination_title();
         let mut dialog = rfd::FileDialog::new().set_title(title.as_str());
@@ -238,19 +247,12 @@ fn build_in(
             {
                 crate::main_window::open_folder_or_parent(&out);
             }
-            // The list of damaged entries is what the person has to read, so
-            // a run that went past damage stays open. Hiding the only window
-            // ends the app, as the close button does.
-            let damaged = r.upgrade().is_some_and(|r| {
-                r.task
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|t| !t.damaged.is_empty())
-            });
-            if close
-                && !damaged
-                && let Some(ui) = weak.upgrade()
-            {
+            // Hiding the only window ends the app, as the close button does.
+            let closes = match r.upgrade() {
+                Some(r) => closes_when_done(close, r.task.borrow().as_ref()),
+                None => close,
+            };
+            if closes && let Some(ui) = weak.upgrade() {
                 let _ = ui.hide();
             }
         });
@@ -339,6 +341,14 @@ fn build_in(
     Ok((ui, move || runner.start_queue(jobs)))
 }
 
+/// Whether "close when done" hides the window after a finished run. A run
+/// that left something to read (the damaged entries, a warning) or to act on
+/// (the "Extract inside" offer) stays open, or nobody would ever see it.
+fn closes_when_done(close_when_done: bool, task: Option<&Task>) -> bool {
+    close_when_done
+        && task.is_none_or(|t| t.damaged.is_empty() && t.warning.is_none() && t.nested.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +417,20 @@ mod tests {
             missing_destination(&TaskKind::ExtractTo, &Settings::default()),
             None
         );
+    }
+
+    #[test]
+    fn close_when_done_waits_for_what_the_person_has_to_see() {
+        let clean = Task::extract("game.zip", Some(Path::new("/games")), false);
+        assert!(closes_when_done(true, Some(&clean)));
+        assert!(!closes_when_done(false, Some(&clean)));
+
+        let mut warned = Task::extract("game.zip", Some(Path::new("/games")), false);
+        warned.warning = Some("could not keep the dates".into());
+        assert!(!closes_when_done(true, Some(&warned)));
+
+        let mut nested = Task::extract("game.zip", Some(Path::new("/games")), false);
+        nested.nested = vec![PathBuf::from("/games/data.zip")];
+        assert!(!closes_when_done(true, Some(&nested)));
     }
 }
