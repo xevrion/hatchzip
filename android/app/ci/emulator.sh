@@ -83,6 +83,12 @@ instrument NativeExtractTest native-extract || status=1
 lines native_extract | tee "$out/native-extract.jsonl"
 adb logcat -d >"$out/logcat-native-extract.txt"
 
+# Deleting an emptied archive through the check the app runs (same file
+# number through two descriptors, and empty).
+adb logcat -c
+instrument DeleteEmptiedTest delete-emptied || status=1
+lines delete_emptied | tee "$out/delete-emptied.jsonl"
+
 adb logcat -c
 instrument CheckTest check || status=1
 lines check | tee "$out/check.jsonl"

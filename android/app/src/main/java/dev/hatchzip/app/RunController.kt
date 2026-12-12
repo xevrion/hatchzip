@@ -44,8 +44,8 @@ class RunController(
     private val io: CoroutineDispatcher,
     private val scope: CoroutineScope,
     private val pollMillis: Long = 250,
-    /** Deletes an archive a run emptied; true when it is gone. */
-    private val deleteDocument: (String) -> Boolean = { true },
+    /** Deletes an archive a run emptied, only while it is still that file ([DocumentOpener.deleteIfEmptied]). */
+    private val deleteEmptied: (uri: String, inode: Long) -> Deletion = { _, _ -> Deletion.Deleted(null) },
     /**
      * Hands paths to the media scanner (MediaScannerConnection.scanFile).
      * Files written by path are not in MediaStore until they are scanned,
@@ -106,14 +106,31 @@ class RunController(
     private fun settle(run: StartedRun, p: Progress) {
         when (p.state) {
             RunState.Finished -> {
-                // The engine stops at an emptied archive; the document goes
-                // before the run's record, so a run killed in between is
-                // finished again and its document deleted then.
-                engine.release(run.archive)
-                if (p.archiveEmptied && !deleteDocument(run.uri)) {
-                    val message = "${run.displayName} is empty now but could not be deleted. Delete it yourself."
-                    _state.update { if (it?.run == run) it.copy(message = message) else it }
+                // The engine stops at an emptied archive. The document goes
+                // first, while the engine still holds the file, so its file
+                // number can't belong to another file yet; then the run's
+                // record. Killed in between, the run is listed as finished
+                // on the next start, and the Start screen deletes it then.
+                if (p.archiveEmptied) {
+                    when (val d = deleteEmptied(run.uri, p.archiveInode)) {
+                        Deletion.Failed ->
+                            say(run, "${run.displayName} is empty now but could not be deleted. Delete it yourself.")
+                        // MediaStore drops its row for the deleted archive.
+                        is Deletion.Deleted -> d.path?.let { scan(listOf(it)) }
+                        // Nothing deleted: the document is not the emptied
+                        // file as far as the check can tell, and the person
+                        // is the one who can.
+                        Deletion.NotTheArchive ->
+                            say(run, "The emptied ${run.displayName} was left in Download. Delete it yourself.")
+                    }
+                } else if (p.archiveLeft) {
+                    say(
+                        run,
+                        "${run.displayName} was extracted, but it still holds bytes HatchZip could not " +
+                            "tell apart from another file, so it was left. Delete it yourself.",
+                    )
                 }
+                engine.release(run.archive)
                 val r = engine.finish(run.run)
                 if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = r.error.message) else it }
                 grants.release(run.uri)
@@ -138,6 +155,9 @@ class RunController(
         _state.update { it?.copy(pausing = true) }
         engine.cancel(current.run.run)
     }
+
+    private fun say(run: StartedRun, message: String) =
+        _state.update { if (it?.run == run) it.copy(message = message) else it }
 
     fun messageShown() = _state.update { it?.copy(message = null) }
 }

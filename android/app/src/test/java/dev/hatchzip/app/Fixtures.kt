@@ -48,11 +48,11 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
         grants.release(picked.uri, picked.grantModesTaken)
     }
 
-    val deleted = mutableListOf<String>()
+    val deleted = mutableListOf<Pair<String, Long>>()
 
-    override fun delete(uri: String): Boolean {
-        deleted += uri
-        return true
+    override fun deleteIfEmptied(uri: String, inode: Long): Deletion {
+        deleted += uri to inode
+        return Deletion.Deleted(null)
     }
 }
 

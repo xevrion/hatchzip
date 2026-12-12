@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,7 +67,25 @@ fun HomeScreen(
     onRestore: (UnfinishedRun) -> Unit,
     onAbout: () -> Unit,
     onMessageShown: () -> Unit,
+    onForget: (UnfinishedRun) -> Unit = {},
+    onKeepRun: () -> Unit = {},
 ) {
+    state.forgetting?.let { run ->
+        AlertDialog(
+            onDismissRequest = onKeepRun,
+            title = { Text("${run.displayName} can't be restored") },
+            text = {
+                Text(
+                    "It was being extracted in place, so part of it is already gone, and it can't be " +
+                        "found as it was left. Forgetting the extraction can't be undone: what is left of " +
+                        "the archive can no longer be recovered. The files already extracted stay in " +
+                        "Download/HatchZip. If you moved the archive, put it back instead, and then restore it.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { onForget(run) }) { Text("Forget") } },
+            dismissButton = { TextButton(onClick = onKeepRun) { Text("Keep") } },
+        )
+    }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
         state.message?.let {

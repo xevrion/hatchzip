@@ -8,7 +8,6 @@ import dev.hatchzip.app.engine.NativeEngine
 import dev.hatchzip.app.engine.RunState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -30,10 +29,6 @@ import kotlin.random.Random
  */
 @RunWith(AndroidJUnit4::class)
 class NativeExtractTest {
-    // In place stays off in the bridge (IN_PLACE in crates/android) until the
-    // held identity check covers a small committed length; this runs again
-    // with the change that turns it on.
-    @Ignore("IN_PLACE is off in crates/android/src/bridge.rs")
     @Test
     fun extractsAZipInDownloadInPlace() = extract(inPlace = true)
 

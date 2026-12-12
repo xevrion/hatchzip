@@ -25,6 +25,7 @@ class NativeEngineTest {
             """{"ok":[{"run":"ab","displayName":"a.zip","documentUri":"content://x/1","outputDir":"/o",""" +
                 """"bytesDone":7,"bytesTotal":8}]}"""
         override fun restore(run: String) = """{"err":{"kind":"Refused","message":"no"}}"""
+        override fun forget(run: String) = """{"ok":null}"""
         override fun release(handle: Long) = """{"ok":null}"""
         val closed = mutableListOf<Int>()
         override fun closeUnopened(fd: Int) {
@@ -63,6 +64,27 @@ class NativeEngineTest {
                     """"bytesFreed":9,"archiveEmptied":true,"error":null}}"""
         })
         assertEquals(Progress(RunState.Finished, 2, 2, 4, 4, 9, null, archiveEmptied = true), engine.progress(RunId("r")))
+    }
+
+    @Test
+    fun readsTheEndsOfRunsInPlace() {
+        val engine = NativeEngine(object : Canned() {
+            override fun progress(run: String) =
+                """{"ok":{"state":"Finished","bytesDone":2,"bytesTotal":2,"filesDone":4,"filesTotal":4,""" +
+                    """"bytesFreed":9,"archiveEmptied":true,"archiveInode":77,"archiveLeft":false,"error":null}}"""
+            override fun restore(run: String) = """{"ok":"Forgotten"}"""
+            override fun listRuns() =
+                """{"ok":[{"run":"ab","displayName":"a.zip","documentUri":"content://x/1","outputDir":"/o",""" +
+                    """"bytesDone":0,"bytesTotal":0,"finished":true,"inPlace":true}]}"""
+        })
+        val p = engine.progress(RunId("r"))
+        assertEquals(77L, p.archiveInode)
+        assertEquals(false, p.archiveLeft)
+        assertEquals(EngineResult.Ok(Restored.Forgotten), engine.restore(RunId("r")))
+        val run = engine.listRuns().single()
+        assertEquals(true, run.finished)
+        assertEquals(true, run.inPlace)
+        assertEquals(EngineResult.Ok(Unit), engine.forget(RunId("r")))
     }
 
     @Test

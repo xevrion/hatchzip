@@ -1,5 +1,6 @@
 package dev.hatchzip.app
 
+import androidx.lifecycle.ViewModelStore
 import dev.hatchzip.app.engine.ArchiveHandle
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineError
@@ -7,39 +8,64 @@ import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.OpenedArchive
 import dev.hatchzip.app.engine.Progress
+import dev.hatchzip.app.engine.Restored
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.SpacePlan
 import dev.hatchzip.app.engine.UnfinishedRun
+import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.ui.StartedRun
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** How a run that emptied its archive is settled: the document goes before the run's record. */
+/**
+ * How a run that ended in place is settled: the emptied document is deleted
+ * only while it is still the file the engine emptied, and before the run's
+ * record goes; one that still holds bytes is left and said so; a run that
+ * finished before the app was stopped is settled by the Start screen.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RunControllerTest {
     /** An engine whose one run has already finished, recording what the app asks of it. */
-    private class Finished(private val emptied: Boolean) : Engine {
+    private open class Finished(
+        private val emptied: Boolean = false,
+        private val left: Boolean = false,
+        private val listed: List<UnfinishedRun> = emptyList(),
+    ) : Engine {
         val calls = mutableListOf<String>()
 
-        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
             EngineResult.Ok(OpenedArchive(ArchiveHandle(1), displayName, 10))
         override fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan> = error("unused")
         override fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId> = error("unused")
-        override fun progress(run: RunId) = Progress(RunState.Finished, 10, 10, 1, 1, if (emptied) 10 else 0, archiveEmptied = emptied)
+        override fun progress(run: RunId) = Progress(
+            RunState.Finished, 10, 10, 1, 1, if (emptied || left) 10 else 0,
+            archiveEmptied = emptied, archiveInode = if (emptied) INODE else 0, archiveLeft = left,
+        )
         override fun cancel(run: RunId) = Unit
         override fun finish(run: RunId): EngineResult<Unit> {
-            calls += "finish"
+            calls += "finish ${run.id}"
             return EngineResult.Ok(Unit)
         }
-        override fun listRuns(): List<UnfinishedRun> = emptyList()
-        override fun restore(run: RunId): EngineResult<Unit> = EngineResult.Err(EngineError(ErrorKind.Internal, "unused"))
+        override fun listRuns(): List<UnfinishedRun> = listed.filter { r -> "finish ${r.run.id}" !in calls }
+        override fun restore(run: RunId): EngineResult<Restored> {
+            calls += "restore ${run.id}"
+            return EngineResult.Ok(Restored.Forgotten)
+        }
+        override fun forget(run: RunId): EngineResult<Unit> {
+            calls += "forget ${run.id}"
+            return EngineResult.Ok(Unit)
+        }
         override fun release(archive: ArchiveHandle) {
             calls += "release"
         }
@@ -47,44 +73,238 @@ class RunControllerTest {
 
     private val run = StartedRun(RunId("r"), ArchiveHandle(1), "a.zip", "content://docs/a.zip", "/out/a")
 
-    private fun settled(emptied: Boolean, deletes: Boolean): Triple<Finished, List<String>, RunController> {
+    private val scanned = mutableListOf<List<String>>()
+
+    private fun settled(engine: Finished, deletion: Deletion): Pair<List<Pair<String, Long>>, RunController> {
         val dispatcher = StandardTestDispatcher()
-        val engine = Finished(emptied)
-        val deleted = mutableListOf<String>()
+        val deleted = mutableListOf<Pair<String, Long>>()
         lateinit var runs: RunController
         runTest(dispatcher) {
             // The test's own scope: the poll ends once the run is settled,
             // and advanceUntilIdle leaves backgroundScope's work alone.
-            runs = RunController(engine, TestGrants(run.uri), dispatcher, this, deleteDocument = {
-                deleted += it
+            runs = RunController(engine, TestGrants(run.uri), dispatcher, this, deleteEmptied = { uri, inode ->
+                deleted += uri to inode
                 engine.calls += "delete"
-                deletes
-            })
+                deletion
+            }, scan = { scanned += it })
             runs.adopt(run)
             advanceUntilIdle()
         }
-        return Triple(engine, deleted, runs)
+        return deleted to runs
     }
 
     @Test
-    fun anEmptiedArchiveIsDeletedBeforeTheRunIsForgotten() {
-        val (engine, deleted, runs) = settled(emptied = true, deletes = true)
-        assertEquals(listOf(run.uri), deleted)
-        assertEquals(listOf("release", "delete", "finish"), engine.calls)
+    fun anEmptiedArchiveIsDeletedWhileTheEngineStillHoldsIt() {
+        val engine = Finished(emptied = true)
+        val (deleted, runs) = settled(engine, Deletion.Deleted(null))
+        assertEquals(listOf(run.uri to INODE), deleted)
+        // Deleted before the engine lets go of the file, so its number is still its own.
+        assertEquals(listOf("delete", "release", "finish r"), engine.calls)
         assertNull(runs.state.value?.message)
     }
 
     @Test
+    fun theDeletedArchivesOldPathIsScanned() {
+        val engine = Finished(emptied = true)
+        settled(engine, Deletion.Deleted("/storage/emulated/0/Download/a.zip"))
+        // The archive's old path, so MediaStore drops its row; then the output folder's files (none here).
+        assertEquals(listOf("/storage/emulated/0/Download/a.zip"), scanned.first())
+    }
+
+    @Test
     fun aKeptArchiveIsNotDeleted() {
-        val (engine, deleted, _) = settled(emptied = false, deletes = true)
+        val engine = Finished()
+        val (deleted, _) = settled(engine, Deletion.Deleted(null))
         assertTrue(deleted.isEmpty())
-        assertEquals(listOf("release", "finish"), engine.calls)
+        assertEquals(listOf("release", "finish r"), engine.calls)
     }
 
     @Test
     fun anArchiveThatCouldNotBeDeletedIsSaidSo() {
-        val (engine, _, runs) = settled(emptied = true, deletes = false)
-        assertEquals(listOf("release", "delete", "finish"), engine.calls)
+        val engine = Finished(emptied = true)
+        val (_, runs) = settled(engine, Deletion.Failed)
+        assertEquals(listOf("delete", "release", "finish r"), engine.calls)
         assertTrue(runs.state.value?.message.orEmpty().contains("could not be deleted"))
+    }
+
+    @Test
+    fun aDocumentTheCheckDoesNotRecogniseIsLeftAndSaidSo() {
+        val engine = Finished(emptied = true)
+        val (_, runs) = settled(engine, Deletion.NotTheArchive)
+        assertEquals(listOf("delete", "release", "finish r"), engine.calls)
+        assertTrue(runs.state.value?.message.orEmpty().contains("was left in Download"))
+    }
+
+    @Test
+    fun anArchiveLeftWithBytesIsNotDeletedAndSaidSo() {
+        val engine = Finished(left = true)
+        val (deleted, runs) = settled(engine, Deletion.Deleted(null))
+        assertTrue(deleted.isEmpty())
+        assertEquals(listOf("release", "finish r"), engine.calls)
+        assertTrue(runs.state.value?.message.orEmpty().contains("Delete it yourself"))
+    }
+
+    /** A document opener whose open fails with [failure], or hands over a descriptor. */
+    private class Opener(private val failure: Exception? = null) : DocumentOpener {
+        val opened = mutableListOf<String>()
+
+        override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+            failure?.let { throw it }
+            opened += uri
+            return PickedArchive(7, uri, "a.zip", continuing, 0)
+        }
+
+        override fun discard(picked: PickedArchive) = Unit
+
+        override fun deleteIfEmptied(uri: String, inode: Long): Deletion = error("not after a restart")
+    }
+
+    private fun home(engine: Finished, grants: TestGrants, documents: DocumentOpener, body: suspend kotlinx.coroutines.test.TestScope.(HomeViewModel) -> Unit) {
+        val dispatcher = StandardTestDispatcher()
+        val store = ViewModelStore()
+        Dispatchers.setMain(dispatcher)
+        try {
+            runTest(dispatcher) {
+                val home = store.create { HomeViewModel(engine, grants, documents, OrphanGrants(engine, grants), dispatcher) }
+                advanceUntilIdle()
+                body(home)
+            }
+            store.clear()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    private val cut = UnfinishedRun(RunId("c"), "cut.zip", "content://docs/cut.zip", "/out/cut", 5, 10, inPlace = true)
+    private val kept = UnfinishedRun(RunId("k"), "kept.zip", "content://docs/kept.zip", "/out/kept", 5, 10)
+
+    @Test
+    fun aCutArchiveThatIsGoneIsForgottenOnlyAfterAsking() {
+        val engine = Finished(listed = listOf(cut))
+        val grants = TestGrants(cut.documentUri)
+        val gone = IllegalStateException("The archive could not be opened.", java.io.FileNotFoundException("no such file"))
+        home(engine, grants, Opener(gone)) { home ->
+            home.restore(cut)
+            advanceUntilIdle()
+            assertEquals(cut, home.state.value.forgetting)
+            assertTrue(engine.calls.none { it.startsWith("restore") || it.startsWith("forget") })
+            assertTrue(cut.documentUri in grants.held)
+
+            home.forget(cut)
+            advanceUntilIdle()
+            assertTrue("forget c" in engine.calls)
+            assertNull(home.state.value.forgetting)
+            assertTrue(cut.documentUri !in grants.held)
+            assertTrue(home.state.value.message.orEmpty().contains("was dropped"))
+        }
+    }
+
+    @Test
+    fun aCutArchiveOutOfReachIsKept() {
+        val engine = Finished(listed = listOf(cut))
+        val grants = TestGrants(cut.documentUri)
+        val denied = IllegalStateException("The archive could not be opened.", SecurityException("no grant"))
+        home(engine, grants, Opener(denied)) { home ->
+            home.restore(cut)
+            advanceUntilIdle()
+            assertNull(home.state.value.forgetting)
+            assertEquals("The archive could not be opened.", home.state.value.message)
+            assertTrue(engine.calls.none { it.startsWith("restore") || it.startsWith("forget") })
+            assertTrue(cut.documentUri in grants.held)
+            assertEquals(listOf(cut), home.state.value.runs)
+        }
+    }
+
+    @Test
+    fun keepingTheRunChangesNothing() {
+        val engine = Finished(listed = listOf(cut))
+        val grants = TestGrants(cut.documentUri)
+        val gone = IllegalStateException("gone", java.io.FileNotFoundException())
+        home(engine, grants, Opener(gone)) { home ->
+            home.restore(cut)
+            advanceUntilIdle()
+            home.keepRun()
+            assertNull(home.state.value.forgetting)
+            assertTrue(engine.calls.none { it.startsWith("forget") })
+        }
+    }
+
+    @Test
+    fun aKeptArchiveThatIsGoneIsGivenUpWithoutAsking() {
+        val engine = Finished(listed = listOf(kept))
+        val grants = TestGrants(kept.documentUri)
+        val gone = IllegalStateException("gone", java.io.FileNotFoundException())
+        home(engine, grants, Opener(gone)) { home ->
+            home.restore(kept)
+            advanceUntilIdle()
+            assertNull(home.state.value.forgetting)
+            assertTrue("restore k" in engine.calls)
+        }
+    }
+
+    /** Another file at the same URI: the engine won't take it, so the run is offered to drop. */
+    private open class Unopenable(listed: List<UnfinishedRun>) : Finished(listed = listed) {
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
+            EngineResult.Err(EngineError(ErrorKind.NotInPlace, "not a file on this phone"))
+    }
+
+    /** The engine opens it but refuses to restore it: not the file the run began on. */
+    private class Refusing(listed: List<UnfinishedRun>) : Finished(listed = listed) {
+        override fun restore(run: RunId): EngineResult<Restored> {
+            calls += "restore ${run.id}"
+            return EngineResult.Err(EngineError(ErrorKind.Refused, "its file number is not the one the extraction began on"))
+        }
+    }
+
+    @Test
+    fun aCutRunWhoseDocumentIsAnotherFileIsOfferedToForget() {
+        for (engine in listOf(Unopenable(listOf(cut)), Refusing(listOf(cut)))) {
+            val grants = TestGrants(cut.documentUri)
+            home(engine, grants, Opener()) { home ->
+                home.restore(cut)
+                advanceUntilIdle()
+                // Asked first: never dropped on its own.
+                assertEquals(cut, home.state.value.forgetting)
+                assertTrue(engine.calls.none { it.startsWith("forget") })
+                home.forget(cut)
+                advanceUntilIdle()
+                assertTrue("forget c" in engine.calls)
+                assertTrue(cut.documentUri !in grants.held)
+            }
+        }
+    }
+
+    @Test
+    fun aKeptRunWhoseDocumentIsAnotherFileIsDroppedWithoutAsking() {
+        val engine = Unopenable(listOf(kept))
+        val grants = TestGrants(kept.documentUri)
+        home(engine, grants, Opener()) { home ->
+            home.restore(kept)
+            advanceUntilIdle()
+            assertNull(home.state.value.forgetting)
+            assertTrue("forget k" in engine.calls)
+            assertTrue(kept.documentUri !in grants.held)
+        }
+    }
+
+    @Test
+    fun theStartScreenSettlesARunThatFinishedBeforeTheAppStopped() {
+        val finished = UnfinishedRun(RunId("f"), "b.zip", "content://docs/b.zip", "/out/b", 0, 0, finished = true, inPlace = true)
+        val open = UnfinishedRun(RunId("o"), "c.zip", "content://docs/c.zip", "/out/c", 5, 10)
+        val engine = Finished(listed = listOf(finished, open))
+        val grants = TestGrants(finished.documentUri, open.documentUri)
+        // After a restart nothing is deleted: the opener fails the test if asked.
+        home(engine, grants, Opener()) { home ->
+            assertEquals(listOf(open), home.state.value.runs)
+            assertTrue(home.state.value.message.orEmpty().contains("delete it yourself"))
+        }
+        assertTrue("finish f" in engine.calls)
+        assertTrue("finish o" !in engine.calls)
+        assertTrue(finished.documentUri !in grants.held)
+        assertTrue(open.documentUri in grants.held)
+    }
+
+    private companion object {
+        const val INODE = 4242L
     }
 }

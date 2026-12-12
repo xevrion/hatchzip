@@ -52,7 +52,14 @@ interface Engine {
     fun listRuns(): List<UnfinishedRun>
 
     /** Turns an unfinished run's archive back into a normal one with what is left in it. */
-    fun restore(run: RunId): EngineResult<Unit>
+    fun restore(run: RunId): EngineResult<Restored>
+
+    /**
+     * Drops a run's progress without its archive. Only for an archive the
+     * person confirmed is gone: what was left of an archive extracted in
+     * place can't be given back after this.
+     */
+    fun forget(run: RunId): EngineResult<Unit>
 
     /** Closes the archive's descriptor and frees what the engine holds for it. */
     fun release(archive: ArchiveHandle)
@@ -124,6 +131,14 @@ data class Progress(
      * the document, then calls [Engine.finish].
      */
     val archiveEmptied: Boolean = false,
+    /** The emptied archive's file number, which the document must still have to be deleted. */
+    val archiveInode: Long = 0,
+    /**
+     * The run finished in place past its last commit, and the document still
+     * holds bytes it did not cut. It is not an archive any more, but nothing
+     * tells it from another file closely enough to delete it.
+     */
+    val archiveLeft: Boolean = false,
 ) {
     val fraction: Float
         get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
@@ -137,4 +152,24 @@ data class UnfinishedRun(
     val outputDir: String,
     val bytesDone: Long,
     val bytesTotal: Long,
+    /**
+     * The run finished, or never began, and the app stopped before it forgot
+     * it: all that is left is [Engine.finish]. Not offered to continue or
+     * restore.
+     */
+    val finished: Boolean = false,
+    /** The run was to cut its archive, so it can't be given up without asking, and a finished one may have left an empty document. */
+    val inPlace: Boolean = false,
 )
+
+/** How [Engine.restore] ended. */
+enum class Restored {
+    /** The archive is a normal one again, with what is left in it. */
+    Rebuilt,
+    /**
+     * Only the progress was dropped: the archive could not be handed over
+     * (gone, or no longer the file the run began on). The files already
+     * extracted stay in the output folder.
+     */
+    Forgotten,
+}

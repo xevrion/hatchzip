@@ -32,9 +32,14 @@ class HatchZipApp : Application() {
             grants,
             Dispatchers.IO,
             processScope,
-            deleteDocument = documents::delete,
-            scan = { paths -> MediaScannerConnection.scanFile(this, paths.toTypedArray(), null, null) },
+            deleteEmptied = documents::deleteIfEmptied,
+            scan = ::scan,
         ) { ExtractionService.showEnd(this, it) }
+    }
+
+    /** Hands paths to the media scanner, so MediaStore matches what is on disk. */
+    fun scan(paths: List<String>) {
+        if (paths.isNotEmpty()) MediaScannerConnection.scanFile(this, paths.toTypedArray(), null, null)
     }
 
     /**
