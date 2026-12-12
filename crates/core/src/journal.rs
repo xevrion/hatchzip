@@ -89,7 +89,14 @@ const NAMES_VERSION: u32 = 14;
 /// from are already freed. Once the block commits the point goes, and the
 /// journal is written as the version its other fields need.
 const SEVENZ_POINT_VERSION: u32 = 15;
-const READABLE: [u32; 14] = [
+/// A run whose front end deletes the archive itself
+/// ([`Journal::leave_archive`]) is written as version 16 from its first
+/// journal to its last, whatever else it does, a 7z point included. Builds
+/// before it would ignore `leave_archive`: once every entry is out they
+/// would delete the file by its path and the journal with it, while the
+/// front end that owns the file still has to be told.
+const LEAVE_ARCHIVE_VERSION: u32 = 16;
+const READABLE: [u32; 15] = [
     2,
     3,
     4,
@@ -104,6 +111,7 @@ const READABLE: [u32; 14] = [
     SELECTED_IN_PLACE_VERSION,
     NAMES_VERSION,
     SEVENZ_POINT_VERSION,
+    LEAVE_ARCHIVE_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -322,6 +330,18 @@ pub struct Journal {
     /// archive is only ever reached through [`Self::held`].
     #[serde(skip)]
     pub(crate) held_run: bool,
+    /// The front end deletes the archive itself, as an app holding only a
+    /// descriptor must: the run ends at [`Journal::emptied`] instead of
+    /// deleting it. Only for an archive in one file, never with `keep` or
+    /// `shared`. See [`LEAVE_ARCHIVE_VERSION`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_archive: bool,
+    /// Every entry is extracted and durable, the links and folders are set,
+    /// and the archive holds no byte any more. Only deleting it, which is the
+    /// front end's, and then the progress files
+    /// ([`crate::engine::finish_emptied`]) are left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub emptied: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -920,6 +940,8 @@ pub struct Plan {
     /// What the archive's names that are not UTF-8 were read as, if it
     /// has any.
     pub names: Option<NameEncoding>,
+    /// See [`Journal::leave_archive`].
+    pub leave_archive: bool,
 }
 
 /// Whether reading names as `names` needs [`NAMES_VERSION`]: CP437 is
@@ -1107,6 +1129,15 @@ impl Journal {
     pub fn create(paths: &Paths, storage: &Storage, plan: Plan) -> Result<Self> {
         let parts = storage.record();
         let names = names_to_record(plan.names);
+        // A kept archive is never emptied and a pack's restore deletes its
+        // own. A front end that deletes the archive holds one file, so a set
+        // of volumes is never left to it.
+        if plan.leave_archive && (plan.keep || plan.shared || parts.len() > 1) {
+            bail!(
+                "only a whole archive in one file, extracted in place, can be left for the \
+                 caller to delete. Nothing was modified"
+            );
+        }
         let version = if storage.selected_volumes() {
             let chosen = if plan.keep {
                 crate::chosen::chose_volume_parts(&paths.archive, &plan.output, &parts)
@@ -1193,6 +1224,8 @@ impl Journal {
             names,
             held: None,
             held_run: paths.identity.is_some(),
+            leave_archive: plan.leave_archive,
+            emptied: false,
         };
         journal.save(paths)?;
         Ok(journal)
@@ -1251,13 +1284,24 @@ impl Journal {
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
         // the point.
+        // Nor does the version of a run left to its front end, which takes
+        // over the 7z point's.
+        let leaves = version == LEAVE_ARCHIVE_VERSION;
         let sevenz_point = journal.sevenz_point();
-        if sevenz_point != (version == SEVENZ_POINT_VERSION)
+        if sevenz_point != (version == SEVENZ_POINT_VERSION || (leaves && sevenz_point))
             || (sevenz_point && journal.format != "7z")
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point {
+        // Only a run left to its front end is emptied, and only once every
+        // entry is out.
+        if journal.leave_archive != leaves
+            || (journal.emptied && (!leaves || !journal.done || sevenz_point))
+            || (leaves && (journal.keep || journal.shared || journal.parts.len() > 1))
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        let version = if sevenz_point || leaves {
             journal.version_now()
         } else {
             version
@@ -1378,11 +1422,15 @@ impl Journal {
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        if !self.sevenz_point() || self.selected_volumes() {
+        let version = if self.leave_archive {
+            LEAVE_ARCHIVE_VERSION
+        } else if self.sevenz_point() && !self.selected_volumes() {
+            SEVENZ_POINT_VERSION
+        } else {
             return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
-        }
+        };
         let mut value = serde_json::to_value(self)?;
-        value["version"] = SEVENZ_POINT_VERSION.into();
+        value["version"] = version.into();
         fsutil::write_atomic(&paths.journal, &serde_json::to_vec(&value)?)
     }
 
@@ -1746,6 +1794,99 @@ mod tests {
         assert!(Journal::load(&write_with(&dir, 4, &format!(r#","keep":true{moving}"#))).is_err());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A run left to its front end is version 16 from its first journal to
+    /// its last, whatever else it records, so older builds refuse it as
+    /// newer instead of deleting the archive by its path once every entry is
+    /// out; no other version leaves the archive, and only a finished run
+    /// left to its front end is emptied.
+    #[test]
+    fn leaving_the_archive_is_version_16_and_only_that_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let leaving = r#","leave_archive":true"#;
+        for stage in ["", r#","done":true"#, r#","done":true,"emptied":true"#] {
+            for (version, extra) in [
+                (VERSION, ""),
+                (
+                    FOLDERS_VERSION,
+                    r#","folders":{"count":1,"crc":0},"folders_left":true"#,
+                ),
+                (REPLACE_VERSION, r#","replace":{"moved":true}"#),
+                (DAMAGED_VERSION, r#","skip_damaged":true"#),
+                (NAMES_VERSION, r#","names":"cp932""#),
+            ] {
+                let fields = format!("{leaving}{stage}{extra}");
+                let paths = write_with(dir, LEAVE_ARCHIVE_VERSION, &fields);
+                let (journal, _) =
+                    Journal::load(&paths).unwrap_or_else(|e| panic!("{fields}: {e}"));
+                assert!(journal.leave_archive, "{fields}");
+                assert_eq!(journal.emptied, stage.contains("emptied"), "{fields}");
+                assert_eq!(journal.version, version, "{fields}");
+                journal.save(&paths).unwrap();
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+                assert_eq!(saved["version"], LEAVE_ARCHIVE_VERSION, "{fields}");
+                // At the version they need otherwise, the fields load as
+                // before, but never with the archive left to the front end.
+                let paths = write_with(dir, version, &format!("{stage}{extra}"));
+                assert_eq!(
+                    Journal::load(&paths).is_ok(),
+                    !stage.contains("emptied"),
+                    "{fields}"
+                );
+                let err = Journal::load(&write_with(dir, version, &fields))
+                    .err()
+                    .unwrap();
+                assert!(
+                    format!("{err:#}").contains("is damaged"),
+                    "{fields}: {err:#}"
+                );
+            }
+        }
+        // A 7z point in a run left to its front end keeps version 16 too.
+        let point = r#","resume":{"unit":0,"written":0,"bit":0,"crc":0,"stream":{"kind":"7z","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":0,"at":"boundary"}}"#;
+        let write_7z = |version: u32, extra: &str| {
+            let paths = write_with(dir, version, extra);
+            let text = fs::read_to_string(&paths.journal).unwrap();
+            fs::write(
+                &paths.journal,
+                text.replace(r#""format":"zip""#, r#""format":"7z""#),
+            )
+            .unwrap();
+            paths
+        };
+        let paths = write_7z(LEAVE_ARCHIVE_VERSION, &format!("{leaving}{point}"));
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.sevenz_point() && journal.leave_archive);
+        journal.save(&paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], LEAVE_ARCHIVE_VERSION);
+        assert!(Journal::load(&write_7z(SEVENZ_POINT_VERSION, point)).is_ok());
+        for refused in [
+            write_7z(SEVENZ_POINT_VERSION, &format!("{leaving}{point}")),
+            write_7z(LEAVE_ARCHIVE_VERSION, point),
+            // Version 16 without the archive left to the front end.
+            write_with(dir, LEAVE_ARCHIVE_VERSION, ""),
+            write_with(dir, LEAVE_ARCHIVE_VERSION, r#","done":true,"emptied":true"#),
+            // Emptied before every entry is out.
+            write_with(
+                dir,
+                LEAVE_ARCHIVE_VERSION,
+                r#","leave_archive":true,"emptied":true"#,
+            ),
+            // A kept archive is never left to the front end.
+            write_with(
+                dir,
+                LEAVE_ARCHIVE_VERSION,
+                r#","keep":true,"leave_archive":true"#,
+            ),
+        ] {
+            let err = Journal::load(&refused).err().unwrap();
+            assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
+        }
     }
 
     fn replace(moved: bool) -> Replace {
@@ -2141,7 +2282,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, SEVENZ_POINT_VERSION + 1))
+        let err = Journal::load(&write(&dir, LEAVE_ARCHIVE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

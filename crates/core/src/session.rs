@@ -23,6 +23,21 @@ pub fn set_state_dir(dir: PathBuf) {
     crate::chosen::name_state_dir(dir);
 }
 
+static DELETES_ARCHIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says this front end deletes the archives it extracts itself, as an app
+/// holding only a descriptor to one must; see [`begin_leaving_archive`].
+/// Call it once, before opening anything. Every other front end refuses to
+/// start or go on with such a run, which only the one that started it can
+/// finish.
+pub fn front_end_deletes_archives() {
+    DELETES_ARCHIVES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn deletes_archives() -> bool {
+    DELETES_ARCHIVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether records have a folder to go in, from the system or
 /// [`set_state_dir`]. Without one, extraction in place and pack refuse to
 /// start, since they could not be resumed.
@@ -571,6 +586,15 @@ pub(crate) fn load_held(
     run_lock: Option<crate::platform::Exclusive>,
 ) -> Result<(Journal, Arc<storage::Tail>)> {
     let (mut journal, tail) = Journal::load(paths)?;
+    // As in `open_any`: only the front end that started such a run goes on
+    // with it, restores it or finishes it.
+    if journal.leave_archive && !deletes_archives() {
+        bail!(
+            "{} is being extracted by the app that started it, which deletes the archive \
+             itself. Continue or finish the extraction in that app. Nothing was modified",
+            name.display()
+        );
+    }
     let identity = HeldIdentity::load(paths)?;
     if journal.shared || journal.selected_volumes() || journal.parts.len() != 1 {
         bail!(
@@ -732,6 +756,16 @@ fn open_any(
     }
     if paths.exists() {
         let (mut journal, tail) = Journal::load(paths)?;
+        // Only the front end that started it deletes the archive, so only it
+        // can go on with the run or finish it. Anything else would report a
+        // finished extraction with the archive and its progress files left.
+        if journal.leave_archive && !deletes_archives() {
+            bail!(
+                "{} is being extracted by the app that started it, which deletes the archive \
+                 itself. Continue or finish the extraction in that app. Nothing was modified",
+                primary.display()
+            );
+        }
         // Its rules are pack's: an extraction resumed by anything else
         // would not know to keep what it finds in the folder.
         if writable && journal.shared && !shared {
@@ -1824,7 +1858,24 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, keep_archive, replace, false)
+    begin_with(job, paths, output, keep_archive, replace, false, false)
+}
+
+/// [`begin`] in place for a front end that deletes the archive itself, as
+/// an app holding only a descriptor to it must. The run ends with the
+/// archive emptied and the journal saying so ([`Journal::emptied`]); the
+/// front end then deletes the file and calls
+/// [`crate::engine::finish_emptied`]. A run stopped in between opens as
+/// [`State::Orphan`] with `emptied` set, which only that finishes;
+/// [`crate::engine::finish_orphaned`] refuses it. Needs
+/// [`front_end_deletes_archives`].
+pub fn begin_leaving_archive(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    replace: Option<&crate::replace::Choices>,
+) -> Result<Journal> {
+    begin_with(job, paths, output, false, replace, false, true)
 }
 
 /// [`begin`] for an extraction into a folder its person goes on using, as a
@@ -1835,7 +1886,7 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
     if !job.shared() {
         bail!("this extraction was not opened for a folder that is in use");
     }
-    begin_with(job, paths, output, false, None, true)
+    begin_with(job, paths, output, false, None, true, false)
 }
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
@@ -1971,7 +2022,23 @@ fn begin_with(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
     shared: bool,
+    leave_archive: bool,
 ) -> Result<Journal> {
+    // Before anything is written, the record in the profile included.
+    if leave_archive {
+        if !deletes_archives() {
+            bail!(
+                "this front end has not said it deletes archives itself \
+                 (session::front_end_deletes_archives). Nothing was modified"
+            );
+        }
+        if keep_archive || shared || job.storage.parts().len() > 1 {
+            bail!(
+                "only a whole archive in one file, extracted in place, can be left for the \
+                 caller to delete. Nothing was modified"
+            );
+        }
+    }
     // Only a writable open was checked for where its progress files go.
     if job.storage.is_held() && (!job.storage.held_for_a_run() || paths.identity.is_none()) {
         bail!(
@@ -2073,6 +2140,7 @@ fn begin_with(
         only: job.selection().map(<[PathBuf]>::to_vec),
         shared,
         names: job.name_encoding(),
+        leave_archive,
     };
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.
