@@ -45,6 +45,11 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,11 +71,17 @@ private fun Page(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Scaffold(
-        topBar = { TopAppBar(title = { Text(title) }, actions = { actions() }) },
+        topBar = { TopAppBar(title = { Text(title, modifier = Heading) }, actions = { actions() }) },
         snackbarHost = { snackbar?.let { SnackbarHost(it) } },
         content = content,
     )
 }
+
+/** A title TalkBack lists among the headings, so a person can jump between them. */
+private val Heading = Modifier.semantics { heading() }
+
+/** Text TalkBack reads out when it changes, after what it is saying. */
+private val Announced = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
 fun HomeScreen(
@@ -131,7 +142,7 @@ fun HomeScreen(
                     Text(
                         stringResource(R.string.home_unfinished),
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 12.dp),
+                        modifier = Modifier.padding(top = 12.dp).then(Heading),
                     )
                 }
                 items(state.runs, key = { it.run.id }) { run ->
@@ -146,15 +157,22 @@ fun HomeScreen(
 private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(run.displayName, style = MaterialTheme.typography.titleMedium)
+            Text(run.displayName, style = MaterialTheme.typography.titleMedium, modifier = Heading)
             val fraction = if (run.bytesTotal > 0) run.bytesDone.toFloat() / run.bytesTotal else 0f
             Text(
                 stringResource(R.string.run_out, formatBytes(run.bytesDone, appLocale()), formatBytes(run.bytesTotal, appLocale()), formatPercent(fraction, appLocale())),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                Button(onClick = onContinue) { Text(stringResource(R.string.action_continue)) }
-                OutlinedButton(onClick = onRestore) { Text(stringResource(R.string.action_restore)) }
+                // Named by run, so "Continue" says which of several it is.
+                val continueRun = stringResource(R.string.run_continue, run.displayName)
+                val restoreRun = stringResource(R.string.run_restore, run.displayName)
+                Button(onClick = onContinue, modifier = Modifier.semantics { contentDescription = continueRun }) {
+                    Text(stringResource(R.string.action_continue))
+                }
+                OutlinedButton(onClick = onRestore, modifier = Modifier.semantics { contentDescription = restoreRun }) {
+                    Text(stringResource(R.string.action_restore))
+                }
             }
         }
     }
@@ -177,8 +195,8 @@ fun CheckScreen(
             when (state) {
                 CheckState.Loading -> Centered { CircularProgressIndicator() }
                 is CheckState.Failed -> {
-                    Text(state.name, style = MaterialTheme.typography.titleLarge)
-                    Text(state.error.text(), style = MaterialTheme.typography.bodyLarge)
+                    Text(state.name, style = MaterialTheme.typography.titleLarge, modifier = Heading)
+                    Text(state.error.text(), style = MaterialTheme.typography.bodyLarge, modifier = Announced)
                     if (state.error.kind == ErrorKind.Refused || state.error.kind == ErrorKind.NotInPlace) {
                         Text(stringResource(R.string.check_nothing_changed), style = MaterialTheme.typography.bodyMedium)
                     }
@@ -187,7 +205,7 @@ fun CheckScreen(
                 is CheckState.NeedsPassword -> PasswordPrompt(state, onPassword, onBack)
                 is CheckState.Ready -> {
                     val plan = state.plan
-                    Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
+                    Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge, modifier = Heading)
                     Fact(stringResource(R.string.check_size), formatBytes(state.archive.sizeBytes, appLocale()))
                     Fact(stringResource(R.string.check_output), plan.outputDir)
                     if (state.canChooseFolder) {
@@ -203,15 +221,15 @@ fun CheckScreen(
                         }
                     }
                     if (state.outputGrantLost) {
-                        Text(stringResource(R.string.check_output_grant_lost), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.check_output_grant_lost), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Announced)
                     }
                     if (state.folderUnwritable) {
-                        Text(stringResource(R.string.check_folder_unwritable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.check_folder_unwritable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Announced)
                     }
                     state.folderNeeded?.let {
-                        Text(stringResource(R.string.check_choose_that_folder, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.check_choose_that_folder, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Announced)
                     }
-                    state.folderError?.let { Text(it.text(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                    state.folderError?.let { Text(it.text(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Announced) }
                     Fact(stringResource(R.string.check_needed), formatBytes(plan.neededBytes, appLocale()))
                     Fact(stringResource(R.string.check_free), formatBytes(plan.freeBytes, appLocale()))
                     Verdict(plan.fits, plan.shortBy)
@@ -265,10 +283,11 @@ private fun PasswordPrompt(state: CheckState.NeedsPassword, onPassword: (String)
     // saved instance state, which outlives the process.
     var entered by remember(state.archive.handle) { mutableStateOf("") }
     val submit = { if (entered.isNotEmpty() && !state.checking) onPassword(entered) }
-    Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
+    Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge, modifier = Heading)
     Text(
         stringResource(if (state.wrong) R.string.check_password_wrong else R.string.check_password_needed),
         style = MaterialTheme.typography.bodyLarge,
+        modifier = Announced,
     )
     OutlinedTextField(
         value = entered,
@@ -298,7 +317,8 @@ private fun Centered(content: @Composable () -> Unit) {
 
 @Composable
 private fun Fact(label: String, value: String) {
-    Column {
+    // One stop for TalkBack: "Free space, 12.8 GB", not two.
+    Column(Modifier.semantics(mergeDescendants = true) {}) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.bodyLarge)
     }
@@ -313,7 +333,7 @@ private fun Verdict(fits: Boolean, shortBy: Long) {
     } else {
         stringResource(R.string.check_cannot) to MaterialTheme.colorScheme.error
     }
-    Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
+    Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color, modifier = Announced)
 }
 
 @Composable
@@ -324,11 +344,12 @@ fun ProgressScreen(state: ProgressState, onPause: () -> Unit, onDone: () -> Unit
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(state.displayName, style = MaterialTheme.typography.titleLarge)
+            Text(state.displayName, style = MaterialTheme.typography.titleLarge, modifier = Heading)
             LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth())
             Text(
                 stringResource(R.string.progress_bytes, formatPercent(p.fraction, appLocale()), formatBytes(p.bytesDone, appLocale()), formatBytes(p.bytesTotal, appLocale())),
                 style = MaterialTheme.typography.bodyLarge,
+                modifier = Announced,
             )
             Text(pluralStringResource(R.plurals.progress_files, p.filesTotal.toPluralCount(), p.filesDone, p.filesTotal), style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(R.string.progress_freed, formatBytes(p.bytesFreed, appLocale())), style = MaterialTheme.typography.bodyMedium)
@@ -387,22 +408,22 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Heading)
             Text(stringResource(R.string.about_version, version), style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(R.string.about_summary), style = MaterialTheme.typography.bodyLarge)
             Text(stringResource(R.string.about_permissions), style = MaterialTheme.typography.bodyLarge)
             Text(stringResource(R.string.about_license), style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = { open(uri, REPO_URL) }) { Text(REPO_URL.removePrefix("https://")) }
 
-            Text(stringResource(R.string.about_thanks), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.about_thanks), style = MaterialTheme.typography.titleMedium, modifier = Heading)
             Text(stringResource(R.string.about_credits, HATCH_AUTHOR), style = MaterialTheme.typography.bodyLarge)
             TextButton(onClick = { open(uri, HATCH_URL) }) { Text(HATCH_URL.removePrefix("https://")) }
 
-            Text(stringResource(R.string.about_licenses), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.about_licenses), style = MaterialTheme.typography.titleMedium, modifier = Heading)
             Text(stringResource(R.string.about_licenses_intro), style = MaterialTheme.typography.bodyMedium)
-            Text(stringResource(R.string.about_rust), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.about_rust), style = MaterialTheme.typography.titleSmall, modifier = Heading)
             RUST_CRATES.forEach { NoticeRow(it) }
-            Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall, modifier = Heading)
             JAVA_LIBRARIES.forEach { NoticeRow(it) }
             OutlinedButton(onClick = onLicenseTexts) { Text(stringResource(R.string.about_license_texts)) }
 
@@ -413,7 +434,7 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
 
 @Composable
 private fun NoticeRow(notice: Notice) {
-    Column {
+    Column(Modifier.semantics(mergeDescendants = true) {}) {
         Text(notice.name, style = MaterialTheme.typography.bodyMedium)
         Text(notice.license, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

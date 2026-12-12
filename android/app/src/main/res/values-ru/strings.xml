@@ -9,6 +9,8 @@
     <string name="run_out">Извлечено %1$s из %2$s (%3$s)</string>
     <string name="action_continue">Продолжить</string>
     <string name="action_restore">Восстановить</string>
+    <string name="run_continue">Продолжить %1$s</string>
+    <string name="run_restore">Восстановить %1$s</string>
     <string name="check_title">Проверка</string>
     <string name="check_nothing_changed">Ничего не изменено.</string>
     <string name="action_back">Назад</string>

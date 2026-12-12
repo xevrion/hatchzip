@@ -20,6 +20,9 @@
     <string name="run_out">%1$s of %2$s out (%3$s)</string>
     <string name="action_continue">Continue</string>
     <string name="action_restore">Restore</string>
+    <!-- What TalkBack says for the buttons on an unfinished run's card; %1$s is the archive's name. -->
+    <string name="run_continue">Continue %1$s</string>
+    <string name="run_restore">Restore %1$s</string>
 
     <!-- Check -->
     <string name="check_title">Check</string>

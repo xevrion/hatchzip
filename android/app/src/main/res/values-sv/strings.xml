@@ -9,6 +9,8 @@
     <string name="run_out">%1$s av %2$s uppackat (%3$s)</string>
     <string name="action_continue">Fortsätt</string>
     <string name="action_restore">Återställ</string>
+    <string name="run_continue">Fortsätt %1$s</string>
+    <string name="run_restore">Återställ %1$s</string>
     <string name="check_title">Kontroll</string>
     <string name="check_nothing_changed">Inget har ändrats.</string>
     <string name="action_back">Tillbaka</string>

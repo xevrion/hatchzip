@@ -9,6 +9,8 @@
     <string name="run_out">%1$s de %2$s extraídos (%3$s)</string>
     <string name="action_continue">Continuar</string>
     <string name="action_restore">Restaurar</string>
+    <string name="run_continue">Continuar %1$s</string>
+    <string name="run_restore">Restaurar %1$s</string>
     <string name="check_title">Comprobar</string>
     <string name="check_nothing_changed">No se ha cambiado nada.</string>
     <string name="action_back">Atrás</string>

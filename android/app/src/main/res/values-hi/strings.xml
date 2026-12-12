@@ -9,6 +9,8 @@
     <string name="run_out">%2$s में से %1$s निकल चुका है (%3$s)</string>
     <string name="action_continue">जारी रखें</string>
     <string name="action_restore">पुनर्स्थापित करें</string>
+    <string name="run_continue">%1$s जारी रखें</string>
+    <string name="run_restore">%1$s पुनर्स्थापित करें</string>
     <string name="check_title">जाँच</string>
     <string name="check_nothing_changed">कुछ भी नहीं बदला गया।</string>
     <string name="action_back">वापस</string>
