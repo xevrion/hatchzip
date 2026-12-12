@@ -172,6 +172,14 @@ pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Resto
     restore_loaded(journal, tail, paths, name.to_path_buf(), Password::NotTaken)
 }
 
+/// Whether [`restore`] could give back the archive of this extraction, for a
+/// front end deciding whether to suggest it. Reads only: the same journal
+/// checks `restore` makes before it touches anything. An extraction that kept
+/// the archive can always be stopped, since restoring only drops progress.
+pub fn can_restore(journal: &Journal) -> bool {
+    journal.keep || (!journal.done && journal.resume.is_none() && journal.archive_present())
+}
+
 fn restore_loaded(
     mut journal: Journal,
     tail: Arc<Tail>,
@@ -180,6 +188,8 @@ fn restore_loaded(
     password: Password,
 ) -> Result<Restored> {
     session::check_recorded_case(&journal)?;
+    // The refusals below are the ones `can_restore` predicts; keep the two
+    // in step.
     if journal.keep {
         return discard(&mut journal, tail, paths, password);
     }

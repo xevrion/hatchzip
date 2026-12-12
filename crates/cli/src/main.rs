@@ -1083,6 +1083,7 @@ fn check(
         State::Resume(job, journal) => {
             let keep = session::keeps_archive(&journal, keep)?;
             let fits = report(&job, &journal.output, Some(&journal), space.keep_free, keep)?;
+            say!("  {DIM}{}{DIM:#}", finish_or_stop(&journal));
             say_restarts(&job, keep);
             say_damaged_so_far(&journal);
             fits
@@ -1094,6 +1095,18 @@ fn check(
         }
     };
     Ok(if fits { 0 } else { EXIT_NO_SPACE })
+}
+
+/// What to run on a partly extracted archive. `restore` is offered only
+/// when it would work: past the point where part of the archive's data is
+/// released, it refuses, so finishing is the only way.
+fn finish_or_stop(journal: &Journal) -> &'static str {
+    if hatchzip_core::restore::can_restore(journal) {
+        "Run `hatchzip extract` to finish, or `hatchzip restore` to stop."
+    } else {
+        "Run `hatchzip extract` to finish. It can no longer be restored, since part of the \
+         archive's data is already released."
+    }
 }
 
 /// The archive's size and `what` it is, for a summary line. Once extraction
@@ -1185,9 +1198,9 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     );
     if let Some(j) = &journal {
         say!(
-            "{DIM}partly extracted: the other entries are already in {}. Run `hatchzip extract` \
-             to finish, or `hatchzip restore` to stop.{DIM:#}",
-            shown_path(&j.output)
+            "{DIM}partly extracted: the other entries are already in {}. {}{DIM:#}",
+            shown_path(&j.output),
+            finish_or_stop(j)
         );
     }
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
