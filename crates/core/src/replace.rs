@@ -471,9 +471,11 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
 /// Once every entry is extracted, puts back the existing files the person
 /// chose to keep: over what was extracted at their paths, or beside it with
 /// the extracted copy renamed. Each step is a rename a rerun finds done or
-/// not, so after a crash this runs again until it completes. Nothing is
-/// deleted here; whatever can't go back stays in the folder with an error,
-/// before [`remove`] could take it.
+/// not, so after a crash this runs again until it completes. The only file
+/// deleted here is an extracted copy that "Skip" drops, when the kept file's
+/// name differs from the entry's only in case; no file of the person's is,
+/// and whatever can't go back stays in the folder with an error, before
+/// [`remove`] could take it.
 pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
     if shared {
         return settle_shared(out, r);
@@ -562,8 +564,8 @@ struct Listing {
 impl Names {
     /// The name the file at `path` has in its folder. A folder that ignores
     /// case finds a file by a name spelt otherwise than its own. Falls back
-    /// to `path`'s name when the folder can't be read or no one name in it
-    /// matches.
+    /// to `path`'s name when the folder can't be read, or no one name in it
+    /// matches and is the very file `path` opens.
     fn on_disk(&mut self, path: &Path) -> OsString {
         let name = path.file_name().unwrap_or_default();
         let dir = path.parent().unwrap_or(Path::new(""));
@@ -588,8 +590,13 @@ impl Names {
         if listing.exact.contains(name) {
             return name.to_os_string();
         }
+        // `fold_name` is not how every volume compares names. A name it
+        // matches that is another file would have the file set aside take
+        // that file's name, and be put back over it.
+        let id = |p: &Path| platform::path_identity(p).ok().map(|i| (i.volume, i.file));
         name.to_str()
             .and_then(|s| listing.folded.get(&fsutil::fold_name(s)).cloned().flatten())
+            .filter(|real| id(path).is_some_and(|x| Some(x) == id(&dir.join(real))))
             .unwrap_or_else(|| name.to_os_string())
     }
 }
@@ -833,6 +840,23 @@ mod tests {
             on_disk(dir.path(), Path::new("missing")),
             dir.path().join("missing")
         );
+    }
+
+    /// A name that folds like the entry's but is another file is not taken:
+    /// the file set aside would be put back over it. Where case is kept
+    /// apart `b.txt` is not `B.TXT`, and NTFS does not take `STRASSE` for
+    /// `straße`; APFS folds both, so there every name is the one file.
+    #[test]
+    fn on_disk_takes_no_other_file_that_folds_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("B.TXT"), b"").unwrap();
+        fs::write(dir.path().join("stra\u{df}e"), b"").unwrap();
+        for (asked, folds_to) in [("b.txt", "B.TXT"), ("STRASSE", "stra\u{df}e")] {
+            let got = on_disk(dir.path(), Path::new(asked));
+            let same = platform::path_identity(&dir.path().join(asked)).is_ok();
+            let want = if same { folds_to } else { asked };
+            assert_eq!(got, dir.path().join(want), "{asked}");
+        }
     }
 
     /// A journal from before the names were kept left the file in the
