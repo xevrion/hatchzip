@@ -46,15 +46,24 @@ pub fn run(mut args: TaskArgs) -> Result<()> {
     // translated messages as the rest, and the picker still runs on the
     // thread that will show it.
     let settings = Settings::saved();
-    // TODO(#458): say this in the window once a translated message exists.
-    if let Some(dir) = missing_destination(&args.kind, &settings) {
-        anyhow::bail!(
-            "the default destination folder {} is not there; connect its drive or choose another folder in Settings",
-            dir.display()
-        );
-    }
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
+    // Refused before anything runs, in a dialog: this window has nowhere
+    // to ask for another folder, and the main() error path shows English
+    // or, with a console, nothing on screen at all.
+    if let Some(dir) = missing_destination(&args.kind, &settings) {
+        let text = ui
+            .global::<Messages>()
+            .invoke_destination_missing_settings(dir.display().to_string().into());
+        eprintln!("hatchzip-gui: {text}");
+        rfd::MessageDialog::new()
+            .set_title("HatchZip")
+            .set_description(text.as_str())
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        return Ok(());
+    }
     if args.kind == TaskKind::ExtractFiles(None) {
         let title = ui.global::<Messages>().invoke_destination_title();
         let mut dialog = rfd::FileDialog::new().set_title(title.as_str());

@@ -35,6 +35,9 @@ export global Messages {
     public function waiting-disk() -> string { return @tr("Waiting for disk"); }
     public function waiting-space(more: string) -> string { return @tr("Waiting for free space: free {} more to continue. Progress is saved.", more); }
     public function drag-too-large(size: string) -> string { return @tr("Up to {} can be dragged out at once. Use Extract selected… for more.", size); }
+    public function drag-no-space-where(folder: string) -> string { return @tr("The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one.", folder); }
+    public function destination-missing(path: string) -> string { return @tr("The default destination folder {} is not available. Connect its drive or choose another folder.", path); }
+    public function destination-missing-settings(path: string) -> string { return @tr("The default destination folder {} is not available. Connect its drive or choose another folder in Settings.", path); }
     public function pack-folder-title() -> string { return @tr("Select a folder to pack"); }
     public function pack-save-title() -> string { return @tr("Save the archive as"); }
     public function pack-folder-changed() -> string { return @tr("The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."); }

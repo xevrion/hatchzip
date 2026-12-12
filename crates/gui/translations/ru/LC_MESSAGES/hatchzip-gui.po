@@ -670,6 +670,15 @@ msgstr "Переместите HatchZip в папку «Программы», о
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "За один раз можно перетащить не больше {}. Для большего используйте «Извлечь выбранное…»."
 
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "Временная копия создаётся на диске, где находится {}. «Извлечь выбранное…» записывает файлы прямо в папку назначения без неё."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "Папка назначения по умолчанию {} недоступна. Подключите её диск или выберите другую папку."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "Папка назначения по умолчанию {} недоступна. Подключите её диск или выберите другую папку в настройках."
+
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Элементы, перетащенные из архива, ещё извлекаются. Повторите попытку, когда они будут готовы."
 

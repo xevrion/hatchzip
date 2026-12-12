@@ -646,6 +646,15 @@ msgstr "只检查了本次运行写出的文件。"
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "一次最多可拖出 {}。更多内容请使用“解压所选项…”。"
 
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "临时副本将写入 {} 所在的磁盘。“解压所选项…”会直接写入目标位置，不使用临时副本。"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "默认目标文件夹 {} 不可用。请连接其所在磁盘，或选择其他文件夹。"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "默认目标文件夹 {} 不可用。请连接其所在磁盘，或在设置中选择其他文件夹。"
+
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "从压缩包拖出的条目仍在解压。完成后请重试。"
 
