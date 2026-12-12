@@ -325,6 +325,47 @@ fn a_missing_part_stops_the_run_before_anything_is_touched() {
     assert!(!out.exists());
 }
 
+/// A part missing from the middle of a numbered set in one folder is named,
+/// with exit 1, rather than reported as a set cut short (7z, tar) or one
+/// with no index to salvage (ZIP, exit 4).
+#[test]
+fn a_part_missing_from_the_middle_is_named() {
+    let tmp = TempDir::new().unwrap();
+    type Make = fn(&Path) -> PathBuf;
+    let sets: [(Make, usize, &str); 3] = [
+        (
+            |d| sevenz_of(d, "game.7z", &files(), true),
+            9,
+            "game.7z.005",
+        ),
+        (|d| zip_of(d, "game.zip", &files()), 5, "game.zip.003"),
+        (|d| tar_of(d, "game.tar", &files()), 5, "game.tar.003"),
+    ];
+    for (i, (make, parts, gone)) in sets.into_iter().enumerate() {
+        let dir = tmp.path().join(i.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let first = split_up(&make(&dir), parts);
+        let before: Vec<_> = snapshot(&first)
+            .into_iter()
+            .filter(|(p, _)| !p.ends_with(gone))
+            .collect();
+        assert_eq!(before.len(), parts - 1);
+        fs::remove_file(dir.join(gone)).unwrap();
+        let out = dir.join("out");
+        for args in [vec!["extract", "--yes"], vec!["check"]] {
+            let mut argv = args;
+            argv.extend(["-o", out.to_str().unwrap(), first.to_str().unwrap()]);
+            let run = hatchzip(&argv, &[]);
+            assert_refused(&run, &format!("{gone} is missing"));
+            assert_eq!(run.status.code(), Some(1));
+            assert!(!String::from_utf8_lossy(&run.stderr).contains("salvage"));
+        }
+        assert_unchanged(&before);
+        assert_no_side_files(&first);
+        assert!(!out.exists());
+    }
+}
+
 /// A numbered set's names don't say how many parts it has, so a list that
 /// stops short is found only when the archive does not read whole.
 #[test]
