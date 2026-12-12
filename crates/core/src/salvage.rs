@@ -289,7 +289,7 @@ fn salvage_one(
     let sized = !h.descriptor() || h.csize != 0;
     let after = |src: &mut Source, end: u64| -> Result<u64> {
         Ok(if h.descriptor() {
-            end + skip_descriptor(src, end)?
+            end.saturating_add(skip_descriptor(src, end)?)
         } else {
             end
         })
@@ -298,14 +298,14 @@ fn salvage_one(
     if h.flags & 1 != 0 || h.method == 99 {
         lose(done, Loss::Encrypted);
         return Ok(match sized {
-            true => Next::At(after(src, h.data_start + h.csize)?),
+            true => Next::At(after(src, h.data_end())?),
             false => Next::Search,
         });
     }
     if h.method != 0 && h.method != 8 {
         lose(done, Loss::Method(h.method));
         return Ok(match sized {
-            true => Next::At(after(src, h.data_start + h.csize)?),
+            true => Next::At(after(src, h.data_end())?),
             false => Next::Search,
         });
     }
@@ -504,7 +504,7 @@ fn decode(
     // descriptor is skipped by its layout alone.
     let past = |src: &mut Source, end: u64| -> Result<u64> {
         Ok(match h.descriptor() {
-            true => end + skip_descriptor(src, end)?,
+            true => end.saturating_add(skip_descriptor(src, end)?),
             false => end,
         })
     };
@@ -521,7 +521,10 @@ fn decode(
     // A deflate stream that ends before the size its header gives leaves
     // bytes that belong to no entry. Its CRC-32 may still match, but the
     // header and data disagree, which is damage.
-    let end = h.data_start + if sized { h.csize } else { got.csize };
+    let end = match sized {
+        true => h.data_end(),
+        false => h.data_start + got.csize,
+    };
     if sized && got.csize != h.csize {
         return Ok(Err(Fail {
             why: Loss::Decode,
@@ -686,7 +689,7 @@ fn deflated(
             Err(_) => {
                 return Ok(Err(Fail {
                     why: Loss::Decode,
-                    end: limit.map(|l| start + l),
+                    end: limit.map(|l| start.saturating_add(l)),
                 }));
             }
         };
@@ -708,7 +711,7 @@ fn deflated(
             let cut = eof && limit.is_none_or(|l| read < l);
             return Ok(Err(Fail {
                 why: if cut { Loss::Cut } else { Loss::Decode },
-                end: limit.map(|l| start + l),
+                end: limit.map(|l| start.saturating_add(l)),
             }));
         }
     }
@@ -781,6 +784,13 @@ struct Header {
 impl Header {
     fn descriptor(&self) -> bool {
         self.flags & 8 != 0
+    }
+
+    /// Where the data ends by the header's size. A ZIP64 size near 2^64
+    /// would wrap past it and send the scan back to an earlier offset, so
+    /// it stops at the largest offset instead, which reads as past the end.
+    fn data_end(&self) -> u64 {
+        self.data_start.saturating_add(self.csize)
     }
 }
 
@@ -1190,5 +1200,47 @@ mod tests {
         let b = with_header_at(100, 70)[..90].to_vec();
         let (_dir, mut src) = source(&b);
         assert_eq!(next_entry(&mut src, 0).unwrap(), Some(70));
+    }
+
+    /// A local header whose ZIP64 field gives a compressed size of 2^64 - 1,
+    /// followed by `data`.
+    fn huge_entry(flags: u16, method: u16, data: &[u8]) -> Vec<u8> {
+        let mut z = LOCAL.to_vec();
+        for v in [45u16, flags, method, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes());
+        z.extend([0xFF; 8]);
+        z.extend(1u16.to_le_bytes());
+        z.extend(20u16.to_le_bytes());
+        z.push(b'x');
+        z.extend(1u16.to_le_bytes());
+        z.extend(16u16.to_le_bytes());
+        z.extend(5u64.to_le_bytes());
+        z.extend(u64::MAX.to_le_bytes());
+        z.extend(data);
+        z
+    }
+
+    /// Found by the `salvage` fuzz target: the end of such an entry's data
+    /// overflowed, a panic in a debug build and a jump back to an earlier
+    /// offset in a release one.
+    #[test]
+    fn a_zip64_size_near_the_limit_is_lost_without_overflowing() {
+        let cases = [
+            ("encrypted", huge_entry(1, 0, b"junkjunk")),
+            ("unknown method", huge_entry(0, 12, b"junkjunk")),
+            ("bad deflate", huge_entry(0, 8, &[0xFF; 4])),
+            ("short deflate", huge_entry(0, 8, &[3, 0])),
+        ];
+        for (what, bytes) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let archive = tmp.path().join("a.zip");
+            fs::write(&archive, bytes).unwrap();
+            let done = salvage_zip(&archive, Some(&tmp.path().join("out")), 0).unwrap();
+            assert_eq!(done.files, 0, "{what}");
+            assert_eq!(done.lost.len(), 1, "{what}: {:?}", done.lost);
+            assert_eq!(done.lost[0].name, "x", "{what}");
+        }
     }
 }
