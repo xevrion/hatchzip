@@ -1566,6 +1566,26 @@ fn a_cut_short_zip_exits_as_damaged() {
     }
 }
 
+/// A 7z cut off before its header is damage too: exit 4 from every command,
+/// with the advice to download it again, and the archive untouched.
+#[test]
+fn a_cut_short_7z_exits_as_damaged() {
+    let tmp = TempDir::new().unwrap();
+    let whole = sevenz_of(tmp.path(), "whole.7z", &sample_files(), true);
+    let bytes = fs::read(&whole).unwrap();
+    let cut = bytes[..bytes.len() / 2].to_vec();
+    let archive = tmp.path().join("cut.7z");
+    fs::write(&archive, &cut).unwrap();
+    for command in ["check", "list", "test", "extract"] {
+        let out = hatchzip(&[command, archive.to_str().unwrap()], &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{command}: {err}");
+        assert!(err.contains("it was cut short"), "{command}: {err}");
+        assert!(err.contains("download it again"), "{command}: {err}");
+        assert_eq!(fs::read(&archive).unwrap(), cut, "{command}");
+    }
+}
+
 /// With every count saturated, the part count is only in the ZIP64 end
 /// record, which a set with a gap can't place: the gap is still named as
 /// the missing part, not taken for damage.
