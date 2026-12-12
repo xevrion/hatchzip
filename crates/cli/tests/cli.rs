@@ -637,8 +637,30 @@ fn after_crash(archive: &Path, env: &[(&str, &str)]) -> (String, String) {
 }
 
 /// The header of `check` and the footer of `list` count the same remaining
-/// entries and size, and `list` says the rest is in the output.
-fn assert_partly_extracted(list: &str, check: &str) {
+/// entries and size, and `list` says the rest is in the output. Both offer
+/// `restore` only when it really works, which `restore` itself then shows.
+fn assert_partly_extracted(archive: &Path, list: &str, check: &str, restorable: bool) {
+    for text in [list, check] {
+        assert!(text.contains("Run `hatchzip extract` to finish"), "{text}");
+        assert_eq!(
+            text.contains("or `hatchzip restore` to stop."),
+            restorable,
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("It can no longer be restored"),
+            !restorable,
+            "{text}"
+        );
+    }
+    let restore = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+    assert_eq!(
+        restore.status.success(),
+        restorable,
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+
     let rows: Vec<&str> = list
         .lines()
         .skip(1)
@@ -648,9 +670,7 @@ fn assert_partly_extracted(list: &str, check: &str) {
     let remaining = format!("{} entries remaining, ", rows.len());
     assert!(footer.starts_with(&remaining), "footer: {footer}\n{list}");
     assert!(
-        list.contains("partly extracted: the other entries are already in")
-            && list.contains("`hatchzip extract`")
-            && list.contains("`hatchzip restore`"),
+        list.contains("partly extracted: the other entries are already in"),
         "{list}"
     );
 
@@ -685,7 +705,7 @@ fn list_and_check_say_a_zip_is_partly_extracted() {
             ("HATCHZIP_CRASH_AFTER", "2"),
         ],
     );
-    assert_partly_extracted(&list, &check);
+    assert_partly_extracted(&archive, &list, &check, true);
     // Three 400 KB files were extracted and cut off the end of the archive.
     assert!(
         list.contains("1.2 MB uncompressed, 1.6 MB zip archive (2.4 MB originally)"),
@@ -709,7 +729,8 @@ fn list_and_check_say_a_tar_gz_is_partly_extracted() {
             ("HATCHZIP_CRASH_AFTER", "2"),
         ],
     );
-    assert_partly_extracted(&list, &check);
+    // Part of the compressed stream is released, so it can only be finished.
+    assert_partly_extracted(&archive, &list, &check, false);
 }
 
 /// The engine works on `\\?\` paths on Windows; what is printed names the

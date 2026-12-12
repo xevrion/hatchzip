@@ -350,6 +350,41 @@ fn multi_frame_runs_survive_crashes() {
     crash_at_every_point(&sample_files(), &[0, 1, 2]);
 }
 
+/// `list` and `check` offer `restore` only while it can still give the
+/// archive back: before the first frame is released, not after.
+#[test]
+fn list_and_check_offer_restore_only_while_it_works() {
+    let files = sample_files();
+    for (point, restorable) in [("stream-after-journal", false), ("stream-after-sync", true)] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let crash = stream_env(&[("HATCHZIP_CRASH_AT", point), ("HATCHZIP_CRASH_AFTER", "0")]);
+        assert!(!extract(&archive, &out, &crash).status.success());
+
+        let list = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+        let check = hatchzip(
+            &["check", archive.to_str().unwrap(), "--keep-free", "0"],
+            &[],
+        );
+        for run in [&list, &check] {
+            assert_ok(run);
+            let text = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                text.contains("Run `hatchzip extract` to finish"),
+                "{point}: {text}"
+            );
+            assert_eq!(
+                text.contains("or `hatchzip restore` to stop."),
+                restorable,
+                "{point}: {text}"
+            );
+        }
+        let restore = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+        assert_eq!(restore.status.success(), restorable, "{point}");
+    }
+}
+
 /// Once a frame was punched, the stream can't be put back together. Before
 /// the first point nothing was released, and restore leaves the archive.
 #[test]

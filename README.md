@@ -551,7 +551,7 @@ hatchzip test game.7z    # read every file and verify its checksum, writing noth
 
 Plain tar has no checksums for file contents, so `test` on a tar only proves every file can be read in full.
 
-On a partly extracted archive, `list` and `check` count only the entries still in it and give the archive's current size next to its original size, and `list` says how to finish (`hatchzip extract`) or stop (`hatchzip restore`). A folder given to `list`, `check`, `test` or `extract` is refused as not an archive, with a pointer to `hatchzip pack`.
+On a partly extracted archive, `list` and `check` count only the entries still in it and give the archive's current size next to its original size, and both say how to finish (`hatchzip extract`) or stop (`hatchzip restore`). Once part of the archive's data is released, which `restore` can't undo, they offer only `extract`. A folder given to `list`, `check`, `test` or `extract` is refused as not an archive, with a pointer to `hatchzip pack`.
 
 ### File names from Japanese, Chinese, Korean and Russian systems
 
