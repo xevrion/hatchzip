@@ -44,7 +44,10 @@ class NativeEngineTest {
         )
         val plan = (engine.plan(ArchiveHandle(3), "/d/HatchZip") as EngineResult.Ok).value
         assertEquals(
-            SpacePlan("/d/HatchZip/a", 100, 50, true, false, listOf("CON"), 4, listOf(RenamedName("a:b", "a\uff1ab"))),
+            SpacePlan(
+                "/d/HatchZip/a", 100, 50, true, false, listOf("CON"),
+                renamedCount = 4, renamedNames = listOf(RenamedName("a:b", "a\uff1ab")),
+            ),
             plan,
         )
         assertEquals(EngineResult.Ok(RunId("00ff00ff00ff00ff")), engine.start(ArchiveHandle(3), "/d"))
