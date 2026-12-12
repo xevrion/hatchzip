@@ -2044,6 +2044,7 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
         );
     }
     say!("Extracted files remain in {}.", shown_path(&r.output));
+    report_beside(&r.beside, &r.output);
     if r.set_aside > 0 {
         let (files, them) = if r.set_aside == 1 {
             (

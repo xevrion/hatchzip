@@ -37,7 +37,7 @@
 //!    can't be loaded, so the journal goes first; a tail left behind by a
 //!    crash in between is never read again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -68,6 +68,10 @@ pub struct Restored {
     /// (see [`crate::replace`]): the file extracted at their path is no
     /// longer in the archive, so it was not removed to make room.
     pub set_aside: usize,
+    /// Copies extracted at the paths of files the person chose to keep,
+    /// renamed so that those files could go back (see
+    /// [`replace::put_back_chosen`]).
+    pub beside: Vec<replace::Beside>,
     /// Entries the extraction saved as damaged before it was stopped (see
     /// [`session::skip_damaged`]). Their bytes were cut from the archive
     /// with the entries extracted whole, so they are not among the ones
@@ -385,10 +389,12 @@ fn restore_loaded(
         }
     }
     let format = job.format_name;
+    let left = left_in(&job);
     drop(job);
     // Files extracted in place are the only copy of their entries now, so
-    // a replaced file whose path one of them holds stays aside.
-    let set_aside = put_back(&mut journal, paths, false)?;
+    // a replaced file whose path one of them holds stays aside, unless the
+    // person chose to keep it: then that file is moved beside it.
+    let (set_aside, beside) = put_back(&mut journal, paths, false, &left)?;
     let damaged_list = engine::leave_damaged_list(&journal, &out);
 
     remove(&paths.journal)?;
@@ -412,6 +418,7 @@ fn restore_loaded(
         output: out,
         kept: false,
         set_aside,
+        beside,
         damaged: journal.damaged,
         damaged_list,
     })
@@ -436,6 +443,7 @@ fn discard(
         output: journal.output.clone(),
         kept: true,
         set_aside: 0,
+        beside: Vec::new(),
         damaged: journal.damaged.clone(),
         damaged_list: None,
     };
@@ -448,8 +456,9 @@ fn discard(
         restored.format = job.format_name;
         restored.entries = job.item_count();
     }
-    // Without the archive, an extracted file may be the last copy.
-    restored.set_aside = put_back(journal, paths, present)?;
+    // Without the archive, an extracted file may be the last copy, and
+    // nothing is left to extract.
+    (restored.set_aside, restored.beside) = put_back(journal, paths, present, &HashSet::new())?;
     restored.damaged_list = engine::leave_damaged_list(journal, &journal.output);
     paths.remove()?;
     Ok(restored)
@@ -465,7 +474,8 @@ pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
     let mut discarded = session::Discarded::default();
     if paths.exists() {
         let (mut journal, _) = Journal::load(paths)?;
-        discarded.set_aside = put_back(&mut journal, paths, false)?;
+        (discarded.set_aside, discarded.beside) =
+            put_back(&mut journal, paths, false, &HashSet::new())?;
         discarded.damaged_list = engine::leave_damaged_list(&journal, &journal.output);
     }
     paths.remove()?;
@@ -477,13 +487,46 @@ pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
 /// first says the move aside is undone, so if this is interrupted, no run
 /// deletes a file at the path of an entry left to do as its own: a restore
 /// carries on putting files back, and an extraction moves them aside again.
-fn put_back(journal: &mut Journal, paths: &Paths, over: bool) -> Result<usize> {
+///
+/// Unless `over`, what was extracted stays, and a file the person chose to
+/// keep goes back under its own name with that copy moved beside it (see
+/// [`replace::put_back_chosen`]), to no name of an entry in `left`, which
+/// holds them by [`fold`]. Returns how many stay, and where each copy went.
+fn put_back(
+    journal: &mut Journal,
+    paths: &Paths,
+    over: bool,
+    left: &HashSet<String>,
+) -> Result<(usize, Vec<replace::Beside>)> {
     let Some(r) = journal.replace.as_mut() else {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     };
     r.moved = false;
+    let r = r.clone();
     journal.save(paths)?;
-    replace::put_back(&journal.output, over)
+    let beside = match over {
+        true => Vec::new(),
+        false => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
+    };
+    Ok((replace::put_back(&journal.output, over)?, beside))
+}
+
+/// `rel` as [`put_back`] compares it with the entries left, which a volume
+/// that ignores case would find by a name spelt otherwise.
+fn fold(rel: &Path) -> String {
+    let s = rel.to_string_lossy();
+    #[cfg(windows)]
+    let s = s.replace('\\', "/");
+    fsutil::fold_name(&s)
+}
+
+/// The paths of the entries `job` still holds, for [`put_back`].
+fn left_in(job: &Job) -> HashSet<String> {
+    job.units
+        .iter()
+        .flat_map(|u| &u.items)
+        .map(|i| fold(&i.path))
+        .collect()
 }
 
 /// The password restore uses: only a RAR's. Restoring rewrites the index
