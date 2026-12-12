@@ -19,9 +19,9 @@
     <string name="share_unreadable">उस ऐप ने जो दिया, उसे HatchZip नहीं खोल सकता।</string>
     <string name="open_read_only">यह ऐप उस फ़ाइल को नहीं बदल सकता। पहले आर्काइव को इस फ़ोन पर कॉपी करें।</string>
     <string name="home_restored">%1$s फिर से एक सामान्य आर्काइव है</string>
-    <string name="home_only_progress_dropped">केवल %1$s की प्रगति हटाई गई; एक्सट्रैक्ट किया गया फ़ोल्डर Download/HatchZip में रहता है</string>
-    <string name="home_progress_dropped">%1$s की प्रगति हटा दी गई; एक्सट्रैक्ट किया गया फ़ोल्डर Download/HatchZip में रहता है</string>
-    <string name="home_unreadable_dropped">HatchZip अब %1$s को पढ़ नहीं सकता, इसलिए उसकी प्रगति हटा दी गई; एक्सट्रैक्ट किया गया फ़ोल्डर Download/HatchZip में रहता है</string>
+    <string name="home_only_progress_dropped">केवल %1$s की प्रगति हटाई गई; एक्सट्रैक्ट किया गया फ़ोल्डर %2$s में रहता है</string>
+    <string name="home_progress_dropped">%1$s की प्रगति हटा दी गई; एक्सट्रैक्ट किया गया फ़ोल्डर %2$s में रहता है</string>
+    <string name="home_unreadable_dropped">HatchZip अब %1$s को पढ़ नहीं सकता, इसलिए उसकी प्रगति हटा दी गई; एक्सट्रैक्ट किया गया फ़ोल्डर %2$s में रहता है</string>
     <string name="home_closed_before_start">%1$s का एक्सट्रैक्शन शुरू होने से पहले HatchZip बंद हो गया। कुछ भी नहीं बदला गया।</string>
     <string name="home_finished_while_closed">HatchZip बंद होने से पहले %1$s पूरा हो गया। अगर Download में अब भी एक खाली %1$s है, तो उसे खुद हटाएँ।</string>
     <string name="home_try_again_kept">फिर से कोशिश करें; एक्सट्रैक्शन रखा गया है।</string>

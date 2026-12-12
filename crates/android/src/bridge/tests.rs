@@ -80,13 +80,16 @@ fn extracts_a_held_archive_and_reports_progress() {
     assert_eq!(opened.size, original.len() as u64);
 
     let out = s.parent.join("Holiday photos");
-    let plan = s.bridge.plan(opened.handle, &out, None).unwrap();
+    let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
     assert_eq!(plan.output_dir, out);
     assert!(plan.needed > 0 && plan.free > 0);
     // Looking writes nothing.
     assert!(!s.bridge.state_dir.join(RUNS).exists());
 
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert_eq!(end.files_total, files.len() as u64);
@@ -111,7 +114,10 @@ fn extracts_a_held_archive_and_reports_progress() {
     assert_eq!(s.bridge.progress(&run).state, RunState::Failed);
     s.bridge.release(opened.handle);
     assert_eq!(
-        s.bridge.plan(opened.handle, &out, None).unwrap_err().kind,
+        s.bridge
+            .plan(opened.handle, &out, None, false)
+            .unwrap_err()
+            .kind,
         ErrorKind::Internal
     );
 }
@@ -126,7 +132,10 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
         .open(open_rw(&s.archive), URI, "big.zip", false)
         .unwrap();
     let out = s.parent.join("big");
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     s.bridge.cancel(&run);
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
@@ -152,13 +161,16 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     let elsewhere = s.parent.join("big (2)");
     assert_eq!(
         s.bridge
-            .plan(again.handle, &elsewhere, None)
+            .plan(again.handle, &elsewhere, None, false)
             .unwrap()
             .output_dir,
         out
     );
     // The run goes on with the archive handed over again.
-    let resumed = s.bridge.start(again.handle, &elsewhere, None).unwrap();
+    let resumed = s
+        .bridge
+        .start(again.handle, &elsewhere, None, None, false)
+        .unwrap();
     assert_eq!(resumed, run);
     s.bridge.cancel(&run);
     let end = wait(&s.bridge, &run);
@@ -235,13 +247,13 @@ fn passes_on_the_core_refusals() {
         .unwrap();
     let e = s
         .bridge
-        .plan(opened.handle, &s.parent.join("broken"), None)
+        .plan(opened.handle, &s.parent.join("broken"), None, false)
         .unwrap_err();
     assert_ne!(e.kind, ErrorKind::Internal);
     assert!(!e.message.is_empty());
     assert!(
         s.bridge
-            .start(opened.handle, &s.parent.join("broken"), None)
+            .start(opened.handle, &s.parent.join("broken"), None, None, false)
             .is_err()
     );
     // A refused start leaves no run behind.
@@ -259,9 +271,12 @@ fn checks_the_chosen_folder_before_anything_is_written() {
         .bridge
         .open(open_rw(&s.archive), URI, "picked.zip", false)
         .unwrap();
-    let e = s.bridge.plan(opened.handle, &out, None).unwrap_err();
+    let e = s.bridge.plan(opened.handle, &out, None, false).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Refused, "{}", e.message);
-    let e = s.bridge.start(opened.handle, &out, None).unwrap_err();
+    let e = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap_err();
     assert_eq!(e.kind, ErrorKind::Refused, "{}", e.message);
     assert!(s.bridge.list_runs().is_empty());
     assert_eq!(fs::read(out.join("dir0")).unwrap(), b"someone else's");
@@ -357,7 +372,10 @@ fn start_and_pause(s: &Setup, name: &str, out: &Path, primary: bool) -> (Opened,
         .bridge
         .open(open_rw(&s.archive), URI, name, primary)
         .unwrap();
-    let run = s.bridge.start(opened.handle, out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, out, None, None, false)
+        .unwrap();
     s.bridge.cancel(&run);
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
@@ -390,16 +408,23 @@ fn extracts_in_place_on_primary_storage() {
             .unwrap();
         let p = s
             .bridge
-            .plan(o.handle, &other.path().join("copy"), None)
+            .plan(o.handle, &other.path().join("copy"), None, false)
             .unwrap();
         s.bridge.release(o.handle);
         p
     };
-    let plan = s.bridge.plan(opened.handle, &out, None).unwrap();
+    let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
     // In place needs room for about a batch, not for every file.
     assert!(plan.needed < kept_plan.needed, "{plan:?} {kept_plan:?}");
+    // The default folder is never judged by volume: a document the provider
+    // opened on the lower file system and an output path through FUSE have
+    // different device numbers on the same storage.
+    assert!(!plan.kept_for_other_volume);
 
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(end.archive_emptied);
@@ -411,6 +436,71 @@ fn extracts_in_place_on_primary_storage() {
     s.bridge.finish(&run).unwrap();
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(opened.handle);
+}
+
+/// A folder the person chose on another volume (an SD card for an archive
+/// on the phone): cutting the archive would free nothing there, so the run
+/// keeps it, the plan says why, and the record keeps the folder's grant
+/// for a resume after the app is killed.
+#[test]
+fn an_output_on_another_volume_keeps_the_archive() {
+    const TREE: &str = "content://com.android.externalstorage.documents/tree/1234-ABCD%3AFiles";
+    let (s, files) = setup(3000);
+    let original = fs::read(&s.archive).unwrap();
+    let out = s.parent.join("elsewhere");
+    let in_place = {
+        let o = s
+            .bridge
+            .open(open_rw(&s.archive), URI, "elsewhere.zip", true)
+            .unwrap();
+        let p = s.bridge.plan(o.handle, &out, None, false).unwrap();
+        s.bridge.release(o.handle);
+        p
+    };
+    assert!(!in_place.kept_for_other_volume);
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "elsewhere.zip", true)
+        .unwrap();
+    let plan = s.bridge.plan(opened.handle, &out, None, true).unwrap();
+    assert!(plan.kept_for_other_volume, "{plan:?}");
+    // Room for every file, as for any extractor that keeps the archive.
+    assert!(plan.needed > in_place.needed, "{plan:?} {in_place:?}");
+
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, Some(TREE), true)
+        .unwrap();
+    s.bridge.cancel(&run);
+    let paused = wait(&s.bridge, &run);
+    assert_eq!(paused.state, RunState::Paused, "{:?}", paused.error);
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].in_place);
+    assert_eq!(listed[0].output_tree_uri.as_deref(), Some(TREE));
+    // Killed and opened again: the run goes on, kept, into the same folder,
+    // and the plan still says why.
+    s.bridge.release(opened.handle);
+    let again = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "elsewhere.zip", true)
+        .unwrap();
+    let resumed = s.bridge.plan(again.handle, &out, None, false).unwrap();
+    assert!(resumed.kept_for_other_volume, "{resumed:?}");
+    assert_eq!(
+        s.bridge
+            .start(again.handle, &out, None, None, false)
+            .unwrap(),
+        run
+    );
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(!end.archive_emptied);
+    assert_eq!(end.bytes_freed, 0);
+    assert_extracted(&out, &files);
+    assert_eq!(fs::read(&s.archive).unwrap(), original);
+    s.bridge.finish(&run).unwrap();
+    s.bridge.release(again.handle);
 }
 
 #[test]
@@ -429,10 +519,18 @@ fn a_paused_in_place_run_resumes_from_the_same_document() {
         .open(open_rw(&s.archive), URI, "resumed.zip", true)
         .unwrap();
     assert_eq!(
-        s.bridge.plan(again.handle, &out, None).unwrap().output_dir,
+        s.bridge
+            .plan(again.handle, &out, None, false)
+            .unwrap()
+            .output_dir,
         out
     );
-    assert_eq!(s.bridge.start(again.handle, &out, None).unwrap(), run);
+    assert_eq!(
+        s.bridge
+            .start(again.handle, &out, None, None, false)
+            .unwrap(),
+        run
+    );
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(end.archive_emptied);
@@ -453,7 +551,9 @@ fn a_paused_kept_run_resumes_and_leaves_the_archive_alone() {
         .bridge
         .open(open_rw(&s.archive), URI, "kept.zip", false)
         .unwrap();
-    s.bridge.start(again.handle, &out, None).unwrap();
+    s.bridge
+        .start(again.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(!end.archive_emptied);
@@ -489,7 +589,10 @@ fn restoring_an_in_place_run_gives_back_what_is_left() {
             false,
         )
         .unwrap();
-    let run = s.bridge.start(opened.handle, &rest, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &rest, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     let mut seen = 0;
@@ -519,7 +622,10 @@ fn the_bridge_as_built_extracts_in_place_on_primary_storage() {
         .bridge
         .open(open_rw(&s.archive), URI, "off.zip", true)
         .unwrap();
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(end.archive_emptied, "{end:?}");
@@ -624,7 +730,7 @@ fn child_plans_where_file_numbers_are_unknown() {
             .unwrap();
         let p = s
             .bridge
-            .plan(o.handle, &s.parent.join("kept"), None)
+            .plan(o.handle, &s.parent.join("kept"), None, false)
             .unwrap();
         s.bridge.release(o.handle);
         p
@@ -634,13 +740,16 @@ fn child_plans_where_file_numbers_are_unknown() {
         .open(open_rw(&s.archive), URI, "fuse.zip", true)
         .unwrap();
     let out = s.parent.join("fuse");
-    let plan = s.bridge.plan(opened.handle, &out, None).unwrap();
+    let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
     // Unvouched, the core refuses in place there and the plan is the kept one.
     assert!(
         plan.needed < kept.needed,
         "planned as kept: {plan:?} {kept:?}"
     );
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(end.archive_emptied);
@@ -657,7 +766,10 @@ fn an_emptied_archive_is_named_by_its_file_number() {
         .bridge
         .open(open_rw(&s.archive), URI, "numbered.zip", true)
         .unwrap();
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     s.bridge.release(opened.handle);
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
@@ -681,7 +793,10 @@ fn a_finished_run_the_app_never_forgot_is_listed_after_a_restart() {
         .bridge
         .open(open_rw(&s.archive), URI, "restart.zip", true)
         .unwrap();
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     assert_eq!(wait(&s.bridge, &run).state, RunState::Finished);
 
     // The process dies before the app deletes the document. Nothing but the
@@ -737,7 +852,9 @@ fn child_runs_until_it_crashes() {
     let opened = bridge
         .open(open_rw(Path::new(&archive)), URI, "orphan.zip", primary)
         .unwrap();
-    let run = bridge.start(opened.handle, Path::new(&out), None).unwrap();
+    let run = bridge
+        .start(opened.handle, Path::new(&out), None, None, false)
+        .unwrap();
     let end = wait(&bridge, &run);
     panic!("the run ended {:?} without crashing", end.state);
 }
@@ -785,11 +902,14 @@ fn a_run_past_its_last_commit_is_finished_by_start() {
         .bridge
         .open(open_rw(&s.archive), URI, "orphan.zip", true)
         .unwrap();
-    let plan = s.bridge.plan(opened.handle, &out, None).unwrap();
+    let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
     assert_eq!(plan.needed, 0);
     assert_eq!(plan.output_dir, out);
     assert!(!plan.archive_kept_whole);
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = s.bridge.progress(&run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     let left = fs::metadata(&s.archive).unwrap().len();
@@ -814,10 +934,13 @@ fn a_kept_run_past_its_last_commit_plans_as_kept() {
         .bridge
         .open(open_rw(&s.archive), URI, "orphan.zip", false)
         .unwrap();
-    let plan = s.bridge.plan(opened.handle, &out, None).unwrap();
+    let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
     assert_eq!(plan.needed, 0);
     assert!(plan.archive_kept_whole);
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = s.bridge.progress(&run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(!end.archive_emptied && !end.archive_left);
@@ -865,6 +988,8 @@ fn a_record_without_a_journal_is_a_finished_run() {
             started: false,
             tree: None,
             parts: Vec::new(),
+            output_tree: None,
+            kept_for_other_volume: false,
         },
     )
     .unwrap();
@@ -898,7 +1023,10 @@ fn a_failed_run_without_its_journal_can_be_finished() {
         .bridge
         .open(open_rw(&s.archive), URI, "failed.zip", true)
         .unwrap();
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     assert_eq!(wait(&s.bridge, &run).state, RunState::Finished);
     *lock(&s.bridge.slot(&run).unwrap().end) = (
         RunState::Failed,
@@ -959,11 +1087,11 @@ fn asks_for_the_password_again_after_a_wrong_one_and_after_a_restart() {
 
     // No password, then a wrong one: refused by the plan and by start,
     // before anything is written or cut.
-    let e = s.bridge.plan(opened.handle, &out, None).unwrap_err();
+    let e = s.bridge.plan(opened.handle, &out, None, false).unwrap_err();
     assert_eq!(e.kind, ErrorKind::PasswordNeeded, "{}", e.message);
     let e = s
         .bridge
-        .plan(opened.handle, &out, Some("wrong"))
+        .plan(opened.handle, &out, Some("wrong"), false)
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::WrongPassword, "{}", e.message);
     assert!(
@@ -972,7 +1100,7 @@ fn asks_for_the_password_again_after_a_wrong_one_and_after_a_restart() {
     );
     let e = s
         .bridge
-        .start(opened.handle, &out, Some("wrong"))
+        .start(opened.handle, &out, Some("wrong"), None, false)
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::WrongPassword, "{}", e.message);
     assert!(s.bridge.list_runs().is_empty());
@@ -980,9 +1108,15 @@ fn asks_for_the_password_again_after_a_wrong_one_and_after_a_restart() {
     assert_eq!(fs::read(&s.archive).unwrap(), original);
 
     // The right one plans and starts.
-    let plan = s.bridge.plan(opened.handle, &out, Some(PASSWORD)).unwrap();
+    let plan = s
+        .bridge
+        .plan(opened.handle, &out, Some(PASSWORD), false)
+        .unwrap();
     assert!(!plan.archive_kept_whole);
-    let run = s.bridge.start(opened.handle, &out, Some(PASSWORD)).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, Some(PASSWORD), None, false)
+        .unwrap();
     s.bridge.cancel(&run);
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
@@ -1008,20 +1142,24 @@ fn asks_for_the_password_again_after_a_wrong_one_and_after_a_restart() {
     let again = bridge
         .open(open_rw(&s.archive), URI, "secret.zip", true)
         .unwrap();
-    let e = bridge.plan(again.handle, &out, None).unwrap_err();
+    let e = bridge.plan(again.handle, &out, None, false).unwrap_err();
     assert_eq!(e.kind, ErrorKind::PasswordNeeded, "{}", e.message);
-    let e = bridge.start(again.handle, &out, Some("wrong")).unwrap_err();
+    let e = bridge
+        .start(again.handle, &out, Some("wrong"), None, false)
+        .unwrap_err();
     assert_eq!(e.kind, ErrorKind::WrongPassword, "{}", e.message);
     assert_eq!(bridge.list_runs().len(), 1);
     assert_eq!(
         bridge
-            .plan(again.handle, &out, Some(PASSWORD))
+            .plan(again.handle, &out, Some(PASSWORD), false)
             .unwrap()
             .output_dir,
         out
     );
     assert_eq!(
-        bridge.start(again.handle, &out, Some(PASSWORD)).unwrap(),
+        bridge
+            .start(again.handle, &out, Some(PASSWORD), None, false)
+            .unwrap(),
         run
     );
     let end = wait(&bridge, &run);
@@ -1044,7 +1182,10 @@ fn a_read_only_document_is_extracted_and_kept() {
         .bridge
         .open(File::open(&s.archive).unwrap(), URI, "shared.zip", true)
         .unwrap();
-    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(!end.archive_emptied);
@@ -1066,7 +1207,10 @@ fn an_in_place_run_is_not_continued_read_only() {
         .bridge
         .open(File::open(&s.archive).unwrap(), URI, "cut.zip", true)
         .unwrap();
-    let e = s.bridge.start(again.handle, &out, None).unwrap_err();
+    let e = s
+        .bridge
+        .start(again.handle, &out, None, None, false)
+        .unwrap_err();
     assert_eq!(e.kind, ErrorKind::NotInPlace);
     assert_eq!(fs::metadata(&s.archive).unwrap().len(), len);
     let runs = s.bridge.list_runs();
@@ -1217,10 +1361,12 @@ fn extracts_a_three_part_7z_in_place_and_empties_every_part() {
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
     assert_eq!(opened.size, bytes.len() as u64);
     let out = dir.path().join("out");
-    let plan = bridge.plan(opened.handle, &out, None).unwrap();
+    let plan = bridge.plan(opened.handle, &out, None, false).unwrap();
     assert!(!plan.archive_kept_whole, "{plan:?}");
 
-    let run = bridge.start(opened.handle, &out, None).unwrap();
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = wait(&bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(end.archive_emptied);
@@ -1262,7 +1408,9 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
         bridge.in_place = true;
         let (first, later) = parts(&folder, &names);
         let opened = bridge.open_set(first, later, TREE, true).unwrap();
-        let run = bridge.start(opened.handle, &out, None).unwrap();
+        let run = bridge
+            .start(opened.handle, &out, None, None, false)
+            .unwrap();
         // Paused once the first commit has cut the .zip, which holds only
         // the index.
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -1297,7 +1445,9 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
     fs::copy(&original, folder.join("game.z02")).unwrap();
     let (first, later) = parts(&folder, &names);
     let replaced = bridge.open_set(first, later, TREE, true).unwrap();
-    let err = bridge.start(replaced.handle, &out, None).unwrap_err();
+    let err = bridge
+        .start(replaced.handle, &out, None, None, false)
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Refused, "{err:?}");
     assert!(
         err.message
@@ -1312,7 +1462,10 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
     fs::write(folder.join("game.zip"), b"").unwrap();
     let (first, later) = parts(&folder, &names);
     let empty = bridge.open_set(first, later, TREE, true).unwrap();
-    assert_eq!(bridge.start(empty.handle, &out, None).unwrap(), run);
+    assert_eq!(
+        bridge.start(empty.handle, &out, None, None, false).unwrap(),
+        run
+    );
     bridge.cancel(&run);
     let paused = wait(&bridge, &run);
     assert_eq!(paused.state, RunState::Paused, "{:?}", paused.error);
@@ -1330,7 +1483,10 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
     fs::write(folder.join("game.zip"), b"not part of the set").unwrap();
     let (first, later) = parts(&folder, &names);
     let again = bridge.open_set(first, later, TREE, true).unwrap();
-    assert_eq!(bridge.start(again.handle, &out, None).unwrap(), run);
+    assert_eq!(
+        bridge.start(again.handle, &out, None, None, false).unwrap(),
+        run
+    );
     let end = wait(&bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     assert!(end.archive_emptied);
@@ -1367,7 +1523,7 @@ fn a_stray_part_past_the_end_of_a_set_is_refused() {
     let (first, later) = parts(&folder, &names);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
     let err = bridge
-        .plan(opened.handle, &dir.path().join("out"), None)
+        .plan(opened.handle, &dir.path().join("out"), None, false)
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Refused, "{err:?}");
     assert!(err.message.contains("set.7z.004"), "{err:?}");
@@ -1394,7 +1550,7 @@ fn a_set_missing_a_part_it_still_needs_is_refused() {
     let (first, later) = parts(&folder, &names);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
     let err = bridge
-        .plan(opened.handle, &dir.path().join("out"), None)
+        .plan(opened.handle, &dir.path().join("out"), None, false)
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Refused);
     assert!(err.message.contains("set.7z.002 is missing"), "{err:?}");
@@ -1421,7 +1577,9 @@ fn child_runs_a_set_until_it_crashes() {
     bridge.in_place = true;
     let (first, later) = parts(&folder, &names);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
-    let run = bridge.start(opened.handle, Path::new(&out), None).unwrap();
+    let run = bridge
+        .start(opened.handle, Path::new(&out), None, None, false)
+        .unwrap();
     let end = wait(&bridge, &run);
     panic!("the run ended {:?} without crashing", end.state);
 }
@@ -1486,7 +1644,9 @@ fn a_set_finished_after_a_restart_offers_its_emptied_parts() {
     bridge.in_place = true;
     let (first, later) = parts(&folder, &names);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
-    let run = bridge.start(opened.handle, &out, None).unwrap();
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
     let end = bridge.progress(&run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
     // Past its last commit the first part is not cut again, as a single

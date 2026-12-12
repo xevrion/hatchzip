@@ -52,8 +52,8 @@ class RunControllerTest {
 
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
             EngineResult.Ok(OpenedArchive(ArchiveHandle(1), displayName, 10))
-        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> = error("unused")
-        override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> = error("unused")
+        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> = error("unused")
+        override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> = error("unused")
         override fun progress(run: RunId) = Progress(
             RunState.Finished, 10, 10, 1, 1, if (emptied || left) 10 else 0,
             archiveEmptied = emptied, archiveInode = if (emptied) INODE else 0, archiveLeft = left,
@@ -354,7 +354,7 @@ class RunControllerTest {
             advanceUntilIdle()
             assertTrue("forget k" in again.calls)
             assertNull(home.state.value.opened)
-            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip")), home.state.value.message)
+            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip", kept.outputDir)), home.state.value.message)
         }
     }
 

@@ -161,7 +161,14 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
 }
 
 @Composable
-fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, onPassword: (String) -> Unit = {}) {
+fun CheckScreen(
+    state: CheckState,
+    onExtract: () -> Unit,
+    onBack: () -> Unit,
+    onPassword: (String) -> Unit = {},
+    onChooseFolder: () -> Unit = {},
+    onDefaultFolder: () -> Unit = {},
+) {
     Page(stringResource(R.string.check_title)) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
@@ -183,6 +190,28 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, on
                     Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
                     Fact(stringResource(R.string.check_size), formatBytes(state.archive.sizeBytes, appLocale()))
                     Fact(stringResource(R.string.check_output), plan.outputDir)
+                    if (state.canChooseFolder) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onChooseFolder, enabled = !state.choosingFolder && !state.starting) {
+                                Text(stringResource(R.string.check_choose_folder))
+                            }
+                            if (state.folderChosen) {
+                                OutlinedButton(onClick = onDefaultFolder, enabled = !state.choosingFolder && !state.starting) {
+                                    Text(stringResource(R.string.check_default_folder))
+                                }
+                            }
+                        }
+                    }
+                    if (state.outputGrantLost) {
+                        Text(stringResource(R.string.check_output_grant_lost), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (state.folderUnwritable) {
+                        Text(stringResource(R.string.check_folder_unwritable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.folderNeeded?.let {
+                        Text(stringResource(R.string.check_choose_that_folder, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.folderError?.let { Text(it.text(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
                     Fact(stringResource(R.string.check_needed), formatBytes(plan.neededBytes, appLocale()))
                     Fact(stringResource(R.string.check_free), formatBytes(plan.freeBytes, appLocale()))
                     Verdict(plan.fits, plan.shortBy)
@@ -199,13 +228,16 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, on
                     if (state.sharedReadOnly) {
                         Text(stringResource(R.string.check_kept_shared), style = MaterialTheme.typography.bodyMedium)
                     }
+                    if (plan.keptForOtherVolume) {
+                        Text(stringResource(R.string.check_kept_other_volume), style = MaterialTheme.typography.bodyMedium)
+                    }
                     if (plan.archiveKeptWhole) {
                         Text(stringResource(R.string.check_kept_whole), style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onExtract,
-                        enabled = plan.fits && !state.starting,
+                        enabled = plan.fits && !state.starting && !state.choosingFolder && !state.outputGrantLost,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.action_extract)) }
                     OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_back)) }

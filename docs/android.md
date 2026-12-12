@@ -109,11 +109,12 @@ The application ID is `dev.hatchzip.app`, next to the probe's `dev.hatchzip.prob
 
 ### Grants and their release
 
-Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps exactly one grant per unfinished run and none otherwise:
+Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps one grant per unfinished run, two when the person chose its output folder, and none otherwise:
 
 - A grant is released (`releasePersistableUriPermission`) when its run ends: finished, restored, or abandoned by the person.
 - On every start the app compares `persistedUriPermissions` with its run records and releases any grant no record names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
-- Milestone 1 allows one run at a time, so the app holds at most one grant: the document's, or for a split set its folder's.
+- Milestone 1 allows one run at a time, so the app holds at most two grants: the document's, or for a split set its folder's, and the output folder's when one was chosen.
+- A grant a screen or the watched run is using, which the engine's run records can't show yet, is counted in `GrantsInUse`, and nothing releases it while the count is above zero.
 
 ### Output folder
 
@@ -122,6 +123,18 @@ The output goes to `Download/HatchZip/<archive name>/`, created by path. Keeping
 The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, never a hard-coded `/sdcard`.
 
 The app chooses the folder (`OutputFolder.kt`) and passes it to the engine's `plan` and `start`, which check it as `session` checks a folder the desktop was given. An unfinished run's folder counts as taken for other archives even before it exists, compared without case.
+
+#### A folder the person chooses
+
+The Check screen of a new run offers "Choose another folder", which opens `ACTION_OPEN_DOCUMENT_TREE`. The output then goes to `<chosen folder>/<archive name>/`, numbered the same way, and "Use Download/HatchZip" goes back to the default. A run being continued keeps the folder it began in and offers no choice.
+
+1. The app takes a persisted grant on the tree (`Documents.takeFolder`). The engine writes by path, so only a folder of the phone's own storage provider (`com.android.externalstorage.documents`) is accepted: its tree document ID `primary:<path>` is `/storage/emulated/0/<path>`, and `<volume>:<path>` is `/storage/<volume>/<path>` on an SD card or USB drive (`treeFolderPath`). A folder from any other provider has no path.
+2. Scoped storage lets an app create files by path in some shared folders (`Download`, `Documents`) and not in others, and the grant does not change that. So the app creates and deletes a probe file in the folder. A folder with no path, or one that refuses the probe, gives back the grant modes the choice took, and the Check screen says the output stayed where it was.
+3. The plan is made again for the new folder. `session` runs the same checks as for `Download/HatchZip`: free space on that folder's file system, case-insensitive names and the destination check. The core's FAT rules for an output (the largest file FAT allows) apply where `fstatfs` says FAT; through FUSE it says FUSE, so on an SD card they may not, which is to be measured. A folder the engine refuses keeps the folder there was and shows the engine's words.
+4. `start` records the tree URI in the run's `record.json` (`output_tree`), and `listRuns` returns it as `outputTreeUri`. The startup sweep keeps every grant a record names, so after the app is killed the run continues through the same grant, into the same folder. The person can revoke a grant in Settings, and the engine would still write by path, so before a continued run starts the Check screen checks that the tree is still in `persistedUriPermissions`. If it is not, nothing starts and the journal is not touched: the screen asks for that same folder again (any other is refused) or a restore from the Start screen.
+5. The grant goes when the run ends (finished, restored, or dropped), through `releaseUnlessARunHolds`, as the document's does. While the Check screen or the watched run uses it, `GrantsInUse` holds it. Leaving the Check screen without a run gives back the modes the choice took.
+
+An output on another volume than the archive is allowed only as far as the engine allows it: cutting the archive frees nothing there, so the bridge keeps the archive and the plan says so (`keptForOtherVolume`); the space needed is then room for every file. The app decides "another volume" by `StorageVolume`, not by device numbers: a chosen folder is on the phone's own storage when its tree document ID starts with `primary:`, and the archive when `StorageVolume.isPrimary`. Device numbers can't be compared, since the provider opens a document on the lower file system while an output path goes through FUSE, so the two differ on the same storage. The default folder in `Download/HatchZip` is never judged by volume and plans exactly as before. A kept run's record remembers why (`kept_for_other_volume`), so the plan of a continued run says it again. Which shared folders on an SD card accept files by path is to be measured on both phones.
 
 Files created by path do not show up in other apps right away: on Hatch, Google Photos refused to open a photo it had just written until it was scanned (from @Xnick417x's notes on #117). So when a run finishes, the app passes every file in its output folder to `MediaScannerConnection.scanFile`. Once the app deletes an emptied archive, it scans the archive's old path too, so MediaStore drops its row instead of keeping a stale one.
 
@@ -243,7 +256,7 @@ The Check screen shows `session::plan` for the picked archive and the output fol
 - **Free space**: `statvfs` on the output folder, minus files an earlier crashed batch left. `StorageManager.getAllocatableBytes` is shown next to it when it is larger, since Android can clear other apps' caches; the run is never planned on that larger figure.
 - **Needed**: `SpacePlan::in_place_needs` plus `keep_free`, a reserve like the desktop app's.
 - **Verdict**: "Fits" or "Needs X more". When `solid_block_bound` is set, the screen says one large block can only be freed once it is fully out. When `archive_kept_whole` is set (a compressed stream on storage that cannot punch, as on Android 11), it says the archive stays whole until the end.
-- `reclaims` is false when the archive is on an SD card and the output is on internal storage. Milestone 1 then offers only an extraction that keeps the archive, if it fits, and says why.
+- `reclaims` is false when the output is on another volume than the archive: an archive on an SD card with the output on internal storage, or the reverse with a chosen folder on an SD card. The archive is kept then: an archive off primary storage always is, and for a chosen folder on another `StorageVolume` the bridge keeps it (`Plan::kept_for_other_volume`) and the screen says why. The run goes ahead only if every file fits.
 
 All numbers come from the engine, so the app and the command line never disagree.
 
@@ -370,7 +383,7 @@ In:
 - ZIP, 7z and tar, plus the compressed tars the engine already extracts in place.
 - Password-protected ZIP and 7z archives (see [Encrypted archives](#encrypted-archives)).
 - Space check screen.
-- In-place extraction into `Download/HatchZip/<archive name>/`.
+- In-place extraction into `Download/HatchZip/<archive name>/`, or into a folder the person chooses through one folder grant, an SD card included where the engine's rules allow it.
 - Pause, and continue after the app is killed or the phone restarts.
 - Restore a half-extracted archive.
 - Deleting the emptied archive and releasing the grant.
@@ -382,7 +395,6 @@ Out:
 
 - RAR.
 - "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
-- Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.
 - Renaming entries Android refuses.
 - Google Play and F-Droid.

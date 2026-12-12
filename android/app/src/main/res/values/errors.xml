@@ -24,9 +24,9 @@
     <string name="share_unreadable">HatchZip can\'t open what that app handed over.</string>
     <string name="open_read_only">This app can\'t change that file. Copy the archive to this phone first.</string>
     <string name="home_restored">%1$s is a normal archive again</string>
-    <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in Download/HatchZip</string>
-    <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in Download/HatchZip</string>
-    <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in Download/HatchZip</string>
+    <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in %2$s</string>
     <string name="home_closed_before_start">HatchZip was closed before extracting %1$s began. Nothing was changed.</string>
     <string name="home_finished_while_closed">%1$s finished before HatchZip was closed. If an empty %1$s is still in Download, delete it yourself.</string>
     <string name="home_try_again_kept">Try again; the extraction is kept.</string>

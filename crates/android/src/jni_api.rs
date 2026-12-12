@@ -193,12 +193,13 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_plan<'caller>(
     handle: jlong,
     output_dir: JString<'caller>,
     password: JString<'caller>,
+    other_volume: jboolean,
 ) -> JString<'caller> {
     reply(env, |env| {
         let dir = output_dir.try_to_string(env)?;
         let password = password_of(env, &password)?;
         Ok(answer(with_bridge(|b| {
-            b.plan(handle, Path::new(&dir), password.as_deref())
+            b.plan(handle, Path::new(&dir), password.as_deref(), other_volume)
         })))
     })
 }
@@ -210,12 +211,23 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_start<'caller>(
     handle: jlong,
     output_dir: JString<'caller>,
     password: JString<'caller>,
+    output_tree: JString<'caller>,
+    other_volume: jboolean,
 ) -> JString<'caller> {
     reply(env, |env| {
         let dir = output_dir.try_to_string(env)?;
         let password = password_of(env, &password)?;
+        // Empty for the default folder, which needs no grant.
+        let tree = output_tree.try_to_string(env)?;
+        let tree = Some(tree.as_str()).filter(|t| !t.is_empty());
         Ok(answer(with_bridge(|b| {
-            b.start(handle, Path::new(&dir), password.as_deref())
+            b.start(
+                handle,
+                Path::new(&dir),
+                password.as_deref(),
+                tree,
+                other_volume,
+            )
         })))
     })
 }

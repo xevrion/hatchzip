@@ -21,6 +21,11 @@ class AndroidGrants(private val resolver: ContentResolver) : Grants {
         resolver.persistedUriPermissions.filter { it.uri == parsed }.forEach { release(it.uri, modes) }
     }
 
+    override fun holds(uri: String): Boolean {
+        val parsed = Uri.parse(uri)
+        return resolver.persistedUriPermissions.any { it.uri == parsed && it.isReadPermission && it.isWritePermission }
+    }
+
     override fun keepOnly(uris: Set<String>) {
         resolver.persistedUriPermissions.filter { it.uri.toString() !in uris }.forEach { release(it.uri, GRANT_READ_WRITE) }
     }
@@ -140,6 +145,32 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             throw OpenFailed(R.string.open_failed, e)
         }
         return Folder(files, taken)
+    }
+
+    override fun takeFolder(treeUri: String): ChosenFolder? {
+        val tree = Uri.parse(treeUri)
+        val taken = GRANT_READ_WRITE and heldModes(tree).inv()
+        try {
+            resolver.takePersistableUriPermission(tree, GRANT_READ_WRITE)
+        } catch (_: SecurityException) {
+            return null
+        }
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        val path = treeFolderPath(tree.authority, id, Environment.getExternalStorageDirectory().path)
+        // The engine writes by path, which scoped storage allows in some
+        // folders and not others; trying is the only way to know.
+        if (path == null || !createsFiles(File(path))) {
+            if (taken != 0) grants.release(treeUri, taken)
+            return null
+        }
+        return ChosenFolder(treeUri, path, taken, primary = isPrimaryTree(id))
+    }
+
+    private fun createsFiles(dir: File): Boolean = try {
+        val probe = File(dir, ".hatchzip-probe-${System.nanoTime()}")
+        probe.createNewFile().also { probe.delete() }
+    } catch (_: Exception) {
+        false
     }
 
     override fun openSet(

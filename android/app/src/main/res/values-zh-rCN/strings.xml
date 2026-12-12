@@ -20,6 +20,12 @@
     <string name="check_solid_block">此压缩包中有一个大块，只有将其完全解压后才能释放。</string>
     <string name="check_kept_whole">此压缩包会保持完整，直到解压结束。</string>
     <string name="check_kept_shared">分享此压缩包的应用只允许 HatchZip 读取它，因此会保留压缩包。</string>
+    <string name="check_choose_folder">选择其他文件夹</string>
+    <string name="check_default_folder">使用 Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip 无法在该文件夹中创建文件，因此解压位置保持不变。请选择此手机或其 SD 卡上的文件夹，例如 Download 或 Documents 中的文件夹。</string>
+    <string name="check_kept_other_volume">解压位置与压缩包不在同一存储上，在那里截短压缩包不会释放空间。因此会保留压缩包，所需空间可容纳所有文件。</string>
+    <string name="check_output_grant_lost">HatchZip 已无法访问此次解压写入的文件夹。请重新选择该文件夹以继续，或返回并恢复压缩包。</string>
+    <string name="check_choose_that_folder">此次解压写入 %1$s。请选择该文件夹以继续。</string>
     <string name="action_extract">解压</string>
     <string name="check_fits">空间足够</string>
     <string name="check_needs_more">还需要 %1$s</string>
