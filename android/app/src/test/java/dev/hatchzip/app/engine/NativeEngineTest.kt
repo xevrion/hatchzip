@@ -11,7 +11,7 @@ import org.junit.Test
 class NativeEngineTest {
     private open class Canned : NativeEngine.Calls {
         override fun init(stateDir: String) = """{"ok":null}"""
-        override fun open(fd: Int, documentUri: String, displayName: String) = """{"ok":{"handle":3,"size":9}}"""
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) = """{"ok":{"handle":3,"size":9}}"""
         override fun plan(handle: Long, outputParent: String) =
             """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
                 """"archiveKeptWhole":false,"refusedNames":["CON"]}}"""
@@ -56,6 +56,16 @@ class NativeEngineTest {
     }
 
     @Test
+    fun aRunThatEmptiedItsArchiveSaysSo() {
+        val engine = NativeEngine(object : Canned() {
+            override fun progress(run: String) =
+                """{"ok":{"state":"Finished","bytesDone":2,"bytesTotal":2,"filesDone":4,"filesTotal":4,""" +
+                    """"bytesFreed":9,"archiveEmptied":true,"error":null}}"""
+        })
+        assertEquals(Progress(RunState.Finished, 2, 2, 4, 4, 9, null, archiveEmptied = true), engine.progress(RunId("r")))
+    }
+
+    @Test
     fun aFailedRunCarriesItsError() {
         val engine = NativeEngine(object : Canned() {
             override fun progress(run: String) =
@@ -70,7 +80,7 @@ class NativeEngineTest {
     @Test
     fun aThrowOrAGarbledAnswerIsAnInternalError() {
         val engine = NativeEngine(object : Canned() {
-            override fun open(fd: Int, documentUri: String, displayName: String): String =
+            override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String =
                 throw RuntimeException("panicked")
             override fun plan(handle: Long, outputParent: String) = "not json"
             override fun restore(run: String) = """{"err":{"kind":"SomethingNew","message":"m"}}"""
@@ -117,7 +127,7 @@ class NativeEngineTest {
     @Test
     fun aLibraryThatFailedToLoadClosesTheDescriptor() {
         val calls = object : Canned() {
-            override fun open(fd: Int, documentUri: String, displayName: String): String =
+            override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String =
                 throw UnsatisfiedLinkError("no libhatchzip_android.so")
         }
         val r = NativeEngine(calls).open(42, "u", "n") as EngineResult.Err
