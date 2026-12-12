@@ -481,7 +481,10 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
             (Some(_), None) => return Ordering::Greater,
             (Some(p), Some(q)) => (p, q),
         };
-        let digits = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+        if p == q {
+            continue;
+        }
+        let digits = |s: &str| s.as_bytes()[0].is_ascii_digit();
         let order = if digits(p) && digits(q) {
             let (tp, tq) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
             zeros = zeros.then(p.len().cmp(&q.len()));
@@ -501,9 +504,12 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 fn runs(s: &str) -> impl Iterator<Item = &str> {
     let mut rest = s;
     std::iter::from_fn(move || {
-        let digit = rest.chars().next()?.is_ascii_digit();
+        let digit = rest.as_bytes().first()?.is_ascii_digit();
+        // ASCII digits are single bytes and cannot occur inside a UTF-8
+        // character, so a change of kind always falls on a character boundary.
         let end = rest
-            .find(|c: char| c.is_ascii_digit() != digit)
+            .bytes()
+            .position(|c| c.is_ascii_digit() != digit)
             .unwrap_or(rest.len());
         let (run, tail) = rest.split_at(end);
         rest = tail;
@@ -814,6 +820,14 @@ mod tests {
         assert_eq!(natural_cmp("abc", "abc"), Ordering::Equal);
         assert_eq!(natural_cmp("part", "part1"), Ordering::Less);
         assert_eq!(natural_cmp("", "a"), Ordering::Less);
+    }
+
+    #[test]
+    fn natural_order_keeps_unicode_and_numeric_ties() {
+        assert_eq!(natural_cmp("Über2", "über10"), Ordering::Less);
+        assert_eq!(natural_cmp("地图02层3", "地图2层10"), Ordering::Less);
+        assert_eq!(natural_cmp("地图02层3", "地图2层3"), Ordering::Greater);
+        assert_eq!(natural_cmp("📁1a2", "📁1a10"), Ordering::Less);
     }
 
     #[test]
