@@ -5816,21 +5816,34 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     // holds. Opening it could follow a link or wait on a pipe.
     if let Ok(meta) = &existing {
         let target = out.join(&link.target);
-        let ours = if link.hard {
-            meta.is_file() && (platform::same_file(&path, &target) || same_content(&path, &target))
+        let target_len = fs::symlink_metadata(&target).map_or(0, |m| m.len());
+        let left = link.hard
+            && empty_name_left(&path, meta, target_len)
+            && holds_start_of(&part_path(&path), &target, true);
+        if left {
+            let id = platform::meta_identity(&path, meta)?;
+            let name: Vec<_> = link.path.iter().map(|c| c.to_string_lossy()).collect();
+            if !platform::remove_same(out, &name.join("/"), &id)? {
+                bail!("a file of yours is already there. Move it away, then run again");
+            }
         } else {
-            // A symlink on Unix, a small text file on Windows: the
-            // platform decides, so a run finds its own link again.
-            platform::symlink_is_ours(&path, &link.target)
-        };
-        if !ours {
-            bail!("a file of yours is already there. Move it away, then run again");
-        }
-        // A hard link already in place is the result wanted: re-making it
-        // would change its inode, mode and modified time, and on FAT32 or
-        // exFAT a copy would be repeated in full.
-        if link.hard {
-            return Ok(());
+            let ours = if link.hard {
+                meta.is_file()
+                    && (platform::same_file(&path, &target) || same_content(&path, &target))
+            } else {
+                // A symlink on Unix, a small text file on Windows: the
+                // platform decides, so a run finds its own link again.
+                platform::symlink_is_ours(&path, &link.target)
+            };
+            if !ours {
+                bail!("a file of yours is already there. Move it away, then run again");
+            }
+            // A hard link already in place is the result wanted: re-making
+            // it would change its inode, mode and modified time, and on
+            // FAT32 or exFAT a copy would be repeated in full.
+            if link.hard {
+                return Ok(());
+            }
         }
     }
     if let Some(parent) = path.parent() {
@@ -5844,7 +5857,7 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        match hard_link(&target, &path) {
+        match hard_link(out, link) {
             Ok(()) => {}
             // A file appeared at the path after the check above. Falling
             // back to a copy would replace it, so this is refused instead.
@@ -5857,11 +5870,22 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                     )
                 });
             }
+            // A folder on the way that is no longer a folder, or any other
+            // real failure: a copy made through the path would read
+            // whatever is there now.
+            Err(e)
+                if !platform::no_hard_links(&e)
+                    && test_knob("HATCHZIP_NO_HARD_LINKS").is_none() =>
+            {
+                return Err(e).with_context(|| {
+                    format!("linking {} to {}", path.display(), target.display())
+                });
+            }
             // FAT32 and exFAT have no hard links; a copy is the next best
             // thing. It is written under the part name and renamed without
-            // replacing a file that appeared meanwhile, so a crash or a
-            // race leaves nothing a resume could mistake for the person's
-            // file.
+            // replacing a file that appeared meanwhile, so a crash, or
+            // another program, leaves nothing a resume could mistake for the
+            // person's file.
             Err(_) => {
                 let part = part_path(&path);
                 // A copy a crashed run left: a file of its own that holds the
@@ -5923,13 +5947,29 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the file at `path` is the empty one a rename that must not
+/// replace takes the name with first on FAT and exFAT
+/// ([`platform::rename_no_replace`]), left by a run that stopped before the
+/// rename, at the path of an entry of `entry_len` bytes. Only with that
+/// rename's source, the finished part file, still beside it: an empty file
+/// alone may be one another program has just made and is writing.
+pub(crate) fn empty_name_left(path: &Path, meta: &fs::Metadata, entry_len: u64) -> bool {
+    entry_len > 0
+        && meta.is_file()
+        && meta.len() == 0
+        && platform::names(path, meta).is_ok_and(|n| n <= 1)
+        && fs::symlink_metadata(part_path(path)).is_ok_and(|p| p.is_file() && p.len() == entry_len)
+}
+
 /// Lets the tests take the copy that FAT32 and exFAT get instead of a hard
-/// link on a drive that has them.
-fn hard_link(target: &Path, path: &Path) -> io::Result<()> {
+/// link on a drive that has them. The link is made through the folders as
+/// walked from `out`, so one swapped for a link after [`link_on_the_way`]
+/// looked cannot send it elsewhere.
+fn hard_link(out: &Path, link: &Link) -> io::Result<()> {
     if test_knob("HATCHZIP_NO_HARD_LINKS").is_some() {
         return Err(io::Error::other("simulated: no hard links on this drive"));
     }
-    fs::hard_link(target, path)
+    platform::hard_link_beneath(out, &link.target, &link.path)
 }
 
 /// Makes a symbolic link where nothing is, and replaces nothing: the way a

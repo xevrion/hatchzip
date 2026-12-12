@@ -533,27 +533,27 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Removes the file or link `name` (components joined by `/`) below `root`
-/// if it is still what `compared` describes. Every folder on the way is
-/// opened in turn without following a link, and the check and the removal
-/// both go through the last one's handle, so a link put in a folder's
-/// place meanwhile leads nowhere else. Between the check and the removal
-/// nothing holds the name: a file put there in that instant would go.
-pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+/// Opens the folder `dirs` below `root`, each folder in turn without
+/// following a link, so whatever is done through the handle happens in
+/// the folder that was walked, even if a folder on the way is swapped for
+/// a link meanwhile. `root` itself is the folder as named, which may be
+/// reached through a link, such as `/tmp` on macOS.
+fn open_beneath<'a>(
+    root: &Path,
+    dirs: impl Iterator<Item = &'a std::ffi::OsStr>,
+) -> io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let (dirs, last) = match name.rsplit_once('/') {
-        Some((dirs, last)) => (dirs, last),
-        None => ("", name),
-    };
     let mut dir: OwnedFd = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .custom_flags(libc::O_DIRECTORY)
         .open(root)?
         .into();
-    for part in dirs.split('/').filter(|p| !p.is_empty()) {
-        let part = std::ffi::CString::new(part).map_err(|_| io::ErrorKind::InvalidInput)?;
+    for part in dirs {
+        let part =
+            std::ffi::CString::new(part.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
         // SAFETY: `dir` is open and the name is terminated.
         let next = unsafe {
             libc::openat(
@@ -568,6 +568,78 @@ pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::R
         // SAFETY: a descriptor just opened, owned by nothing else.
         dir = unsafe { OwnedFd::from_raw_fd(next) };
     }
+    Ok(dir)
+}
+
+/// The folder holding `rel` below `root`, opened as [`open_beneath`] does,
+/// and `rel`'s last name. Only plain names are taken on the way.
+fn parent_beneath(
+    root: &Path,
+    rel: &Path,
+) -> io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(p) => parts.push(p),
+            Component::CurDir => {}
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    let last = parts.pop().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = open_beneath(root, parts.into_iter())?;
+    let last = std::ffi::CString::new(last.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    Ok((dir, last))
+}
+
+/// Makes `out/link` a hard link to `out/target`. Both folders are walked
+/// from `out` without following a link, and the link is made through
+/// their handles, so a folder on either path swapped for a link after the
+/// engine checked it cannot point the link at a file somewhere else, or
+/// put it there.
+pub fn hard_link_beneath(out: &Path, target: &Path, link: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let (tdir, tname) = parent_beneath(out, target)?;
+    let (ldir, lname) = parent_beneath(out, link)?;
+    // SAFETY: both folders are open and both names terminated. Flags 0:
+    // a link at the target's name is linked itself, never followed.
+    if unsafe {
+        libc::linkat(
+            tdir.as_raw_fd(),
+            tname.as_ptr(),
+            ldir.as_raw_fd(),
+            lname.as_ptr(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Removes the file or link `name` (components joined by `/`) below `root`
+/// if it is still what `compared` describes. Every folder on the way is
+/// opened in turn without following a link, and the check and the removal
+/// both go through the last one's handle, so a link put in a folder's
+/// place meanwhile leads nowhere else. Between the check and the removal
+/// nothing holds the name: a file put there in that instant would go.
+pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let (dirs, last) = match name.rsplit_once('/') {
+        Some((dirs, last)) => (dirs, last),
+        None => ("", name),
+    };
+    let dir = open_beneath(
+        root,
+        dirs.split('/')
+            .filter(|p| !p.is_empty())
+            .map(std::ffi::OsStr::new),
+    )?;
     let last = std::ffi::CString::new(last).map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: all zeros is a valid `stat`, which the call fills.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -690,22 +762,69 @@ pub fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
 /// Renames `from` to `to` only if nothing is at `to`, on a file system that
 /// has no rename that refuses to replace. A hard link fails when `to`
 /// exists, so it does the job where hard links work. Without them (FAT,
-/// exFAT), only a check just before the rename is left.
+/// exFAT), the name is taken with an empty file first, which fails if
+/// anything is there, and the rename then replaces only that file.
 pub fn rename_no_replace_fallback(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::hard_link(from, to) {
+    fallback_with(from, to, |f, t| fs::hard_link(f, t), || {})
+}
+
+/// Errors from `link` that mean the file system has no hard links at all,
+/// as on FAT and exFAT. Any other error is a real failure.
+pub fn no_hard_links(e: &io::Error) -> bool {
+    // Android's shared storage and its app folders refuse every link with
+    // EACCES, measured on two phones.
+    if cfg!(target_os = "android") && e.raw_os_error() == Some(libc::EACCES) {
+        return true;
+    }
+    // ENOTSUP and EOPNOTSUPP are one code on Linux and two on macOS.
+    e.raw_os_error().is_some_and(|code| {
+        code == libc::EPERM
+            || code == libc::ENOTSUP
+            || code == libc::EOPNOTSUPP
+            || code == libc::ENOSYS
+    })
+}
+
+/// [`rename_no_replace_fallback`] with the link call and a step run once
+/// the name is taken passed in, so tests can give each error and let
+/// another program write at `to` in between.
+fn fallback_with(
+    from: &Path,
+    to: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    taken: impl FnOnce(),
+) -> io::Result<()> {
+    match link(from, to) {
         Ok(()) => {
-            // The archive is complete under its name either way; a second
+            // The file is complete under its name either way; a second
             // name left behind is a leftover the next run removes.
             let _ = fs::remove_file(from);
             return Ok(());
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
-        Err(_) => {}
+        Err(e) if no_hard_links(&e) => {}
+        Err(e) => return Err(e),
     }
-    if fs::symlink_metadata(to).is_ok() {
+    // `O_EXCL` fails if anything is at `to`, even on FAT, so no other
+    // program's file can be there once this succeeds.
+    let held = create_new_no_follow(to)?;
+    let ours = file_identity(&held)?;
+    taken();
+    // Another program that opened the name without `O_EXCL` meanwhile
+    // wrote into this file, or replaced it: either way what is at `to` now
+    // is theirs, and is left alone.
+    match path_identity(to) {
+        Ok(now) if now.file == ours.file && now.volume == ours.volume && now.size == 0 => {}
+        _ => return Err(io::ErrorKind::AlreadyExists.into()),
+    }
+    if held.metadata()?.len() != 0 {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    fs::rename(from, to)
+    drop(held);
+    fs::rename(from, to).inspect_err(|_| {
+        if path_identity(to).is_ok_and(|now| now.file == ours.file && now.size == 0) {
+            let _ = fs::remove_file(to);
+        }
+    })
 }
 
 /// Folders below the home folder that pack refuses to take whole, and the
@@ -741,6 +860,130 @@ mod tests {
         // Only the length rule applies unless Android's are asked for.
         #[cfg(not(target_os = "android"))]
         assert!(name_problem("a:b").is_none() || super::super::android_rules_forced());
+    }
+
+    /// A folder with `from` holding "ours", for the fallback rename tests.
+    fn rename_dir() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from.part");
+        fs::write(&from, b"ours").unwrap();
+        let to = dir.path().join("to");
+        (dir, from, to)
+    }
+
+    fn errno(n: i32) -> impl FnOnce(&Path, &Path) -> io::Result<()> {
+        move |_, _| Err(io::Error::from_raw_os_error(n))
+    }
+
+    /// Only the errors that mean "no hard links here" lead to the rename;
+    /// any other one is returned and nothing moves.
+    #[test]
+    fn a_link_failure_is_returned_unless_links_are_unsupported() {
+        for n in [libc::EIO, libc::EACCES, libc::ENOSPC, libc::EXDEV] {
+            if cfg!(target_os = "android") && n == libc::EACCES {
+                continue;
+            }
+            let (_dir, from, to) = rename_dir();
+            let e = fallback_with(&from, &to, errno(n), || {}).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(n));
+            assert_eq!(fs::read(&from).unwrap(), b"ours");
+            assert!(
+                fs::symlink_metadata(&to).is_err(),
+                "renamed after errno {n}"
+            );
+        }
+        for n in [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS] {
+            let (_dir, from, to) = rename_dir();
+            fallback_with(&from, &to, errno(n), || {}).unwrap();
+            assert_eq!(fs::read(&to).unwrap(), b"ours");
+            assert!(fs::symlink_metadata(&from).is_err());
+        }
+    }
+
+    /// Where there are no links, a file another program writes at the name
+    /// after it was taken, or puts there in place of the empty one, is kept
+    /// and reported instead of replaced.
+    #[test]
+    fn a_file_put_at_the_name_meanwhile_is_kept() {
+        let (_dir, from, to) = rename_dir();
+        let write = || fs::write(&to, b"theirs").unwrap();
+        let e = fallback_with(&from, &to, errno(libc::EPERM), write).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        assert_eq!(fs::read(&from).unwrap(), b"ours");
+
+        let (_dir, from, to) = rename_dir();
+        let replace = || {
+            fs::remove_file(&to).unwrap();
+            File::create(&to).unwrap();
+        };
+        let e = fallback_with(&from, &to, errno(libc::EPERM), replace).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::symlink_metadata(&to).unwrap().is_file());
+        assert_eq!(fs::read(&from).unwrap(), b"ours");
+    }
+
+    /// A file already at the name is never replaced, with links or without.
+    #[test]
+    fn an_existing_file_at_the_name_is_never_replaced() {
+        for no_links in [false, true] {
+            let (_dir, from, to) = rename_dir();
+            fs::write(&to, b"theirs").unwrap();
+            let r = if no_links {
+                fallback_with(&from, &to, errno(libc::EPERM), || {})
+            } else {
+                rename_no_replace_fallback(&from, &to)
+            };
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&to).unwrap(), b"theirs");
+            assert_eq!(fs::read(&from).unwrap(), b"ours");
+        }
+    }
+
+    /// A folder on either path that is a link by the time the link is made
+    /// is refused, so the link neither points at a file elsewhere nor is
+    /// put there.
+    #[test]
+    fn a_hard_link_is_never_made_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, elsewhere) = (dir.path().join("out"), dir.path().join("elsewhere"));
+        fs::create_dir_all(out.join("real")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(out.join("real/f"), b"entry").unwrap();
+        fs::write(elsewhere.join("f"), b"not the entry").unwrap();
+        // What a folder swapped for a link after the engine looked becomes.
+        std::os::unix::fs::symlink(&elsewhere, out.join("swapped")).unwrap();
+
+        let r = hard_link_beneath(&out, Path::new("swapped/f"), Path::new("l"));
+        assert!(r.is_err());
+        assert!(fs::symlink_metadata(out.join("l")).is_err());
+
+        let r = hard_link_beneath(&out, Path::new("real/f"), Path::new("swapped/l"));
+        assert!(r.is_err());
+        assert!(fs::symlink_metadata(elsewhere.join("l")).is_err());
+
+        hard_link_beneath(&out, Path::new("real/f"), Path::new("real/l")).unwrap();
+        assert_eq!(fs::read(out.join("real/l")).unwrap(), b"entry");
+        let e = hard_link_beneath(&out, Path::new("real/f"), Path::new("real/l")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// An output folder named through a link, as `/tmp` is on macOS, is
+    /// the folder it leads to: only the folders below it must be no link.
+    #[test]
+    fn a_hard_link_is_made_in_an_output_folder_named_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        fs::write(real.join("sub/f"), b"entry").unwrap();
+        let named = dir.path().join("named");
+        std::os::unix::fs::symlink(&real, &named).unwrap();
+
+        hard_link_beneath(&named, Path::new("sub/f"), Path::new("sub/l")).unwrap();
+        assert_eq!(fs::read(real.join("sub/l")).unwrap(), b"entry");
+        let compared = path_identity(&real.join("sub/l")).unwrap();
+        assert!(remove_same(&named, "sub/l", &compared).unwrap());
+        assert!(fs::symlink_metadata(real.join("sub/l")).is_err());
     }
 
     /// Neither helper reaches a file through a link, and creating never

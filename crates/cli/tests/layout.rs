@@ -1208,6 +1208,36 @@ fn an_unfinished_link_copy_is_made_again() {
     assert!(!archive.exists());
 }
 
+/// The copy is given its name by first taking it with an empty file on
+/// FAT and exFAT. A run stopped before the rename leaves that empty file at
+/// the link's name, with the finished copy under the part name, and the
+/// next run takes both as its own. An empty file with no such copy beside
+/// it may be another program's, and is kept.
+#[test]
+fn an_empty_file_left_at_a_link_name_is_replaced_by_the_link() {
+    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    fs::write(out.join("h.hatchzip-part"), linked_bytes()).unwrap();
+    fs::File::create(out.join("h")).unwrap();
+    assert_ok(&extract(&archive, &out, &copy));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!out.join("h.hatchzip-part").exists());
+    assert!(!archive.exists());
+
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    fs::File::create(out.join("h")).unwrap();
+    let run = extract(&archive, &out, &copy);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("a file of yours is already there"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(out.join("h")).unwrap(), b"");
+}
+
 fn linked_bytes() -> Vec<u8> {
     (0..200_000u32).map(|i| (i % 251) as u8).collect()
 }

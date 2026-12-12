@@ -2282,6 +2282,21 @@ fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
     for (p, _) in &found {
         check_spelling(out, p, &mut listed)?;
     }
+    // The empty file a rename on FAT or exFAT takes the name with first,
+    // left beside its part file by a run that stopped before the rename.
+    // It goes with the part, or it would pass for the person's file.
+    if job.shared() {
+        for item in job.units.iter().flat_map(|u| &u.items) {
+            let path = out.join(&item.path);
+            if item.kind == crate::archive::Kind::File
+                && let Ok(meta) = fs::symlink_metadata(&path)
+                && crate::engine::empty_name_left(&path, &meta, item.size)
+                && let Ok(id) = crate::platform::meta_identity(&path, &meta)
+            {
+                removed_if_same(out, &item.path, &id);
+            }
+        }
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
