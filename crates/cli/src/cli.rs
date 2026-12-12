@@ -396,7 +396,30 @@ pub enum Command {
         writers: Option<Writers>,
     },
     /// Show the space plan for an archive without modifying it
-    #[command(visible_alias = "c", after_long_help = CHECK_EXAMPLES)]
+    #[command(
+        visible_alias = "c",
+        after_long_help = CHECK_EXAMPLES,
+        long_about = "Show the space plan for an archive without modifying it.\n\n\
+            available is the free space on the destination drive. standard extraction needs \
+            is what any other extractor needs: room for every extracted file while the whole \
+            archive stays.\n\n\
+            required is the peak: the most free space the extraction needs at any one moment. \
+            In place, space is released from the archive as entries are extracted, so the peak \
+            is usually close to the largest entry or solid block, not the whole archive. The \
+            reserved amount in brackets is --keep-free (2GB by default), space left free on top \
+            of the peak so the disk never fills completely.\n\n\
+            When the peak plus the reserve fits in the available space, the plan ends with \
+            available after, the free space once the extraction is finished, and the exit status \
+            is 0. When it does not fit, it ends with \"Insufficient disk space\", how much more \
+            is required, and exit status 3. Free up space or lower --keep-free.\n\n\
+            --keep-archive shows the plan for an extraction that keeps the archive: required is \
+            then room for every extracted file, as for any other extractor. Without it, a note \
+            says when there is also enough space to keep the archive.\n\n\
+            Some archives are refused in place: check stops with an error that names the reason, \
+            for example a solid RAR, a .tar.xz or .tar.zst compressed as one block, or an archive \
+            with another hard link. Nothing is modified. Such an archive can still be extracted with \
+            --keep-archive, and check --keep-archive shows its plan."
+    )]
     Check {
         #[command(flatten)]
         target: Target,

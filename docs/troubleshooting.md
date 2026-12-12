@@ -138,3 +138,37 @@ and then "Extraction paused. Run the same command to resume." A second Ctrl+C ex
 > a file of yours is already there. Move it away, then run again
 
 The output folder holds a file at a path where the archive has a link, and the file is not one this extraction created. HatchZip never overwrites a file it did not write. Move the file out of the output folder, then run the same command again.
+
+## Archive in use by another program or run
+
+> ARCHIVE is in use by another program or HatchZip process
+
+HatchZip opens the archive for itself alone before it changes anything, since two programs cutting the same file would lose data. Another HatchZip run on the same archive holds it, or another program has it open or locked. Nothing was modified. Wait for the other run to finish, or close the program, then run the same command again.
+
+An archive another app hands over already open, as on Android, keeps its progress in a folder of its own, which only one run at a time may use:
+
+> the progress in FOLDER is in use by another HatchZip run
+
+Let the other run finish or stop it, then start again.
+
+`pack` refuses the same way while another run writes the same archive, with "another HatchZip run is writing ARCHIVE", or packs into the same folder with `--remove-sources`, with "another HatchZip run is packing into FOLDER".
+
+## FAT and exFAT drives
+
+FAT32 and exFAT, as on most USB sticks and SD cards, cannot release space inside a file. A ZIP, 7z, RAR or plain tar archive is still extracted in place there: its space is released by shortening the archive from the end. A single compressed stream such as a `.tar.gz` cannot be shortened, and the space plan says:
+
+> note: this drive cannot release space inside a file, so the compressed archive remains whole until extraction completes and room is required for the archive and every extracted file
+
+The required space then counts the whole archive and every extracted file. Free up that much space, or move the archive to a drive formatted as NTFS, APFS or ext4 first.
+
+An archive another app hands over already open, as on Android, is not extracted in place on FAT or exFAT:
+
+> ARCHIVE is on a FAT or exFAT file system, which may give it another file number after a restart, and a stopped extraction in place could then not be continued. Run the command again with --keep-archive to extract it and keep the archive, or extract it with another program
+
+A stopped run continues only on a file with the same number, and these file systems can give a file a new one after the drive is removed and put back. Nothing was modified. Extract with the archive kept, or copy it to a drive with another file system first.
+
+`pack --remove-sources` removes no files from a folder on FAT or exFAT:
+
+> FOLDER is on a FAT file system, which keeps a file's time to two seconds and no time of change, so a file that changed cannot be told from one that did not. HatchZip removes no files there; pack with --keep-source. Nothing was modified
+
+On exFAT the reason reads "an exFAT file system, which keeps no time of change for a file and no log of its own, so a file that changed cannot be told from one that did not". Pack with `--keep-source` and remove the folder yourself once the archive is checked, or move the folder to another drive first.
