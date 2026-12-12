@@ -430,7 +430,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     }
     if parsed.more && !resuming {
         if let Some(expected) = volume_path(storage.primary(), volumes.len()) {
-            return Err(MissingVolume { expected }.into());
+            return Err(MissingVolume::new(expected).into());
         }
         bail!(
             "{} is not the whole set: the last volume found says more follow. Put every volume \

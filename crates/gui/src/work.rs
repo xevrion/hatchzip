@@ -72,8 +72,8 @@ pub enum Request {
         /// again before it starts. Its output is not scanned again, one
         /// level only.
         nested: Option<Written>,
-        /// Missing RAR volumes explicitly located in the main window.
-        selected_rar: Vec<PathBuf>,
+        /// Missing parts of a split set explicitly located in the main window.
+        selected_parts: Vec<PathBuf>,
         /// Save what decodes of a damaged entry as `NAME.damaged` and go on
         /// past it. Never set at the start: the window offers it once a run
         /// has stopped at a damaged entry, and only after the person has
@@ -91,11 +91,13 @@ pub enum Request {
         /// window shows them; `None` detects it.
         names: Option<NameEncoding>,
     },
-    #[cfg(feature = "rar")]
-    TestRar {
+    TestParts {
         archive: PathBuf,
         selected: Vec<PathBuf>,
         password: Option<String>,
+        /// What a ZIP's names without the UTF-8 flag are read as, as the
+        /// window shows them; `None` detects it.
+        names: Option<NameEncoding>,
     },
     /// Stops for good: turns a half-extracted archive back into a normal one.
     Restore { archive: PathBuf },
@@ -107,16 +109,14 @@ impl Request {
             Self::Extract { archive, .. }
             | Self::Test { archive, .. }
             | Self::Restore { archive } => archive,
-            #[cfg(feature = "rar")]
-            Self::TestRar { archive, .. } => archive,
+            Self::TestParts { archive, .. } => archive,
         }
     }
 
     pub fn password(&self) -> Option<&str> {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => password.as_deref(),
-            #[cfg(feature = "rar")]
-            Self::TestRar { password, .. } => password.as_deref(),
+            Self::TestParts { password, .. } => password.as_deref(),
             Self::Restore { .. } => None,
         }
     }
@@ -161,8 +161,7 @@ impl Request {
     pub fn set_password(&mut self, p: String) {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => *password = Some(p),
-            #[cfg(feature = "rar")]
-            Self::TestRar { password, .. } => *password = Some(p),
+            Self::TestParts { password, .. } => *password = Some(p),
             Self::Restore { .. } => {}
         }
     }
@@ -269,7 +268,7 @@ pub fn run(
             existing,
             only,
             nested,
-            selected_rar,
+            selected_parts,
             skip_damaged,
             names,
         } => extract(
@@ -284,7 +283,7 @@ pub fn run(
                 existing: *existing,
                 only: only.clone(),
                 nested: nested.clone(),
-                selected_rar,
+                selected_parts,
                 skip_damaged: *skip_damaged,
                 names: *names,
             },
@@ -310,12 +309,20 @@ pub fn run(
             counters,
             send,
         ),
-        #[cfg(feature = "rar")]
-        Request::TestRar {
+        Request::TestParts {
             archive,
             selected,
             password,
-        } => test_rar(archive, selected, password.clone(), ask, counters, send),
+            names,
+        } => test_parts(
+            archive,
+            selected,
+            password.clone(),
+            *names,
+            ask,
+            counters,
+            send,
+        ),
         Request::Restore { archive } => restore(archive, send),
     };
     if let Err(e) = result {
@@ -397,7 +404,7 @@ struct Choices<'a> {
     existing: Existing,
     only: Option<Vec<PathBuf>>,
     nested: Option<Written>,
-    selected_rar: &'a [PathBuf],
+    selected_parts: &'a [PathBuf],
     skip_damaged: bool,
     names: Option<NameEncoding>,
 }
@@ -419,7 +426,7 @@ fn extract(
         existing,
         only,
         nested: nested_run,
-        selected_rar,
+        selected_parts,
         skip_damaged,
         names,
     } = choices;
@@ -455,7 +462,7 @@ fn extract(
     let output = if here { Output::Default } else { output };
     let kept: Vec<PathBuf>;
     let mut resumed = false;
-    let opened = if selected_rar.is_empty() || paths.exists() {
+    let opened = if selected_parts.is_empty() || paths.exists() {
         open(
             &primary,
             &paths,
@@ -468,36 +475,32 @@ fn extract(
             send,
         )
     } else {
-        #[cfg(feature = "rar")]
+        let mut password = secret.password;
+        let given = password.clone();
+        let mode = if keep_archive {
+            session::VolumeOpenMode::Keep
+        } else {
+            session::VolumeOpenMode::InPlace
+        };
+        let opened = session::open_selected_volumes_encrypted(
+            &paths,
+            selected_parts,
+            output,
+            only.as_deref(),
+            mode,
+            &mut password,
+            names,
+            &counters.reading,
+            secret.ask,
+        );
+        counters.reading.reset();
+        if opened.is_ok()
+            && let Some(password) = password
+            && Some(&password) != given.as_ref()
         {
-            let mut password = secret.password;
-            let given = password.clone();
-            let mode = if keep_archive {
-                session::VolumeOpenMode::Keep
-            } else {
-                session::VolumeOpenMode::InPlace
-            };
-            let opened = session::open_selected_volumes_encrypted(
-                &paths,
-                selected_rar,
-                output,
-                only.as_deref(),
-                mode,
-                &mut password,
-                &counters.reading,
-                secret.ask,
-            );
-            counters.reading.reset();
-            if opened.is_ok()
-                && let Some(password) = password
-                && Some(&password) != given.as_ref()
-            {
-                send(Update::Unlocked(password));
-            }
-            opened
+            send(Update::Unlocked(password));
         }
-        #[cfg(not(feature = "rar"))]
-        bail!("This build does not support RAR archives");
+        opened
     }?;
     let (job, journal) = match opened {
         State::Orphan(mut journal) => {
@@ -753,11 +756,11 @@ fn test(
     Ok(())
 }
 
-#[cfg(feature = "rar")]
-fn test_rar(
+fn test_parts(
     archive: &Path,
     selected: &[PathBuf],
     mut password: Option<String>,
+    names: Option<NameEncoding>,
     ask: Ask,
     counters: &Arc<Counters>,
     send: &dyn Fn(Update),
@@ -769,6 +772,7 @@ fn test_rar(
         &primary,
         selected,
         &mut password,
+        names,
         &counters.reading,
         ask,
     )?;
@@ -868,7 +872,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
-            selected_rar: Vec::new(),
+            selected_parts: Vec::new(),
             skip_damaged: false,
             names: None,
         };
@@ -1610,7 +1614,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
-            selected_rar: Vec::new(),
+            selected_parts: Vec::new(),
             skip_damaged: false,
             names: None,
         }
@@ -1628,7 +1632,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
-            selected_rar: Vec::new(),
+            selected_parts: Vec::new(),
             skip_damaged: false,
             names: None,
         }
@@ -2128,6 +2132,35 @@ mod tests {
         );
     }
 
+    /// The same for a test of parts picked from several folders: the names
+    /// are read as the window shows them there too.
+    #[test]
+    fn a_test_of_picked_parts_reads_names_in_the_encoding_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = dir.path().join("whole.zip");
+        legacy_zip(&whole, &[b"\xff.txt", b"\xfe.txt"]);
+        let bytes = std::fs::read(&whole).unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let half = bytes.len() / 2;
+        std::fs::write(a.join("clash.zip.001"), &bytes[..half]).unwrap();
+        std::fs::write(b.join("clash.zip.002"), &bytes[half..]).unwrap();
+        let counters = Arc::new(Counters::default());
+        let test = |names| Request::TestParts {
+            archive: a.join("clash.zip.001"),
+            selected: vec![b.join("clash.zip.002")],
+            password: None,
+            names,
+        };
+        assert_eq!(collect(&test(None), &counters).last().unwrap(), "tested 2");
+        let refused = collect(&test(Some(NameEncoding::Cp932)), &counters);
+        assert!(
+            refused.last().unwrap().contains("more than once"),
+            "{refused:?}"
+        );
+    }
+
     #[test]
     fn not_enough_space_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -2144,7 +2177,7 @@ mod tests {
             existing: Existing::Ask,
             only: None,
             nested: None,
-            selected_rar: Vec::new(),
+            selected_parts: Vec::new(),
             skip_damaged: false,
             names: None,
         };

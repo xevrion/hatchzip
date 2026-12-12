@@ -650,11 +650,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "要显示它们，请在“访达”中打开“快速操作”里的“自定…”，勾选一次。"
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "选择 RAR 分卷 {}"
+msgid "Select part {}"
+msgstr "选择分卷 {}"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "仍缺少 RAR 分卷 {}。请重新打开压缩包再试一次。"
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "仍缺少分卷 {}。请重新打开压缩包再试一次。"
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "文件 {0} 不是分卷 {1}。请重新打开压缩包并选择该分卷。"
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "缺少分卷 {}，无法完整读取压缩包。如果有该分卷，请重新打开压缩包并选择它。"
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "解压完成，但损坏的条目除外。"

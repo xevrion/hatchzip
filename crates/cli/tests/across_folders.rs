@@ -64,6 +64,22 @@ fn split_zip_across(root: &Path) -> (PathBuf, Vec<PathBuf>) {
     (first, parts)
 }
 
+/// A ZIP cut into `a/game.zip.001` and `.002` and `b/game.zip.003` and
+/// `.004`. Its first entry starts at the first byte, so a run empties the
+/// first part before it removes it.
+fn numbered_zip_across(root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let (a, b) = (root.join("a"), root.join("b"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let first = split_up(&zip_of(&a, "game.zip", &files()), 4);
+    let mut parts = vec![first.clone(), a.join("game.zip.002")];
+    for n in ["game.zip.003", "game.zip.004"] {
+        fs::rename(a.join(n), b.join(n)).unwrap();
+        parts.push(b.join(n));
+    }
+    (first, parts)
+}
+
 fn run(args: &[&Path], out: &Path, env: &[(&str, &str)]) -> Output {
     let mut argv = vec!["extract", "--parts", "--keep-free", "0", "--yes"];
     let out = out.to_str().unwrap();
@@ -105,11 +121,23 @@ fn a_split_zip_across_folders_is_extracted_and_every_part_freed() {
     assert!(!tmp.path().join("a/game.zip.hatchzip").exists());
 }
 
+/// The first part of a `.zip.001` set is emptied before it is removed, and
+/// an empty first part is still the run's own.
+#[test]
+fn a_numbered_zip_across_folders_is_extracted_and_every_part_freed() {
+    let tmp = TempDir::new().unwrap();
+    let (first, parts) = numbered_zip_across(tmp.path());
+    let out = tmp.path().join("out");
+    assert_ok(&run(&[&first, &parts[2]], &out, &[]));
+    assert_tree(&out, &files());
+    assert_all_gone(&first, &parts);
+}
+
 /// Killed after each commit at both crash points, then the same command
 /// again: the output is whole and every part in both folders is gone.
 #[test]
 fn a_set_across_folders_resumes_after_a_crash_at_any_point() {
-    let builds: [Build; 2] = [sevenz_across, split_zip_across];
+    let builds: [Build; 3] = [sevenz_across, split_zip_across, numbered_zip_across];
     for build in builds {
         for point in ["after-extract", "after-journal"] {
             for after in ["0", "1", "2"] {
@@ -139,6 +167,39 @@ fn a_set_across_folders_resumes_after_a_crash_at_any_point() {
             }
         }
     }
+}
+
+/// Killed after every commit of a `.zip.001` set, the last one too, which
+/// leaves its first part empty: the resume still frees every part.
+#[test]
+fn a_numbered_zip_across_folders_resumes_after_its_last_commit() {
+    let mut finished = false;
+    for after in 0.. {
+        let tmp = TempDir::new().unwrap();
+        let (first, parts) = numbered_zip_across(tmp.path());
+        let out = tmp.path().join("out");
+        let given = [first.as_path(), parts[2].as_path()];
+        let after = after.to_string();
+        let crashed = run(
+            &given,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+                ("HATCHZIP_CRASH_AFTER", &after),
+            ],
+        );
+        finished = crashed.status.success();
+        if !finished {
+            assert_ok(&run(&given, &out, &[]));
+        }
+        assert_tree(&out, &files());
+        assert_all_gone(&first, &parts);
+        if finished {
+            break;
+        }
+    }
+    assert!(finished);
 }
 
 /// A run stopped half way is resumed with the parts it recorded, so the
@@ -374,4 +435,31 @@ fn a_compressed_tar_across_folders_is_refused() {
     assert_refused(&run(&[&first, &parts[2]], &out, &[]), "compressed tar");
     assert_unchanged(&before);
     assert_no_side_files(&first);
+}
+
+/// A plain tar has no checksum of its data, so a part of another archive of
+/// the same name and size would be extracted, cut and deleted as its own:
+/// its parts are refused from several folders too.
+#[test]
+fn a_plain_tar_across_folders_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let first = split_up(&tar_of(&a, "game.tar", &files()), 3);
+    fs::rename(a.join("game.tar.003"), b.join("game.tar.003")).unwrap();
+    let parts = [
+        first.clone(),
+        a.join("game.tar.002"),
+        b.join("game.tar.003"),
+    ];
+    let before = snapshot_of(&parts);
+    let out = tmp.path().join("out");
+    assert_refused(
+        &run(&[&first, &parts[2]], &out, &[]),
+        "is a tar archive, which has no checksums",
+    );
+    assert_unchanged(&before);
+    assert_no_side_files(&first);
+    assert!(!out.exists());
 }

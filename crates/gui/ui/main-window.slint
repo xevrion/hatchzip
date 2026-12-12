@@ -297,6 +297,9 @@ export component MainWindow inherits Window {
     in property <string> loading-detail;
     in property <string> summary;
     in property <string> error-text;
+    // The engine's own words under a translated error-text, which stay
+    // English; empty when error-text is the engine's already.
+    in property <string> error-detail;
     in property <[EntryRow]> entries;
     // Rows chosen in the tree for "Extract selected…".
     in property <int> selection-count;
@@ -322,7 +325,7 @@ export component MainWindow inherits Window {
     // The half-extracted run being resumed keeps its archive.
     in property <bool> kept-run;
     in property <bool> kept-only;
-    in property <bool> relocated-rar;
+    in property <bool> relocated-parts;
     // What a ZIP's names without the UTF-8 flag were read as, as an index
     // into `name-encodings`, which follows `NameEncoding::ALL`; -1 when the
     // archive has no such names. Locked while resuming, which reads them as
@@ -628,6 +631,13 @@ export component MainWindow inherits Window {
             wrap: word-wrap;
             horizontal-alignment: center;
         }
+        if root.error-detail != "": Text {
+            text: root.error-detail;
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
         HorizontalLayout {
             alignment: center;
             padding-top: 6px;
@@ -726,7 +736,7 @@ export component MainWindow inherits Window {
                 choose(row, mode) => { root.choose-entry(row, mode); }
                 // Like "Extract selected…": only before anything was
                 // extracted, while nothing runs.
-                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-rar && root.task.phase == Phase.idle;
+                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-parts && root.task.phase == Phase.idle;
                 drag-row: root.drag-row;
                 drag-chosen: root.drag-chosen;
                 drag(row) => { root.drag-entries(row); }

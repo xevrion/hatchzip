@@ -1075,7 +1075,6 @@ impl Journal {
             .context("HatchZip could not confirm the original kept volumes")
     }
 
-    #[cfg(feature = "rar")]
     pub(crate) fn can_locate_volumes(&self) -> bool {
         self.selected_volumes() && !self.done && self.restoring.is_none()
     }

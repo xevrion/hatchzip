@@ -662,11 +662,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Para verlas, márcalas una vez en Acciones rápidas, Personalizar… en el Finder."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "Seleccionar el volumen RAR {}"
+msgid "Select part {}"
+msgstr "Seleccionar el volumen {}"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "Sigue faltando el volumen RAR {}. Vuelve a abrir el archivo para intentarlo de nuevo."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "Sigue faltando el volumen {}. Vuelve a abrir el archivo para intentarlo de nuevo."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "El fichero {0} no es el volumen {1}. Vuelve a abrir el archivo y selecciona ese volumen."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "El archivo no se lee completo sin el volumen {}. Si tiene ese volumen, vuelve a abrir el archivo y selecciónalo."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "Extracción completada, salvo las entradas dañadas."

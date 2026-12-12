@@ -835,18 +835,9 @@ impl Job {
         // end is whole already, and that advice would be wrong.
         let after = storage.volume_after_last();
         let opened = Self::open_storage(storage, password, names, reads);
-        let mut job = opened.map_err(|e| match after.as_deref().and_then(Path::file_name) {
-            Some(next)
-                if !e.is::<archive::PasswordNeeded>()
-                    && !e.is::<archive::WrongPassword>()
-                    && !e.is::<archive::StrayVolume>() =>
-            {
-                e.context(format!(
-                    "{} was not found next to the first part or next to a part given. If the \
-                     archive has more parts, give the path of the next one too. Nothing was \
-                     modified",
-                    next.to_string_lossy()
-                ))
+        let mut job = opened.map_err(|e| match after {
+            Some(next) if archive::reads_cut_short(&e) => {
+                e.context(archive::PartsEndEarly { next })
             }
             _ => e,
         })?;

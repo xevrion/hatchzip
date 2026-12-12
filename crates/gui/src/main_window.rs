@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use hatchzip_core::archive::names::NameEncoding;
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::storage::{self, Reads};
 use hatchzip_core::engine::Job;
 use hatchzip_core::human;
 use hatchzip_core::session::{self, Output, State, display_name};
@@ -76,15 +76,15 @@ struct Loaded {
     names: Option<NameEncoding>,
 }
 
-#[cfg(feature = "rar")]
-struct RarSelection {
+struct PartSelection {
     archive: PathBuf,
     selected: Vec<PathBuf>,
     password: Option<String>,
+    /// The encoding picked for a ZIP's names, detected when `None`.
+    names: Option<NameEncoding>,
 }
 
-#[cfg(feature = "rar")]
-impl RarSelection {
+impl PartSelection {
     fn load(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
         let (primary, paths) = session::locate(&self.archive)?;
         let name = primary
@@ -111,10 +111,63 @@ impl RarSelection {
             None,
             session::VolumeOpenMode::Preview,
             &mut self.password,
+            self.names,
             reads,
             |wrong| crate::password::ask(&name, wrong),
         )?;
         Ok(loaded_state(state, name, self.password.clone()))
+    }
+
+    /// Opens the archive with the parts picked so far, if any.
+    fn open(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
+        let result = if self.selected.is_empty() {
+            load(&self.archive, &mut self.password, self.names, reads)
+        } else {
+            self.load(reads)
+        };
+        result.map_err(|error| self.ends_early(error))
+    }
+
+    /// A set whose names don't say how many parts it has, found next to its
+    /// first part and not reading whole, may go on in a part kept somewhere
+    /// else, which is then worth asking for. With parts picked, the engine
+    /// says so itself.
+    fn ends_early(&self, error: anyhow::Error) -> anyhow::Error {
+        use hatchzip_core::archive::{
+            MissingVolume, MovedVolume, PartsEndEarly, named_format, parts_in_one_folder,
+            parts_in_one_folder_only, reads_cut_short,
+        };
+
+        // Only data that ends early points at a part kept elsewhere. Damage,
+        // a method or layout HatchZip refuses, a password, or a file the
+        // system would not let it read say what they are, unchanged.
+        if !self.selected.is_empty()
+            || !reads_cut_short(&error)
+            || error.is::<MissingVolume>()
+            || error.is::<MovedVolume>()
+            || error.is::<PartsEndEarly>()
+        {
+            return error;
+        }
+        // Only for a set whose name claims an archive format: anything else
+        // named `.001` is no archive to ask more parts of.
+        let Some((primary, format, next)) = session::locate(&self.archive)
+            .ok()
+            .filter(|(_, paths)| !paths.exists())
+            .and_then(|(primary, _)| {
+                let format = named_format(&primary)?;
+                let next = storage::part_after_found(&primary)?;
+                Some((primary, format, next))
+            })
+        else {
+            return error;
+        };
+        // Its parts can't be picked from other folders, so asking for one
+        // would only end in this.
+        if parts_in_one_folder_only(format) {
+            return error.context(parts_in_one_folder(&primary, format));
+        }
+        error.context(PartsEndEarly { next })
     }
 }
 
@@ -272,8 +325,7 @@ struct App {
     shown_pick: Cell<Option<NameEncoding>>,
     /// A pick's reading of the names is under way.
     reading_names: Cell<bool>,
-    #[cfg(feature = "rar")]
-    rar_volumes: RefCell<Vec<PathBuf>>,
+    picked_parts: RefCell<Vec<PathBuf>>,
     settings: RefCell<Settings>,
     /// Where settings are saved; `None` keeps them in memory, for tests.
     settings_file: Option<PathBuf>,
@@ -333,8 +385,7 @@ impl Packing {
 
 /// Answers the folder picker of "Extract selected…" in tests.
 type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
-#[cfg(feature = "rar")]
-type RarAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
+type PartAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
 
@@ -342,8 +393,8 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
     /// Answers the folder picker of "Extract selected…" instead of a dialog.
     static PICKED: RefCell<Option<FolderAnswer>> = const { RefCell::new(None) };
-    #[cfg(feature = "rar")]
-    static PICKED_RAR: RefCell<Option<RarAnswer>> = const { RefCell::new(None) };
+    /// Answers the prompt for a missing part instead of a dialog.
+    static PICKED_PART: RefCell<Option<PartAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
 }
@@ -354,10 +405,9 @@ pub fn answer_folder_picker(answer: impl Fn() -> Option<PathBuf> + 'static) {
     PICKED.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 
-/// Answers the missing RAR volume picker in a test without a native dialog.
-#[cfg(feature = "rar")]
-pub fn answer_rar_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
-    PICKED_RAR.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
+/// Answers the prompt for a missing part in a test without a native dialog.
+pub fn answer_part_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
+    PICKED_PART.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 /// Hands the paths of every drag out of the tree to `watch` instead of
 /// starting one with the system, which a test without a display can't
@@ -486,8 +536,7 @@ pub fn build(
         shown_names: Cell::new(None),
         shown_pick: Cell::new(None),
         reading_names: Cell::new(false),
-        #[cfg(feature = "rar")]
-        rar_volumes: RefCell::default(),
+        picked_parts: RefCell::default(),
         settings: RefCell::new(settings),
         settings_file,
         notice_timer: Timer::default(),
@@ -811,80 +860,85 @@ impl App {
         self.shown_names.set(None);
         ui.set_names_index(-1);
 
-        #[cfg(feature = "rar")]
         let selected = {
-            let previous = self.rar_volumes.take();
+            let previous = self.picked_parts.take();
             if same { previous } else { Vec::new() }
         };
         std::thread::spawn(move || {
-            #[cfg(not(feature = "rar"))]
-            let mut password = password;
-            #[cfg(not(feature = "rar"))]
-            let result = load(&path, &mut password, names, &reads);
-            #[cfg(feature = "rar")]
-            let mut selection = RarSelection {
+            let mut selection = PartSelection {
                 archive: path,
                 selected,
                 password,
+                names,
             };
-            #[cfg(feature = "rar")]
-            let result = if selection.selected.is_empty() {
-                load(&selection.archive, &mut selection.password, names, &reads)
-            } else {
-                selection.load(&reads)
-            };
-            post(move |app| {
-                #[cfg(feature = "rar")]
-                app.rar_loaded(generation, selection, result);
-                #[cfg(not(feature = "rar"))]
-                app.loaded(generation, result);
-            });
+            let result = selection.open(&reads);
+            post(move |app| app.parts_loaded(generation, selection, result));
         });
     }
 
-    #[cfg(feature = "rar")]
-    fn rar_loaded(&self, generation: u64, selection: RarSelection, result: Result<Loaded>) {
+    fn parts_loaded(&self, generation: u64, selection: PartSelection, result: Result<Loaded>) {
         if generation != self.generation.get() {
             return;
         }
         match result {
             Err(error) => {
-                use hatchzip_core::archive::{MissingVolume, MovedVolume};
+                use hatchzip_core::archive::{
+                    MissingVolume, MovedVolume, PartsEndEarly, RAR, named_format,
+                };
 
-                let expected = error
+                // RAR volumes say themselves whether more follow; the engine's
+                // advice about a next part is for the command line there.
+                let rar = named_format(&storage::first_volume(&selection.archive)) == Some(RAR);
+                // A part the engine knows is missing, or the one a set that
+                // ends early would read next, which may not exist: the
+                // archive may be damaged instead.
+                let wanted = error
                     .downcast_ref::<MissingVolume>()
-                    .map(|missing| &missing.expected)
+                    .map(|missing| (missing.expected.clone(), false))
                     .or_else(|| {
                         error
                             .downcast_ref::<MovedVolume>()
-                            .map(|moved| &moved.expected)
+                            .map(|moved| (moved.expected.clone(), false))
+                    })
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<PartsEndEarly>()
+                            .filter(|_| !rar)
+                            .map(|early| (early.next.clone(), true))
                     });
-                if let Some(expected) = expected {
+                if let Some((expected, guessed)) = wanted {
                     self.loading_timer.stop();
-                    self.pick_rar_volume(generation, selection, expected.clone());
+                    self.pick_part(generation, selection, expected, guessed.then_some(error));
                 } else {
                     self.loaded(generation, Err(error));
                 }
             }
             Ok(loaded) => {
-                *self.rar_volumes.borrow_mut() = selection.selected;
+                *self.picked_parts.borrow_mut() = selection.selected;
                 self.loaded(generation, Ok(loaded));
             }
         }
     }
 
-    #[cfg(feature = "rar")]
-    fn pick_rar_volume(&self, generation: u64, selection: RarSelection, expected: PathBuf) {
-        let answer = PICKED_RAR.with(|p| p.borrow().as_ref().map(|answer| answer(&expected)));
+    /// `guessed` is why the archive did not open when the part asked for
+    /// is only the one it would read next, shown if none is picked.
+    fn pick_part(
+        &self,
+        generation: u64,
+        selection: PartSelection,
+        expected: PathBuf,
+        guessed: Option<anyhow::Error>,
+    ) {
+        let answer = PICKED_PART.with(|p| p.borrow().as_ref().map(|answer| answer(&expected)));
         if let Some(answer) = answer {
-            self.rar_picked(generation, selection, expected, answer);
+            self.part_picked(generation, selection, expected, guessed, answer);
             return;
         }
         let ui = self.ui();
         let name = expected.file_name().unwrap_or_default().to_string_lossy();
         let title = ui
             .global::<Messages>()
-            .invoke_select_rar_volume(name.as_ref().into());
+            .invoke_select_part(name.as_ref().into());
         ui.set_loading_detail(title.clone());
         let mut dialog = rfd::AsyncFileDialog::new()
             .set_title(title.as_str())
@@ -904,47 +958,75 @@ impl App {
                 .await
                 .map(|file| file.path().to_path_buf());
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
-                app.rar_picked(generation, selection, expected, answer);
+                app.part_picked(generation, selection, expected, guessed, answer);
             }
         });
     }
 
-    #[cfg(feature = "rar")]
-    fn rar_picked(
+    fn part_picked(
         &self,
         generation: u64,
-        mut selection: RarSelection,
+        mut selection: PartSelection,
         expected: PathBuf,
+        guessed: Option<anyhow::Error>,
         answer: Option<PathBuf>,
     ) {
         if generation != self.generation.get() {
             return;
         }
-        // Keep the earlier picks if the next choice is cancelled or fails to open.
-        self.rar_volumes
-            .borrow_mut()
-            .clone_from(&selection.selected);
-        let Some(path) =
-            answer.filter(|path| path.is_file() && path.file_name() == expected.file_name())
+        // Picks are kept only for an open that succeeds: one that did not
+        // may be a part of another archive with the same name, and keeping it
+        // would blame every later attempt on the part asked for after it.
+        let same_name = |path: &Path| {
+            expected
+                .file_name()
+                .is_some_and(|wanted| storage::same_part_name(path, wanted))
+        };
+        let Some(path) = answer
+            .clone()
+            .filter(|path| path.is_file() && same_name(path))
         else {
             let ui = self.ui();
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
-            ui.set_error_text(
-                ui.global::<Messages>()
-                    .invoke_rar_volume_needed(name.as_ref().into()),
-            );
+            let messages = ui.global::<Messages>();
+            match (answer, guessed) {
+                // A file was picked, but not the part asked for: say so,
+                // rather than that the part is still missing.
+                (Some(wrong), _) => {
+                    // A dialog hands back a file, which has a name; the
+                    // whole path says as much should it not.
+                    let picked = match wrong.file_name() {
+                        Some(name) => name.to_string_lossy(),
+                        None => wrong.to_string_lossy(),
+                    };
+                    ui.set_error_text(
+                        messages
+                            .invoke_part_wrong_file(picked.as_ref().into(), name.as_ref().into()),
+                    );
+                    ui.set_error_detail("".into());
+                }
+                // The set may have no such part: say why it did not open,
+                // in the engine's words, under the advice.
+                (None, Some(error)) => {
+                    ui.set_error_text(messages.invoke_part_not_found(name.as_ref().into()));
+                    let why: Vec<String> = error.chain().skip(1).map(|e| e.to_string()).collect();
+                    ui.set_error_detail(sentence(&why.join(": ")).into());
+                }
+                (None, None) => {
+                    ui.set_error_text(messages.invoke_part_needed(name.as_ref().into()));
+                    ui.set_error_detail("".into());
+                }
+            }
             ui.set_screen(Screen::Error);
             return;
         };
-        selection
-            .selected
-            .retain(|p| p.file_name() != path.file_name());
+        selection.selected.retain(|p| !same_name(p));
         selection.selected.push(path);
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
-            let result = selection.load(&Default::default());
-            post(move |app| app.rar_loaded(generation, selection, result));
+            let result = selection.open(&Default::default());
+            post(move |app| app.parts_loaded(generation, selection, result));
         });
     }
 
@@ -959,6 +1041,7 @@ impl App {
             Ok(l) => l,
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
+                ui.set_error_detail("".into());
                 ui.set_screen(Screen::Error);
                 return;
             }
@@ -981,7 +1064,7 @@ impl App {
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
-        ui.set_relocated_rar(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_relocated_parts(loaded.mode == Mode::Fresh && !self.selected_parts().is_empty());
         ui.set_kept_only(
             loaded.mode == Mode::Fresh
                 && loaded
@@ -2110,7 +2193,7 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: None,
             nested: None,
-            selected_rar: self.selected_rar(),
+            selected_parts: self.selected_parts(),
             skip_damaged: false,
             // A resume reads the names as its journal says.
             names: match self.mode.get() {
@@ -2221,7 +2304,7 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: Some(only.paths),
             nested: None,
-            selected_rar: self.selected_rar(),
+            selected_parts: self.selected_parts(),
             skip_damaged: false,
             names: only.names,
         };
@@ -2251,7 +2334,7 @@ impl App {
         if self.runner.running()
             || self.packing.running()
             || self.mode.get() != Mode::Fresh
-            || self.ui().get_relocated_rar()
+            || self.ui().get_relocated_parts()
             || self.rereading()
         {
             return;
@@ -2401,12 +2484,13 @@ impl App {
             return;
         };
         self.runner.clear_queue();
-        #[cfg(feature = "rar")]
-        if !self.rar_volumes.borrow().is_empty() {
-            let request = Request::TestRar {
+        if !self.picked_parts.borrow().is_empty() {
+            let request = Request::TestParts {
                 archive,
-                selected: self.rar_volumes.borrow().clone(),
+                selected: self.picked_parts.borrow().clone(),
                 password: self.password.borrow().clone(),
+                // Picked parts are tested only on a fresh set.
+                names: self.names.get(),
             };
             self.runner.start(Task::test(&self.name.borrow()), request);
             return;
@@ -2424,11 +2508,8 @@ impl App {
         self.runner.start(Task::test(&self.name.borrow()), request);
     }
 
-    fn selected_rar(&self) -> Vec<PathBuf> {
-        #[cfg(feature = "rar")]
-        return self.rar_volumes.borrow().clone();
-        #[cfg(not(feature = "rar"))]
-        Vec::new()
+    fn selected_parts(&self) -> Vec<PathBuf> {
+        self.picked_parts.borrow().clone()
     }
 
     fn back(&self) {

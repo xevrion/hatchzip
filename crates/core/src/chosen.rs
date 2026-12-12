@@ -228,7 +228,6 @@ pub(crate) fn volume_replacements(
     volume_record(archive, output, parts).map(|(_, record)| record.volume_replacements)
 }
 
-#[cfg(feature = "rar")]
 pub(crate) fn remember_volume_replacements(
     archive: &Path,
     output: &Path,
@@ -236,7 +235,7 @@ pub(crate) fn remember_volume_replacements(
     locations: &[(PathBuf, u64)],
 ) -> Result<()> {
     let (path, mut record) = volume_record(archive, output, parts)
-        .context("HatchZip could not confirm the original selected RAR volumes")?;
+        .context("HatchZip could not confirm the original selected volumes")?;
     let replacements = parts
         .iter()
         .zip(locations)
@@ -247,12 +246,8 @@ pub(crate) fn remember_volume_replacements(
         .collect();
     if record.volume_replacements != replacements {
         record.volume_replacements = replacements;
-        fsutil::write_atomic(&path, &serde_json::to_vec(&record)?).with_context(|| {
-            format!(
-                "recording the new RAR volume locations in {}",
-                path.display()
-            )
-        })?;
+        fsutil::write_atomic(&path, &serde_json::to_vec(&record)?)
+            .with_context(|| format!("recording the new volume locations in {}", path.display()))?;
     }
     Ok(())
 }

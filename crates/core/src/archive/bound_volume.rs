@@ -88,6 +88,16 @@ impl VolumeBinding {
         Ok(true)
     }
 
+    /// Whether `file` is the volume itself, cut to nothing by the run.
+    /// Nothing is left to compare, so it is known by its identity, and
+    /// removing an empty file loses no data.
+    /// A file whose identity can't be read is not taken for the volume.
+    pub(crate) fn emptied(&self, file: &File) -> io::Result<bool> {
+        Ok(file.metadata()?.len() == 0
+            && platform::file_id(file).is_ok_and(|id| id == self.id)
+            && platform::file_link_count(file)? == 1)
+    }
+
     /// The most of a file's start a binding looks at.
     pub(crate) const SAMPLED: usize = SAMPLE_LEN;
 
