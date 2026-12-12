@@ -7,6 +7,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 /** How an archive another app hands over is opened: in place where it can be, kept otherwise, never copied. */
 class IncomingTest {
@@ -106,4 +109,37 @@ class IncomingTest {
         assertFalse(Incoming.isSystemDocument("content://com.android.providers.downloads.documents/tree/downloads"))
         assertFalse(Incoming.isSystemDocument(chat))
     }
+
+    /**
+     * What "Open with" offers HatchZip for is what [Incoming.supported]
+     * takes: an entry in one list only either refuses a file Android just
+     * offered, or never offers one HatchZip extracts.
+     */
+    @Test
+    fun manifestOffersWhatIsTaken() {
+        val android = "http://schemas.android.com/apk/res/android"
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val filters = doc.getElementsByTagName("intent-filter").let { list -> (0 until list.length).map { list.item(it) as Element } }
+            .filter { f -> f.children("action").any { it.getAttributeNS(android, "name") == Incoming.VIEW } }
+        val data = filters.flatMap { it.children("data") }
+        val types = data.mapNotNull { it.getAttributeNS(android, "mimeType").ifEmpty { null } }
+            // The by-name filter's type: every provider that doesn't know the file says it.
+            .filter { it != "application/octet-stream" }
+        assertEquals(types.size, types.toSet().size)
+        assertEquals(Incoming.TYPES + Incoming.STREAM_TYPES, types.toSet())
+        assertTrue(Incoming.TYPES.intersect(Incoming.STREAM_TYPES).isEmpty())
+
+        // PatternMatcher's .* stops at the first '.', so each name comes with
+        // up to two more dots in front of it.
+        val patterns = data.mapNotNull { it.getAttributeNS(android, "pathPattern").ifEmpty { null } }
+        val expected = Incoming.SUFFIXES.flatMap { suffix ->
+            val escaped = suffix.replace(".", "\\\\.")
+            listOf(".*", ".*\\\\..*", ".*\\\\..*\\\\..*").map { it + escaped }
+        }
+        assertEquals(expected.sorted(), patterns.sorted())
+    }
+
+    private fun Element.children(tag: String): List<Element> =
+        getElementsByTagName(tag).let { list -> (0 until list.length).map { list.item(it) as Element } }
 }
