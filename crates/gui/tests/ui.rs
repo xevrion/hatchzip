@@ -1032,6 +1032,136 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+fn type_text(ui: &MainWindow, text: &str) {
+    for c in text.chars() {
+        let text: slint::SharedString = c.to_string().into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+/// Ctrl+F, which Slint reads as Cmd+F on macOS.
+fn find_shortcut(ui: &MainWindow) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    type_text(ui, "f");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+/// The filter box over the tree: typed into, cleared with Escape, reached
+/// with Ctrl+F from the footer, and "Extract selected…" taking only the
+/// chosen rows it shows.
+fn filter_flow(scheme: ColorScheme, tag: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let ui = open_in_window(&archive);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    let all = row_names(&ui);
+    assert_eq!(
+        all,
+        [
+            "Northwind",
+            "Northwind/bin",
+            "Northwind/data",
+            "Northwind/README.txt"
+        ]
+    );
+    // README.txt is chosen before filtering.
+    click_control(&ui, "Northwind/README.txt");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+
+    // From a control in the footer, Ctrl+F goes to the box.
+    for _ in 0..2 {
+        click_control(&ui, "Verify archive before extracting");
+    }
+    find_shortcut(&ui);
+    assert_eq!(focused(&ui), "Filter by name");
+    type_text(&ui, "LEVEL0");
+    assert_eq!(ui.get_filter_text(), "LEVEL0");
+    let mut expected = vec!["Northwind".to_string(), "Northwind/data".to_string()];
+    expected.extend((0..10).map(|i| format!("Northwind/data/level{i:02}.pak")));
+    assert_eq!(row_names(&ui), expected, "case is ignored, folders open");
+    // README.txt is hidden, so it is not part of what is extracted; with
+    // nothing else chosen, the main button takes every row shown, the ten
+    // files, and nothing else.
+    assert_eq!(ui.get_selection_count(), 10);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Extract selected…").count(),
+        1,
+        "the main button, not a second one"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Extract all")
+            .next()
+            .is_none()
+    );
+    shot(ui.window(), &format!("{tag}-23-filter"));
+
+    // A path matches too.
+    press(&ui, Key::Escape);
+    assert_eq!(row_names(&ui), all, "Escape clears the box");
+    assert_eq!(ui.get_selection_count(), 1, "and the choice is back");
+    inside_window(&ui, "Extract all");
+    type_text(&ui, "data/level29");
+    assert_eq!(
+        row_names(&ui),
+        ["Northwind", "Northwind/data", "Northwind/data/level29.pak"]
+    );
+    type_text(&ui, "x");
+    assert!(row_names(&ui).is_empty());
+    inside_window(&ui, "No entries match the filter.");
+    shot(ui.window(), &format!("{tag}-24-filter-none"));
+    press(&ui, Key::Escape);
+    assert_eq!(row_names(&ui), all);
+    // Escape in the box only cleared it; with the box empty, the next one
+    // goes back to the list, where Escape empties the selection.
+    assert_eq!(ui.get_selection_count(), 1);
+    press(&ui, Key::Escape);
+    assert_eq!(focused(&ui), "entry list");
+    assert_eq!(ui.get_selection_count(), 1);
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_selection_count(), 0, "Escape on the list empties it");
+    // README.txt chosen again, for the extraction below.
+    click_control(&ui, "Northwind/README.txt");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+
+    // The main button under a filter extracts only the rows shown, keeping
+    // the archive although "Remove the archive during extraction" is on.
+    assert!(ui.get_remove_archive());
+    let before = std::fs::read(&archive).unwrap();
+    find_shortcut(&ui);
+    type_text(&ui, "level0");
+    let picked = dir.path().join("picked");
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    click_control(&ui, "Extract selected…");
+    let w = ui.as_weak();
+    wait_until("the extraction of the filtered rows", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    for i in 0..10u8 {
+        assert_eq!(
+            std::fs::read(picked.join(format!("Northwind/data/level{i:02}.pak"))).unwrap(),
+            vec![i; 40_000 + usize::from(i) * 1000]
+        );
+    }
+    assert!(
+        !picked.join("Northwind/README.txt").exists(),
+        "a chosen row the filter hid is not extracted"
+    );
+    assert!(!picked.join("Northwind/data/level10.pak").exists());
+    assert!(!picked.join("Northwind/bin").exists());
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    ui.hide().unwrap();
+}
+
 /// "Extract here (keep archive)" from the right-click menu.
 fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
@@ -2848,6 +2978,7 @@ fn windows_end_to_end() {
         entry_list_keys_flow(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
+        filter_flow(scheme, tag);
         task_window_flow(scheme, tag);
         reserve_offer_flow(scheme, tag);
         damaged_offer_flow(scheme, tag);
@@ -3013,6 +3144,7 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Test",
             "Extract",
             "Settings",
+            "Filter by name",
         ],
         "every Tab stop has a name, and Extract is one"
     );

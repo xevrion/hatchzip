@@ -45,6 +45,9 @@ slint = { version = "~1.18.1", default-features = false, features = [
 # same versions.
 [target."cfg(target_os = \"macos\")".dependencies]
 block2 = "0.6.2"
+# renamex_np, to move a promised entry into place without replacing
+# anything; already in the tree through core.
+libc = "0.2.191"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",

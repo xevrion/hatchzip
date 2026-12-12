@@ -131,6 +131,13 @@ fn config_dir_from(var: Option<OsString>, home: Option<PathBuf>) -> Option<PathB
 /// listen for.
 pub fn forward_opened_files(_on_open: impl Fn(PathBuf) + 'static) {}
 
+/// Renames `from` to `to` unless something is at `to`. Only the Finder's
+/// file promises need it, so the check before the move is enough here.
+#[allow(dead_code)]
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    super::rename_checked(from, to)
+}
+
 /// winit has no way to start a drag from the window here, on X11 or
 /// Wayland, so rows can't be dragged out; "Extract selected…" does it.
 pub const DRAG_OUT: bool = false;

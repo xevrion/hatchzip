@@ -76,6 +76,12 @@ msgstr "Tüm öğeler çıkarıldı."
 msgid "This archive is empty."
 msgstr "Bu arşiv boş."
 
+msgid "Filter by name"
+msgstr "İsme göre filtrele"
+
+msgid "No entries match the filter."
+msgstr "Filtreyle eşleşen öğe yok."
+
 msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
 msgstr "Dosya adları başka bir kodlamayla farklı okunabilir. Arşivi onunla açmak için birini seçin."
 

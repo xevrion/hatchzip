@@ -321,7 +321,8 @@ When the parts of a split archive (`.7z.001`, `.zip.001`, `.z01` ... `.zip`, or 
 |---|---|
 | `-o, --output <dir>` | Output folder. Defaults to a folder named after the archive, next to it. It may hold other files, but none where the archive's files go, unless `--replace` is given. |
 | `--keep-archive` | Keep the archive: a normal extraction that removes nothing. Space is required for all extracted files. No confirmation is asked. |
-| `--only <path>` | Extract only this entry, or everything in this folder, and keep the archive. Repeat it for several. See [Extract some entries](#extract-some-entries). |
+| `--only <path>` | Extract only this entry, or everything in this folder, and keep the archive. Takes wildcards (`*`, `?`, `**`). Repeat it for several. See [Extract some entries](#extract-some-entries). |
+| `--exclude <pattern>` | Leave out the entries this path or pattern matches, and keep the archive. Repeat it for several. |
 | `--replace` | Replace files that already exist in the output folder. See [Extract over existing files](#extract-over-existing-files). |
 | `--skip-existing` | Keep files that already exist in the output folder instead of the archive's copies. |
 | `--keep-both` | Keep files that already exist in the output folder, and add the archive's copies beside them as `name (2).ext`, or the first such name not taken. |
@@ -411,7 +412,7 @@ The archive was not modified.
 
 What is skipped is listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder: entries the file ends inside, entries whose data does not decode or fails its CRC-32, encrypted entries, entries in another method (bzip2, zstd, LZMA and so on), and stretches of bytes that are not an entry header. Nothing of a skipped entry is written, not even under another name. The run exits with status 6 when anything was skipped, and also when the file ends before the index, since entries stored after that point are gone without a name to list. It exits with 0 only when every entry was written and the scan reached the index.
 
-The archive is opened for reading only and never changed, so `--salvage` always keeps it, and it cannot be combined with `--only`, `--replace`, `--skip-existing`, `--keep-both`, `--skip-damaged`, `--verify-first` or `--nested`. Each file is written under its name plus `.hatchzip-part`, flushed, and only then renamed to its own name, and nothing in the output folder is ever replaced: an entry whose path is taken is listed as skipped. Names are checked as in any extraction: a name that would leave the output folder (`../`), one this system cannot create, and a path through a link are refused and listed. Files get their modification time, but not the permissions and link types that only the missing index records, so a symbolic link comes out as a small file holding its target. Before each file, the free space must exceed `--keep-free` plus the file's size when the header gives it. Salvage reads one file: a split set's parts are not joined.
+The archive is opened for reading only and never changed, so `--salvage` always keeps it, and it cannot be combined with `--only`, `--replace`, `--skip-existing`, `--keep-both`, `--skip-damaged`, `--verify-first` or `--nested`. Each file is written under its name plus `.hatchzip-part`, flushed, and only then renamed to its own name, and nothing in the output folder is ever replaced: an entry whose path is taken is listed as skipped. Names are checked as in any extraction: a name that would leave the output folder (`../`), one this system cannot create, and a path through a link are refused and listed. Files get their modification time, but not the permissions and link types that only the missing index records, so a symbolic link comes out as a small file holding its target. Before each file, the free space must exceed `--keep-free` plus the file's size when the header gives it. Give a split set by its first volume (`.zip.001`, `.z01`): its volumes are read joined, as far as they go.
 
 ### Extract some entries
 
@@ -422,7 +423,27 @@ hatchzip extract game.zip --only docs --only bin/tool.exe
 
 `--only` takes a path as `list` shows it: a file, or a folder with everything inside it. Only those entries are extracted, with the folders above them; nothing else is written. `--only` implies `--keep-archive`, since the entries left out stay in the archive, so the archive is left byte for byte as it was and the space check counts only the selected files. A path that is not in the archive is refused before anything is written.
 
-A hard link brings its target along, since the link is made from the extracted target. A symbolic link is extracted as it is, even when what it points to is left out. An interrupted run resumes with the same entries, with or without `--only`; resuming with entries that are not part of the selection is refused. It takes one archive at a time.
+A path may hold wildcards, matched against the names `list` prints, with `/` between folders:
+
+| Wildcard | Matches |
+|---|---|
+| `*` | Any run of characters within one name, so `*.txt` is the `.txt` files at the top of the archive |
+| `?` | One character, so `file?.txt` matches `file1.txt` |
+| `**` | Any number of folders, none included, so `**/*.txt` is every `.txt` file and `docs/**` is `docs` with everything inside it |
+
+`--exclude` takes the same paths and patterns and leaves out what they match: from every entry, or with `--only`, from what `--only` picks. Like `--only` it implies `--keep-archive`. A pattern that matches a folder takes everything inside it. Quote patterns so the shell does not expand them:
+
+```sh
+hatchzip extract game.zip --only '**/*.txt'
+hatchzip extract game.zip --exclude 'docs/**' --exclude '*.log'
+hatchzip extract game.zip --only 'data/level?/**' --exclude '**/*.tmp'
+```
+
+Matching is case-sensitive, so `*.TXT` does not match `readme.txt`. `[` and `]` are plain characters, and `*` and `?` cannot be escaped: a name holding one is matched by the wildcard too.
+
+An `--only` pattern that matches no entry is refused before anything is written ("'*.mkv' matches no entry in game.zip"), and so is a selection that excludes everything. An `--exclude` pattern that matches nothing, such as `'**/Thumbs.db'` on an archive without one, is noted ("'**/Thumbs.db' excludes nothing") and the run goes on. A folder whose entries are all picked is recorded as the folder, so a wide pattern over a large archive keeps the progress file small.
+
+A hard link brings its target along, since the link is made from the extracted target. A symbolic link is extracted as it is, even when what it points to is left out. An interrupted run resumes with the same entries, with or without `--only`, since the progress file records the entries picked, not the patterns. Running the same command again resumes; resuming with entries that are not part of the selection, or with `--exclude` matching an entry still to extract, is refused. It takes one archive at a time.
 
 ### Extract over existing files
 
@@ -471,7 +492,7 @@ Each is used for every archive of the command, and the line ending of the first 
 hatchzip extract bundle.zip --nested
 ```
 
-With `--nested`, once the archives given are extracted, HatchZip looks among the files they wrote for archives and extracts those too, each into its own folder next to it. A file counts as an archive only when its name has an archive extension and its contents start with that format's signature, so a `.jar` or a `.docx` is left alone. A `.tar.xz`, `.tar.zst`, `.tar.gz` or `.tar.bz2` has to start with a tar header; a bare `.xz`, `.zst`, `.gz` or `.bz2` is never extracted, even one holding a tar: those are mostly logs, man pages and web assets, and extracting one in place removes a file gzip may not write again byte for byte. It goes one level deep: archives inside those are not looked for. A split set counts once, by its first volume. Only files the run wrote are considered, never files that were already in the output folder.
+With `--nested`, once the archives given are extracted, HatchZip looks among the files they wrote for archives and extracts those too, each into its own folder next to it. A file counts as an archive only when its name has an archive extension and its contents start with that format's signature, so a `.jar` or a `.docx` is left alone. A `.tar.xz`, `.tar.zst`, `.tar.gz` or `.tar.bz2` has to start with a tar header; a bare `.xz`, `.zst`, `.gz` or `.bz2` is never extracted, even one holding a tar: those are mostly logs, man pages and web assets, and extracting one in place removes a file gzip may not write again byte for byte. It goes one level deep: archives inside those are not looked for. A split set counts once, by its first volume. Only files the run wrote are considered, never files that were already in the output folder. `--keep-both` and `--skip-existing` apply to the nested archives as well; `--replace` does not, so a nested archive never replaces a file.
 
 HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app does not have this option.
 

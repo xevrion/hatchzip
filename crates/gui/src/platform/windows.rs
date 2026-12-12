@@ -286,6 +286,13 @@ pub fn config_dir() -> Option<PathBuf> {
 /// listen for.
 pub fn forward_opened_files(_on_open: impl Fn(PathBuf) + 'static) {}
 
+/// Renames `from` to `to` unless something is at `to`. Only the Finder's
+/// file promises need it, so the check before the move is enough here.
+#[allow(dead_code)]
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    super::rename_checked(from, to)
+}
+
 /// Rows dragged out go to Explorer through OLE, as files.
 pub const DRAG_OUT: bool = true;
 

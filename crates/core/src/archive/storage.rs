@@ -268,7 +268,14 @@ fn too_large(volume: &Path) -> String {
 impl Storage {
     /// Opens `path`, plus its sibling volumes if it is part of a split set.
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
-        Self::open_paths(volume_set(path)?, writable)
+        Self::open_paths(volume_set(path, true)?, writable)
+    }
+
+    /// Opens `path` and the volumes of its split set that are there, for
+    /// reading only: a split ZIP whose `.zip` never arrived is read as far
+    /// as its `.zNN` parts go, for salvage.
+    pub(crate) fn open_present(path: &Path) -> Result<Self> {
+        Self::open_paths(volume_set(path, false)?, false)
     }
 
     /// An archive of one file that the caller already opened, called `name`
@@ -1773,7 +1780,9 @@ fn split_zip_naming(primary: &Path) -> Option<ZipSet> {
     zip_naming(primary).filter(|z| z.disk == Some(0))
 }
 
-fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
+/// The volumes of the set `path` starts. `need_last` refuses a split ZIP
+/// without its `.zip`, which holds the index.
+fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
     if rar_volume(path).is_none()
         && let Some(zip) = zip_volume(path)
     {
@@ -1789,6 +1798,9 @@ fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
             parts.push(zip.segment(parts.len()));
         }
         let last = zip.last();
+        if !last.exists() && !need_last {
+            return Ok(parts);
+        }
         if !last.exists() {
             let why = format!(
                 "{} is missing. It is the last part of this split ZIP and holds its index, so put \
