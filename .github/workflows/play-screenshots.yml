@@ -41,6 +41,23 @@ jobs:
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
+      # Resolves the build's plugins before the real task, up to three times.
+      # The Kotlin Gradle plugin has failed to download on fresh runners
+      # while Maven Central served it, failing builds that were fine. A
+      # retry refreshes what the failed attempt cached as missing.
+      - name: Resolve the Gradle plugins
+        working-directory: android/app
+        run: |
+          for attempt in 1 2 3; do
+            refresh=""
+            if [ "$attempt" -gt 1 ]; then refresh=--refresh-dependencies; fi
+            gradle --no-daemon --stacktrace ${refresh:+"$refresh"} help && exit 0
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Gradle could not resolve the build (attempt $attempt of 3), retrying in 30 seconds"
+              sleep 30
+            fi
+          done
+          exit 1
       - name: Build the APKs
         working-directory: android/app
         run: |
