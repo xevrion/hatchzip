@@ -894,8 +894,18 @@ fn duplicate_zip() -> Vec<u8> {
 fn zip_duplicate_names_are_refused() {
     let tmp = TempDir::new().unwrap();
     let archive = write(tmp.path(), "collision.zip", duplicate_zip());
+    // Listing shows the archive and says extraction refuses it.
     let list = hatchzip(&["list", archive.to_str().unwrap()], &[]);
-    assert!(!list.status.success());
+    let said = String::from_utf8_lossy(&list.stdout);
+    assert_ok(&list);
+    assert!(said.contains("dup.txt"), "{said}");
+    assert!(
+        said.contains("note: 'dup.txt' appears more than once in the archive")
+            && said.contains("HatchZip does not extract it"),
+        "{said}"
+    );
+    let test = hatchzip(&["test", archive.to_str().unwrap()], &[]);
+    assert!(!test.status.success());
     assert_refused(&archive, "'dup.txt' appears more than once in the archive");
 }
 

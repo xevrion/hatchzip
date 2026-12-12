@@ -1190,6 +1190,9 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("{DIM}names read as {names}{DIM:#}");
     }
+    if let Some(why) = job.extraction_refusal() {
+        say!("{DIM}note: {why}{DIM:#}");
+    }
     Ok(0)
 }
 
@@ -1324,6 +1327,11 @@ fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
             "this archive is partially extracted and cannot be tested. Run extract to resume it, or restore to undo it"
         ),
     };
+    // Only one copy of a doubled name can be tested, so passing would say
+    // nothing about what extraction gives.
+    if let Some(why) = job.extraction_refusal() {
+        bail!("{why}");
+    }
     match check_sfv(&job.storage) {
         Ok(Some(sfv)) => {
             let name = sfv.file_name().unwrap_or_default().to_string_lossy();

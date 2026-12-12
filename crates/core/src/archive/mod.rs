@@ -579,6 +579,12 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// Why the archive can't be extracted at all, kept or not, though it
+    /// can still be listed.
+    fn refuses_extraction(&self) -> Option<String> {
+        None
+    }
+
     /// What names the archive does not mark as UTF-8 were read as, if it
     /// has any. Only a ZIP can say nothing of its names' encoding.
     fn name_encoding(&self) -> Option<names::NameEncoding> {

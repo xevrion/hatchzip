@@ -1575,6 +1575,12 @@ impl Job {
         self.format.name_encoding()
     }
 
+    /// Why the archive can't be extracted at all, if it can't, though it
+    /// can be listed.
+    pub fn extraction_refusal(&self) -> Option<String> {
+        self.format.refuses_extraction()
+    }
+
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {

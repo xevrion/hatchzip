@@ -1941,6 +1941,9 @@ pub fn plan(
              extraction"
         );
     }
+    if !resuming && let Some(why) = job.extraction_refusal() {
+        bail!("{why}. The archive was not modified");
+    }
     job.check_case(out)?;
     check_destination(out, resuming)?;
     let stale: u64 =
@@ -2174,6 +2177,9 @@ fn begin_with(
     leave_archive: bool,
 ) -> Result<Journal> {
     // Before anything is written, the record in the profile included.
+    if let Some(why) = job.extraction_refusal() {
+        bail!("{why}. The archive was not modified");
+    }
     if leave_archive {
         if !deletes_archives() {
             bail!(
