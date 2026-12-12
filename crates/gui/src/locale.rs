@@ -236,4 +236,24 @@ mod tests {
         assert_eq!(first(&["fr-FR"]), "");
         assert_eq!(first(&[]), "");
     }
+
+    #[test]
+    fn regions_and_numeric_regions_keep_the_language() {
+        assert_eq!(first(&["ar-EG"]), "ar");
+        assert_eq!(first(&["ar_EG.UTF-8"]), "ar");
+        assert_eq!(first(&["ar-SA"]), "ar");
+        // Latin American Spanish uses a UN M.49 area code, not a country.
+        assert_eq!(first(&["es-419"]), "es");
+        assert_eq!(first(&["sv-FI"]), "sv");
+        assert_eq!(first(&["hi-IN"]), "hi");
+        assert_eq!(first(&["hi_IN.UTF-8"]), "hi");
+    }
+
+    #[test]
+    fn a_language_variable_with_an_english_fallback() {
+        // `LANGUAGE=ar:en` reaches pick() as two entries.
+        assert_eq!(first(&["ar", "en"]), "ar");
+        assert_eq!(first(&["fr", "ar", "en"]), "ar");
+        assert_eq!(first(&["en", "ar"]), "");
+    }
 }
