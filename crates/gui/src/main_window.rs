@@ -1758,7 +1758,7 @@ impl App {
             if let Some(file) = dialog.save_file().await {
                 with_app(|app| {
                     if app.packing.phase.get() == PackPhase::Idle {
-                        *app.packing.chosen.borrow_mut() = Some(file.path().to_path_buf());
+                        *app.packing.chosen.borrow_mut() = Some(zip_named(file.path()));
                         app.plan_pack();
                     }
                 });
@@ -2917,9 +2917,40 @@ fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) ->
     mode == Mode::Fresh && !output_chosen && settings.missing_folder().is_some()
 }
 
+/// Some save dialogs (GTK, the portal) do not add the filter's extension to
+/// a typed name, and pack only writes names ending in `.zip`.
+fn zip_named(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        return path.to_path_buf();
+    }
+    let mut named = path.as_os_str().to_owned();
+    named.push(".zip");
+    PathBuf::from(named)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_typed_without_zip_gets_it() {
+        assert_eq!(zip_named(Path::new("/a/site")), Path::new("/a/site.zip"));
+        assert_eq!(
+            zip_named(Path::new("/a/site.7z")),
+            Path::new("/a/site.7z.zip")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.ZIP")),
+            Path::new("/a/site.ZIP")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.zip")),
+            Path::new("/a/site.zip")
+        );
+    }
 
     #[test]
     fn a_removed_default_folder_asks_before_extracting() {
