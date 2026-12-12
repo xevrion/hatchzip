@@ -8,13 +8,14 @@
 
 pkgname=hatchzip-bin
 pkgver=0.1.14
-pkgrel=1
+pkgrel=2
 pkgdesc='Extract huge archives in place, without needing room for both the archive and its contents'
 arch=('x86_64')
 url='https://hatchzip.dev'
 # The release build includes UnRAR for RAR support, under its own license.
 license=('MIT OR Apache-2.0' 'LicenseRef-UnRAR')
-depends=('fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc')
+# The app links libstdc++ for UnRAR, the RAR decoder, which is C++.
+depends=('fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libstdc++')
 # The app opens its window through Wayland or X11 and draws with OpenGL or
 # on the CPU. It loads those libraries when it starts rather than linking
 # them, the same set the .deb recommends.

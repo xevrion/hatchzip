@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>How to extract a damaged or partly downloaded archive</title>
+<meta name="description" content="A ZIP with a damaged file, or a download that stopped early? What unzip and 7-Zip leave behind, and how HatchZip saves the rest: --skip-damaged, --salvage and restore, with real output.">
+<link rel="canonical" href="https://hatchzip.dev/extract-damaged-archive.html">
+<meta property="og:url" content="https://hatchzip.dev/extract-damaged-archive.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="How to extract a damaged or partly downloaded archive">
+<meta property="og:description" content="What unzip, 7-Zip and HatchZip print for a ZIP with a damaged file and for a ZIP cut off partway, what each leaves behind, and how to get the rest of the files out.">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
+<meta property="article:published_time" content="2026-12-12">
+<meta property="article:modified_time" content="2026-12-12">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"How to extract a damaged or partly downloaded archive","description":"What unzip, 7-Zip and HatchZip print for a ZIP with a damaged file and for a ZIP cut off partway, what each leaves behind, and how to get the rest of the files out.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-12","dateModified":"2026-12-12","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/extract-damaged-archive.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Damaged or partly downloaded archive","item":"https://hatchzip.dev/extract-damaged-archive.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<div class="page">
+<aside class="side">
+<a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="Site">
+<ul>
+<li><a href="./">Home</a></li>
+<li><a href="./#download">Download</a></li>
+</ul>
+<p class="label">Guides</p>
+<ul>
+<li><a href="space.html">How much space do I need?</a></li>
+<li><a href="not-enough-space-to-extract.html">Not enough space to extract</a></li>
+<li><a href="winrar-not-enough-space.html">WinRAR space errors</a></li>
+<li><a href="7zip-not-enough-space.html">7-Zip space errors</a></li>
+<li><a href="unzip-disk-full.html">unzip and tar space errors</a></li>
+<li><a href="extract-damaged-archive.html" aria-current="page">Damaged archives</a></li>
+</ul>
+<p class="label">Project</p>
+<ul>
+<li><a href="verify.html">Verify a download</a></li>
+<li><a href="android.html">Android status</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">Source code</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="Breadcrumb">
+<ol>
+<li><a href="./">HatchZip</a></li>
+<li aria-current="page">Damaged or partly downloaded archive</li>
+</ol>
+</nav>
+<h1>How to extract a damaged or partly downloaded archive</h1>
+</header>
+<main id="main" tabindex="-1">
+<p class="answer">If you can download the archive again, do that first: nothing gets a damaged file back whole. If you can't, most of the files are usually still there. unzip and 7-Zip extract the good files but leave the damaged one under its own name, cut short or with wrong bytes at its end, where it looks like a good file. HatchZip stops at a damaged file instead. From there, <code>--skip-damaged</code> extracts every other file and saves what decodes of the damaged one as <code>NAME.damaged</code>, and <code>restore</code> turns what is left back into a normal archive. For a ZIP that stops partway, like a download cut off early, <code>--salvage</code> recovers every complete file in it.</p>
+<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-12">2026-12-12</time>.</p>
+
+<section aria-labelledby="others">
+<h2 id="others">What do unzip and 7-Zip do with a damaged file?</h2>
+<p>They extract it anyway, as far as it goes, under its own name. The test archive, <code>backup.zip</code>, holds 12 text files of 1,013,158 bytes each. 2,048 bytes in the middle of the fourth file's data were overwritten with random bytes. unzip 6.00 on macOS printed:</p>
+<pre><code>$ unzip backup.zip
+Archive:  backup.zip
+   creating: docs
+  inflating: docs/part01.txt
+  inflating: docs/part02.txt
+  inflating: docs/part03.txt
+  inflating: docs/part04.txt
+  error:  invalid compressed data to inflate
+ bad CRC 02b338a9  (should be f1a1bcff)
+  inflating: docs/part05.txt
+  ...
+  inflating: docs/part12.txt</code></pre>
+<p>7-Zip 26.05 printed:</p>
+<pre><code>$ 7zz x backup.zip
+...
+ERROR: Data Error : docs/part04.txt
+
+Sub items Errors: 1
+
+Archives with Errors: 1
+
+Sub items Errors: 1</code></pre>
+<ul>
+<li>Both exited with status 2 and extracted the other 11 files whole.</li>
+<li>Both left <code>docs/part04.txt</code> in the output folder, with nothing in its name to say it is damaged. unzip's copy is 524,288 bytes of its 1,013,158, cut short. 7-Zip's is 527,003 bytes: the first 526,284 match the original, and the bytes after that are wrong.</li>
+<li>The archive is left as it was, so the damaged file can be tried again with another tool.</li>
+</ul>
+<p>If you keep what they extracted, rename or delete the damaged file, so nothing later opens it as a good one.</p>
+</section>
+
+<section aria-labelledby="stop">
+<h2 id="stop">What does HatchZip do with a damaged file?</h2>
+<p>By default it stops at the damaged file. HatchZip extracts in place: it takes the files out from the last to the first and removes each part of the archive once its files are safely written. On a 50 MB test disk, with the reserve raised to 36 MB to make it extract in small batches, it printed:</p>
+<pre><code>$ hatchzip extract backup.zip --keep-free 36M -y
+backup.zip  9.2 MB zip, 12.2 MB uncompressed in 13 entries
+  available                    42.5 MB
+  standard extraction needs    12.2 MB
+  required                     3.7 MB (+36.0 MB reserved)
+  available after              39.5 MB
+error: extracting 'docs/part04.txt': corrupt deflate stream
+The data of this entry did not decode. Progress is saved. Run the same command again: if it stops at this entry again, the entry is damaged in the archive, and these are the ways on.
+  To go on without it, run the command again with --skip-damaged: what decodes of a damaged entry is saved as NAME.damaged, and its data is then removed from the archive like every other entry's, so no other program can try to read it again.
+  To stop instead, run `hatchzip restore backup.zip`: the entries not yet extracted, this one included, become a standard archive again that other programs can open.
+  With --keep-archive from the start, an extraction never removes anything from the archive.</code></pre>
+<ul>
+<li>It exited with status 1. Files 5 to 12 were out, each byte-identical to the original, and the archive had shrunk from 9,240,519 to 3,079,981 bytes: files 1 to 4, the damaged one included, were still in it.</li>
+<li>No <code>part04.txt</code> was written, whole or in part.</li>
+<li>Running the same command again stopped at the same file with the same message. One failed read does not prove the archive is damaged; two at the same file do.</li>
+</ul>
+<p>From there you choose: give up and keep the rest as an archive, or go past the damaged file.</p>
+</section>
+
+<section aria-labelledby="restore">
+<h2 id="restore">How do I turn what is left back into a normal archive?</h2>
+<p>Run <code>hatchzip restore</code> on it. It adds a new index to what is left of the archive, so unzip, 7-Zip and other tools can open it again:</p>
+<pre><code>$ hatchzip restore backup.zip
+Archive restored. backup.zip is a standard zip archive again and contains the 5 entries not yet extracted.
+Extracted files remain in /Volumes/hzdamage/backup.
+
+$ unzip -l backup.zip
+Archive:  backup.zip
+  Length      Date    Time    Name
+---------  ---------- -----   ----
+        0  12-12-2026 15:22   docs/
+  1013158  12-12-2026 15:22   docs/part01.txt
+  1013158  12-12-2026 15:22   docs/part02.txt
+  1013158  12-12-2026 15:22   docs/part03.txt
+  1013158  12-12-2026 15:22   docs/part04.txt
+---------                     -------
+  4052632                     5 files</code></pre>
+<ul>
+<li>It exited with status 0. The 5 entries are the <code>docs</code> folder and files 1 to 4. The archive grew by 317 bytes, the size of the new index.</li>
+<li>The damaged file is still in the archive exactly as it was, so <code>7zz t backup.zip</code> reports the same "Data Error : docs/part04.txt" as before. Any other tool, or a later fix, can still try it.</li>
+<li>Files 5 to 12 stay in the output folder.</li>
+</ul>
+<p>Restore needs only the space of the new index. There is one case it refuses: a large file that was being extracted while its part of the archive was removed behind it. Part of that file's data is gone from the archive, so the ways on are <code>--skip-damaged</code> or leaving everything as it is.</p>
+</section>
+
+<section aria-labelledby="skip">
+<h2 id="skip">How do I extract everything except the damaged file?</h2>
+<p>Run the extraction with <code>--skip-damaged</code>. On a fresh copy of the same damaged archive, with the reserve at 5 MB:</p>
+<pre><code>$ hatchzip extract backup.zip --skip-damaged --keep-free 5M -y
+backup.zip  9.2 MB zip, 12.2 MB uncompressed in 13 entries
+  available                    42.5 MB
+  standard extraction needs    12.2 MB
+  required                     3.7 MB (+5.0 MB reserved)
+  available after              39.5 MB
+  note: there is also enough space to keep the archive (--keep-archive)
+1 entry is damaged in the archive and was not extracted whole:
+  docs/part04.txt: 526618 of 1013158 bytes saved as docs/part04.txt.damaged (its data could not be decoded past that point)
+Their data was removed from the archive with the rest, so the .damaged files are all that is left of them.
+This list is saved in /Volumes/hzdamage/backup/hatchzip-damaged-entries.txt.
+Extraction complete except for the damaged entries: the others are in /Volumes/hzdamage/backup. The archive was removed.</code></pre>
+<ul>
+<li>It exited with status 6, which means the extraction finished but went past damaged files. Scripts can tell it apart from a clean run (0) and a failure (1).</li>
+<li>The other 11 files came out byte-identical to the originals.</li>
+<li>What decoded of the damaged file was saved as <code>docs/part04.txt.damaged</code>, 526,618 bytes, never under its own name. Its first 526,284 bytes match the original. The bytes after that came out of the damaged data and are wrong, as in 7-Zip's copy.</li>
+<li>The same list was saved as <code>hatchzip-damaged-entries.txt</code> in the output folder.</li>
+</ul>
+<p>This cannot be undone. Extracting in place removes the damaged file's data from the archive like every other file's, so afterwards no other tool can try it and <code>restore</code> cannot bring it back. That is why the flag is never applied unasked. To keep the archive as it is, add <code>--keep-archive</code>, which needs room for the archive and the files at once.</p>
+<p><code>--skip-damaged</code> also works for 7z and RAR archives, with limits. In a solid 7z block, damage that stops the decoder loses the files after it in that block. Solid RARs and most encrypted archives are refused, and compressed tarballs such as <code>.tar.gz</code> are checked whole before anything is extracted, so damage there stops the run with the archive untouched. The <a href="https://github.com/xevrion/hatchzip#damaged-entries">README's section on damaged entries</a> lists what is covered.</p>
+</section>
+
+<section aria-labelledby="salvage">
+<h2 id="salvage">What if the download stopped partway?</h2>
+<p>A ZIP keeps its index, the central directory, at the very end, so a download that stops early loses the index first, though most of the files are in it. The test was the same 12-file archive cut to its first 6,500,000 of 9,240,519 bytes, which ends partway through the ninth file. unzip found nothing to extract:</p>
+<pre><code>$ unzip download.zip
+Archive:  download.zip
+  End-of-central-directory signature not found.  Either this file is not
+  a zipfile, or it constitutes one disk of a multi-part archive.  In the
+  latter case the central directory and zipfile comment will be found on
+  the last disk(s) of this archive.
+unzip:  cannot find zipfile directory in one of download.zip or
+        download.zip.zip, and cannot find download.zip.ZIP, period.</code></pre>
+<p>It exited with status 9. 7-Zip read the file from the front and extracted what it found, with status 2:</p>
+<pre><code>$ 7zz x download.zip
+...
+Extracting archive: download.zip
+
+ERRORS:
+Unexpected end of archive
+
+--
+Path = download.zip
+Type = zip
+ERRORS:
+Unexpected end of archive
+Physical Size = 6500000
+Characteristics = Local
+
+ERROR: Data Error : docs/part09.txt
+
+Sub items Errors: 1
+
+Archives with Errors: 1
+
+Open Errors: 1
+
+Sub items Errors: 1</code></pre>
+<p>It wrote files 1 to 8 whole, and <code>docs/part09.txt</code> at 447,558 of its 1,013,158 bytes, again under its own name. HatchZip refuses the file and points to <code>--salvage</code>:</p>
+<pre><code>$ hatchzip extract download.zip -y
+error: this ZIP archive has no index HatchZip can read: it may be cut short, like a download that stopped early. `hatchzip extract --salvage` recovers the entries that are complete without modifying it: invalid Zip archive: Could not find EOCD
+
+$ hatchzip extract download.zip --salvage --keep-free 5M
+Salvaged 8 files (8.1 MB) and 1 folder into /Volumes/hzdamage/download.
+1 entry could not be salvaged:
+  docs/part09.txt (at byte 6159847): the archive ends inside it
+The archive ends at byte 6500000 without its index (central directory), so entries stored after that point are not in the file.
+This list is also in /Volumes/hzdamage/download/hatchzip-damaged-entries.txt.
+The archive was not modified.</code></pre>
+<ul>
+<li>It exited with status 6. Files 1 to 8 came out byte-identical to the originals, and the archive was byte-identical to before the run.</li>
+<li>Nothing of <code>part09.txt</code> was written. <code>--salvage</code> writes a file only when its header, its name and all its data are in the archive and its CRC-32 checksum matches.</li>
+<li>Files stored after the cut, 10 to 12 here, are not in the download at all, and no tool can get them back. The message says so, since the missing index was the only list of their names.</li>
+</ul>
+<p><code>--salvage</code> works for ZIP files only, stored or deflated, and reads one file: the parts of a split set are not joined. It also helps when the index is there but damaged.</p>
+</section>
+
+<section aria-labelledby="before">
+<h2 id="before">How can I find out before extracting?</h2>
+<ul>
+<li><code>hatchzip test archive.zip</code> reads every file and checks it, changing nothing. <code>unzip -t</code> and <code>7zz t</code> do the same.</li>
+<li><code>--verify-first</code> reads the whole archive and checks every file's checksum before an extraction in place deletes anything. With <code>--skip-damaged</code>, it lists the damaged files before the confirmation.</li>
+<li>When the download page lists a SHA-256, <code>--sha256 &lt;hex&gt;</code> stops before anything is changed unless the archive matches it.</li>
+</ul>
+</section>
+
+<section aria-labelledby="measured">
+<h2 id="measured">Measured: unzip, 7-Zip and HatchZip on a damaged and a cut-off ZIP</h2>
+<p>Checked 2026-12-12. Method: 12 files of 1,013,158 bytes each, base64 text of random bytes, were packed into a 9,240,519-byte ZIP with Info-ZIP Zip 3.0. For the damaged archive, 2,048 bytes in the middle of the fourth file's compressed data were overwritten with random bytes. For the cut-off one, the archive was cut to its first 6,500,000 bytes. HatchZip ran on a 50 MB APFS disk image made with <code>hdiutil create -size 50m</code>. Every extracted file was compared with its original with <code>cmp</code>.</p>
+<table class="stack">
+<thead>
+<tr><th scope="col">Tool</th><th scope="col">Archive</th><th scope="col">Result</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><code>unzip</code> 6.00</th><td data-label="Archive">Damaged file</td><td data-label="Result">11 of 12 files whole, the damaged one cut short under its own name, exit status 2</td></tr>
+<tr><th scope="row">7-Zip 26.05</th><td data-label="Archive">Damaged file</td><td data-label="Result">11 of 12 files whole, the damaged one under its own name with wrong bytes at its end, exit status 2</td></tr>
+<tr><th scope="row">HatchZip</th><td data-label="Archive">Damaged file</td><td data-label="Result">Stopped at the damaged file, exit status 1; <code>restore</code> gave back a 4-file archive</td></tr>
+<tr><th scope="row">HatchZip <code>--skip-damaged</code></th><td data-label="Archive">Damaged file</td><td data-label="Result">11 of 12 files whole, the damaged one saved as <code>part04.txt.damaged</code>, archive removed, exit status 6</td></tr>
+<tr><th scope="row"><code>unzip</code> 6.00</th><td data-label="Archive">Cut off</td><td data-label="Result">Nothing extracted, exit status 9</td></tr>
+<tr><th scope="row">7-Zip 26.05</th><td data-label="Archive">Cut off</td><td data-label="Result">8 files whole, the ninth cut short under its own name, exit status 2</td></tr>
+<tr><th scope="row">HatchZip <code>--salvage</code></th><td data-label="Archive">Cut off</td><td data-label="Result">8 files whole, the ninth listed as not salvaged, archive unchanged, exit status 6</td></tr>
+</tbody>
+</table>
+<p>7-Zip's version banner and scan lines are shown as <code>...</code>, and so are unzip's lines for files 6 to 11. unzip writes its error lines to standard error, so in a saved log they can land in a different place than on a terminal.</p>
+<p class="note">macOS 27.0, Apple M6. unzip 6.00 and Zip 3.0 are the versions macOS ships; 7-Zip 26.05 (<code>7zz</code>) came from Homebrew. HatchZip was built from its main branch on 2026-12-12 and reports version 0.1.14. The test archives and the disk image were deleted afterwards.</p>
+</section>
+
+<section aria-labelledby="sources">
+<h2 id="sources">Sources</h2>
+<p class="note">Checked 2026-12-12.</p>
+<ul>
+<li>The <code>unzip</code> manual page on macOS 27.0 (UnZip 6.00): exit statuses 2 and 9.</li>
+<li>HatchZip's README: <a href="https://github.com/xevrion/hatchzip#damaged-entries">Damaged entries</a>, <a href="https://github.com/xevrion/hatchzip#salvage-a-cut-off-zip">Salvage a cut-off ZIP</a>, <a href="https://github.com/xevrion/hatchzip#stop-for-good">Stop for good</a> and <a href="https://github.com/xevrion/hatchzip#exit-status">Exit status</a>.</li>
+<li>The messages above, from running unzip 6.00, 7-Zip 26.05 and HatchZip on the test archives, as described in the test.</li>
+</ul>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">Related guides</h2>
+<ul>
+<li><a href="space.html">How much space do I need to extract this?</a></li>
+<li><a href="unzip-disk-full.html">unzip "write error (disk full?)" on Linux and macOS: causes and fixes</a></li>
+<li><a href="not-enough-space-to-extract.html">How to extract a ZIP, RAR or 7z without enough disk space</a></li>
+<li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
+</ul>
+</section>
+<p class="note support">HatchZip is free. If this guide helped, <a href="sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">support it</a>.</p>
+</main>
+
+<footer>
+<p>HatchZip is licensed under <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a>. <a href="https://github.com/xevrion/hatchzip">Source on GitHub</a>. <a href="verify.html">Verify your download</a>. <a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a>.</p>
+<p>Made by <a href="https://xevrion.dev">Yash Bavadiya</a> (<a href="https://x.com/xevrion_the1">@xevrion_the1</a>).</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>

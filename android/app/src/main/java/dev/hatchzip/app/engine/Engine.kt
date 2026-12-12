@@ -84,8 +84,27 @@ sealed interface EngineResult<out T> {
     data class Err(val error: EngineError) : EngineResult<Nothing>
 }
 
-/** The core's English message, with a kind the app can act on without reading it. */
-data class EngineError(val kind: ErrorKind, val message: String)
+/**
+ * The core's English message, with a kind the app can act on without reading
+ * it, and for some errors a [detail] the app says in its own language.
+ */
+data class EngineError(val kind: ErrorKind, val message: String, val detail: ErrorDetail? = null)
+
+/** The bridge's typed detail codes (`Detail` in crates/android). */
+sealed interface ErrorDetail {
+    /** [more]: the bytes missing, when known. */
+    data class NoSpace(val more: Long?) : ErrorDetail
+    data object PasswordNeeded : ErrorDetail
+    data object WrongPassword : ErrorDetail
+    /** [name]: the file name of the part that is not there. */
+    data class MissingPart(val name: String) : ErrorDetail
+    /** Damaged, or not an archive at all. */
+    data object Damaged : ErrorDetail
+    data object RefusedName : ErrorDetail
+    data object Unsupported : ErrorDetail
+    /** The bridge sent a kind this app doesn't know: its English is shown alone. */
+    data object UnknownKind : ErrorDetail
+}
 
 enum class ErrorKind {
     /** A pipe, a cached copy or a read-only document: "Copy the archive to this phone first". */

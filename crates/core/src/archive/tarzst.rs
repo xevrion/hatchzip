@@ -64,6 +64,21 @@ struct Frame {
     dictionary: Option<u32>,
 }
 
+/// The next step for a damaged or truncated stream. `hatchzip check` can't
+/// say more, as it stops at the same structure error. The zstd tool decodes
+/// frame by frame and tar extracts each entry as it arrives, so from an
+/// untouched copy that pipe keeps the entries before the damage.
+const DAMAGED_NEXT: &str = "copy or download the archive again. From a copy HatchZip has \
+                            not extracted from, `zstd -dc ARCHIVE | tar -x` recovers the files \
+                            before the damage";
+
+/// An error about damage in the stream's structure, with [`DAMAGED_NEXT`].
+macro_rules! damaged {
+    ($($arg:tt)*) => {
+        anyhow::anyhow!("{}. To get the files, {}", format_args!($($arg)*), DAMAGED_NEXT)
+    };
+}
+
 /// Reads every frame from `from` (0 for the whole archive, or a resumed
 /// run's frame start) to the end, skipping skippable frames. Damage here is
 /// found before anything is touched.
@@ -71,7 +86,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
     fn taken<R: Read + Seek>(reader: &mut R, at: u64, buf: &mut [u8]) -> Result<()> {
         reader.seek(SeekFrom::Start(at))?;
         reader.read_exact(buf).map_err(|e| {
-            anyhow::anyhow!("the archive is shorter than its zstd frame says; it is damaged: {e}")
+            damaged!("the archive is shorter than its zstd frame says; it is damaged: {e}")
         })
     }
 
@@ -94,10 +109,10 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
     let mut frames = Vec::new();
     while at < len {
         if len - at < 4 {
-            bail!(
+            return Err(damaged!(
                 "the archive ends {} bytes into a zstd frame header; it is truncated",
                 len - at
-            );
+            ));
         }
         let magic = u32_at(reader, at)?;
         if magic & 0xFFFF_FFF0 == SKIPPABLE_MAGIC {
@@ -108,14 +123,16 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
                 );
             }
             if len - at < 8 {
-                bail!("the archive ends inside a skippable zstd frame; it is truncated");
+                return Err(damaged!(
+                    "the archive ends inside a skippable zstd frame; it is truncated"
+                ));
             }
             let size = u64::from(u32_at(reader, at + 4)?);
             at = at
                 .checked_add(8 + size)
                 .filter(|end| *end <= len)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    damaged!(
                         "a skippable zstd frame says it holds {size} bytes, more than the \
                          archive has; it is truncated"
                     )
@@ -129,10 +146,14 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
                      will not be modified"
                 );
             }
-            bail!("the bytes at offset {at} are not a zstd frame header; the archive is damaged");
+            return Err(damaged!(
+                "the bytes at offset {at} are not a zstd frame header; the archive is damaged"
+            ));
         }
         if len - at < 5 {
-            bail!("the archive ends inside a zstd frame header; it is truncated");
+            return Err(damaged!(
+                "the archive ends inside a zstd frame header; it is truncated"
+            ));
         }
 
         let mut header = [0u8; 14];
@@ -140,7 +161,9 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
         taken(reader, at + 4, &mut header[..n])?;
         let descriptor = header[0];
         if descriptor & 0x18 != 0 {
-            bail!("a zstd frame header sets a reserved bit; the archive is damaged");
+            return Err(damaged!(
+                "a zstd frame header sets a reserved bit; the archive is damaged"
+            ));
         }
         let single = descriptor & 0x20 != 0;
         let checksum = descriptor & 0x04 != 0;
@@ -158,7 +181,9 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
             0 // Filled in from the content size below.
         } else {
             if n < 2 {
-                bail!("the archive ends inside a zstd frame header; it is truncated");
+                return Err(damaged!(
+                    "the archive ends inside a zstd frame header; it is truncated"
+                ));
             }
             let wd = header[1];
             pos += 1;
@@ -184,7 +209,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
         };
         let window = if single {
             content.ok_or_else(|| {
-                anyhow::anyhow!("a zstd frame declares a single segment but no content size")
+                damaged!("a zstd frame declares a single segment but no content size")
             })?
         } else {
             window
@@ -192,7 +217,9 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
 
         loop {
             if pos + 3 > len {
-                bail!("the archive ends inside a zstd frame; it is truncated");
+                return Err(damaged!(
+                    "the archive ends inside a zstd frame; it is truncated"
+                ));
             }
             let mut h = [0u8; 3];
             taken(reader, pos, &mut h)?;
@@ -204,13 +231,17 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
             let data = match kind {
                 0 | 2 => size,
                 1 => 1,
-                _ => bail!("a zstd frame uses a reserved block type; the archive is damaged"),
+                _ => {
+                    return Err(damaged!(
+                        "a zstd frame uses a reserved block type; the archive is damaged"
+                    ));
+                }
             };
             pos = pos
                 .checked_add(data)
                 .filter(|end| *end <= len)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    damaged!(
                         "a zstd block says it holds {data} bytes, more than the archive has; it is \
                      truncated"
                     )
@@ -224,9 +255,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
                 .checked_add(4)
                 .filter(|end| *end <= len)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "the archive ends before a zstd frame's checksum; it is truncated"
-                    )
+                    damaged!("the archive ends before a zstd frame's checksum; it is truncated")
                 })?;
         }
         frames.push(Frame {
@@ -1167,9 +1196,14 @@ mod tests {
     fn bad_magic_and_truncation_are_refused() {
         let err = refused("bad_magic");
         assert!(err.contains("zstd frame"), "got: {err}");
+        assert!(err.contains("`zstd -dc ARCHIVE | tar -x`"), "got: {err}");
         let err = refused("truncated");
         assert!(
             err.contains("shorter") || err.contains("truncated") || err.contains("ends"),
+            "got: {err}"
+        );
+        assert!(
+            err.contains("copy or download the archive again"),
             "got: {err}"
         );
     }

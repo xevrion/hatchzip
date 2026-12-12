@@ -519,4 +519,75 @@ mod tests {
         assert_eq!(detect(&[&ambiguous]), Cp437);
         assert_eq!(detect(&[]), Cp437);
     }
+
+    /// Detection reads every name of an archive together, so the order the
+    /// central directory lists them in never changes the answer.
+    fn detect_both_ways(names: &[&[u8]]) -> NameEncoding {
+        let found = detect(names);
+        let mut reversed = names.to_vec();
+        reversed.reverse();
+        assert_eq!(detect(&reversed), found, "order changed the answer");
+        assert_eq!(detect(names), found, "a second look changed the answer");
+        found
+    }
+
+    #[test]
+    fn empty_names_stay_cp437() {
+        assert_eq!(detect_both_ways(&[]), Cp437);
+        assert_eq!(detect_both_ways(&[b""]), Cp437);
+        assert_eq!(detect_both_ways(&[b"", b"", b""]), Cp437);
+    }
+
+    #[test]
+    fn ascii_names_stay_cp437() {
+        // Every candidate decodes ASCII as itself, and with nothing outside
+        // it there is nothing to go on.
+        assert_eq!(
+            detect_both_ways(&[b"readme.txt", b"src/main.rs", b"Docs/Guide v2 (final).pdf"]),
+            Cp437
+        );
+        assert_eq!(detect_both_ways(&[b"~$tmp\\a b.txt"]), Cp437);
+    }
+
+    #[test]
+    fn utf8_names_without_the_flag_stay_cp437() {
+        // UTF-8 is not one of the candidates. Its bytes are invalid in the
+        // double-byte encodings or read as unlikely characters there, so
+        // none of them is chosen, alone or beside a name really in CP932.
+        let jp = "日本語ファイル.txt".as_bytes();
+        let zh = "中文文件.txt".as_bytes();
+        assert_eq!(detect_both_ways(&[jp, "資料/説明書.pdf".as_bytes()]), Cp437);
+        assert_eq!(detect_both_ways(&[zh]), Cp437);
+        let sjis = encode(encoding_rs::SHIFT_JIS, "資料/説明書.pdf");
+        assert_eq!(detect_both_ways(&[jp, &sjis]), Cp437);
+        assert_eq!(detect_both_ways(&[zh, b"readme.txt", &sjis]), Cp437);
+    }
+
+    #[test]
+    fn shift_jis_and_gbk_close_together_stay_cp437() {
+        // Lead bytes 0xE4 to 0xE6 with trail bytes from 0xA1 are level 2
+        // kanji in Shift-JIS and GB2312 hanzi in GBK; 0x88A0 is a level 1
+        // kanji in Shift-JIS and one of GBK's additions. The ASCII between
+        // them keeps CP866 from reading the bytes as Russian words.
+        // GBK scores 0.75 and Shift-JIS 0.625, inside the lead GBK needs.
+        let near = b"x\xe4\xa1x\xe5\xa2x\xe6\xa3x\x88\xa0x.txt";
+        assert_eq!(
+            score(Gbk, &[near]).unwrap().score(),
+            0.75,
+            "GBK must be strong on its own for this to test the tie"
+        );
+        assert!(
+            score(Gbk, &[near]).unwrap().score() - score(Cp932, &[near]).unwrap().score()
+                < LEAD_OVER_OTHERS
+        );
+        assert_eq!(detect_both_ways(&[near]), Cp437);
+        // Without the Shift-JIS kanji GBK leads by 0.5 and is chosen.
+        let clear = b"x\xe4\xa1x\xe5\xa2x\xe6\xa3x.txt";
+        assert_eq!(detect_both_ways(&[clear]), Gbk);
+        // And split over two names the tie is the same.
+        assert_eq!(
+            detect_both_ways(&[&b"x\xe4\xa1x\xe5\xa2x.txt"[..], b"x\xe6\xa3x\x88\xa0x.txt"]),
+            Cp437
+        );
+    }
 }

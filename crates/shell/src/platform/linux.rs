@@ -735,3 +735,259 @@ fn thunar_text(dirs: &Dirs) -> Option<String> {
         .ok()
         .filter(|xml| parse_uca(xml).is_some_and(|uca| uca.actions.iter().any(|(_, ours)| *ours)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs(tmp: &Path) -> Dirs {
+        Dirs {
+            data: tmp.join("data"),
+            config: tmp.join("config"),
+            system_config: vec![tmp.join("xdg")],
+        }
+    }
+
+    /// The text of each element named `name`, with XML's references undone.
+    fn texts(xml: &str, name: &str) -> Vec<String> {
+        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+        xml.split(&open)
+            .skip(1)
+            .map(|s| {
+                s[..s.find(&close).unwrap()]
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&")
+            })
+            .collect()
+    }
+
+    fn ours(uca: &Uca) -> usize {
+        uca.actions.iter().filter(|(_, ours)| *ours).count()
+    }
+
+    #[test]
+    fn uca_parser_finds_the_root_and_only_hatchzips_actions() {
+        let xml = "\u{feff}<?xml version=\"1.0\"?>\n<!DOCTYPE actions [<!ENTITY x \"y\">]>\n\
+                   <!-- </actions> <action><unique-id>hatchzip-x</unique-id></action> -->\n\
+                   <actions>\n\
+                   <action><unique-id>1-1</unique-id>\
+                   <command>hatchzip-gui &amp;&#38;&#x26; <![CDATA[ </action> & ]]></command></action>\n\
+                   <action><unique-id> hatchzip-test </unique-id></action>\n\
+                   <action><name>no id of its own</name></action>\n\
+                   <action><x><unique-id>hatchzip-nested</unique-id></x><unique-id>2-2</unique-id></action>\n\
+                   <action><unique-id>3-3</unique-id><x><unique-id>hatchzip-after</unique-id></x></action>\n\
+                   <action/>\n\
+                   <other><action><unique-id>hatchzip-deep</unique-id></action></other>\n\
+                   </actions>\n";
+        let uca = parse_uca(xml).unwrap();
+        assert!(!uca.self_closing);
+        assert!(xml[uca.root_open.clone()] == *"<actions>");
+        assert!(xml[uca.root_close..].starts_with("</actions>\n"));
+        // Six direct children named `action`; the one under `<other>` and
+        // the one in the comment are not.
+        let found: Vec<_> = uca.actions.iter().map(|(_, o)| *o).collect();
+        assert_eq!(found, [false, true, false, false, false, false]);
+        for (r, _) in &uca.actions {
+            assert!(xml[r.clone()].starts_with("<action"));
+            assert!(xml[r.clone()].ends_with("</action>") || xml[r.clone()].ends_with("/>"));
+        }
+
+        let uca = parse_uca("<actions/>").unwrap();
+        assert!(uca.self_closing && uca.actions.is_empty());
+        assert_eq!(uca.root_close, "<actions/>".len());
+    }
+
+    #[test]
+    fn uca_parser_refuses_what_thunar_would_drop() {
+        for bad in [
+            "",
+            "text <actions></actions>",
+            "<actions></actions> text",
+            "<actions></actions><actions></actions>",
+            "<other></other>",
+            "<actions><action></actions>",
+            "<actions></action></actions>",
+            "<actions>a & b</actions>",
+            "<actions>&nbsp;</actions>",
+            "<actions>&#;</actions>",
+            "<actions>&#xzz;</actions>",
+            "<actions a=\"&\"></actions>",
+            "<actions><!-- never closed </actions>",
+            "<![CDATA[x]]><actions></actions>",
+            "<actions></actions><!DOCTYPE actions>",
+            "<actions><action</actions>",
+            "<actions><></actions>",
+        ] {
+            assert!(parse_uca(bad).is_none(), "{bad:?}");
+        }
+        assert!(entities_ok("&amp;&lt;&gt;&quot;&apos;&#9;&#x1F;"));
+        assert_eq!(tag_len("<a b=\"x>y\">z"), Some(11));
+        assert_eq!(tag_len("<a b='>'>"), Some(9));
+        assert_eq!(tag_len("<a <b>"), None);
+        assert_eq!(doctype_len("<!DOCTYPE a [<!ENTITY b \">\">]>x"), Some(30));
+        assert_eq!(doctype_len("<!DOCTYPE a>x"), Some(12));
+    }
+
+    /// Taking HatchZip's actions out leaves every other byte, including the
+    /// user's spacing and an action on the same line as one of HatchZip's.
+    #[test]
+    fn removing_hatchzips_actions_keeps_every_other_byte() {
+        let mine = "<actions>\n\t<action><unique-id>1-1</unique-id></action>\n</actions>\n";
+        let with = "<actions>\n\t<action><unique-id>1-1</unique-id></action>\n\
+                    \t<action><unique-id>hatchzip-a</unique-id></action>\n\
+                    <action><unique-id>hatchzip-b</unique-id></action>\n</actions>\n";
+        assert_eq!(thunar_without_ours(with, &parse_uca(with).unwrap()), mine);
+        let inline = "<actions><action><unique-id>hatchzip-a</unique-id></action>\
+                      <action><unique-id>1-1</unique-id></action></actions>";
+        assert_eq!(
+            thunar_without_ours(inline, &parse_uca(inline).unwrap()),
+            "<actions><action><unique-id>1-1</unique-id></action></actions>"
+        );
+    }
+
+    #[test]
+    fn fingerprints_ignore_what_thunar_rewrites() {
+        let a = action_fingerprint(
+            "<action><icon></icon><name>N</name><name xml:lang=\"de\">D</name>\
+             <unique-id>1-1</unique-id><range/><command>c</command><directories/></action>",
+        );
+        let b = action_fingerprint(
+            "<action>\n  <command>c</command>\n  <name>N</name>\n  <unique-id>9-9</unique-id>\
+             \n  <range></range>\n  <directories/>\n</action>",
+        );
+        assert_eq!(a, b);
+        assert_ne!(
+            a,
+            action_fingerprint("<action><name>N</name><command>c</command></action>"),
+            "a flag counts by being there"
+        );
+    }
+
+    #[test]
+    fn paths_are_escaped_for_xml() {
+        assert_eq!(
+            xml_escape("a&b<c>\"d'e&amp;"),
+            "a&amp;b&lt;c&gt;&quot;d'e&amp;amp;"
+        );
+        let gui = Path::new("/opt/a&b <c>/\"d\" 'e' 100%/hatchzip-gui");
+        let xml = thunar_actions(gui);
+        let doc = format!("<actions>\n{xml}</actions>\n");
+        let uca = parse_uca(&doc).unwrap();
+        assert_eq!(ours(&uca), ACTIONS.len() + 1);
+        let program = "'/opt/a&b <c>/\"d\" '\\''e'\\'' 100%%/hatchzip-gui'";
+        let mut want: Vec<_> = ACTIONS
+            .iter()
+            .map(|a| format!("{program} {} %F", a.flag))
+            .collect();
+        want.push(format!("{program} {} %F", PACK.flag));
+        assert_eq!(texts(&doc, "command"), want);
+        let mut names: Vec<_> = ACTIONS.iter().map(|a| a.label.to_owned()).collect();
+        names.push(PACK.label.to_owned());
+        assert_eq!(texts(&doc, "name"), names);
+    }
+
+    /// Every menu file is written whole each time, and Thunar's file gets
+    /// HatchZip's actions once whatever was there.
+    #[test]
+    fn a_second_register_duplicates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        let gui = Path::new("/opt/a&b <c>/hatchzip-gui");
+        let mut files = vec![kde_file(&dirs), kde_pack_file(&dirs), thunar_file(&dirs)];
+        files.extend(ACTIONS.iter().map(|a| nemo_file(&dirs, a.id)));
+        files.push(nemo_file(&dirs, PACK.id));
+
+        register(&dirs, gui).unwrap();
+        let first: Vec<_> = files
+            .iter()
+            .map(|f| fs::read_to_string(f).unwrap())
+            .collect();
+        register(&dirs, gui).unwrap();
+        let second: Vec<_> = files
+            .iter()
+            .map(|f| fs::read_to_string(f).unwrap())
+            .collect();
+        assert_eq!(first, second);
+
+        let kde = &second[0];
+        for a in ACTIONS {
+            let section = format!("[Desktop Action {}]\n", a.id);
+            assert_eq!(kde.matches(&section).count(), 1, "{}", a.id);
+        }
+        assert!(kde.contains("Exec=\"/opt/a&b <c>/hatchzip-gui\" --extract-here %F\n"));
+        assert_eq!(
+            fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let nemo = fs::read_to_string(nemo_file(&dirs, "test")).unwrap();
+        assert!(nemo.contains("\nName=Test archive with HatchZip\n"));
+        assert!(nemo.contains("\nExec=\"/opt/a&b <c>/hatchzip-gui\" --test %F\n"));
+        assert!(nemo.contains(&format!("\nExtensions={};\n", EXTENSIONS.join(";"))));
+        let nemo_pack = fs::read_to_string(nemo_file(&dirs, PACK.id)).unwrap();
+        assert!(nemo_pack.contains("\nExtensions=dir;\n"));
+
+        let uca = parse_uca(&second[2]).unwrap();
+        assert_eq!(ours(&uca), ACTIONS.len() + 1);
+        for a in ACTIONS.iter().chain([&PACK]) {
+            let id = format!("<unique-id>hatchzip-{}</unique-id>", a.id);
+            assert_eq!(second[2].matches(&id).count(), 1, "{}", a.id);
+        }
+        assert!(is_registered(&dirs));
+    }
+
+    /// Unregister takes out only the actions whose own id is HatchZip's:
+    /// not a user action that mentions HatchZip elsewhere, nor one in a
+    /// comment.
+    #[test]
+    fn unregister_leaves_the_users_actions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        let gui = Path::new("/usr/bin/hatchzip-gui");
+        let mine = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                    <!-- <action><unique-id>hatchzip-test</unique-id></action> -->\n<actions>\n\
+                    <action>\n\t<name>Mine &amp; yours</name>\n\t<unique-id>1-1</unique-id>\n\
+                    \t<command>hatchzip-gui --test %F</command>\n\
+                    \t<description>hatchzip-test</description>\n</action>\n\
+                    <action>\n\t<name>Deeper</name>\n\
+                    \t<unique-id>2-2</unique-id>\n\t<x><unique-id>hatchzip-test</unique-id></x>\n\
+                    </action>\n</actions>\n";
+        fs::create_dir_all(thunar_file(&dirs).parent().unwrap()).unwrap();
+        fs::write(thunar_file(&dirs), mine).unwrap();
+
+        register(&dirs, gui).unwrap();
+        let text = fs::read_to_string(thunar_file(&dirs)).unwrap();
+        assert!(text.starts_with(&mine[..mine.len() - "</actions>\n".len()]));
+        assert_eq!(ours(&parse_uca(&text).unwrap()), ACTIONS.len() + 1);
+        assert!(!thunar_created_mark(&dirs).exists());
+
+        assert!(unregister(&dirs).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(thunar_file(&dirs)).unwrap(), mine);
+        assert!(!kde_file(&dirs).exists() && !kde_pack_file(&dirs).exists());
+        assert!(!nemo_file(&dirs, PACK.id).exists());
+        assert!(!is_registered(&dirs));
+        // A second unregister changes nothing.
+        assert!(unregister(&dirs).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(thunar_file(&dirs)).unwrap(), mine);
+    }
+
+    /// A user file that is only `<actions/>` hides the system's actions on
+    /// purpose, and stays an actions file once HatchZip's are gone.
+    #[test]
+    fn a_self_closing_root_is_opened_and_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        fs::create_dir_all(thunar_file(&dirs).parent().unwrap()).unwrap();
+        fs::write(thunar_file(&dirs), "<actions />\n").unwrap();
+        register(&dirs, Path::new("/usr/bin/hatchzip-gui")).unwrap();
+        let text = fs::read_to_string(thunar_file(&dirs)).unwrap();
+        assert!(text.starts_with("<actions>\n  <action>"), "{text}");
+        assert!(text.ends_with("</actions>\n"), "{text}");
+        unregister(&dirs).unwrap();
+        let left = fs::read_to_string(thunar_file(&dirs)).unwrap();
+        let uca = parse_uca(&left).unwrap();
+        assert!(uca.actions.is_empty(), "{left}");
+    }
+}

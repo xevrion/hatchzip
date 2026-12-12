@@ -837,6 +837,24 @@ fn restore_killed_at_every_step_completes_on_the_next_run() {
     }
 }
 
+/// A batch of a restore that fills the disk is not taken back, since the
+/// folder may hold other files: the restore stops for want of space, as
+/// it did, rather than meeting its own files in the way, and the next run
+/// finishes (#424).
+#[test]
+fn a_restore_batch_that_fills_the_disk_stops_for_space() {
+    let t = tree();
+    // Two batches committed, the second one's sources not yet removed.
+    crashed(&t, "pack-after-journal", 1);
+    let stopped = restore(&t, &[("HATCHZIP_FULL_ABOVE", "1")]);
+    let said = format!("{}{}", text(&stopped.stdout), text(&stopped.stderr));
+    assert!(!stopped.status.success(), "{said}");
+    assert!(said.contains("not enough disk space to continue"), "{said}");
+    assert!(!said.contains("in the way"), "{said}");
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "after a full disk");
+}
+
 /// The file that is there while a pack runs is named after the archive, so
 /// a restore takes that name and the journal's too.
 #[test]

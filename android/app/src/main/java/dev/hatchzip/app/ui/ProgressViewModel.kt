@@ -16,7 +16,7 @@ data class ProgressState(
     val outputDir: String,
     val progress: Progress,
     val pausing: Boolean = false,
-    val message: String? = null,
+    val message: Message? = null,
 )
 
 /**

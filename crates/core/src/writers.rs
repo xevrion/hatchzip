@@ -765,6 +765,109 @@ mod tests {
     }
 
     #[test]
+    fn keep_failure_keeps_the_first_real_error() {
+        // A later real error doesn't replace the first.
+        let mut kept = None;
+        keep_failure(&mut kept, anyhow!("first"));
+        keep_failure(&mut kept, anyhow!("second"));
+        assert_eq!(format!("{:#}", kept.unwrap()), "first");
+        // A real error replaces a kept stand-in, and a stand-in after it
+        // doesn't take its place back.
+        let mut kept = None;
+        keep_failure(&mut kept, earlier(None));
+        keep_failure(&mut kept, anyhow!("real"));
+        keep_failure(&mut kept, earlier(Some(io::ErrorKind::StorageFull)));
+        let kept = kept.unwrap();
+        assert!(!stands_in(&kept));
+        assert_eq!(format!("{kept:#}"), "real");
+    }
+
+    #[test]
+    fn writer_counts_are_capped() {
+        let out = Path::new(".");
+        assert_eq!(Writers::Off.width(out), 0);
+        assert_eq!(Writers::Count(2).width(out), 2);
+        assert_eq!(Writers::Count(MAX_WRITERS).width(out), MAX_WRITERS);
+        // Only the command line refuses more than the cap; a count built
+        // in code is cut down to it.
+        assert_eq!(Writers::Count(MAX_WRITERS + 1).width(out), MAX_WRITERS);
+        assert_eq!(Writers::Count(usize::MAX).width(out), MAX_WRITERS);
+        // The threshold the phones were measured at: 1 MiB files gained
+        // from writers, 100 byte ones lost.
+        assert_eq!(MIN_SIZE, 1 << 20);
+    }
+
+    /// A file in a shared folder whose writer fails at its last step, after
+    /// `done`: another file is at its name, and is not written over.
+    fn in_the_way(dir: &Path) -> (Item, PathBuf, PathBuf) {
+        let dest = dir.join("big.bin");
+        fs::write(&dest, b"the person's").unwrap();
+        let part = dir.join("big.bin.hatchzip-part");
+        let item = Item {
+            path: PathBuf::from("big.bin"),
+            size: MIN_SIZE,
+            kind: Kind::File,
+            mode: None,
+            mtime: None,
+        };
+        (item, dest, part)
+    }
+
+    fn assert_in_the_way(e: &anyhow::Error, dest: &Path) {
+        assert!(!stands_in(e), "{e:#}");
+        let found = e.chain().find_map(|c| c.downcast_ref::<engine::InTheWay>());
+        assert_eq!(found.map(|w| w.0.as_path()), Some(dest), "{e:#}");
+        assert!(
+            format!("{e:#}").starts_with("extracting 'big.bin': "),
+            "{e:#}"
+        );
+        assert_eq!(fs::read(dest).unwrap(), b"the person's");
+    }
+
+    /// A body that never meets the writer's failure gets it from `run`, as
+    /// the writer met it, with the entry it happened to.
+    #[test]
+    fn run_returns_a_writer_failure_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (item, dest, part) = in_the_way(dir.path());
+        let ran = run(2, Unflushed::default(), &|_| {}, |pool| {
+            let mut file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
+            file.send(vec![7; 16])?;
+            file.done()?.wait();
+            Ok(())
+        });
+        assert_in_the_way(&ran.unwrap_err(), &dest);
+    }
+
+    /// A body that stops with the stand-in for a writer's failure gives way
+    /// to the failure itself; one that stops with its own error keeps it.
+    #[test]
+    fn run_puts_the_failure_before_its_stand_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (item, dest, part) = in_the_way(dir.path());
+        let ran: Result<()> = run(2, Unflushed::default(), &|_| {}, |pool| {
+            let file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
+            file.done()?.wait();
+            // The next file is refused with a stand-in.
+            let next = pool.start(&item, &dest, &part, dir.path(), true, false, false);
+            let e = next.err().expect("a start after a failure is refused");
+            assert!(stands_in(&e), "{e:#}");
+            Err(e.context("extracting 'other.bin'"))
+        });
+        assert_in_the_way(&ran.unwrap_err(), &dest);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (item, dest, part) = in_the_way(dir.path());
+        let ran: Result<()> = run(2, Unflushed::default(), &|_| {}, |pool| {
+            pool.start(&item, &dest, &part, dir.path(), true, false, false)?
+                .done()?
+                .wait();
+            Err(anyhow!("the decoder's own error"))
+        });
+        assert_eq!(format!("{:#}", ran.unwrap_err()), "the decoder's own error");
+    }
+
+    #[test]
     fn writers_parse_from_the_command_line() {
         assert_eq!("auto".parse(), Ok(Writers::Auto));
         assert_eq!("off".parse(), Ok(Writers::Off));

@@ -878,13 +878,15 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
 
 /// Builds the [`NewIndex`] for the entries that start below `keep`, from
 /// the tail an earlier run saved. `hard_links` are tar links already cut off
-/// whose targets are still in the archive.
+/// whose targets are still in the archive. `password` is only used for a
+/// RAR with encrypted file names, whose end header is encrypted too.
 pub fn rebuild_index(
     format: &str,
     storage: &Storage,
     tail: Arc<Tail>,
     keep: u64,
     hard_links: &[(&Path, &Path)],
+    password: Option<&str>,
 ) -> Result<NewIndex> {
     if format == zip::SPLIT {
         let (append, new_last) = zip::rebuild_split_index(storage.parts(), &tail, keep)?;
@@ -903,9 +905,12 @@ pub fn rebuild_index(
         }
         // No index: the last volume left only needs its end header back.
         #[cfg(feature = "rar")]
-        RAR => (rar::closing(storage, keep)?, Vec::new()),
+        RAR => (rar::closing(storage, keep, password)?, Vec::new()),
         #[cfg(not(feature = "rar"))]
-        RAR => return Err(no_rar()),
+        RAR => {
+            let _ = password;
+            return Err(no_rar());
+        }
         other => bail!("unknown archive format '{other}' in the journal"),
     };
     Ok(NewIndex {

@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Linux 和 macOS 上 unzip 提示“write error (disk full?)”：原因与解决方法</title>
+<meta name="description" content="unzip 提示 write error (disk full?)，或者 tar 提示 No space left on device？磁盘必须同时容纳压缩包和解压出的文件。这里列出真实的提示信息、它们留下的文件，以及仍然能解压的方法。">
+<link rel="canonical" href="https://hatchzip.dev/zh-unzip-disk-full.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/unzip-disk-full.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-unzip-disk-full.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/unzip-disk-full.html">
+<meta property="og:url" content="https://hatchzip.dev/zh-unzip-disk-full.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Linux 和 macOS 上 unzip 提示“write error (disk full?)”：原因与解决方法">
+<meta property="og:description" content="解压时磁盘写满，unzip、bsdtar 和 GNU tar 会提示什么、留下什么，以及如何仍然完成解压，附在 50 MB 磁盘上的测试。">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip：解压超大压缩包，无需双倍磁盘空间。">
+<meta property="article:published_time" content="2026-12-12">
+<meta property="article:modified_time" content="2026-12-12">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"Linux 和 macOS 上 unzip 提示“write error (disk full?)”：原因与解决方法","description":"解压时磁盘写满，unzip、bsdtar 和 GNU tar 会提示什么、留下什么，以及如何仍然完成解压，附在 50 MB 磁盘上的测试。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-12","dateModified":"2026-12-12","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-unzip-disk-full.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"unzip 提示 write error (disk full?)","item":"https://hatchzip.dev/zh-unzip-disk-full.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<a class="skip-link" href="#main">跳至主要内容</a>
+<div class="page">
+<aside class="side">
+<a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="网站">
+<ul>
+<li><a href="zh.html">首页</a></li>
+<li><a href="zh.html#download">下载</a></li>
+</ul>
+<p class="label">指南</p>
+<ul>
+<li><a href="zh-space.html">解压需要多少空间</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">空间不足无法解压</a></li>
+<li><a href="zh-winrar-not-enough-space.html">WinRAR 空间不足</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 空间不足</a></li>
+<li><a href="zh-unzip-disk-full.html" aria-current="page">unzip 和 tar 空间不足</a></li>
+</ul>
+<p class="label">项目</p>
+<ul>
+<li><a href="verify.html">校验下载文件（英文）</a></li>
+<li><a href="android.html">Android 版进展（英文）</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">源代码</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">报告问题</a></li>
+</ul>
+<p class="label">语言</p>
+<ul>
+<li><a href="unzip-disk-full.html" lang="en" hreflang="en">English</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="面包屑导航">
+<ol>
+<li><a href="zh.html">HatchZip</a></li>
+<li aria-current="page">unzip 提示 write error (disk full?)</li>
+</ol>
+</nav>
+<h1>Linux 和 macOS 上 unzip 提示“write error (disk full?)”：原因与解决方法</h1>
+</header>
+<main id="main" tabindex="-1">
+<p class="answer">unzip 提示“write error (disk full?)”，说明它正在写入的磁盘在某个文件写到一半时空间用完了。unzip 和 tar 一样，在解压结束之前都会把压缩包留在磁盘上，所以磁盘必须同时容纳压缩包和所有解压出的文件。正在写入的那个文件会被截断。要仍然完成解压，先删除解压到一半的内容，然后解压到另一块磁盘、释放空间，或者就地解压，这样只需为解压出的文件留出空间。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-12-12">2026-12-12</time>。</p>
+
+<section aria-labelledby="unzip">
+<h2 id="unzip">“write error (disk full?)”是什么意思？</h2>
+<p>意思是向输出文件写入失败，unzip 推测原因是磁盘已满。下面是在 macOS 上，把一个 40.0 MB 的 ZIP 解压到只剩 11.7 MB 可用空间的磁盘时，unzip 6.00 的输出：</p>
+<pre><code>$ unzip photos.zip
+Archive:  photos.zip
+   creating: photos
+  inflating: photos/IMG_0008.raw
+  inflating: photos/IMG_0003.raw
+  inflating: photos/IMG_0002.raw
+/Volumes/hzfull/photos/IMG_0002.raw:  write error (disk full?).  Continue? (y/n/^C)
+warning:  /Volumes/hzfull/photos/IMG_0002.raw is probably truncated</code></pre>
+<ul>
+<li>unzip 停了下来，退出状态为 50。它的手册页对此的说明是“the disk is (or was) full during extraction”（解压期间磁盘已满或曾经满过）。</li>
+<li>第三个文件 <code>IMG_0002.raw</code> 只写入了 5,000,000 字节中的 131,072 字节。“is probably truncated”（可能已被截断）这条警告说的就是它。它之前的两个文件是完整的。</li>
+<li>“Continue?”是在问要不要继续解压下一个文件。回答 <kbd>y</kbd> 只会继续往同一块已满的磁盘写入，所以请回答 <kbd>n</kbd>，先释放空间。如果 unzip 在脚本中运行，没有终端可以回答，它就会停下来，就像这次一样。</li>
+</ul>
+<p>重试之前，请删除解压到一半的文件夹，以免留下一个看起来完好、实际被截断的文件。</p>
+</section>
+
+<section aria-labelledby="tar">
+<h2 id="tar">磁盘已满时，tar 和 bsdtar 会提示什么？</h2>
+<p>两者都会提示“No space left on device”，这是系统针对错误 <code>ENOSPC</code> 给出的文本。在 macOS 上，<code>tar</code> 就是 bsdtar（这里是 3.5.3，来自 libarchive 3.7.4）。下面是在同一块磁盘上解压同样文件的 <code>.tar.gz</code>：</p>
+<pre><code>$ tar -xzf photos.tar.gz
+photos/IMG_0002.raw: Write failed: No space left on device
+photos/IMG_0001.raw: Can't create 'photos/IMG_0001.raw': No space left on device
+photos/IMG_0005.raw: Can't create 'photos/IMG_0005.raw': No space left on device
+photos/IMG_0004.raw: Can't create 'photos/IMG_0004.raw': No space left on device
+photos/IMG_0006.raw: Can't create 'photos/IMG_0006.raw': No space left on device
+photos/IMG_0007.raw: Can't create 'photos/IMG_0007.raw': No space left on device
+bsdtar: Error exit delayed from previous errors.</code></pre>
+<p>在大多数 Linux 系统上，<code>tar</code> 是 GNU tar。在 macOS 上以 <code>gtar</code> 名称安装的 GNU tar 1.35，对同一个压缩包的输出如下：</p>
+<pre><code>$ gtar -xzf photos.tar.gz
+gtar: photos/IMG_0003.raw: Cannot write: No space left on device
+gtar: photos/IMG_0002.raw: Cannot write: No space left on device
+gtar: photos/IMG_0001.raw: Cannot open: No space left on device
+gtar: photos/IMG_0005.raw: Cannot open: No space left on device
+gtar: photos/IMG_0004.raw: Cannot open: No space left on device
+gtar: photos/IMG_0006.raw: Cannot open: No space left on device
+gtar: photos/IMG_0007.raw: Cannot open: No space left on device
+gtar: Exiting with failure status due to previous errors</code></pre>
+<p>与 unzip 不同，两者都不会在第一次失败时停下：它们会尝试剩下的每个文件，然后以错误退出（bsdtar 的退出状态为 1，GNU tar 为 2）。在 Linux 上，GNU tar 每行开头显示的名称是 <code>tar:</code>。两者都留下了被截断的文件：bsdtar 留下的 <code>IMG_0002.raw</code> 为 155,648 字节；GNU tar 留下的 <code>IMG_0003.raw</code> 为 4,941,312 字节，<code>IMG_0002.raw</code> 为 227,328 字节。重试之前，请删除输出文件夹。</p>
+</section>
+
+<section aria-labelledby="check">
+<h2 id="check">开始之前，怎样判断放不放得下？</h2>
+<p>把解压后的大小与你要解压到的磁盘的可用空间比较一下。</p>
+<ul>
+<li><code>df -h .</code> 会在 Avail 列显示当前文件夹所在磁盘的可用空间。</li>
+<li><code>unzip -l archive.zip</code> 会列出所有文件，最后一行是它们解压后的总大小。</li>
+<li>对于 tar 包，<code>tar -tvzf archive.tar.gz</code> 会列出每个文件及其大小。视频、照片或游戏数据用 gzip、xz 和 zstd 压缩后几乎不会变小，所以解压后的大小与压缩包的大小相差无几。</li>
+</ul>
+<p>如果压缩包在同一块磁盘上，这块磁盘除了压缩包之外，还需要有解压后大小那么多的可用空间。<code>hatchzip check archive.zip</code> 会读取压缩包的索引和可用空间，不做任何改动，并同时显示普通解压需要的空间和就地解压需要的空间。</p>
+</section>
+
+<section aria-labelledby="fixes">
+<h2 id="fixes">怎样仍然完成解压？</h2>
+<ul>
+<li>解压到另一块有足够空间的磁盘：<code>unzip archive.zip -d /path/on/other/disk</code>，或 <code>tar -xzf archive.tar.gz -C /path/on/other/disk</code>。压缩包留在原处，只有目标磁盘需要空间。</li>
+<li>释放磁盘空间。只有能释放出与解压后大小相当的空间时，这个方法才有效。</li>
+<li>就地解压。HatchZip 在压缩包中某一部分的文件安全写入之后，就把这一部分删除，因此磁盘只需容纳解压出的文件，再加一点余量；解压完成后，只剩下解压出的文件。它支持 ZIP、7z、tar、<code>.tar.gz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code>、<code>.tar.zst</code>、RAR 和分卷压缩包。<a href="zh.html#download">下载 HatchZip</a>，支持 Linux、macOS 和 Windows。</li>
+</ul>
+<p><a href="zh-not-enough-space-to-extract.html">磁盘空间不足时如何解压的指南</a>更详细地介绍了每种解决方法。</p>
+</section>
+
+<section aria-labelledby="measured">
+<h2 id="measured">实测：unzip、bsdtar、GNU tar 和 HatchZip 在 50 MB 磁盘上的表现</h2>
+<p>测试日期 2026-12-12。方法：8 个文件，每个文件 5,000,000 字节随机数据，共 40.0 MB，用 Info-ZIP Zip 3.0 打包成一个 40.0 MB 的 ZIP，再用 GNU tar 1.35 打包成一个 40.0 MB 的 <code>.tar.gz</code>。用 <code>hdiutil create -size 50m</code> 创建一个 50 MB 的 APFS 磁盘映像。每个压缩包分别单独复制到这块磁盘上，复制后剩余 11.7 MB 可用空间，并解压到同一块磁盘。</p>
+<table class="stack">
+<thead>
+<tr><th scope="col">工具</th><th scope="col">压缩包</th><th scope="col">结果</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><code>unzip</code> 6.00</th><td data-label="压缩包">ZIP</td><td data-label="结果">在写入 8 个文件中的第 3 个时停止：“write error (disk full?)”，退出状态 50</td></tr>
+<tr><th scope="row"><code>bsdtar</code> 3.5.3</th><td data-label="压缩包"><code>.tar.gz</code></td><td data-label="结果">8 个文件中 2 个完整、1 个被截断、5 个未创建：“No space left on device”，退出状态 1</td></tr>
+<tr><th scope="row">GNU <code>tar</code> 1.35</th><td data-label="压缩包"><code>.tar.gz</code></td><td data-label="结果">8 个文件中 1 个完整、2 个被截断、5 个未创建：“No space left on device”，退出状态 2</td></tr>
+<tr><th scope="row">HatchZip</th><td data-label="压缩包">ZIP</td><td data-label="结果">完成：8 个文件全部解压，每个都与原文件逐字节一致，压缩包已删除</td></tr>
+</tbody>
+</table>
+<p>下面是 HatchZip 的运行过程，预留空间降到了 5 MB，并用 <code>-y</code> 跳过确认提示：</p>
+<pre><code>$ hz extract photos.zip --keep-free 5M -y
+photos.zip  40.0 MB zip, 40.0 MB uncompressed in 9 entries
+  available                    11.7 MB
+  standard extraction needs    40.0 MB
+  required                     5.0 MB (+5.0 MB reserved)
+  available after              11.7 MB
+Extraction complete: 9 entries in /Volumes/hzfull/photos. The archive was removed.</code></pre>
+<ul>
+<li>“standard extraction needs”是 unzip 或 tar 在这里所需的空间：40.0 MB，是可用空间的三倍多。</li>
+<li>“required”是 HatchZip 在运行过程中任一时刻所需的最大可用空间，“available after”是完成后剩余的空间。</li>
+<li>这 9 个条目是 8 个文件和 <code>photos</code> 文件夹。</li>
+</ul>
+<p>HatchZip 默认保留 2 GB 可用空间，确保磁盘不会被完全占满。测试磁盘只有 50 MB，所以用 <code>--keep-free 5M</code> 降低了预留空间。<code>hz</code> 是 <code>hatchzip</code> 命令的简称。</p>
+<p class="note">macOS 27.0，Apple M6。unzip 6.00 和 Zip 3.0 是 macOS 自带的版本；GNU tar 1.35 来自 Homebrew。HatchZip 于 2026-12-12 从 main 分支构建，版本号显示为 0.1.14。磁盘映像在测试后已删除。</p>
+</section>
+
+<section aria-labelledby="fit">
+<h2 id="fit">HatchZip 能解决什么，不能解决什么</h2>
+<p>当压缩包和解压出的文件在同一块磁盘上，而磁盘放得下解压出的文件、却放不下两者时，HatchZip 能派上用场。</p>
+<p>以下情况它帮不上忙：</p>
+<ul>
+<li>磁盘连解压出的文件本身都放不下。这时只能换一块磁盘或更大的磁盘。</li>
+<li>压缩包是用 7-Zip 默认设置创建的 7z，这种压缩包可能是单个固实块；或者是用 <code>zstd</code> 命令创建的 <code>.tar.zst</code>，这种文件只有一个帧。HatchZip 只能在保留压缩包的情况下解压它们，因此需要完整的空间。<code>hatchzip check</code> 会事先告诉你。</li>
+<li>压缩包是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它。</li>
+<li>解压后还想保留压缩包。</li>
+</ul>
+<p>文件解压出来的同时，压缩包也会被用掉。如果下载的文件已损坏，损坏位置之前的文件能解压出来，但压缩包已经部分删除；对于无法重新下载的文件，可以使用 <code>--verify-first</code>，它会在删除任何内容之前先读取整个压缩包。</p>
+</section>
+
+<section aria-labelledby="sources">
+<h2 id="sources">资料来源</h2>
+<p class="note">核实于 2026-12-12。</p>
+<ul>
+<li>macOS 27.0 上的 <code>unzip</code> 手册页（UnZip 6.00）：退出状态 50。</li>
+<li>上文中的提示信息，来自在已满的磁盘上运行 unzip 6.00、bsdtar 3.5.3 和 GNU tar 1.35，测试方法如上所述。</li>
+</ul>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">相关指南</h2>
+<ul>
+<li><a href="zh-not-enough-space-to-extract.html">磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决方法</a></li>
+<li><a href="zh-space.html">解压需要多少空间？</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 提示磁盘空间不足：原因与解决方法</a></li>
+<li><a href="extract-damaged-archive.html" hreflang="en">如何解压损坏或未下载完整的压缩包（英文）</a></li>
+<li><a href="zh.html#download">下载 HatchZip</a>，支持 Windows、macOS 和 Linux</li>
+</ul>
+</section>
+<p class="note support">HatchZip 是免费的。如果这篇指南对你有帮助，欢迎<a href="zh-sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">支持它</a>。</p>
+</main>
+
+<footer>
+<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>。<a href="verify.html">校验你下载的文件（英文）</a>。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>。</p>
+<p>由 <a href="https://xevrion.dev">Yash Bavadiya</a>（<a href="https://x.com/xevrion_the1">@xevrion_the1</a>）开发。</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>
