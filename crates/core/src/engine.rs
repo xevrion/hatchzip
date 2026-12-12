@@ -5786,16 +5786,29 @@ fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
         bail!("simulated link folder flush failure");
     }
     platform::sync_batch(out).with_context(|| format!("flushing {}", out.display()))?;
-    if !platform::SYNC_EACH_FILE {
-        return Ok(());
-    }
     let dirs: BTreeSet<PathBuf> = links
         .iter()
         .flat_map(|link| link.path.ancestors().skip(1))
         .map(|dir| out.join(dir))
         .collect();
-    for dir in dirs {
-        fsutil::sync_dir(&dir)?;
+    // A folder on another mount below `out`, where a hard link falls back
+    // to a copy with `EXDEV`, is not reached by `sync_batch(out)`. Flushed
+    // here rather than as the link is made, so a resume that finds the
+    // link already in place flushes its name as well.
+    let (elsewhere, here): (Vec<_>, Vec<_>) = dirs.into_iter().partition(|dir| {
+        test_knob("HATCHZIP_LINKS_ON_OTHER_FS").is_some() || !fsutil::same_filesystem(dir, out)
+    });
+    for dir in &elsewhere {
+        if test_knob("HATCHZIP_FAIL_EXTRA_FLUSH").is_some() {
+            bail!("simulated flush failure of {}", dir.display());
+        }
+        fsutil::sync_dir(dir)?;
+    }
+    if !platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    for dir in &here {
+        fsutil::sync_dir(dir)?;
     }
     Ok(())
 }
@@ -5944,11 +5957,6 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                 fs::metadata(&target)
                     .and_then(|m| fs::set_permissions(&path, m.permissions()))
                     .with_context(|| format!("setting the permissions of {}", path.display()))?;
-                // Its name too, for the same reason: the batch flush may
-                // cover another file system.
-                if let Some(parent) = path.parent() {
-                    fsutil::sync_dir(parent)?;
-                }
             }
         }
     } else {
@@ -6754,7 +6762,7 @@ fn flush_created_folders(created: &[PathBuf]) -> Result<()> {
 }
 
 /// Settings only the test suite uses. Release builds ignore them.
-fn test_knob(name: &str) -> Option<u32> {
+pub(crate) fn test_knob(name: &str) -> Option<u32> {
     if !cfg!(debug_assertions) {
         return None;
     }

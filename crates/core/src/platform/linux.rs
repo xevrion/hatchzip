@@ -293,7 +293,13 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid `statfs` for the call to fill.
     let known = unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } == 0;
-    if !known || syncfs_leaves_drive_cache(st.f_type as u32) {
+    // A debug build can take this path on any file system, and fail it,
+    // so the tests see that it runs.
+    let as_fat = crate::engine::test_knob("HATCHZIP_FLUSH_AS_FAT").is_some();
+    if !known || as_fat || syncfs_leaves_drive_cache(st.f_type as u32) {
+        if crate::engine::test_knob("HATCHZIP_FAIL_EXTRA_FLUSH").is_some() {
+            return Err(io::Error::other("simulated drive cache flush failure"));
+        }
         f.sync_all()?;
     }
     Ok(())

@@ -1271,6 +1271,43 @@ fn a_link_copy_is_flushed_before_it_takes_its_name() {
     assert!(!archive.exists());
 }
 
+/// A link's folder on another mount below the output, where a hard link
+/// falls back to a copy with `EXDEV`, is not reached by the batch flush, so
+/// it is flushed on its own before the journal lets the link go. A resume
+/// that finds the copy already made flushes it too.
+#[test]
+fn a_link_folder_on_another_file_system_is_flushed_on_its_own() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let journal = side_files(&archive)[0].clone();
+    let failing = [
+        ("HATCHZIP_NO_HARD_LINKS", "1"),
+        ("HATCHZIP_LINKS_ON_OTHER_FS", "1"),
+        ("HATCHZIP_FAIL_EXTRA_FLUSH", "1"),
+    ];
+    for attempt in ["first run", "resume with the copy in place"] {
+        let run = extract(&archive, &out, &failing);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{attempt}: {stderr}");
+        assert!(
+            stderr.contains("simulated flush failure of"),
+            "{attempt}: {stderr}"
+        );
+        assert!(journal.exists(), "{attempt}");
+        assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    }
+    assert_ok(&extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_LINKS_ON_OTHER_FS", "1"),
+        ],
+    ));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!archive.exists());
+}
+
 /// Windows writes a symbolic link as a small text file, under the part name
 /// and then renamed, and flushes it before the rename as well. A symbolic
 /// link elsewhere holds no data to flush.

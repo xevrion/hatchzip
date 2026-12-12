@@ -171,7 +171,7 @@ pub(crate) fn android_rules_forced() -> bool {
 /// as, before it takes the link's name. A debug build can be told to fail
 /// it, so the tests can show that an unflushed copy never takes the name.
 pub(crate) fn flush_link_copy(file: &fs::File) -> std::io::Result<()> {
-    if cfg!(debug_assertions) && std::env::var_os("HATCHZIP_FAIL_LINK_COPY_FLUSH").is_some() {
+    if crate::engine::test_knob("HATCHZIP_FAIL_LINK_COPY_FLUSH").is_some() {
         return Err(std::io::Error::other("simulated link copy flush failure"));
     }
     file.sync_all()
