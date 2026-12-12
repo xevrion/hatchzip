@@ -453,6 +453,15 @@ pub(crate) fn holds_tar(storage: &Arc<Storage>) -> Result<bool> {
     Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
 }
 
+/// Up to `max` bytes from the start of the decoded stream, each frame's
+/// checksum verified as it completes. What tells a tar from one compressed
+/// file; see `super::sniff`.
+pub(super) fn head(storage: &Arc<Storage>, max: usize) -> Result<Vec<u8>> {
+    let solid = Solid::new(storage.clone(), None)?;
+    let mut feed = ZstdFeed::new(storage.clone(), solid.frames.clone(), 0, 0);
+    super::tarxz::fill_head(&mut feed, max)
+}
+
 /// Walks the archive from `from`, or from its start, listing what is left
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.

@@ -85,8 +85,11 @@ pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
     else {
         return Err(inconsistent());
     };
+    // One plain name, which the archive's own name always gives, and one
+    // the tar path's check takes as it is.
+    let safe = super::safe_path(&path.to_string_lossy()).as_ref() == Some(path);
     let mut parts = path.components();
-    if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+    if !safe || !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
         return Err(inconsistent());
     }
     if s.tar_pos != r.written || r.written > *journaled || size.is_some_and(|s| s != *journaled) {

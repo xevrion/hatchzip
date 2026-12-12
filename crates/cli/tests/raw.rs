@@ -507,3 +507,98 @@ fn a_journal_that_does_not_match_the_archive_is_refused() {
         }
     }
 }
+
+fn format_of(archive: &Path) -> String {
+    let run = hatchzip(&["list", archive.to_str().unwrap(), "--json"], &[]);
+    let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap_or_default();
+    doc["archives"][0]["format"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A tar under a bare `.xz` or `.zst` name is recognised by its header, not
+/// by whether the tar parser takes it: one whose first entry the parser
+/// refuses is refused as before, never extracted as one file and deleted.
+#[test]
+fn a_tar_whose_first_entry_is_refused_stays_a_tar() {
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::GNUSparse);
+    h.set_size(4096);
+    h.set_mode(0o644);
+    let mut b = tar::Builder::new(Vec::new());
+    b.append_data(&mut h, "sparse.bin", &[7u8; 4096][..])
+        .unwrap();
+    let tar = b.into_inner().unwrap();
+    for codec in [Codec::Xz, Codec::Zstd] {
+        let tmp = TempDir::new().unwrap();
+        let ext = if matches!(codec, Codec::Xz) {
+            "xz"
+        } else {
+            "zst"
+        };
+        let archive = tmp.path().join(format!("backup.{ext}"));
+        let bytes = codec.compress(&tar, CHUNK, true);
+        fs::write(&archive, &bytes).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract(&archive, &out, &[]);
+        assert!(!run.status.success(), "{codec:?}: extracted");
+        assert_eq!(fs::read(&archive).unwrap(), bytes, "{codec:?}: changed");
+        assert!(
+            !out.join("backup").exists(),
+            "{codec:?}: extracted as one file"
+        );
+        assert_no_side_files(&archive);
+    }
+}
+
+/// An empty tar is all zeros, and an old tar has no `ustar` mark: both are
+/// still tars under a bare name. A long run of zeros is the start of a disk
+/// image, an ISO's 32 KiB of them for one, and is one file.
+#[test]
+fn empty_and_old_tars_are_tars_and_zeros_then_data_are_one_file() {
+    let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_old();
+    h.set_size(5);
+    h.set_mode(0o644);
+    b.append_data(&mut h, "old.txt", &b"hello"[..]).unwrap();
+    let old = b.into_inner().unwrap();
+    let mut iso = vec![0u8; 32 * 1024];
+    iso.extend_from_slice(&noise(200_000, 3));
+    for codec in [Codec::Xz, Codec::Zstd] {
+        let (tar_name, raw_name) = match codec {
+            Codec::Xz => ("tar.xz", "xz"),
+            _ => ("tar.zst", "zst"),
+        };
+        let tmp = TempDir::new().unwrap();
+        for (what, data, expected) in [
+            ("empty", &empty, tar_name),
+            ("old", &old, tar_name),
+            ("iso", &iso, raw_name),
+        ] {
+            let archive = tmp.path().join(format!("{what}.{raw_name}"));
+            fs::write(&archive, codec.compress(data, CHUNK, true)).unwrap();
+            assert_eq!(format_of(&archive), expected, "{codec:?} {what}");
+        }
+    }
+}
+
+/// xz blocks checked with SHA-256 are verified like CRC-64 ones, so a file
+/// of several such blocks extracts in place.
+#[test]
+fn sha256_checked_blocks_extract_in_place() {
+    let data = image();
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join(Codec::Xz.name());
+    let mut opts = XzOptions::with_preset(0);
+    opts.set_block_size(NonZeroU64::new(CHUNK as u64));
+    opts.set_check_sum_type(CheckType::Sha256);
+    let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+    w.write_all(&data).unwrap();
+    fs::write(&archive, w.finish().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_file(&out, &data);
+    assert_consumed(&archive);
+}

@@ -984,11 +984,7 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
         );
     }
     if starts(b"\xFD7zXZ\x00") {
-        // Named as a tar, it is opened as one, and damage is reported as
-        // damage to the tar. Anything else is a tar only if the stream
-        // starts with a tar header, and one file otherwise: a disk image,
-        // a dump.
-        if named_with(&name, &[".tar.xz", ".txz"]) || tarxz::holds_tar(storage) {
+        if named_with(&name, &[".tar.xz", ".txz"]) || compressed_tar(tarxz::head(storage, HEAD)) {
             return Ok(tarxz::NAME);
         }
         return Ok(tarxz::RAW);
@@ -1040,9 +1036,7 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
         // Look inside, as for gzip: a plain .zst of one file is not an
         // archive. pzstd puts a skippable frame first, so the magic alone
         // does not say where the first real frame is.
-        // A stream that can't be read this far is opened as one file,
-        // whose open then says what is wrong with it.
-        if named_with(&name, &[".tar.zst", ".tzst"]) || tarzst::holds_tar(storage).unwrap_or(false)
+        if named_with(&name, &[".tar.zst", ".tzst"]) || compressed_tar(tarzst::head(storage, HEAD))
         {
             return Ok(tarzst::NAME);
         }
@@ -1073,6 +1067,32 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     // Anything else gets a ZIP parse: self-extracting archives put an
     // executable in front, so the signature isn't at the start.
     Ok("zip")
+}
+
+/// How much of an xz or zstd stream [`compressed_tar`] looks at: more than
+/// the 10240 bytes GNU tar and bsdtar write as an empty archive.
+const HEAD: usize = 64 * 1024 + 1;
+
+/// Whether an xz or zstd stream whose name does not say holds a tar, from
+/// the first [`HEAD`] bytes it decodes to: one file otherwise, a disk
+/// image or a dump. Only what a tar header looks like decides, never
+/// whether the tar parser takes it: a tar whose first entry the parser
+/// refuses (a sparse file, an oversized header) must be refused as a tar,
+/// not extracted as one file and deleted. An empty tar is all zeros, so a
+/// stream of whole zero blocks that ends within the head is one too; a
+/// longer run of zeros is the start of a disk image (an ISO begins with
+/// 32 KiB of them). A stream that can't be read this far goes the tar way,
+/// as every xz and zstd stream did before, and its open says what is wrong.
+fn compressed_tar(head: Result<Vec<u8>>) -> bool {
+    let Ok(head) = head else {
+        return true;
+    };
+    let ustar = head.len() >= 263 && &head[257..262] == b"ustar";
+    let empty = head.len() >= 1024
+        && head.len() < HEAD
+        && head.len() % 512 == 0
+        && head.iter().all(|b| *b == 0);
+    ustar || tar_header_adds_up(&head) || empty
 }
 
 /// The format `name` promises when the signatures already looked for are not

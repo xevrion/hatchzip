@@ -281,6 +281,34 @@ pub(crate) fn holds_tar(storage: &Arc<Storage>) -> bool {
     )
 }
 
+/// Up to `max` bytes from the start of the decoded stream, each block's
+/// check verified as it completes. What tells a tar from one compressed
+/// file; see `super::sniff`.
+pub(super) fn head(storage: &Arc<Storage>, max: usize) -> Result<Vec<u8>> {
+    let solid = Solid::new(storage.clone(), None)?;
+    let stream = solid
+        .xz
+        .streams
+        .first()
+        .ok_or_else(|| anyhow!("the archive holds no xz stream"))?;
+    let mut feed = XzFeed::new(storage.clone(), stream.check, stream.blocks.clone(), 0);
+    fill_head(&mut feed, max)
+}
+
+/// Reads `feed` until `max` bytes or its end.
+pub(super) fn fill_head(feed: &mut impl Feed, max: usize) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; max];
+    let mut n = 0;
+    while n < max {
+        match feed.fill(&mut out[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    out.truncate(n);
+    Ok(out)
+}
+
 /// Walks the archive from `from`, or from its start, listing what is left
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
