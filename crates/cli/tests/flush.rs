@@ -276,3 +276,66 @@ fn the_drive_cache_flush_after_a_batch_runs_before_the_cut() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// On Linux one `syncfs` of the output flushes a batch, which does not
+/// reach a file system mounted below the output. Each other file system a
+/// batch or a resume point wrote into is flushed on its own, before the
+/// journal claims anything there. Made to fail, with every folder taken
+/// for one on another file system, that flush must stop the run before
+/// anything is cut. Other systems flush each file instead and have no
+/// such step.
+#[test]
+fn a_file_system_mounted_below_the_output_is_flushed_before_the_cut() {
+    let files = sample_files();
+    for (name, build, knobs) in [
+        ("zip", zip as Build, &[][..]),
+        ("tar.gz", targz, &[("HATCHZIP_STREAM_STEP", STEP)][..]),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let mut failing = knobs.to_vec();
+        failing.push(("HATCHZIP_FILES_ON_OTHER_FS", "1"));
+        failing.push(("HATCHZIP_FAIL_OTHER_FS_SYNC", "1"));
+        let run = extract(&archive, &out, &failing);
+        if std::env::consts::OS != "linux" {
+            assert_ok(&run);
+            assert_tree(&out, &files);
+            continue;
+        }
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name}: {stderr}");
+        assert!(
+            stderr.contains("simulated flush failure"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            fs::read(&archive).unwrap() == original,
+            "{name}: the archive was cut"
+        );
+
+        let mut resumed = knobs.to_vec();
+        resumed.push(("HATCHZIP_FILES_ON_OTHER_FS", "1"));
+        assert_ok(&extract(&archive, &out, &resumed));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
+/// With everything on the output's file system, a batch is still one
+/// `syncfs`: the flush of other file systems, made to fail, never runs.
+#[test]
+fn one_file_system_takes_no_extra_flush() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = zip(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(
+        &archive,
+        &out,
+        &[("HATCHZIP_FAIL_OTHER_FS_SYNC", "1")],
+    ));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}

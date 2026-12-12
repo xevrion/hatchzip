@@ -3482,7 +3482,16 @@ impl Run<'_> {
         }
         // Last: where files and folders are only staged as they are
         // finished, this is what makes them durable.
-        platform::sync_batch(out).context("flushing extracted files to disk")?;
+        let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
+        let folders: BTreeSet<PathBuf> = batch
+            .iter()
+            .flat_map(|u| &u.items)
+            .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
+            .filter(|it| !lost(it))
+            .filter_map(|it| out.join(&it.path).parent().map(Path::to_path_buf))
+            .filter(|dir| dir.starts_with(out))
+            .collect();
+        sync_written(out, folders.iter().map(PathBuf::as_path))?;
         crash_point("after-extract");
 
         // Other programs on the computer, antivirus software above all, can
@@ -4469,7 +4478,7 @@ impl Run<'_> {
             }
         }
         // After the folders, as in `commit`.
-        platform::sync_batch(out).context("flushing extracted files to disk")?;
+        sync_written(out, dirs.iter().map(PathBuf::as_path))?;
         dirs.clear();
         crash_point("stream-after-sync");
 
@@ -5950,6 +5959,42 @@ fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
         bail!("simulated flush failure of {}", dir.display());
     }
     fsutil::sync_dir(dir)
+}
+
+/// Makes what a batch or resume point wrote durable: `platform::sync_batch`
+/// on the output, and where that is one `syncfs` for the output's whole
+/// file system, once more for each other file system one of `dirs`, the
+/// folders the files went into, is on. A bind mount or another file system
+/// mounted below the output is not reached by the first. Where each file
+/// and folder is flushed on its own, the first call is all there is.
+fn sync_written<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+    platform::sync_batch(out).context("flushing extracted files to disk")?;
+    if platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    let pretend = test_knob("HATCHZIP_FILES_ON_OTHER_FS").is_some();
+    let mut flushed: Vec<&Path> = Vec::new();
+    for dir in dirs {
+        if !pretend && fsutil::same_filesystem(dir, out) {
+            continue;
+        }
+        if flushed.iter().any(|d| fsutil::same_filesystem(dir, d)) {
+            continue;
+        }
+        sync_other_filesystem(dir)?;
+        flushed.push(dir);
+    }
+    Ok(())
+}
+
+/// The `syncfs` of a file system below the output that the batch wrote to.
+/// A debug build can be told to fail it, so the tests see it run.
+fn sync_other_filesystem(dir: &Path) -> Result<()> {
+    if test_knob("HATCHZIP_FAIL_OTHER_FS_SYNC").is_some() {
+        bail!("simulated flush failure of {}", dir.display());
+    }
+    platform::sync_batch(dir)
+        .with_context(|| format!("flushing extracted files in {}", dir.display()))
 }
 
 fn make_link(link: &Link, out: &Path) -> Result<()> {
