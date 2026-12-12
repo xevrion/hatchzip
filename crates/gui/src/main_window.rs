@@ -1585,7 +1585,7 @@ impl App {
         };
         std::thread::spawn(move || {
             if std::fs::create_dir_all(&dir).is_ok() {
-                let _ = open::that_detached(&dir);
+                open_folder_or_parent(&dir);
             }
         });
     }
@@ -2096,7 +2096,7 @@ impl App {
                 .and_then(|p| p.archive.parent().map(Path::to_path_buf)),
         };
         if let Some(folder) = folder {
-            let _ = open::that_detached(folder);
+            open_folder_or_parent(&folder);
         }
     }
 
@@ -2716,7 +2716,7 @@ impl App {
     fn open_folder(&self) {
         let task = self.runner.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {
-            let _ = open::that_detached(out);
+            open_folder_or_parent(&out);
         }
     }
 
@@ -2824,6 +2824,28 @@ pub fn open_sponsor_page() {
     let _ = open::that_detached(page);
 }
 
+/// Opens `folder` in the file manager. Once the person has moved or deleted
+/// it, the nearest folder above it that still exists opens instead, so the
+/// click still lands somewhere. A failure is logged rather than dropped.
+pub(crate) fn open_folder_or_parent(folder: &Path) {
+    let Some(target) = nearest_existing(folder) else {
+        eprintln!(
+            "hatchzip-gui: could not open {}: neither it nor any folder above it exists",
+            folder.display()
+        );
+        return;
+    };
+    if let Err(e) = open::that_detached(target) {
+        eprintln!("hatchzip-gui: could not open {}: {e}", target.display());
+    }
+}
+
+/// `path` itself, or the closest ancestor of it that is a folder on disk.
+fn nearest_existing(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
 /// Shows `view` in the main window. File > Open has a property of its own:
 /// bound to `task.phase`, Windows' native menu bar was rebuilt on every
 /// progress tick, which made the whole window flash during a run (#123).
@@ -2833,4 +2855,36 @@ fn show_task(ui: &MainWindow, view: TaskView) {
         crate::Phase::Idle | crate::Phase::Done
     ));
     ui.set_task(view);
+}
+
+#[cfg(test)]
+mod open_folder_tests {
+    use super::nearest_existing;
+
+    #[test]
+    fn an_existing_folder_opens_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(nearest_existing(dir.path()), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_removed_folder_falls_back_to_the_nearest_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("out").join("nested");
+        assert_eq!(nearest_existing(&gone), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(nearest_existing(&file.join("out")), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_relative_path_with_nothing_on_disk_finds_nothing() {
+        let missing = std::path::Path::new("no-such-folder-hatchzip/out");
+        assert_eq!(nearest_existing(missing), None);
+    }
 }

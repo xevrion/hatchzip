@@ -219,7 +219,7 @@ fn build_in(
                 && let Some(out) = out
                 && !folder_opened.replace(true)
             {
-                let _ = open::that_detached(out);
+                crate::main_window::open_folder_or_parent(&out);
             }
             // The list of damaged entries is what the person has to read, so
             // a run that went past damage stays open. Hiding the only window
@@ -255,7 +255,7 @@ fn build_in(
     ui.on_open_folder(move || {
         let task = r.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {
-            let _ = open::that_detached(out);
+            crate::main_window::open_folder_or_parent(&out);
         }
     });
     let r = runner.clone();
