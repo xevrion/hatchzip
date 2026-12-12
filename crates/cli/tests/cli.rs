@@ -259,6 +259,21 @@ fn list_shows_every_entry_without_touching_anything() {
     assert_eq!(fs::read(&archive).unwrap(), before);
 }
 
+/// A newline in an entry name is shown escaped, so the entry stays on one
+/// line and can't pass for a second entry.
+#[test]
+fn list_keeps_each_entry_on_one_line() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("a\nfake.txt\tend".into(), b"x".to_vec());
+    let archive = zip_of(tmp.path(), "nl.zip", &files);
+    let run = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+    assert_ok(&run);
+    let text = stdout(&run);
+    assert!(text.contains("a\\nfake.txt\\tend"), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("fake.txt")), "{text}");
+}
+
 #[test]
 fn list_json_reports_archive_metadata_and_entries() {
     let tmp = TempDir::new().unwrap();
