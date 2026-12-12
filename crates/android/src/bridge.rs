@@ -24,11 +24,10 @@ use hatchzip_core::session::{self, Output, State};
 use serde::{Deserialize, Serialize};
 
 /// Whether a run on primary storage extracts in place. The bridge vouches
-/// for such a document's file numbers (`Storage::vouch_file_numbers`) and
-/// restores it through the core, but in place stays off until the held
-/// identity check also covers a small committed length, where a re-download
-/// could reuse the file's number. Until then every run keeps the archive.
-const IN_PLACE: bool = false;
+/// for such a document's file numbers (`Storage::vouch_file_numbers`); the
+/// core's held identity check samples the bytes above the cut, so a file
+/// that reuses the number after a re-download is still told apart.
+const IN_PLACE: bool = true;
 
 /// The folder under the state folder that holds one folder per run.
 const RUNS: &str = "runs";

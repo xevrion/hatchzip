@@ -56,8 +56,6 @@ fn setup(count: usize) -> (Setup, Vec<(String, Vec<u8>)>) {
     let files = make_zip(&archive, count);
     let parent = dir.path().join("Download").join("HatchZip");
     let mut bridge = Bridge::new(dir.path().join("state"));
-    // As it will be once IN_PLACE is on; `in_place_is_off_for_now` covers
-    // the bridge as built.
     bridge.in_place = true;
     (
         Setup {
@@ -456,8 +454,10 @@ fn restoring_an_in_place_run_gives_back_what_is_left() {
     assert_eq!(seen, files.len());
 }
 
+/// The bridge as built, not as the other tests set it: a document on
+/// primary storage is extracted in place.
 #[test]
-fn in_place_is_off_for_now() {
+fn the_bridge_as_built_extracts_in_place_on_primary_storage() {
     let (mut s, files) = setup(10);
     s.bridge.in_place = IN_PLACE;
     let original = fs::read(&s.archive).unwrap();
@@ -469,10 +469,9 @@ fn in_place_is_off_for_now() {
     let run = s.bridge.start(opened.handle, &out).unwrap();
     let end = wait(&s.bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
-    assert_eq!(end.archive_emptied, IN_PLACE);
-    if !IN_PLACE {
-        assert_eq!(fs::read(&s.archive).unwrap(), original);
-    }
+    assert!(end.archive_emptied, "{end:?}");
+    assert_eq!(end.bytes_freed, original.len() as u64);
+    assert_eq!(fs::metadata(&s.archive).unwrap().len(), 0);
     assert_extracted(&out, &files);
 }
 
