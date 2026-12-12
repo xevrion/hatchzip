@@ -712,6 +712,34 @@ fn list_and_check_say_a_tar_gz_is_partly_extracted() {
     assert_partly_extracted(&list, &check);
 }
 
+/// The engine works on `\\?\` paths on Windows; what is printed names the
+/// archive and the output folder the way people write them.
+#[cfg(windows)]
+#[test]
+fn paths_are_printed_without_the_verbatim_prefix() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of_stored(tmp.path(), "p.zip", &six_files());
+    let (list, check) = after_crash(
+        &archive,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    let resumed = extract(&archive, &archive.parent().unwrap().join("out"), &[]);
+    assert_ok(&resumed);
+    let resumed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(list.contains("partly extracted"), "{list}");
+    for text in [&list, &check, &resumed] {
+        assert!(!text.contains(r"\\?\"), "{text}");
+    }
+}
+
 #[test]
 fn check_json_reports_resumed_in_place_plan() {
     let tmp = TempDir::new().unwrap();
