@@ -392,6 +392,27 @@ class RunControllerTest {
         }
     }
 
+    /**
+     * A kept run whose document still has its persisted grant but can't be
+     * opened, as when its SD card or USB drive is out: the run stays, so it
+     * can continue once the drive is back.
+     */
+    @Test
+    fun aKeptRunOnADriveThatIsOutIsKept() {
+        val unmounted = IllegalStateException("The archive could not be opened.", java.io.FileNotFoundException("Missing root"))
+        val engine = Finished(listed = listOf(kept))
+        val grants = TestGrants(kept.documentUri)
+        home(engine, grants, Opener(unmounted)) { home ->
+            home.continueRun(kept)
+            advanceUntilIdle()
+            assertFalse("forget k" in engine.calls)
+            assertNull(home.state.value.opened)
+            assertEquals(listOf(kept), home.state.value.runs)
+            assertTrue(kept.documentUri in grants.held)
+            assertEquals(Message.Text(R.string.home_unreachable_kept, listOf("kept.zip")), home.state.value.message)
+        }
+    }
+
     /** Continue opens a kept run's document read only, an in-place run's read and write. */
     @Test
     fun continueOpensAKeptRunReadOnly() {

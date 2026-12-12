@@ -34,3 +34,6 @@ pub mod support;
 pub mod writers;
 
 pub use engine::human;
+/// A path as people should read it: without the `\\?\` prefix Windows paths
+/// carry inside the engine.
+pub use platform::shown_path;

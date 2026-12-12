@@ -82,6 +82,7 @@ pub(crate) struct Staged {
     _lock: File,
     work: TempDir,
     entry: PathBuf,
+    len: u64,
 }
 
 pub(crate) fn stage(source: &drag::Source, plan: &Plan, stop: &AtomicBool) -> Result<Staged> {
@@ -107,6 +108,7 @@ pub(crate) fn stage(source: &drag::Source, plan: &Plan, stop: &AtomicBool) -> Re
         _lock: lock,
         work,
         entry,
+        len: meta.len(),
     })
 }
 
@@ -143,10 +145,21 @@ impl Staged {
             .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly())
             && inside(&self.entry, self.work.path())
     }
-}
 
-impl Drop for Staged {
-    fn drop(&mut self) {
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Deletes the copy now. False while a viewer still holds it open, which
+    /// Windows refuses to delete under it.
+    pub(crate) fn remove(&self) -> bool {
+        self.remove_file();
+        self.entry
+            .symlink_metadata()
+            .is_err_and(|err| err.kind() == ErrorKind::NotFound)
+    }
+
+    fn remove_file(&self) {
         // Windows may refuse to delete a read-only file. Only adjust
         // permissions on the regular copy in the directory we created.
         if self
@@ -157,6 +170,45 @@ impl Drop for Staged {
         {
             platform::remove_preview_file(&self.entry);
         }
+    }
+}
+
+/// Copies a viewer may still have open are kept after their archive closes,
+/// but not all of them for the whole session: previewing a few large videos
+/// from several archives would otherwise fill the temporary folder, which is
+/// in memory on many Linux systems. A viewer is rarely showing more than the
+/// last few previews, so three are kept, and older ones go first while the
+/// kept ones add up to more than 2 GiB. The newest stays whatever its size,
+/// since it is the one most likely on screen.
+const KEEP_COPIES: usize = 3;
+const KEEP_BYTES: u64 = 2 << 30;
+
+/// Tries to delete the retained copies, oldest first, beyond what
+/// `KEEP_COPIES` and `KEEP_BYTES` allow. `remove` returns false for a
+/// copy still in use, which stays in `copies` to try again next time.
+pub(crate) fn prune_retained<T>(
+    copies: &mut Vec<T>,
+    len: impl Fn(&T) -> u64,
+    mut remove: impl FnMut(&T) -> bool,
+) {
+    let mut total: u64 = copies.iter().map(&len).sum();
+    let mut count = copies.len();
+    let mut over = 0;
+    while count > 1 && (count > KEEP_COPIES || total > KEEP_BYTES) {
+        total -= len(&copies[over]);
+        count -= 1;
+        over += 1;
+    }
+    let mut index = 0;
+    copies.retain(|copy| {
+        index += 1;
+        index > over || !remove(copy)
+    });
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        self.remove_file();
     }
 }
 
@@ -305,5 +357,69 @@ mod tests {
             let path = format!("folder/a{c}b.txt");
             assert!(Plan::for_entry(path.clone().into()).is_none(), "{path}");
         }
+    }
+
+    const MIB: u64 = 1 << 20;
+
+    /// Prunes copies named by number and size, oldest first, removing all
+    /// but those in `busy`. Returns the removal attempts and what is left.
+    fn prune(copies: &[(u32, u64)], busy: &[u32]) -> (Vec<u32>, Vec<u32>) {
+        let mut copies = copies.to_vec();
+        let mut tried = Vec::new();
+        prune_retained(
+            &mut copies,
+            |copy| copy.1,
+            |copy| {
+                tried.push(copy.0);
+                !busy.contains(&copy.0)
+            },
+        );
+        (tried, copies.into_iter().map(|copy| copy.0).collect())
+    }
+
+    #[test]
+    fn the_newest_copies_are_kept() {
+        let small = [(1, MIB), (2, MIB), (3, MIB)];
+        assert_eq!(prune(&small, &[]), (vec![], vec![1, 2, 3]));
+        let more = [(1, MIB), (2, MIB), (3, MIB), (4, MIB), (5, MIB)];
+        assert_eq!(prune(&more, &[]), (vec![1, 2], vec![3, 4, 5]));
+        assert_eq!(prune(&[], &[]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn the_oldest_go_while_the_rest_is_over_the_size_cap() {
+        let videos = [(1, 900 * MIB), (2, 900 * MIB), (3, 900 * MIB)];
+        assert_eq!(prune(&videos, &[]), (vec![1], vec![2, 3]));
+        // A small copy behind a big one is removed with it, oldest first.
+        let mixed = [(1, MIB), (2, 1500 * MIB), (3, 1000 * MIB)];
+        assert_eq!(prune(&mixed, &[]), (vec![1, 2], vec![3]));
+    }
+
+    #[test]
+    fn the_newest_copy_stays_whatever_its_size() {
+        assert_eq!(prune(&[(1, 5 << 30)], &[]), (vec![], vec![1]));
+        assert_eq!(prune(&[(1, MIB), (2, 5 << 30)], &[]), (vec![1], vec![2]));
+    }
+
+    #[test]
+    fn a_copy_still_open_is_kept_and_tried_again() {
+        let copies = [(1, MIB), (2, MIB), (3, MIB), (4, MIB), (5, MIB)];
+        let (tried, left) = prune(&copies, &[1]);
+        assert_eq!(tried, vec![1, 2]);
+        assert_eq!(left, vec![1, 3, 4, 5]);
+        let next: Vec<_> = left.iter().map(|&n| (n, MIB)).collect();
+        assert_eq!(prune(&next, &[]), (vec![1], vec![3, 4, 5]));
+    }
+
+    #[test]
+    fn a_removed_copy_is_gone_and_its_folder_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let staged = stage_entry(&archive, "docs/inner/report.txt").unwrap();
+        let folder = staged.work.path().to_path_buf();
+        assert_eq!(staged.len(), b"quarterly\n".len() as u64);
+        assert!(staged.remove());
+        drop(staged);
+        assert!(!folder.exists());
     }
 }

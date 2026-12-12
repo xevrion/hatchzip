@@ -164,9 +164,24 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs, app.documents) })[CheckViewModel::class.java]
     }
 
+    // One extraction at a time: what would lead to a new run shows the one
+    // going instead. Its Progress screen goes on Home, so a Check screen
+    // under it is popped and lets go of its archive.
+    val showGoing = { run: StartedRun ->
+        val shown = nav.stack.last().screen
+        if (shown !is Screen.Progress || shown.run.run != run.run) {
+            nav.home()
+            nav.push(Screen.Progress(run))
+        }
+    }
+
     LaunchedEffect(shared) {
         shared ?: return@LaunchedEffect
-        if (shared.uri != null) homeVm.openShared(shared.uri, shared.type) else shared.refusal?.let { homeVm.showMessage(Message.Text(it)) }
+        if (shared.uri != null) {
+            app.runs.startIfIdle(showGoing) { homeVm.openShared(shared.uri, shared.type) }
+        } else {
+            shared.refusal?.let { homeVm.showMessage(Message.Text(it)) }
+        }
         onSharedTaken()
     }
 
@@ -188,8 +203,8 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             LaunchedEffect(top, active?.running) { homeVm.refresh() }
             HomeScreen(
                 state = homeState,
-                onPick = { picker.launch(Incoming.PICK_TYPES) },
-                onContinue = homeVm::continueRun,
+                onPick = { app.runs.startIfIdle(showGoing) { picker.launch(Incoming.PICK_TYPES) } },
+                onContinue = { run -> app.runs.startIfIdle(showGoing) { homeVm.continueRun(run) } },
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
                 onKeepRun = homeVm::keepRun,
@@ -215,7 +230,10 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onPassword = vm::submitPassword,
                 onChooseFolder = { if (vm.choosingFolder()) outputPicker.launch(null) },
                 onDefaultFolder = vm::useDefaultFolder,
-                onExtract = {
+                onExtract = extract@{
+                    // The routes to this screen are guarded already; checked
+                    // again where a run actually starts.
+                    if (!app.runs.startIfIdle(showGoing) {}) return@extract
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {

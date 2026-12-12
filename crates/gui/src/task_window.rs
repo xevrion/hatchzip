@@ -13,6 +13,7 @@ use hatchzip_core::session::{self, Output};
 use slint::{CloseRequestResponse, ComponentHandle};
 
 use crate::args::{TaskArgs, TaskKind};
+use crate::progress::{self, Progress};
 use crate::runner::Runner;
 use crate::settings::{AfterExtracting, Appearance, Existing, Settings};
 use crate::task::Task;
@@ -215,10 +216,18 @@ fn build_in(
     };
 
     let weak = ui.as_weak();
+    let icon = Progress::default();
     let runner = Runner::install(move |task: &Task| {
         if let Some(ui) = weak.upgrade() {
             ui.set_task(crate::text::localize(task, &ui.global::<Messages>()));
             ui.set_plan(task.plan.clone());
+            icon.show(ui.window(), task);
+        }
+    });
+    let weak = ui.as_weak();
+    runner.when_ended(move || {
+        if let Some(ui) = weak.upgrade() {
+            progress::ask_attention(ui.window());
         }
     });
     ui.set_task(crate::text::localize(task, &ui.global::<Messages>()));

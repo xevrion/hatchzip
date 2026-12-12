@@ -43,7 +43,7 @@ jobs:
       matrix:
         # The rar target needs UnRAR's C++ build (`--features rar`) and is
         # run locally for now.
-        target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, sniff]
+        target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, sniff, names, journal]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
