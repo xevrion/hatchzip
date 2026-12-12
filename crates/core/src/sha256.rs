@@ -432,4 +432,101 @@ mod tests {
         );
         assert_eq!(parse(&content, None)[1].1, b.parse().unwrap());
     }
+
+    fn sum_of(bytes: &[u8]) -> Sha256Sum {
+        Sha256Sum(Sha256::digest(bytes).into())
+    }
+
+    fn names(content: &str) -> Vec<String> {
+        parse(content, Some("bare.zip"))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_crlf_are_not_part_of_names() {
+        let a = "a".repeat(64);
+        assert_eq!(
+            names(&format!(
+                "\u{feff}{a}  one.zip\r\n\u{feff}{a}\r\n{a} *two.zip\r\n"
+            )),
+            ["one.zip", "bare.zip", "two.zip"]
+        );
+    }
+
+    /// `sha256sum -b` writes ` *` before the name and text mode two spaces,
+    /// so a name that itself starts with `*` or a space keeps it.
+    #[test]
+    fn the_binary_marker_is_taken_once() {
+        let a = "a".repeat(64);
+        assert_eq!(
+            names(&format!(
+                "{a} **star.zip\n{a}  *star.zip\n{a}   lead.zip\n{a}\t*tab.zip\n"
+            )),
+            ["*star.zip", "*star.zip", " lead.zip", "tab.zip"]
+        );
+    }
+
+    #[test]
+    fn names_keep_their_spaces() {
+        let a = "a".repeat(64);
+        assert_eq!(
+            names(&format!("{a}  My Game  v2.zip\n{a} *trailing.zip   \n")),
+            ["My Game  v2.zip", "trailing.zip"]
+        );
+    }
+
+    /// Bytes that are not UTF-8 in one name don't hide the lines around it,
+    /// and a line cut inside a character at the 64th byte is passed over.
+    #[test]
+    fn a_name_that_is_not_utf8_leaves_the_other_lines() {
+        let a = "a".repeat(64);
+        let mut bytes = format!("{a}  caf").into_bytes();
+        bytes.extend_from_slice(b"\xe9.zip\n");
+        bytes.extend_from_slice(&a.as_bytes()[..63]);
+        bytes.extend_from_slice("\u{e9}  cut.zip\n".as_bytes());
+        bytes.extend_from_slice(format!("{a}  b.zip\n").as_bytes());
+        assert_eq!(
+            names(&crate::fsutil::text_of(&bytes)),
+            ["caf\u{fffd}.zip", "b.zip"]
+        );
+    }
+
+    /// A name listed twice keeps its first hash, and one spelled exactly as
+    /// on disk wins over one that only matches ignoring case.
+    #[test]
+    fn the_first_hash_of_a_name_listed_twice_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("game.zip");
+        fs::write(&archive, b"archive").unwrap();
+        let (right, wrong) = (sum_of(b"archive"), sum_of(b"other"));
+        let sums = dir.path().join("SHA256SUMS");
+        let storage = Storage::open(&archive, false).unwrap();
+
+        fs::write(&sums, format!("{right}  game.zip\n{wrong}  game.zip\n")).unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        assert_eq!(file.whole(), Some(&right));
+        file.check(&storage, &|| false).unwrap();
+
+        fs::write(&sums, format!("{wrong}  GAME.ZIP\n{right}  game.zip\n")).unwrap();
+        assert_eq!(ChecksumFile::find(&storage).unwrap().whole(), Some(&right));
+
+        fs::write(&sums, format!("{wrong}  game.zip\n{right}  game.zip\n")).unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        let error = file.check(&storage, &|| false).unwrap_err().to_string();
+        assert!(error.contains("does not match"), "{error}");
+    }
+
+    #[test]
+    fn very_long_lines_are_read_or_passed_over_whole() {
+        let a = "a".repeat(64);
+        let name = format!("{}.zip", "n".repeat(64 * 1024));
+        let content = format!(
+            "{}\n{a}{}\n{a}  {name}\n{a}  b.zip\n",
+            "x".repeat(1 << 20),
+            "a".repeat(1 << 20),
+        );
+        assert_eq!(names(&content), [name.as_str(), "b.zip"]);
+    }
 }

@@ -88,3 +88,10 @@ test = false
 doc = false
 bench = false
 required-features = ["rar"]
+
+[[bin]]
+name = "checksums"
+path = "fuzz_targets/checksums.rs"
+test = false
+doc = false
+bench = false

@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::session::{self, State};
 
 /// Longer inputs are skipped. Every parser is reached far below this, and a
@@ -81,5 +81,34 @@ pub fn check(name: &str, data: &[u8]) {
     let _ = job.block_restarts(0, &|| false);
     if job.remaining_size() <= MAX_DECODED {
         let _ = job.verify(&|_: u64| {});
+    }
+}
+
+/// Splits `data` into a small archive and a checksum file beside it, then
+/// reads them as `hatchzip extract` and `check` do before touching anything:
+/// the `.sfv` check, and finding and checking a SHA-256 file. The first byte
+/// is the archive's length, so mutations move the split. The checksum bytes
+/// are written under both names: each parser passes over the other's lines,
+/// so one input reaches both.
+pub fn checksums(data: &[u8]) {
+    let Some((&len, rest)) = data.split_first() else {
+        return;
+    };
+    if data.len() > MAX_INPUT {
+        return;
+    }
+    let (archive, sums) = rest.split_at(usize::from(len).min(rest.len()));
+    let path = folder().join("a.zip");
+    fs::write(&path, archive).expect("writing the fuzz archive");
+    fs::write(folder().join("a.zip.sfv"), sums).expect("writing the fuzz .sfv");
+    fs::write(folder().join("a.zip.sha256"), sums).expect("writing the fuzz .sha256");
+    let Ok(storage) = Storage::open(&path, false) else {
+        return;
+    };
+    let _ = session::check_sfv(&storage, &|| false);
+    if let Some(file) = session::find_checksum_file(&storage) {
+        let _ = file.whole();
+        let _ = file.volumes();
+        let _ = file.check(&storage, &|| false);
     }
 }
