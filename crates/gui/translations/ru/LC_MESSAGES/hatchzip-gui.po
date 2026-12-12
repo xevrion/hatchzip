@@ -562,6 +562,9 @@ msgstr "Существующие файлы заменяются. Прежние
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "Существующие файлы сохраняются, а их копии из архива не сохраняются."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Существующие файлы сохраняются, а копии из архива добавляются рядом с номером в имени."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "Для каждого уже существующего в папке назначения файла предлагается заменить его, пропустить или сохранить оба."
 

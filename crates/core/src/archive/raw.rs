@@ -1,0 +1,284 @@
+//! A compressed file that holds one file instead of a tar: a disk image
+//! `.img.xz`, an `.iso.zst`, a database dump. The whole decoded stream is
+//! the data of one entry, named after the archive without its codec suffix,
+//! and the xz and zstd walkers feed it exactly as they feed a tar: the same
+//! blocks and frames, the same resume points, the same punching behind the
+//! decoder. Only the parser on top differs.
+//!
+//! A resume point is always inside that one file, so it is journaled as a
+//! [`TarAt::File`] at data offset 0, with the decoded offset as both the
+//! tar position and the bytes written. Nothing in the journal or the engine
+//! needs to know the stream is not a tar.
+
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Result, anyhow, bail};
+
+use super::targz::{BUF, Event, Feed, TarAt, TarStream};
+use super::{Item, Kind};
+use crate::journal::Resume;
+
+/// The one file a raw stream extracts to.
+#[derive(Clone, Debug)]
+pub(super) struct Raw {
+    /// A single name, extracted into the output folder.
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+impl Raw {
+    fn item(&self) -> Item {
+        Item {
+            path: self.path.clone(),
+            size: self.size,
+            kind: Kind::File,
+            mode: None,
+            mtime: None,
+        }
+    }
+}
+
+/// What the file inside `primary` is called: its name without a split
+/// set's number and without the first of `suffixes` it ends with, as `xz
+/// -d` and `zstd -d` name it. A name without one of them, or one that
+/// would leave nothing ordinary, gets `.out` added instead: the output must
+/// never take the archive's own name, which extracting into the archive's
+/// folder would otherwise replace.
+pub(super) fn output_name(primary: &Path, suffixes: &[&str]) -> PathBuf {
+    let file_name = primary
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut name = file_name.clone();
+    if let Some((stem, digits)) = name.rsplit_once('.')
+        && digits.len() >= 3
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        name = stem.to_string();
+    }
+    let lower = name.to_ascii_lowercase();
+    let stripped = suffixes
+        .iter()
+        .find(|s| lower.ends_with(*s) && name.len() > s.len())
+        .map(|s| name[..name.len() - s.len()].to_string());
+    match stripped {
+        Some(stem) if !stem.chars().all(|c| c == '.' || c == ' ') => PathBuf::from(stem),
+        _ => PathBuf::from(format!("{file_name}.out")),
+    }
+}
+
+/// The file a resumed run continues, from its journal: the point has to be
+/// inside a file at the start of the stream, with a name that is one plain
+/// component. `size` is checked against it when the container still says
+/// how long the output is.
+pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
+    let inconsistent =
+        || anyhow!("the journal's resume point is inconsistent; the archive will not be modified");
+    let s = r.stream.as_ref().ok_or_else(inconsistent)?;
+    let TarAt::File {
+        path,
+        size: journaled,
+        data_start: 0,
+        ..
+    } = &s.at
+    else {
+        return Err(inconsistent());
+    };
+    // One plain name, which the archive's own name always gives, and one
+    // the tar path's check takes as it is.
+    let safe = super::safe_path(&path.to_string_lossy()).as_ref() == Some(path);
+    let mut parts = path.components();
+    if !safe || !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+        return Err(inconsistent());
+    }
+    if s.tar_pos != r.written || r.written > *journaled || size.is_some_and(|s| s != *journaled) {
+        return Err(inconsistent());
+    }
+    Ok(Raw {
+        path: path.clone(),
+        size: *journaled,
+    })
+}
+
+/// Where the walk is in the one file.
+enum Phase {
+    /// The entry is still to be announced; `done` of it an earlier run
+    /// already wrote.
+    Announce {
+        done: u64,
+    },
+    Data,
+    /// Every byte of the file was handed out; the stream must end here.
+    Ended,
+    Done,
+}
+
+/// The one-file parser a compressed stream feeds instead of a tar's.
+pub(super) struct RawStream<F: Feed> {
+    feed: F,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+    item: Item,
+    /// Offset in the output of `buf[pos]`.
+    out: u64,
+    phase: Phase,
+    /// The decoder can restart where `buf` ends.
+    restartable: bool,
+}
+
+impl<F: Feed> RawStream<F> {
+    /// `from` must belong to `feed`'s kind of stream and match `raw`
+    /// ([`resumed`]); the caller checks both.
+    pub(super) fn new(feed: F, raw: &Raw, from: Option<&Resume>) -> Self {
+        let done = from.map_or(0, |r| r.written);
+        Self {
+            feed,
+            buf: vec![0; BUF],
+            pos: 0,
+            len: 0,
+            item: raw.item(),
+            out: done,
+            phase: Phase::Announce { done },
+            restartable: false,
+        }
+    }
+
+    pub(super) fn next(&mut self, max: usize) -> Result<Event<'_>> {
+        match self.phase {
+            Phase::Announce { done } => {
+                self.phase = Phase::Data;
+                return Ok(Event::Entry {
+                    item: self.item.clone(),
+                    link: None,
+                    done,
+                });
+            }
+            Phase::Data => {}
+            Phase::Ended => {
+                // Frames or blocks with nothing in them may follow the
+                // last byte, but no data may: the container said how long
+                // the file is, and every byte is its.
+                if self.feed.fill(&mut self.buf)? > 0 {
+                    bail!(
+                        "the compressed stream holds more than the {} bytes its file has; it is \
+                         damaged",
+                        self.item.size
+                    );
+                }
+                self.phase = Phase::Done;
+                return Ok(Event::End);
+            }
+            Phase::Done => return Ok(Event::End),
+        }
+        loop {
+            if self.pos == self.len {
+                if self.out == self.item.size {
+                    self.phase = Phase::Ended;
+                    return Ok(Event::FileEnd);
+                }
+                if std::mem::take(&mut self.restartable) {
+                    return Ok(Event::Point);
+                }
+                let n = self.feed.fill(&mut self.buf)?;
+                if n == 0 {
+                    bail!(
+                        "the compressed stream ends {} bytes before the end of its file; it \
+                         is damaged",
+                        self.item.size - self.out
+                    );
+                }
+                self.pos = 0;
+                self.len = n;
+                self.restartable = self.feed.restartable();
+            }
+            let avail = (self.len - self.pos) as u64;
+            if avail > self.item.size - self.out {
+                bail!(
+                    "the compressed stream holds more than the {} bytes its file has; it is \
+                     damaged",
+                    self.item.size
+                );
+            }
+            let n = avail.min(max as u64) as usize;
+            if n == 0 {
+                continue;
+            }
+            self.pos += n;
+            self.out += n as u64;
+            return Ok(Event::Data(&self.buf[self.pos - n..self.pos]));
+        }
+    }
+
+    pub(super) fn point(&self) -> Result<Resume> {
+        let at = TarAt::File {
+            path: self.item.path.clone(),
+            size: self.item.size,
+            mode: None,
+            mtime: None,
+            data_start: 0,
+        };
+        self.feed.point(self.out, at, self.out)
+    }
+
+    pub(super) fn point_byte(&self) -> Option<u64> {
+        self.feed.point_byte()
+    }
+}
+
+/// What a walk parses its decoded stream as: a tar, or one file.
+pub(super) enum Body<F: Feed> {
+    Tar(TarStream<F>),
+    Raw(RawStream<F>),
+}
+
+impl<F: Feed> Body<F> {
+    pub(super) fn new(feed: F, raw: Option<&Raw>, from: Option<&Resume>) -> Result<Self> {
+        Ok(match raw {
+            Some(raw) => Body::Raw(RawStream::new(feed, raw, from)),
+            None => Body::Tar(TarStream::new(feed, from)?),
+        })
+    }
+
+    pub(super) fn next(&mut self, max: usize) -> Result<Event<'_>> {
+        match self {
+            Body::Tar(t) => t.next(max),
+            Body::Raw(r) => r.next(max),
+        }
+    }
+
+    pub(super) fn point(&self) -> Result<Resume> {
+        match self {
+            Body::Tar(t) => t.point(),
+            Body::Raw(r) => r.point(),
+        }
+    }
+
+    pub(super) fn point_byte(&self) -> Option<u64> {
+        match self {
+            Body::Tar(t) => t.point_byte(),
+            Body::Raw(r) => r.point_byte(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_is_named_after_the_archive_without_its_codec() {
+        let name = |n: &str| output_name(Path::new(n), &[".xz"]);
+        assert_eq!(name("game.img.xz"), Path::new("game.img"));
+        assert_eq!(name("Game.IMG.XZ"), Path::new("Game.IMG"));
+        assert_eq!(name("game.img.xz.001"), Path::new("game.img"));
+        assert_eq!(name("dl/dump.sql.xz"), Path::new("dump.sql"));
+        assert_eq!(name("data.bin"), Path::new("data.bin.out"));
+        assert_eq!(name(".xz"), Path::new(".xz.out"));
+        assert_eq!(name("...xz"), Path::new("...xz.out"));
+        let zst = |n: &str| output_name(Path::new(n), &[".zst", ".zstd"]);
+        assert_eq!(zst("disk.iso.zst"), Path::new("disk.iso"));
+        assert_eq!(zst("disk.iso.zstd"), Path::new("disk.iso"));
+    }
+}

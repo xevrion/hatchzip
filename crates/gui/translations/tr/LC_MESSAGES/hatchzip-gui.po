@@ -554,6 +554,9 @@ msgstr "Var olan dosyalar değiştirilir. Eski kopyalar çıkarma bitene kadar t
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "Var olan dosyalar tutulur, arşivdeki kopyaları tutulmaz."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Var olan dosyalar tutulur, arşivdeki kopyalar adlarının sonuna bir sayı eklenerek yanlarına eklenir."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "Hedefte zaten olan her dosya gösterilir, değiştirmeyi, atlamayı ya da ikisini de tutmayı seçebilirsiniz."
 

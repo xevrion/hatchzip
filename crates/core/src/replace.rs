@@ -11,7 +11,7 @@
 //! once every rename is flushed. Until then nothing is extracted, so a
 //! resume deletes nothing at those paths and finishes the moves first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -159,9 +159,19 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
             platform::shown_path(&aside)
         );
     }
+    // On a volume that ignores case, the file at an entry's path may be
+    // spelt otherwise: the archive's `b.txt` finds the person's `B.TXT`. It
+    // waits under its own name, which the folder still finds by the entry's,
+    // so that [`settle`] can give that name back. A folder that keeps case
+    // apart would not find it, so there it waits under the entry's name.
+    let own_names = platform::ignores_case(&aside);
+    let mut names = Names::default();
     for rel in found(job, out) {
         let from = out.join(&rel);
-        let to = aside.join(&rel);
+        let to = match own_names {
+            true => aside.join(&rel).with_file_name(names.on_disk(&from)),
+            false => aside.join(&rel),
+        };
         // The open checked the way to every entry; this is the way into
         // the folder, which a crashed run left for anyone to change.
         if let Some(via) = engine::link_on_the_way(&aside, &rel) {
@@ -461,14 +471,17 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
 /// Once every entry is extracted, puts back the existing files the person
 /// chose to keep: over what was extracted at their paths, or beside it with
 /// the extracted copy renamed. Each step is a rename a rerun finds done or
-/// not, so after a crash this runs again until it completes. Nothing is
-/// deleted here; whatever can't go back stays in the folder with an error,
-/// before [`remove`] could take it.
+/// not, so after a crash this runs again until it completes. The only file
+/// deleted here is an extracted copy that "Skip" drops, when the kept file's
+/// name differs from the entry's only in case; no file of the person's is,
+/// and whatever can't go back stays in the folder with an error, before
+/// [`remove`] could take it.
 pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
     if shared {
         return settle_shared(out, r);
     }
     let aside = folder(out);
+    let mut names = Names::default();
     let chosen = r.keep.iter().map(|p| (p, false));
     let mut done: Vec<&Path> = Vec::new();
     for (rel, both) in chosen.chain(r.both.iter().map(|p| (p, true))) {
@@ -477,7 +490,11 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
             // Put back by an earlier run that stopped before finishing.
             continue;
         }
-        let to = out.join(rel);
+        // The file goes back under the name it had, which [`set_aside`]
+        // kept and which may differ in case from the entry's. A journal
+        // from before that has it under the entry's name.
+        let entry = out.join(rel);
+        let to = entry.with_file_name(names.on_disk(&from));
         if let Some(via) = engine::link_on_the_way(out, rel) {
             bail!(
                 "{} could not be put back: {} is a link. It is kept in {}. Remove the link, then \
@@ -491,15 +508,22 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
-        if both && fs::symlink_metadata(&to).is_ok() {
-            let beside = free_name(&to);
-            platform::rename_flushed(&to, &beside, true).with_context(|| {
+        if both && fs::symlink_metadata(&entry).is_ok() {
+            let beside = free_name(&entry);
+            platform::rename_flushed(&entry, &beside, true).with_context(|| {
                 format!(
                     "moving {} to {}",
-                    platform::shown_path(&to),
+                    platform::shown_path(&entry),
                     platform::shown_path(&beside)
                 )
             })?;
+        } else if to != entry && fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()) {
+            // A rename over a name that differs only in case keeps the name
+            // that was there on APFS, so the extracted copy, which is being
+            // dropped, goes first. The person's file is still in the folder
+            // until the rename below, so a crash between loses nothing.
+            fs::remove_file(&entry)
+                .with_context(|| format!("removing {}", platform::shown_path(&entry)))?;
         }
         // A rename over the extracted file replaces it in one step.
         platform::rename_flushed(&from, &to, true).with_context(|| {
@@ -513,6 +537,68 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
         done.push(rel);
     }
     flush(out, &done)
+}
+
+/// `out.join(rel)` with the name the file there has on disk, for messages:
+/// on a volume that ignores case, the file found at the path of the
+/// archive's `b.txt` may be the person's `B.TXT`.
+pub fn on_disk(out: &Path, rel: &Path) -> PathBuf {
+    let path = out.join(rel);
+    match path.file_name() {
+        Some(_) => path.with_file_name(Names::default().on_disk(&path)),
+        None => path,
+    }
+}
+
+/// The names in folders, each folder read once.
+#[derive(Default)]
+struct Names(HashMap<PathBuf, Listing>);
+
+#[derive(Default)]
+struct Listing {
+    exact: HashSet<OsString>,
+    /// By [`fsutil::fold_name`]; `None` where two names fold alike.
+    folded: HashMap<String, Option<OsString>>,
+}
+
+impl Names {
+    /// The name the file at `path` has in its folder. A folder that ignores
+    /// case finds a file by a name spelt otherwise than its own. Falls back
+    /// to `path`'s name when the folder can't be read, or no one name in it
+    /// matches and is the very file `path` opens.
+    fn on_disk(&mut self, path: &Path) -> OsString {
+        let name = path.file_name().unwrap_or_default();
+        let dir = path.parent().unwrap_or(Path::new(""));
+        let listing = self.0.entry(dir.to_path_buf()).or_insert_with(|| {
+            let mut l = Listing::default();
+            let read = if dir.as_os_str().is_empty() {
+                fs::read_dir(".")
+            } else {
+                fs::read_dir(dir)
+            };
+            for n in read.into_iter().flatten().flatten().map(|e| e.file_name()) {
+                if let Some(s) = n.to_str() {
+                    l.folded
+                        .entry(fsutil::fold_name(s))
+                        .and_modify(|v| *v = None)
+                        .or_insert_with(|| Some(n.clone()));
+                }
+                l.exact.insert(n);
+            }
+            l
+        });
+        if listing.exact.contains(name) {
+            return name.to_os_string();
+        }
+        // `fold_name` is not how every volume compares names. A name it
+        // matches that is another file would have the file set aside take
+        // that file's name, and be put back over it.
+        let id = |p: &Path| platform::path_identity(p).ok().map(|i| (i.volume, i.file));
+        name.to_str()
+            .and_then(|s| listing.folded.get(&fsutil::fold_name(s)).cloned().flatten())
+            .filter(|real| id(path).is_some_and(|x| Some(x) == id(&dir.join(real))))
+            .unwrap_or_else(|| name.to_os_string())
+    }
 }
 
 /// `report (2).pdf`, or the first such name not taken, beside `path`. The
@@ -736,6 +822,61 @@ mod tests {
             free_name(&dir.path().join("backup.tar.gz")),
             dir.path().join("backup (3).tar.gz")
         );
+    }
+
+    #[test]
+    fn on_disk_gives_the_name_the_folder_has() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("B.TXT"), b"").unwrap();
+        let exact = on_disk(dir.path(), Path::new("B.TXT"));
+        assert_eq!(exact, dir.path().join("B.TXT"));
+        // Where case is kept apart, `b.txt` is not there and keeps its name.
+        let other = on_disk(dir.path(), Path::new("b.txt"));
+        match dir.path().join("b.txt").exists() {
+            true => assert_eq!(other, dir.path().join("B.TXT")),
+            false => assert_eq!(other, dir.path().join("b.txt")),
+        }
+        assert_eq!(
+            on_disk(dir.path(), Path::new("missing")),
+            dir.path().join("missing")
+        );
+    }
+
+    /// A name that folds like the entry's but is another file is not taken:
+    /// the file set aside would be put back over it. Where case is kept
+    /// apart `b.txt` is not `B.TXT`, and NTFS does not take `STRASSE` for
+    /// `straße`; APFS folds both, so there every name is the one file.
+    #[test]
+    fn on_disk_takes_no_other_file_that_folds_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("B.TXT"), b"").unwrap();
+        fs::write(dir.path().join("stra\u{df}e"), b"").unwrap();
+        for (asked, folds_to) in [("b.txt", "B.TXT"), ("STRASSE", "stra\u{df}e")] {
+            let got = on_disk(dir.path(), Path::new(asked));
+            let same = platform::path_identity(&dir.path().join(asked)).is_ok();
+            let want = if same { folds_to } else { asked };
+            assert_eq!(got, dir.path().join(want), "{asked}");
+        }
+    }
+
+    /// A journal from before the names were kept left the file in the
+    /// folder under the entry's name, and it goes back under that name.
+    #[test]
+    fn settle_puts_back_a_file_set_aside_under_the_entrys_name() {
+        let out = tempfile::tempdir().unwrap();
+        let out = out.path();
+        fs::create_dir_all(folder(out).join("d")).unwrap();
+        fs::create_dir_all(out.join("d")).unwrap();
+        fs::write(folder(out).join("d/b.txt"), b"mine").unwrap();
+        fs::write(out.join("d/b.txt"), b"extracted").unwrap();
+        let r = Replace {
+            moved: true,
+            keep: vec![],
+            both: vec![PathBuf::from("d/b.txt")],
+        };
+        settle(out, &r, false).unwrap();
+        assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
     }
 
     #[test]

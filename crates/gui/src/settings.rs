@@ -89,7 +89,7 @@ pub enum Destination {
 }
 
 /// What to do with files already at the paths an extraction writes, as the
-/// command line's `--replace` and `--skip-existing` choose.
+/// command line's `--replace`, `--skip-existing` and `--keep-both` choose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Existing {
@@ -98,6 +98,8 @@ pub enum Existing {
     Ask,
     Replace,
     Skip,
+    /// Keep the file and add the archive's copy beside it, numbered.
+    KeepBoth,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +403,11 @@ mod tests {
                 AfterExtracting::Nothing,
                 Existing::Replace,
             ),
+            (
+                Appearance::System,
+                AfterExtracting::Nothing,
+                Existing::KeepBoth,
+            ),
             (Appearance::System, AfterExtracting::Nothing, Existing::Ask),
         ] {
             let s = Settings {
@@ -413,6 +420,16 @@ mod tests {
             assert_eq!(Settings::load_from(&path), s);
             before = s;
         }
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(!json.contains("keep_both"), "{json}");
+        Settings {
+            existing_files: Existing::KeepBoth,
+            ..Settings::default()
+        }
+        .save_to(&before, &path)
+        .unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(json.contains(r#""existing_files": "keep_both""#), "{json}");
     }
 
     #[test]
@@ -577,6 +594,15 @@ mod tests {
         assert_eq!(s.appearance, Appearance::Light);
         assert_eq!(s.existing_files, Existing::Replace);
         assert_eq!(s.keep_free, 0);
+        // Keep both reads back, and the older choices beside it are untouched.
+        std::fs::write(
+            &path,
+            br#"{"existing_files": "keep_both", "verify_first": true}"#,
+        )
+        .unwrap();
+        let s = Settings::load_from(&path);
+        assert_eq!(s.existing_files, Existing::KeepBoth);
+        assert!(s.verify_first);
     }
 
     #[test]

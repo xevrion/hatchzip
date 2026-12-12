@@ -68,6 +68,7 @@ pub fn existing(index: i32) -> Existing {
     match index {
         1 => Existing::Replace,
         2 => Existing::Skip,
+        3 => Existing::KeepBoth,
         _ => Existing::Ask,
     }
 }
@@ -77,6 +78,7 @@ fn existing_index(e: Existing) -> i32 {
         Existing::Ask => 0,
         Existing::Replace => 1,
         Existing::Skip => 2,
+        Existing::KeepBoth => 3,
     }
 }
 
@@ -158,7 +160,12 @@ mod tests {
         for d in [Destination::NextToArchive, Destination::Folder] {
             assert_eq!(destination(destination_index(d)), d);
         }
-        for e in [Existing::Ask, Existing::Replace, Existing::Skip] {
+        for e in [
+            Existing::Ask,
+            Existing::Replace,
+            Existing::Skip,
+            Existing::KeepBoth,
+        ] {
             assert_eq!(existing(existing_index(e)), e);
         }
         // Anything out of range is the default, never a panic.

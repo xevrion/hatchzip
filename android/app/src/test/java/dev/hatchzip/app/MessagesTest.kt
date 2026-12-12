@@ -126,5 +126,10 @@ class MessagesTest {
         val cause = SecurityException("No persistable permission grants found")
         assertEquals(Message.Text(R.string.open_read_only, detail = cause.message), openFailed(OpenFailed(R.string.open_read_only, cause)))
         assertEquals(Message.Text(R.string.open_failed, detail = "busy"), openFailed(java.io.IOException("busy")))
+        // A split set's first part gone from its folder is said in the app's language, with no English under it.
+        assertEquals(
+            Message.Text(R.string.error_missing_part, listOf("game.7z.001")),
+            openFailed(OpenFailed(R.string.error_missing_part, args = listOf("game.7z.001"))),
+        )
     }
 }

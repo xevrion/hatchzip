@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -334,6 +335,11 @@ struct Record {
     /// Records written before this field were all of runs that began.
     #[serde(default = "began")]
     started: bool,
+    /// The archive's file number when the run began, so the run is found
+    /// when the same file is opened through another URI. Absent from records
+    /// written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inode: Option<u64>,
 }
 
 fn began() -> bool {
@@ -457,7 +463,7 @@ impl Archive {
         }
         match self.file.metadata() {
             Ok(m) if m.len() == 0 => Ended {
-                emptied_inode: Some(std::os::unix::fs::MetadataExt::ino(&m)),
+                emptied_inode: Some(m.ino()),
                 left: false,
             },
             _ => Ended {
@@ -706,6 +712,7 @@ impl Bridge {
     ) -> BridgeResult<Plan> {
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
+        self.refuse_another_run(&key, &archive, password)?;
         let paths = self.paths(&key, &archive.name);
         let output = self.output_for(&key, output_dir);
         // Only looking: no lock, and nothing is written.
@@ -797,6 +804,7 @@ impl Bridge {
                 "this archive is being extracted already",
             ));
         }
+        self.refuse_another_run(&key, &archive, password)?;
         let paths = self.paths(&key, &archive.name);
         // A writable open checks the folder as session::retarget does.
         let output = self.output_for(&key, output_dir);
@@ -822,6 +830,7 @@ impl Bridge {
                     output_tree: output_tree.map(str::to_string),
                     kept_for_other_volume,
                     started: false,
+                    inode: archive.file.metadata().ok().map(|m| m.ino()),
                 };
                 write_record(&self.run_dir(&key), &record)
                     .map_err(|e| BridgeError::from_core(&e))?;
@@ -1096,6 +1105,106 @@ impl Bridge {
         core(session::discard_held(&self.paths(run, &record.name)))?;
         lock(&self.runs).remove(run);
         remove_dir(&self.run_dir(run))
+    }
+
+    /// Refuses `archive` when it is the file of a run recorded under another
+    /// key: the same document reached through another URI, such as another
+    /// document root. Runs are keyed by URI, so without this the file would
+    /// look fresh, and a tar already cut at its end still reads as a shorter
+    /// archive: a second run would start on it, and the first could no
+    /// longer give it back. Refused rather than continued, so a run keeps
+    /// the one URI its record, grant and card name.
+    fn refuse_another_run(
+        &self,
+        key: &str,
+        archive: &Archive,
+        password: Option<&str>,
+    ) -> BridgeResult<()> {
+        match self.run_of_file(key, archive, password) {
+            None => Ok(()),
+            Some(name) => Err(BridgeError::new(
+                ErrorKind::Refused,
+                format!(
+                    "{} is the archive of an extraction that has not finished, opened as {name}. \
+                     Continue that extraction, or discard it, first. Nothing was modified",
+                    archive.name
+                ),
+            )),
+        }
+    }
+
+    /// The name of a run, under another key than `key`, whose archive is
+    /// the file `archive` holds. Matched by file, not by link: a run of this
+    /// process by device and file number of the descriptor it holds; a
+    /// recorded one by file number and length first, then by the core's own
+    /// check of the run's identity record. Not by device number there, which
+    /// a reboot can change.
+    fn run_of_file(&self, key: &str, archive: &Archive, password: Option<&str>) -> Option<String> {
+        let meta = archive.file.metadata().ok()?;
+        let (dev, ino, len) = (meta.dev(), meta.ino(), meta.len());
+        if self.has_journal(key) {
+            return None;
+        }
+        // Copied out first: the map is never locked across a file operation.
+        let slots: Vec<(String, Arc<Slot>)> = lock(&self.runs)
+            .iter()
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect();
+        let held = slots
+            .iter()
+            .filter(|(k, s)| k != key && (s.state() == RunState::Running || self.has_journal(k)))
+            .find_map(|(_, s)| {
+                let m = s.held.file.metadata().ok()?;
+                (m.dev() == dev && m.ino() == ino).then(|| s.held.name.clone())
+            });
+        if held.is_some() {
+            return held;
+        }
+        let entries = fs::read_dir(self.state_dir.join(RUNS)).ok()?;
+        entries.flatten().find_map(|e| {
+            let other = e.file_name().to_str()?.to_string();
+            if other == key {
+                return None;
+            }
+            let record = read_record(&self.run_dir(&other)).ok()?;
+            if record.inode.is_some_and(|i| i != ino)
+                || record.parts.is_empty() != archive.set.is_none()
+            {
+                return None;
+            }
+            let paths = self.paths(&other, &record.name);
+            // A run with no journal has finished or never began.
+            let (journal, _) = Journal::load(&paths).ok()?;
+            let original = journal.parts.first().map_or(0, |p| p.1);
+            // A set's first volume alone says nothing of the set's length;
+            // a restore may have appended past the original length.
+            let too_long = len > original && journal.restoring.is_none();
+            if record.parts.is_empty() && (too_long || journal.keep && len != original) {
+                return None;
+            }
+            // Only looking: no lock, and nothing is written. A password
+            // the run needs and was not given can't rule the file out.
+            match archive.open(
+                &paths,
+                Output::Named(record.output.clone()),
+                false,
+                password,
+            ) {
+                Ok(_) => Some(record.name),
+                Err(e)
+                    if find::<archive::PasswordNeeded>(&e).is_some()
+                        || find::<archive::WrongPassword>(&e).is_some() =>
+                {
+                    Some(record.name)
+                }
+                Err(_) => None,
+            }
+        })
+    }
+
+    /// Whether the run under `key` has a journal: begun and not finished.
+    fn has_journal(&self, key: &str) -> bool {
+        read_record(&self.run_dir(key)).is_ok_and(|r| self.paths(key, &r.name).journal.exists())
     }
 
     fn slot(&self, run: &str) -> Option<Arc<Slot>> {

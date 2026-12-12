@@ -912,6 +912,9 @@ export component MainWindow inherits Window {
                 }
                 LineEdit {
                     width: 72px;
+                    // Named like its label, or a screen reader reaches an
+                    // unnamed field on Tab.
+                    accessible-label: @tr("Reserved space");
                     text <=> root.keep-free;
                     input-type: decimal;
                     horizontal-alignment: right;

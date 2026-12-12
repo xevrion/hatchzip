@@ -24,6 +24,9 @@ use hatchzip_gui::{
     main_window, task_window,
 };
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ParentItemTraversalMode;
+use i_slint_core::window::WindowInner;
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model, Timer, TimerMode};
@@ -660,6 +663,69 @@ fn keep_setting_flow() {
     );
     assert_eq!(std::fs::read(&archive).unwrap(), before);
     assert!(dir.path().join("Northwind/README.txt").exists());
+    ui.hide().unwrap();
+}
+
+/// "Keep both" picked in Settings answers for every file already there
+/// without asking: the person's file stays at its path and the archive's
+/// copy lands beside it with a number, as the prompt's Keep both does.
+fn keep_both_setting_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let drops = Drops::default();
+    let file = dir.path().join("config/settings.json");
+    let ui = main_window::build(None, &drops, Settings::default(), Some(file.clone())).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    settings.window().set_size(LogicalSize::new(720.0, 520.0));
+    settings.set_section(1);
+    settings.set_existing_index(3);
+    settings.invoke_choose_existing(3);
+    wait_until("Keep both to be saved", move || {
+        std::fs::read_to_string(&file).is_ok_and(|s| s.contains(r#""existing_files": "keep_both""#))
+    });
+    shot(settings.window(), "settings-keep-both-en");
+    // Arabic, right to left, from the Language list as a person would.
+    settings.set_section(0);
+    settings.set_language_index(2);
+    settings.invoke_choose_language(2);
+    settings.set_section(1);
+    assert_eq!(settings.get_existing_index(), 3);
+    shot(settings.window(), "settings-keep-both-ar");
+    settings.set_section(0);
+    settings.set_language_index(1);
+    settings.invoke_choose_language(1);
+    settings.hide().unwrap();
+
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    let out = PathBuf::from(ui.get_output().as_str());
+    let readme = out.join("Northwind/README.txt");
+    std::fs::create_dir_all(readme.parent().unwrap()).unwrap();
+    std::fs::write(&readme, "mine").unwrap();
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert!(!ui.get_replace_shown(), "Keep both never asks");
+    assert_eq!(std::fs::read(&readme).unwrap(), b"mine");
+    assert_eq!(
+        std::fs::read(out.join("Northwind/README (2).txt")).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    assert_eq!(
+        std::fs::read(out.join("Northwind/bin/northwind")).unwrap(),
+        vec![7u8; 300_000]
+    );
+    assert!(!archive.exists());
+    assert!(!hatchzip_core::replace::folder(&out).exists());
     ui.hide().unwrap();
 }
 
@@ -2779,6 +2845,7 @@ fn windows_end_to_end() {
         names_guards_flow();
         names_refused_flow(scheme, tag);
         tree_accessibility_edges(scheme);
+        entry_list_keys_flow(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
         task_window_flow(scheme, tag);
@@ -2801,9 +2868,157 @@ fn windows_end_to_end() {
     close_flow();
     here_flow();
     keep_setting_flow();
+    keep_both_setting_flow();
     nested_flow();
     nested_task_window_flow();
     support_line_flow();
+}
+
+fn press(ui: &MainWindow, key: Key) {
+    let text: slint::SharedString = key.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+/// What has the keyboard: the entry list, or the accessible name of the
+/// control the focused item belongs to.
+fn focused(ui: &MainWindow) -> String {
+    // The opened screen's elements exist once it has been drawn, as on a
+    // real display.
+    let _ = ui.window().take_snapshot().unwrap();
+    let inner = WindowInner::from_pub(ui.window());
+    let mut item = inner.focus_item.borrow().upgrade();
+    while let Some(i) = item {
+        let ids = (0..i.element_count().unwrap_or(0))
+            .filter_map(|n| i.element_type_names_and_ids(n))
+            .flatten()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>();
+        if ids.iter().any(|id| id.as_str() == "EntryList::scope") {
+            return "entry list".into();
+        }
+        if i.is_accessible()
+            && let Some(label) = i.accessible_string_property(AccessibleStringProperty::Label)
+            && !label.is_empty()
+        {
+            return label.into();
+        }
+        item = i.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    "nothing".into()
+}
+
+/// The entry list driven by keys: Return opens the file under the cursor
+/// through "Open from archive…" and does nothing on a folder, Escape
+/// empties the selection, and Tab goes from the list to Extract and back.
+fn entry_list_keys_flow(scheme: ColorScheme) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let before = std::fs::read(&archive).unwrap();
+    let ui = open_in_window(&archive);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    // The single root opens by itself: Northwind, bin, data, README.txt.
+    assert_eq!(
+        row_names(&ui),
+        [
+            "Northwind",
+            "Northwind/bin",
+            "Northwind/data",
+            "Northwind/README.txt"
+        ]
+    );
+    assert_eq!(
+        focused(&ui),
+        "entry list",
+        "the list has the keyboard on open"
+    );
+    let (opened, copies) = std::sync::mpsc::channel();
+    main_window::watch_opened_entry(move |file| {
+        opened.send((file.to_path_buf(), std::fs::read(file)?))?;
+        Ok(())
+    });
+
+    // The cursor starts on the root folder, which can't be opened.
+    let open_button = || ElementHandle::find_by_accessible_label(&ui, "Open from archive…").next();
+    assert!(open_button().is_none());
+    press(&ui, Key::Return);
+    assert!(
+        !ui.get_open_entry_preparing(),
+        "Return on a folder is ignored"
+    );
+    assert_eq!(row_names(&ui).len(), 4, "nor does it fold the folder");
+    assert_eq!(ui.get_selection_count(), 0);
+
+    // Down to README.txt, a file: Return opens a temporary copy of it.
+    for _ in 0..3 {
+        press(&ui, Key::DownArrow);
+    }
+    assert_eq!(
+        inside_window(&ui, "Northwind/README.txt").accessible_item_selected(),
+        Some(true)
+    );
+    assert!(open_button().is_some());
+    press(&ui, Key::Return);
+    assert!(ui.get_open_entry_preparing());
+    let w = ui.as_weak();
+    wait_until("the copy opened with Return", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let (copy, data) = copies.try_recv().expect("Return opened the file");
+    assert_eq!(copy.file_name().unwrap(), "README.txt");
+    assert_eq!(data, b"Northwind demo build.\n");
+    assert!(copies.try_recv().is_err(), "opened once");
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    assert_eq!(focused(&ui), "entry list");
+
+    // Escape empties the selection and leaves the cursor where it is.
+    press(&ui, Key::Space);
+    press(&ui, Key::UpArrow);
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 2);
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_selection_count(), 0, "Escape empties the selection");
+    assert_eq!(
+        inside_window(&ui, "Northwind/data").accessible_item_selected(),
+        Some(true),
+        "the cursor stays"
+    );
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+
+    // Tab goes from the list through the controls to Extract, and comes
+    // back round to the list.
+    let mut stops = Vec::new();
+    loop {
+        press(&ui, Key::Tab);
+        let now = focused(&ui);
+        if now == "entry list" {
+            break;
+        }
+        assert!(
+            stops.len() < 20,
+            "Tab never came back to the list: {stops:?}"
+        );
+        stops.push(now);
+    }
+    // The cursor is on a folder, so there is no "Open from archive…".
+    assert_eq!(
+        stops,
+        [
+            "Browse…",
+            "Reserved space",
+            "Remove the archive during extraction",
+            "Verify archive before extracting",
+            "Test",
+            "Extract",
+            "Settings",
+        ],
+        "every Tab stop has a name, and Extract is one"
+    );
+    assert_eq!(ui.get_task().phase, Phase::Idle, "Tab presses nothing");
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    ui.hide().unwrap();
 }
 
 /// Opens the sample in a new main window with `settings` and extracts it.

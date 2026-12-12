@@ -24,13 +24,13 @@
     <string name="home_unreadable_dropped">HatchZip 无法再读取 %1$s，因此已丢弃其进度；已解压的文件夹保留在 %2$s 中</string>
     <string name="home_unreachable_kept">HatchZip 无法访问 %1$s。如果它在 SD 卡或 U 盘上，请重新插入后再试。解压进度会保留。</string>
     <string name="home_closed_before_start">HatchZip 在开始解压 %1$s 之前已关闭。未做任何更改。</string>
-    <string name="home_finished_while_closed">%1$s 在 HatchZip 关闭前已完成。如果 Download 中仍有空的 %1$s，请自行删除。</string>
+    <string name="home_finished_while_closed">%1$s 在 HatchZip 关闭前已完成。如果其文件夹中仍有空的 %1$s，请自行删除。</string>
     <string name="home_try_again_kept">请重试；解压进度会保留。</string>
     <string name="run_emptied_not_deleted">%1$s 现在是空的，但无法删除。请自行删除。</string>
-    <string name="run_emptied_left">已清空的 %1$s 留在了 Download 中。请自行删除。</string>
+    <string name="run_emptied_left">已清空的 %1$s 留在了原处。请自行删除。</string>
     <string name="run_archive_left">%1$s 已解压，但其中仍有 HatchZip 无法与其他文件区分的字节，因此保留了它。请自行删除。</string>
     <string name="forget_title">无法恢复 %1$s</string>
-    <string name="forget_text">它正在原地解压，因此部分内容已经不在了，而且无法按离开时的状态找到它。忘记此次解压无法撤销：压缩包剩余的部分将无法再找回。已解压的文件保留在 Download/HatchZip 中。如果您移动了压缩包，请将其放回原处，然后再恢复。</string>
+    <string name="forget_text">它正在原地解压，因此部分内容已经不在了，而且无法按离开时的状态找到它。忘记此次解压无法撤销：压缩包剩余的部分将无法再找回。已解压的文件保留在原处。如果您移动了压缩包，请将其放回原处，然后再恢复。</string>
     <string name="action_forget">忘记</string>
     <string name="action_keep">保留</string>
     <string name="run_part_not_deleted">%1$s 的一个分卷现在是空的，但无法删除。请自行删除。</string>

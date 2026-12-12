@@ -557,6 +557,9 @@ msgstr "मौजूदा फ़ाइलें बदल दी जाती �
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "मौजूदा फ़ाइलें रखी जाती हैं, और आर्काइव में उनकी प्रतियाँ नहीं रखी जातीं।"
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "मौजूदा फ़ाइलें रखी जाती हैं, और आर्काइव की प्रतियाँ नाम के बाद एक संख्या के साथ उनके पास जोड़ी जाती हैं।"
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "गंतव्य में पहले से मौजूद हर फ़ाइल दिखाई जाती है, और उसे बदलने, छोड़ने या दोनों रखने का विकल्प मिलता है।"
 

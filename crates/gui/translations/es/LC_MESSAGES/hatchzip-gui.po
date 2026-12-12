@@ -557,6 +557,9 @@ msgstr "Los ficheros existentes se reemplazan. Las copias anteriores se guardan 
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "Los ficheros existentes se conservan, y las copias del archivo no."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Los ficheros existentes se conservan, y las copias del archivo se añaden junto a ellos con un número después del nombre."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "Se muestra cada fichero que ya está en el destino, con la opción de reemplazarlo, omitirlo o conservar ambos."
 

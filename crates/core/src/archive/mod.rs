@@ -7,6 +7,7 @@ pub mod lzma2;
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
+mod raw;
 pub mod resumable;
 mod sevenz;
 mod sevenz_walk;
@@ -768,6 +769,8 @@ pub fn open(
         tarbz2::NAME => tarbz2::open(storage, point),
         tarxz::NAME => tarxz::open(storage, point),
         tarzst::NAME => tarzst::open(storage, point),
+        tarxz::RAW => tarxz::open_raw(storage, point),
+        tarzst::RAW => tarzst::open_raw(storage, point),
         other => bail!("unknown archive format '{other}' in the journal"),
     }
 }
@@ -981,9 +984,10 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
         );
     }
     if starts(b"\xFD7zXZ\x00") {
-        // A .xz only ever comes as a compressed tar here; anything else is
-        // refused once the stream opens.
-        return Ok(tarxz::NAME);
+        if named_with(&name, &[".tar.xz", ".txz"]) || compressed_tar(tarxz::head(storage, HEAD)) {
+            return Ok(tarxz::NAME);
+        }
+        return Ok(tarxz::RAW);
     }
     if starts(b"BZh") {
         let first = (|| -> Result<_> {
@@ -1032,13 +1036,11 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
         // Look inside, as for gzip: a plain .zst of one file is not an
         // archive. pzstd puts a skippable frame first, so the magic alone
         // does not say where the first real frame is.
-        if named_with(&name, &[".tar.zst", ".tzst"]) || tarzst::holds_tar(storage)? {
+        if named_with(&name, &[".tar.zst", ".tzst"]) || compressed_tar(tarzst::head(storage, HEAD))
+        {
             return Ok(tarzst::NAME);
         }
-        bail!(
-            "this is a zstd-compressed file that does not contain a tar archive. Only \
-             compressed tar archives (.tar.zst) can be extracted"
-        );
+        return Ok(tarzst::RAW);
     }
     if starts(b"Rar!\x1A\x07") {
         return Ok(RAR);
@@ -1065,6 +1067,32 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     // Anything else gets a ZIP parse: self-extracting archives put an
     // executable in front, so the signature isn't at the start.
     Ok("zip")
+}
+
+/// How much of an xz or zstd stream [`compressed_tar`] looks at: more than
+/// the 10240 bytes GNU tar and bsdtar write as an empty archive.
+const HEAD: usize = 64 * 1024 + 1;
+
+/// Whether an xz or zstd stream whose name does not say holds a tar, from
+/// the first [`HEAD`] bytes it decodes to: one file otherwise, a disk
+/// image or a dump. Only what a tar header looks like decides, never
+/// whether the tar parser takes it: a tar whose first entry the parser
+/// refuses (a sparse file, an oversized header) must be refused as a tar,
+/// not extracted as one file and deleted. An empty tar is all zeros, so a
+/// stream of whole zero blocks that ends within the head is one too; a
+/// longer run of zeros is the start of a disk image (an ISO begins with
+/// 32 KiB of them). A stream that can't be read this far goes the tar way,
+/// as every xz and zstd stream did before, and its open says what is wrong.
+fn compressed_tar(head: Result<Vec<u8>>) -> bool {
+    let Ok(head) = head else {
+        return true;
+    };
+    let ustar = head.len() >= 263 && &head[257..262] == b"ustar";
+    let empty = head.len() >= 1024
+        && head.len() < HEAD
+        && head.len() % 512 == 0
+        && head.iter().all(|b| *b == 0);
+    ustar || tar_header_adds_up(&head) || empty
 }
 
 /// The format `name` promises when the signatures already looked for are not
@@ -1437,7 +1465,16 @@ pub fn detect(path: &Path) -> Option<&'static str> {
 /// Whether the parts of an archive in `format` can only be extracted from
 /// one folder: a tar, plain or compressed. See [`parts_in_one_folder`].
 pub fn parts_in_one_folder_only(format: &str) -> bool {
-    ["tar", targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&format)
+    [
+        "tar",
+        targz::NAME,
+        tarbz2::NAME,
+        tarxz::NAME,
+        tarzst::NAME,
+        tarxz::RAW,
+        tarzst::RAW,
+    ]
+    .contains(&format)
 }
 
 /// Why the parts of the tar in `format` whose first part is `primary` can't
@@ -1458,9 +1495,14 @@ pub fn parts_in_one_folder(primary: &Path, format: &str) -> anyhow::Error {
             primary.display()
         );
     }
+    let what = if [tarxz::RAW, tarzst::RAW].contains(&format) {
+        "compressed file"
+    } else {
+        "compressed tar"
+    };
     anyhow::anyhow!(
-        "{} is a compressed tar, whose parts can only be extracted from one folder. Put every \
-         part next to the first one and try again. Nothing was modified",
+        "{} is a {what}, whose parts can only be extracted from one folder. Put every part \
+         next to the first one and try again. Nothing was modified",
         primary.display()
     )
 }
