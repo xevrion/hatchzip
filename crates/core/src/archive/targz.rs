@@ -453,13 +453,17 @@ impl<F: Feed> TarStream<F> {
 
 /// An entry's long-name, long-link and pax records together are over
 /// [`MAX_HEADER`]. A refusal rather than damage: the records may well be
-/// whole, there is just more of them than HatchZip holds in memory.
-#[derive(Debug)]
-pub(crate) struct HeaderTooLarge;
+/// whole, there is just more of them than HatchZip holds in memory. `after`
+/// is said after the reason, such as what a pipe run extracted before it.
+#[derive(Debug, Default)]
+pub(crate) struct HeaderTooLarge {
+    pub(crate) after: String,
+}
 
 impl std::fmt::Display for HeaderTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("reading the tar headers: an entry's header records exceed 1 MiB")
+        f.write_str("reading the tar headers: an entry's header records exceed 1 MiB")?;
+        f.write_str(&self.after)
     }
 }
 
@@ -497,7 +501,7 @@ pub(crate) fn group(held: &[u8]) -> Result<Group> {
                     .context("reading the tar headers")?;
                 let next = (at as u64 + 512).saturating_add(size.saturating_add(511) & !511);
                 if next > MAX_HEADER {
-                    return Err(HeaderTooLarge.into());
+                    return Err(HeaderTooLarge::default().into());
                 }
                 at = next as usize;
             }

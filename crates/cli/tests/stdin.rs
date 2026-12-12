@@ -500,7 +500,8 @@ fn an_oversized_header_record_is_refused_before_it_is_read() {
     let tmp = TempDir::new().unwrap();
     let big = vec![b'a'; 1 << 20];
     for kind in [b'L', b'K', b'x', b'g'] {
-        // A global pax record is an entry of its own, so only its data counts.
+        // A global pax record is an entry of its own; its header block and
+        // its data count toward the cap.
         let record = if kind == b'g' {
             [&big[..], b"a"].concat()
         } else {
