@@ -705,6 +705,87 @@ fn killed_in_the_middle_of_a_record() {
         assert_ok(&pack(&t, &[], &[("HATCHZIP_BATCH_ENTRIES", "3")]));
         assert_packed(&t, &format!("pack-torn-record#{after}"));
     }
+    // One file a batch: the torn append is the batch's only record, so the
+    // journal commits only the batches before it, and the resume appends
+    // over the torn bytes before it removes anything.
+    for (after, whole) in [(0, 0), (1, 1), (4, 4)] {
+        let t = tree();
+        let out = pack(
+            &t,
+            &[],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "pack-torn-record"),
+                ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+            ],
+        );
+        assert!(!out.status.success(), "#{after} should have crashed");
+        let when = format!("pack-torn-record#{after}, one a batch");
+        assert_nothing_lost(&t, &when);
+        let (journal, torn) = journal_of(&t.journal);
+        assert!(torn > 0, "{when}: nothing was torn");
+        let committed = journal["entries"].as_array().unwrap().len();
+        assert_eq!(committed, whole, "{when}");
+        assert_ok(&pack(&t, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]));
+        assert_packed(&t, &when);
+    }
+}
+
+/// A resume removes the sources of committed entries only once the journal
+/// that commits them is flushed. Records it read from the log may have been
+/// in memory only, so it saves the journal whole first. Killed after the
+/// first such removal, the records are dropped as a power cut would drop
+/// them if they had never been flushed, and every file is still somewhere.
+#[test]
+fn a_resume_flushes_the_log_before_it_removes_anything() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 0);
+    assert!(
+        !journal_of(&t.journal).0["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let out = pack(
+        &t,
+        &[],
+        &[
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!out.status.success());
+    assert_ne!(manifest(&t.src), t.before, "nothing was removed");
+    let mut bytes = fs::read(&t.journal).unwrap();
+    let snapshot = bytes.iter().position(|&b| b == b'\n').unwrap() + 1;
+    bytes.truncate(snapshot);
+    fs::write(&t.journal, &bytes).unwrap();
+    assert_nothing_lost(&t, "the log lost after a resume removed a file");
+    assert_ok(&pack(&t, &[], &[]));
+    assert_packed(&t, "after the log was lost");
+}
+
+/// Killed once the resume has made the log durable, before it removed
+/// anything.
+#[test]
+fn killed_after_the_log_is_made_durable() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 0);
+    crashed(&t, "pack-after-durable", 0);
+    // The records are in the snapshot now.
+    let bytes = fs::read(&t.journal).unwrap();
+    assert_eq!(
+        bytes.iter().position(|&b| b == b'\n'),
+        Some(bytes.len() - 1)
+    );
+    assert!(
+        !journal_of(&t.journal).0["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_ok(&pack(&t, &[], &[]));
+    assert_packed(&t, "pack-after-durable#0");
 }
 
 /// A journal written before the log, version 1, is resumed: the files it
@@ -1667,7 +1748,8 @@ fn a_journal_older_than_the_archive_cuts_nothing() {
 /// A save of the journal can fail after the new journal is in place. The
 /// run cannot know which one is on disk, so it cuts nothing, and the next
 /// run goes by the journal it finds: at every save a pack makes, no file
-/// is lost and the same command completes it.
+/// is lost and the same command completes it. The count includes the
+/// appends of each commit as well as the saves of the whole journal.
 #[test]
 fn a_journal_save_that_fails_once_written_loses_nothing() {
     let mut failed = 0;

@@ -1391,6 +1391,11 @@ impl Run<'_> {
     /// for byte.
     fn settle_committed(&mut self) -> Result<()> {
         let places = self.places;
+        // Nothing is removed on the word of records that may only be in
+        // memory: a power cut would take them, and the archive would be cut
+        // back below files already gone.
+        self.journal.make_durable(&places.journal)?;
+        crash_point("pack-after-durable");
         let source = &places.source;
         let archive = self.writer.settle()?;
         let mut real = RealFolders::new(source);
