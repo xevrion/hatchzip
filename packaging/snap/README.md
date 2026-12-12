@@ -15,11 +15,12 @@ source on core24, for amd64 and arm64. `snapcraft.yaml` is the whole of it.
   license that is not a free software license, is left out. A RAR archive is
   refused before anything is touched, and the desktop entry drops the RAR
   types. The release downloads keep RAR support.
-- **The right-click menu switch does nothing.** Settings, "Show in the file
-  manager's context menu" writes its entries under `$XDG_DATA_HOME`, which
-  for a snap is inside `~/snap/hatchzip/`, and points them at a path inside
-  the snap. Hiding the switch when `SNAP` is set would need a change in
-  `crates/gui`.
+- **No right-click menu.** A snap's entries would land inside
+  `~/snap/hatchzip/`, which no file manager reads, and point at a path
+  inside the snap. So when `SNAP` is set, Settings, "Show in the file
+  manager's context menu" turns itself back off and says to use "Open with"
+  instead, and `hatchzip.gui --register-shell` fails with the same message.
+  "Open with" from the file manager works through the desktop entry.
 - **No man page.** Snaps don't export man pages; bash completion is
   installed through `completer`.
 
