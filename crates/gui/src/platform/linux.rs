@@ -43,6 +43,10 @@ pub fn shell_menu() -> bool {
     true
 }
 
+/// Nothing registers the menu entries again when the app is updated, so
+/// the app adds the ones a newer version has when it starts.
+pub const REPAIRS_SHELL_MENU: bool = true;
+
 /// Whether stderr reaches the user, or at least a terminal or log.
 pub const HAS_CONSOLE: bool = true;
 

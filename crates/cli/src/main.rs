@@ -2235,25 +2235,31 @@ fn extract_waiting(
         let Some(limit) = opts.wait_for_space else {
             return Ok(stopped);
         };
-        // A free space that cannot be read fails before the wait is announced.
-        session::free_space(&out)?;
-        match more {
-            Some(more) => eprintln!(
-                "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
-                 can be resumed). Giving up in {}.",
-                human(more),
-                wait_time(limit)
-            ),
-            None => eprintln!(
-                "Waiting for more free space on the destination (Ctrl+C to stop; the run can be \
-                 resumed). Giving up in {}.",
-                wait_time(limit)
-            ),
-        }
+        // Announced once the wait has read the free space it counts from,
+        // so space freed on seeing this line counts as freed.
+        let mut said = false;
+        let mut announce = |_| {
+            if std::mem::replace(&mut said, true) {
+                return;
+            }
+            match more {
+                Some(more) => eprintln!(
+                    "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
+                     can be resumed). Giving up in {}.",
+                    human(more),
+                    wait_time(limit)
+                ),
+                None => eprintln!(
+                    "Waiting for more free space on the destination (Ctrl+C to stop; the run can \
+                     be resumed). Giving up in {}.",
+                    wait_time(limit)
+                ),
+            }
+        };
         let stop = || STOP.load(Ordering::Relaxed);
         // The limit is for this wait, not for the run: a long extraction
         // before the disk filled must not use it up.
-        match session::wait_for_space(&out, more, Some(limit), &stop, &mut |_| {})? {
+        match session::wait_for_space(&out, more, Some(limit), &stop, &mut announce)? {
             Waited::Freed => {}
             Waited::Stopped => {
                 if !opts.several {

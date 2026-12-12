@@ -612,7 +612,10 @@ pub fn build(
             let mut on = dirs.as_ref().is_ok_and(hatchzip_shell::is_registered);
             // Entries from before an update that added more: installers
             // re-register on Windows, but nothing does on macOS and Linux.
-            if !on && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated) {
+            if platform::REPAIRS_SHELL_MENU
+                && !on
+                && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated)
+            {
                 on = shell::register().is_ok();
             }
             post(move |app| {
