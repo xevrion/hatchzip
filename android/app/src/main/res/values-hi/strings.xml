@@ -39,6 +39,8 @@
     <string name="progress_failed_hint">जो पहले ही निकल चुका है, वह रखा जाता है। शुरुआती स्क्रीन से एक्सट्रैक्शन जारी रखें या आर्काइव पुनर्स्थापित करें।</string>
     <string name="notification_paused">रुका हुआ है। जारी रखने के लिए HatchZip खोलें।</string>
     <string name="notification_channel">एक्सट्रैक्शन</string>
+    <string name="boot_paused">एक एक्सट्रैक्शन रुका हुआ है। जारी रखने के लिए टैप करें</string>
+    <string name="channel_paused">रुके हुए एक्सट्रैक्शन</string>
     <string name="about_title">जानकारी</string>
     <string name="about_version">संस्करण %1$s</string>
     <string name="about_summary">आर्काइव को उसी जगह एक्सट्रैक्ट करता है।</string>

@@ -210,7 +210,7 @@ Nothing restarts on its own. Android 15 does not allow a `BOOT_COMPLETED` receiv
 2. "Continue" reopens the URI through the grant, checks the identity above, deletes files a crashed batch wrote but never committed (as the desktop does before its space check), runs the space plan again, and starts the service.
 3. "Restore" uses the engine's existing restore (`crates/core/src/restore.rs`), which turns the half-extracted archive back into a normal one with what is left in it.
 
-A notification after a reboot ("An extraction is paused. Tap to continue") is out of milestone 1.
+After a restart, `BootReceiver` shows one notification, "An extraction is paused. Tap to continue", when a run in `runs/` has both its record and its journal (`runs/<run-id>/record.json` and `journal`); a finished run waiting to be settled has no journal and is not counted. It only looks for the file and never loads the native engine or starts the service. It posts nothing without `POST_NOTIFICATIONS` or with the app's notifications turned off. The notification has a low-importance channel of its own ("Paused extractions"), and tapping it opens the Start screen, where the run is listed. `RECEIVE_BOOT_COMPLETED` is a normal permission and is on the manifest allowlist.
 
 ## Space check
 
@@ -332,6 +332,7 @@ The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/a
 | `crates/android` and the `android/app` skeleton | CI builds the APKs; host tests for the bridge; the manifest permission check; the measured APK and library sizes in the description. |
 | Picker, grants, output folder, Check screen | Emulator job; screenshots of the Check screen for a fitting and a non-fitting archive. |
 | Foreground service, Pause, `onTimeout`, resume on start | Emulator job with kill and resume; `onTimeout` forced with `adb shell cmd activity` on API 36 if the image allows it, otherwise stated as not verified. |
+| Notification after a restart | `PausedRunsTest` on the JVM; `BootTest` on the emulator, with `BOOT_COMPLETED` sent by `adb shell am broadcast` as root: nothing without a paused run, and with one a notification whose tap lists the run on the Start screen. |
 | `hatchzip-android-ctl` and the emulator workflow | The workflow's own run, with its evidence uploaded as an artifact. |
 | Test build | `hatchzip-android-ctl` runs on at least two real phones, results attached to #117. |
 
@@ -359,6 +360,5 @@ Out:
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.
 - Renaming entries Android refuses.
-- A notification after a reboot.
 - `armeabi-v7a`.
 - Google Play and F-Droid.

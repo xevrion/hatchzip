@@ -4,7 +4,8 @@
 # The APK's manifest is the merged one, so a permission a library brings in
 # shows up here even though android/app/src/main/AndroidManifest.xml never
 # names it. The app has no network permission and no All files access
-# (docs/android.md); the allowlist is the foreground service's four, plus the
+# (docs/android.md); the allowlist is the foreground service's four, the
+# boot receiver's RECEIVE_BOOT_COMPLETED, plus the
 # signature-level permission androidx.core declares for the app's own
 # receivers, which no other app can hold.
 #
@@ -20,6 +21,7 @@ android.permission.FOREGROUND_SERVICE
 android.permission.FOREGROUND_SERVICE_DATA_SYNC
 android.permission.POST_NOTIFICATIONS
 android.permission.WAKE_LOCK
+android.permission.RECEIVE_BOOT_COMPLETED
 dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 "
 # Named apart so the message says what the design rules out, whatever the

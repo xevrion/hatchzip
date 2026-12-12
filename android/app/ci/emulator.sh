@@ -149,6 +149,25 @@ instrument 'ServiceTest#timeoutPauses' service-timeout || status=1
 lines service | tee "$out/service.jsonl"
 adb logcat -d >"$out/logcat-service.txt"
 
+# The notification after a restart. BOOT_COMPLETED is a protected broadcast
+# the shell may not send, so it goes out as root, which google_apis images
+# allow, once with no paused run and once with one.
+adb logcat -c
+adb root >/dev/null 2>&1 || true
+adb wait-for-device
+boot() {
+    adb shell am broadcast -a android.intent.action.BOOT_COMPLETED -n dev.hatchzip.app/.BootReceiver 2>&1 |
+        tr -d '\r' | tee -a "$out/boot-broadcast.txt"
+}
+instrument 'BootTest#arrangeNoRun' boot-arrange-none || status=1
+boot
+instrument 'BootTest#nothingWithoutRun' boot-none || status=1
+instrument 'BootTest#arrangeRun' boot-arrange-run || status=1
+boot
+instrument 'BootTest#notifiedThenHome' boot-notified || status=1
+lines boot | tee "$out/boot.jsonl"
+adb logcat -d >"$out/logcat-boot.txt"
+
 # The driver, once, on archives it generates. FakeEngine writes nothing, so
 # the fake comparison checks that and that the archive is untouched.
 python3 "$here/../verify/hatchzip-android-ctl" drive --engine fake | tee "$out/ctl-drive.json" || status=1

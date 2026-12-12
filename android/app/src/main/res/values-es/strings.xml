@@ -40,6 +40,8 @@
     <string name="progress_failed_hint">Lo que ya se ha extraído se conserva. Continúa o restaura el archivo desde la pantalla de inicio.</string>
     <string name="notification_paused">En pausa. Abre HatchZip para continuar.</string>
     <string name="notification_channel">Extracción</string>
+    <string name="boot_paused">Hay una extracción en pausa. Toca para continuar</string>
+    <string name="channel_paused">Extracciones en pausa</string>
     <string name="about_title">Acerca de</string>
     <string name="about_version">Versión %1$s</string>
     <string name="about_summary">Extrae archivos en su sitio.</string>

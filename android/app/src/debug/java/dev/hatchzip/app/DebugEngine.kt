@@ -1,6 +1,7 @@
 package dev.hatchzip.app
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
 import dev.hatchzip.app.engine.Engine
@@ -17,8 +18,20 @@ internal fun createEngine(app: Application): Engine = FakeEngine(
     freeBytes = { freeBytesOverride ?: freeBytesAt(it) },
     // The records file stands in for the engine's runs/ folder, so a run
     // outlives the process as it will with the real engine.
-    records = File(app.filesDir, "fake-runs.tsv"),
+    records = fakeRecords(app),
 )
+
+private fun fakeRecords(context: Context) = File(context.filesDir, "fake-runs.tsv")
+
+/**
+ * Whether FakeEngine's records name a run that is not finished; the last
+ * field of each line is its state. Stands in for the engine's runs/ folder
+ * in the boot receiver, as the records file does for the engine.
+ */
+internal fun hasPausedRun(context: Context): Boolean {
+    val file = fakeRecords(context).takeIf { it.isFile } ?: return false
+    return file.readLines().any { it.isNotBlank() && !it.endsWith("\tFinished") }
+}
 
 /**
  * The free space the fake reports, when a test set it: the emulator has far
