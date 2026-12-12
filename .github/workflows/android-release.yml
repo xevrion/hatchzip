@@ -70,7 +70,7 @@ jobs:
           ndk=${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}
           echo "NDK $(sed -n 's/^Pkg.Revision *= *//p' "$ndk/source.properties") at $ndk"
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Version
@@ -115,7 +115,7 @@ jobs:
           # count against unzip.
           in_apk=$(unzip -Z1 "$apk")
           in_aab=$(unzip -Z1 "$aab")
-          for abi in arm64-v8a x86_64; do
+          for abi in arm64-v8a armeabi-v7a x86_64; do
             grep -qx "lib/$abi/libhatchzip_android.so" <<<"$in_apk" \
               || { echo "no bridge for $abi in the APK" >&2; exit 1; }
             grep -qx "base/lib/$abi/libhatchzip_android.so" <<<"$in_aab" \

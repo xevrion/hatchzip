@@ -1443,6 +1443,79 @@ mod pipe {
 
 #[cfg(test)]
 mod tests {
+    /// On 32-bit Android (armeabi-v7a) the C library's `off_t` is 32 bits,
+    /// so a file offset past 2 GiB given to `fallocate`, `ftruncate` and the
+    /// like is cut short. The code Android builds must call their 64-bit
+    /// forms. That is `android.rs`, `unix.rs`, the bridge, and `linux.rs`
+    /// except the items it builds only for Linux. Tests are left out.
+    #[test]
+    fn android_offsets_are_64_bit() {
+        const NARROW: &[&str] = &[
+            "libc::off_t",
+            "libc::fallocate(",
+            "libc::posix_fallocate(",
+            "libc::posix_fadvise(",
+            "libc::ftruncate(",
+            "libc::truncate(",
+            "libc::lseek(",
+            "libc::pread(",
+            "libc::pwrite(",
+            "libc::preadv(",
+            "libc::pwritev(",
+            "libc::sendfile(",
+            "libc::mmap(",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let platform = root.join("src/platform");
+        let mut files = vec![
+            platform.join("android.rs"),
+            platform.join("unix.rs"),
+            platform.join("linux.rs"),
+        ];
+        let mut dirs = vec![root.join("../android/src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tests.rs")
+                {
+                    files.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let linux = file.ends_with("linux.rs");
+            let mut linux_only = false;
+            for (n, line) in text.lines().enumerate() {
+                if line.starts_with("mod tests") {
+                    break;
+                }
+                if linux && line == "#[cfg(target_os = \"linux\")]" {
+                    linux_only = true;
+                    continue;
+                }
+                if linux_only {
+                    // An item of one line, or the closing brace of a longer one.
+                    if line == "}" || (!line.starts_with(' ') && line.ends_with(';')) {
+                        linux_only = false;
+                    }
+                    continue;
+                }
+                if NARROW.iter().any(|call| line.contains(call)) {
+                    found.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "32-bit offsets on armeabi-v7a:\n{}",
+            found.join("\n")
+        );
+    }
+
     /// Which answers to the `O_TMPFILE` check keep a run on files with no
     /// name, and which send it to the part-file path.
     #[cfg(target_os = "linux")]

@@ -39,7 +39,7 @@ jobs:
         run: |
           ndk=${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
       - name: Build the APKs
         working-directory: android/app

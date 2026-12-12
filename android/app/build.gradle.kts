@@ -29,9 +29,10 @@ android {
         // The emulator job runs these with `am instrument`; see ci/emulator.sh.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // The two ABIs milestone 1 ships, the ones cargoNdk below builds.
+        // The ABIs the app ships, the ones cargoNdk below builds. armeabi-v7a
+        // is for older and Android Go phones.
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
@@ -64,7 +65,7 @@ android {
 // The engine bridge, crates/android, built by cargo-ndk into src/main/jniLibs
 // (ignored by git), where the APK picks it up. It needs cargo-ndk and an NDK
 // r28 or later in ANDROID_NDK_HOME; the unit and screenshot tests don't.
-val abis = listOf("arm64-v8a", "x86_64")
+val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 val cargoNdk by tasks.registering(Exec::class) {
     description = "Builds libhatchzip_android.so for each ABI"
     workingDir = rootDir.resolve("../..")

@@ -63,7 +63,7 @@ jobs:
           ndk=${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}
           echo "NDK $(sed -n 's/^Pkg.Revision *= *//p' "$ndk/source.properties") at $ndk"
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
       - name: Unit tests and screenshots
         # Compares against src/test/snapshots. After a deliberate UI change,
@@ -95,14 +95,14 @@ jobs:
             for apk in build/out/*.apk; do echo "| $(basename "$apk") | $(stat -c %s "$apk") |"; done
             for so in src/main/jniLibs/*/*.so; do echo "| $so | $(stat -c %s "$so") |"; done
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          # Every APK has the bridge for both ABIs and no other ABI. Compose
+          # Every APK has the bridge for each ABI and no other ABI. Compose
           # brings a library of its own (libandroidx.graphics.path.so).
           for apk in build/out/*.apk; do
             libs=$(unzip -Z1 "$apk" 'lib/*' | sort)
             echo "$(basename "$apk"):" $libs
             abis=$(echo "$libs" | cut -d/ -f2 | sort -u | tr '\n' ' ')
-            [ "$abis" = "arm64-v8a x86_64 " ] || { echo "unexpected ABIs in $apk: $abis" >&2; exit 1; }
-            for abi in arm64-v8a x86_64; do
+            [ "$abis" = "arm64-v8a armeabi-v7a x86_64 " ] || { echo "unexpected ABIs in $apk: $abis" >&2; exit 1; }
+            for abi in arm64-v8a armeabi-v7a x86_64; do
               grep -qx "lib/$abi/libhatchzip_android.so" <<<"$libs" \
                 || { echo "no bridge for $abi in $apk" >&2; exit 1; }
             done
