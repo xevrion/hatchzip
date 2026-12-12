@@ -22,6 +22,7 @@
     <string name="home_only_progress_dropped">仅丢弃了 %1$s 的进度；已解压的文件夹保留在 %2$s 中</string>
     <string name="home_progress_dropped">已丢弃 %1$s 的进度；已解压的文件夹保留在 %2$s 中</string>
     <string name="home_unreadable_dropped">HatchZip 无法再读取 %1$s，因此已丢弃其进度；已解压的文件夹保留在 %2$s 中</string>
+    <string name="home_unreachable_kept">HatchZip 无法访问 %1$s。如果它在 SD 卡或 U 盘上，请重新插入后再试。解压进度会保留。</string>
     <string name="home_closed_before_start">HatchZip 在开始解压 %1$s 之前已关闭。未做任何更改。</string>
     <string name="home_finished_while_closed">%1$s 在 HatchZip 关闭前已完成。如果 Download 中仍有空的 %1$s，请自行删除。</string>
     <string name="home_try_again_kept">请重试；解压进度会保留。</string>
