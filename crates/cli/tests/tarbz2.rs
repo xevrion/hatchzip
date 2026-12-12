@@ -564,3 +564,213 @@ fn a_bare_bzip2_file_is_refused_unchanged_with_a_next_step() {
     assert_eq!(fs::read(&archive).unwrap(), bytes);
     assert!(!out.exists());
 }
+
+/// Every file finished since the last resume point, and the stretch of the
+/// open one, is read back before the next point is journaled and the
+/// blocks behind it are freed. One that was removed, cut short or replaced
+/// by then stops the run with the last good point in force, and the next
+/// run writes it again from there. The fixture's first two files hold
+/// points of their own, so none of its files is finished before a point
+/// or wholly between two; `tar.gz`, `tar.xz` and `tar.zst` cover those.
+#[test]
+fn a_file_changed_before_a_tar_bz2_point_frees_nothing_past_the_last_one() {
+    let files = files();
+    let part = format!("{HUGE}.hatchzip-part");
+    let last = format!("game/{}/deep.txt", "long-folder-".repeat(10));
+    let cases = [
+        // Open across several points: only its last stretch is redone.
+        (
+            "HATCHZIP_TRUNCATE_AFTER_EXTRACT",
+            part.as_str(),
+            "2",
+            "changed while it was extracted",
+        ),
+        (
+            "HATCHZIP_REPLACE_AFTER_EXTRACT",
+            part.as_str(),
+            "2",
+            "does not read back",
+        ),
+        // The last file of the stream, checked at the final commit or at
+        // the point just before it.
+        (
+            "HATCHZIP_REMOVE_AFTER_EXTRACT",
+            last.as_str(),
+            "0",
+            "disappeared",
+        ),
+        (
+            "HATCHZIP_REPLACE_AFTER_EXTRACT",
+            last.as_str(),
+            "0",
+            "does not read back",
+        ),
+    ];
+    for (knob, on_disk, after, says) in cases {
+        let what = format!("{knob}={on_disk}#{after}");
+        let name = on_disk.trim_end_matches(".hatchzip-part");
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), "level1.tar.bz2");
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+
+        let run = extract(
+            &archive,
+            &out,
+            &stream_env(&[(knob, on_disk), ("HATCHZIP_CHANGE_AFTER", after)]),
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+        assert!(!run.status.success(), "{what}: the run should have stopped");
+        assert!(stderr.contains(name), "{what}: {stderr}");
+        assert!(stderr.contains(says), "{what}: {stderr}");
+        check_crashed(
+            &archive,
+            &original,
+            false,
+            &what,
+            &punch_probe_log(&run),
+            None,
+        );
+        assert!(resume_byte(&archive).is_some(), "{what}: no point in force");
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
+/// With writers (`--writers`, here `auto` given 4 by its debug knob), the
+/// files of 1 MiB or more go to writer threads, and every resume point
+/// first waits for them. Killed at every step of a point and while a
+/// writer holds a file, a resumed run gives the same files, with writers
+/// and without.
+#[test]
+fn writers_survive_a_crash_at_every_step_of_a_tar_bz2_resume_point() {
+    let files = files();
+    let writers = ("HATCHZIP_WRITERS_AUTO", "4");
+    for (point, afters) in [
+        ("writers-in-flight", &[0u32, 1][..]),
+        ("stream-after-sync", &[0, 1, 4]),
+        ("stream-after-journal", &[0, 2, 5]),
+        ("stream-after-punch", &[0, 3]),
+    ] {
+        for &after in afters {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path(), "level1.tar.bz2");
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let after_s = after.to_string();
+            let what = format!("{point}#{after}");
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    writers,
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", &after_s),
+                ]),
+            );
+            assert!(aborted(&crashed), "{what} should have crashed");
+            check_crashed(
+                &archive,
+                &original,
+                point == "stream-after-punch",
+                &what,
+                &punch_probe_log(&crashed),
+                None,
+            );
+            let resume = match after % 2 {
+                0 => stream_env(&[writers]),
+                _ => stream_env(&[]),
+            };
+            assert_ok(&extract(&archive, &out, &resume));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A writer that fails on a file a point already claims the start of: the
+/// run stops with nothing more cut, the part file keeps what the point
+/// claims, and the next run continues from the point to the same files.
+#[test]
+fn a_writer_failing_past_a_tar_bz2_point_keeps_the_part_file() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), "level1.tar.bz2");
+    let out = tmp.path().join("out");
+    // noise.bin is 1.6 MB, with a point at about every 128 KiB of it; its
+    // writer fails a few points in.
+    let failed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_WRITERS_AUTO", "4"),
+            ("HATCHZIP_WRITER_FULL", "noise.bin"),
+            ("HATCHZIP_WRITER_FULL_AFTER", "8"),
+        ]),
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert_eq!(failed.status.code(), Some(1), "{said}");
+    assert!(said.contains("not enough disk space"), "{said}");
+    let part = out.join(format!("{HUGE}.hatchzip-part"));
+    let journal = journal(&archive);
+    let claimed = journal["resume"]["written"].as_u64().unwrap_or(0);
+    assert!(claimed > 0, "no point inside the file: {journal}");
+    let at = journal["resume"]["stream"]["at"]["file"]["path"].as_str();
+    assert_eq!(at.map(|p| p.replace('\\', "/")).as_deref(), Some(HUGE));
+    let kept = fs::read(&part).unwrap();
+    assert!(kept.len() as u64 >= claimed);
+    assert!(kept[..claimed as usize] == files[HUGE][..claimed as usize]);
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// What a point claims of the file a writer has open is on disk before the
+/// point is journaled, also when the writer is chunks behind its decoder
+/// (`HATCHZIP_WRITER_DRAG`) and nothing reads the file back
+/// (`HATCHZIP_NO_READ_BACK`): killed right after such a point, a resumed
+/// run finds the file as long as the point says, and finishes.
+#[test]
+fn a_tar_bz2_point_inside_a_dragged_writers_file_claims_only_what_is_written() {
+    let files = files();
+    let mut inside = 0;
+    for after in 2.. {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), "level1.tar.bz2");
+        let out = tmp.path().join("out");
+        let after_s = after.to_string();
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_WRITERS_AUTO", "4"),
+                ("HATCHZIP_WRITER_DRAG", "noise.bin"),
+                ("HATCHZIP_NO_READ_BACK", "1"),
+                ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ]),
+        );
+        // Past the last point the run finishes.
+        if !aborted(&crashed) {
+            assert_ok(&crashed);
+            assert_tree(&out, &files);
+            break;
+        }
+        let at = journal(&archive)["resume"]["stream"]["at"]["file"]["path"]
+            .as_str()
+            .map(|p| p.replace('\\', "/"));
+        if at.as_deref() == Some(HUGE) {
+            inside += 1;
+        }
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+    assert!(inside >= 3, "only {inside} points fell inside {HUGE}");
+}

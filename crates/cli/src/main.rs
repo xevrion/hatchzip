@@ -27,7 +27,7 @@ use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::human;
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
-use hatchzip_core::session::{self, State, display_name, locate};
+use hatchzip_core::session::{self, State, Waited, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum};
 use hatchzip_core::writers::Writers;
 
@@ -81,7 +81,11 @@ fn name_state_dir() {
 /// Prints an error and returns the exit status it calls for.
 fn fail(e: &anyhow::Error) -> u8 {
     eprintln!("{ERROR}error:{ERROR:#} {e:#}");
-    if e.is::<PasswordNeeded>() || e.is::<WrongPassword>() {
+    if e.is::<WrongPassword>() {
+        // Saying how to pass one would repeat what the person just did.
+        eprintln!("The password given does not open this archive. Check it and run again.");
+        EXIT_PASSWORD
+    } else if e.is::<PasswordNeeded>() {
         if !io::stdin().is_terminal() {
             eprintln!(
                 "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
@@ -505,6 +509,20 @@ fn split_parts(mut target: Target) -> Result<(Target, Vec<PathBuf>)> {
 /// (`game.z01.hatchzip`, ...), which are left out when their archive is
 /// given too.
 fn distinct(archives: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    // An absolute path can still reach one file two ways, through a linked
+    // folder, so repeats are told apart by the path with links resolved.
+    // The archive may be gone already (a resume after its last volume was
+    // emptied), so its folder is resolved instead.
+    let key = |a: &Path| -> Result<PathBuf> {
+        let primary = locate(a)?.0;
+        Ok(std::fs::canonicalize(&primary)
+            .ok()
+            .or_else(|| {
+                let dir = std::fs::canonicalize(primary.parent()?).ok()?;
+                Some(dir.join(primary.file_name()?))
+            })
+            .unwrap_or(primary))
+    };
     let owner = |a: &Path| {
         let name = a.to_str()?;
         [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
@@ -514,17 +532,17 @@ fn distinct(archives: &[PathBuf]) -> Result<Vec<PathBuf>> {
     };
     let mut given = std::collections::HashSet::new();
     for a in archives.iter().filter(|a| owner(a.as_path()).is_none()) {
-        given.insert(locate(a)?.0);
+        given.insert(key(a)?);
     }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for a in archives {
         if let Some(of) = owner(a.as_path())
-            && given.contains(&locate(&of)?.0)
+            && given.contains(&key(&of)?)
         {
             continue;
         }
-        if seen.insert(locate(a)?.0) {
+        if seen.insert(key(a)?) {
             out.push(a.clone());
         }
     }
@@ -1303,8 +1321,12 @@ fn check_sha256(storage: &Storage, expected: &Sha256Sum) -> Result<()> {
 
 /// The same check against a checksum file found next to the archive. Says
 /// which file before the read starts, since nobody asked for it, and gives
-/// back what matched.
-fn check_checksum_file(storage: &Storage, file: &ChecksumFile) -> Result<String> {
+/// back the algorithm, when one hash covers the whole archive, and what
+/// matched.
+fn check_checksum_file(
+    storage: &Storage,
+    file: &ChecksumFile,
+) -> Result<(Option<&'static str>, String)> {
     let name = file.path().file_name().unwrap_or_default();
     let name = name.to_string_lossy();
     say!("Found {name}: checking the archive against it (--no-checksum-file skips this).");
@@ -1321,11 +1343,19 @@ fn check_checksum_file(storage: &Storage, file: &ChecksumFile) -> Result<String>
     }
     result?;
     Ok(match file.whole() {
-        Some(sum) => format!("the archive is {sum}, as {name} lists it."),
-        None => format!(
-            "{} of {} volumes checked against {name}.",
-            file.volumes(),
-            storage.parts().len()
+        Some(sum) => (
+            Some(sum.algorithm()),
+            format!("the archive is {sum}, as {name} lists it."),
+        ),
+        // Each volume has a hash of its own, so there may be more than one
+        // algorithm.
+        None => (
+            None,
+            format!(
+                "{} of {} volumes checked against {name}.",
+                file.volumes(),
+                storage.parts().len()
+            ),
         ),
     })
 }
@@ -2216,13 +2246,6 @@ enum Ended {
     },
 }
 
-/// How often free space is looked at while waiting for it.
-const WAIT_POLL: Duration = Duration::from_secs(5);
-
-/// How much more than at the stop to wait for when it did not say how much
-/// it was short.
-const WAIT_UNKNOWN: u64 = 64 << 20;
-
 /// [`extract`], and with `--wait-for-space` a loop around it: when it stops
 /// for want of space, wait until that much is free (Ctrl+C or the time limit
 /// end it, with the progress saved, as if the option was not given) and run
@@ -2233,12 +2256,6 @@ fn extract_waiting(
     secret: Secret,
     opts: &Options,
 ) -> Result<Ended> {
-    // Debug builds let a test poll fast.
-    let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|_| cfg!(debug_assertions))
-        .map_or(WAIT_POLL, Duration::from_millis);
     loop {
         let (code, more, out) = match extract(archive, output.clone(), secret.clone(), opts)? {
             Ended::Full { code, more, output } => (code, more, output),
@@ -2248,42 +2265,42 @@ fn extract_waiting(
         let Some(limit) = opts.wait_for_space else {
             return Ok(stopped);
         };
-        let free = session::free_space(&out)?;
-        let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
+        // Announced once the wait has read the free space it counts from,
+        // so space freed on seeing this line counts as freed.
+        let mut said = false;
+        let mut announce = |_| {
+            if std::mem::replace(&mut said, true) {
+                return;
+            }
+            match more {
+                Some(more) => eprintln!(
+                    "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
+                     can be resumed). Giving up in {}.",
+                    human(more),
+                    wait_time(limit)
+                ),
+                None => eprintln!(
+                    "Waiting for more free space on the destination (Ctrl+C to stop; the run can \
+                     be resumed). Giving up in {}.",
+                    wait_time(limit)
+                ),
+            }
+        };
+        let stop = || STOP.load(Ordering::Relaxed);
         // The limit is for this wait, not for the run: a long extraction
         // before the disk filled must not use it up.
-        let started = Instant::now();
-        match more {
-            Some(more) => eprintln!(
-                "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
-                 can be resumed). Giving up in {}.",
-                human(more),
-                wait_time(limit)
-            ),
-            None => eprintln!(
-                "Waiting for more free space on the destination (Ctrl+C to stop; the run can be \
-                 resumed). Giving up in {}.",
-                wait_time(limit)
-            ),
-        }
-        loop {
-            let slept = Instant::now();
-            while slept.elapsed() < poll {
-                if STOP.load(Ordering::Relaxed) {
-                    if !opts.several {
-                        say!("Extraction paused. Run the same command to resume.");
-                    }
-                    return Ok(Ended::Stopped {
-                        code: EXIT_PAUSED,
-                        saved: true,
-                    });
+        match session::wait_for_space(&out, more, Some(limit), &stop, &mut announce)? {
+            Waited::Freed => {}
+            Waited::Stopped => {
+                if !opts.several {
+                    say!("Extraction paused. Run the same command to resume.");
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                return Ok(Ended::Stopped {
+                    code: EXIT_PAUSED,
+                    saved: true,
+                });
             }
-            if session::free_space(&out)? >= want {
-                break;
-            }
-            if started.elapsed() >= limit {
+            Waited::GaveUp => {
                 eprintln!(
                     "Gave up waiting for space. Progress is saved. Run the same command to resume."
                 );
@@ -2792,7 +2809,7 @@ fn extract(
             let hashed = if let Some(expected) = &opts.sha256 {
                 Some(
                     check_sha256(&job.storage, expected)
-                        .map(|()| format!("the archive is {expected}.")),
+                        .map(|()| (Some("SHA-256"), format!("the archive is {expected}."))),
                 )
             } else if opts.no_checksum_file {
                 None
@@ -2801,7 +2818,10 @@ fn extract(
                     .map(|file| check_checksum_file(&job.storage, &file))
             };
             match hashed {
-                Some(Ok(what)) => say!("{GOOD}SHA-256 matches:{GOOD:#} {what}"),
+                Some(Ok((algorithm, what))) => {
+                    let algorithm = algorithm.unwrap_or("Checksum");
+                    say!("{GOOD}{algorithm} matches:{GOOD:#} {what}");
+                }
                 Some(Err(e)) => {
                     eprintln!("{ERROR}error:{ERROR:#} {e:#}");
                     return Ok(Ended::Stopped {

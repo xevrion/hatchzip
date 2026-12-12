@@ -19,9 +19,9 @@
     <string name="share_unreadable">HatchZip kan inte öppna det som appen lämnade över.</string>
     <string name="open_read_only">Den här appen kan inte ändra den filen. Kopiera först arkivet till den här telefonen.</string>
     <string name="home_restored">%1$s är ett vanligt arkiv igen</string>
-    <string name="home_only_progress_dropped">Bara förloppet för %1$s togs bort; den uppackade mappen ligger kvar i Download/HatchZip</string>
-    <string name="home_progress_dropped">Förloppet för %1$s togs bort; den uppackade mappen ligger kvar i Download/HatchZip</string>
-    <string name="home_unreadable_dropped">HatchZip kan inte längre läsa %1$s, så förloppet togs bort; den uppackade mappen ligger kvar i Download/HatchZip</string>
+    <string name="home_only_progress_dropped">Bara förloppet för %1$s togs bort; den uppackade mappen ligger kvar i %2$s</string>
+    <string name="home_progress_dropped">Förloppet för %1$s togs bort; den uppackade mappen ligger kvar i %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip kan inte längre läsa %1$s, så förloppet togs bort; den uppackade mappen ligger kvar i %2$s</string>
     <string name="home_closed_before_start">HatchZip stängdes innan uppackningen av %1$s började. Inget har ändrats.</string>
     <string name="home_finished_while_closed">%1$s blev klart innan HatchZip stängdes. Om en tom %1$s fortfarande ligger i Download, ta bort den själv.</string>
     <string name="home_try_again_kept">Försök igen; uppackningen behålls.</string>
@@ -32,4 +32,7 @@
     <string name="forget_text">Den packades upp på plats, så en del av den är redan borta, och den går inte att hitta som den lämnades. Att glömma uppackningen går inte att ångra: det som är kvar av arkivet kan inte längre återfås. Filerna som redan har packats upp ligger kvar i Download/HatchZip. Om du har flyttat arkivet, lägg tillbaka det i stället och återställ det sedan.</string>
     <string name="action_forget">Glöm</string>
     <string name="action_keep">Behåll</string>
+    <string name="run_part_not_deleted">En volym av %1$s är tom nu men kunde inte tas bort. Ta bort den själv.</string>
+    <string name="split_bad_zip_name">Den filen har inte namnet på en volym av en delad ZIP, vars volymer heter .z01, .z02 och så vidare och slutar med en .zip. Byt namn på volymerna så och välj en igen. Inget ändrades.</string>
+    <string name="split_move_parts">Android låter inte appar öppna mappen som %1$s ligger i. Flytta arkivets alla volymer till en egen mapp i Download, till exempel Download/%2$s, och välj en volym därifrån. Inget ändrades.</string>
 </resources>

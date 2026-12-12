@@ -31,6 +31,16 @@ const INPUT_BUF: usize = 1024 * 1024;
 /// The longest file name or comment a gzip header may hold.
 const MAX_GZIP_NAME: usize = 64 * 1024;
 
+/// A gzip stream that ends early, with the next step. gzip writes what it
+/// decodes as it goes and tar extracts each entry as it arrives, so from an
+/// untouched copy that pipe keeps the entries before the cut. Like bzip2's,
+/// this doesn't say whether the archive was changed: the same decoder runs
+/// while it is extracted.
+const GZIP_ENDS_EARLY: &str = "the compressed data ends early. To get the files, copy or \
+                               download the archive again. From a copy HatchZip has not \
+                               extracted from, `gzip -dc ARCHIVE | tar -x` recovers the files \
+                               before the damage";
+
 pub struct Decoder {
     inner: Inner,
 }
@@ -123,6 +133,8 @@ struct Inflate {
     /// right after a block and how many bits it holds unread.
     data_type: i32,
     done: bool,
+    /// What a stream that stops before its end says.
+    ends_early: &'static str,
 }
 
 impl Inflate {
@@ -167,6 +179,7 @@ impl Inflate {
             taken: 0,
             data_type: 0,
             done: false,
+            ends_early: "its compressed data ends early",
         };
         if let Some(bits) = partial {
             let ret = unsafe { z::inflatePrime(&mut *me.strm, (8 - skip) as i32, i32::from(bits)) };
@@ -298,9 +311,7 @@ impl Inflate {
                 z::Z_OK => {}
                 z::Z_BUF_ERROR if self.strm.avail_in == 0 && self.next_read >= self.end => {
                     return Err(DamagedData::of(
-                        anyhow::Error::new(super::CutShort(
-                            "its compressed data ends early".into(),
-                        )),
+                        anyhow::Error::new(super::CutShort(self.ends_early.into())),
                         super::Fault::Decode,
                     ));
                 }
@@ -430,8 +441,10 @@ impl Gzip {
             bail!("the journal's resume point lies outside the compressed data");
         }
         let window: &[u8] = if at.member_start { &[] } else { &at.window };
+        let mut z = Inflate::new(reader, at.bit, end, window, input)?;
+        z.ends_early = GZIP_ENDS_EARLY;
         Ok(Self {
-            z: Inflate::new(reader, at.bit, end, window, input)?,
+            z,
             in_member: !at.member_start,
             crc: crc32fast::Hasher::new_with_initial(at.crc),
             len: at.len,
@@ -505,9 +518,9 @@ impl Gzip {
     }
 
     fn byte(&mut self) -> Result<u8> {
-        self.z.raw_byte()?.ok_or_else(|| {
-            anyhow::Error::new(super::CutShort("the compressed data ends early".into()))
-        })
+        self.z
+            .raw_byte()?
+            .ok_or_else(|| anyhow::Error::new(super::CutShort(GZIP_ENDS_EARLY.into())))
     }
 
     /// Parses a member header. Returns false at the end of the stream: the
@@ -768,7 +781,35 @@ mod tests {
                 Err(e) => break e,
             }
         };
-        assert!(format!("{err:#}").contains("ends early"), "{err:#}");
+        let err = format!("{err:#}");
+        assert!(err.contains("ends early"), "{err}");
+        // A ZIP entry's data is no gzip stream, so the gzip pipe is no help.
+        assert!(!err.contains("gzip -dc"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cut_gzip_stream_names_the_gzip_pipe_as_the_next_step() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-gznext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = gzip_member(&text(200_000), 6, 0);
+        let path = dir.join("cut.gz");
+        // In the deflate data, and in the trailer after it.
+        for len in [one.len() / 2, one.len() - 3] {
+            std::fs::write(&path, &one[..len]).unwrap();
+            let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
+            let err = gzip_decode_all(&mut g).unwrap_err();
+            assert!(super::super::reads_cut_short(&err), "{err:#}");
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(
+                    "the compressed data ends early. To get the files, copy or download the \
+                     archive again. From a copy HatchZip has not extracted from, `gzip -dc \
+                     ARCHIVE | tar -x` recovers the files before the damage"
+                ),
+                "{len}: {err}"
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

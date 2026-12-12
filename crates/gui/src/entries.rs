@@ -8,6 +8,7 @@ use crate::open_entry::{self, Plan};
 use hatchzip_core::{archive::Kind, engine::Job, human};
 use slint::{Model, ModelNotify, ModelTracker};
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -114,13 +115,15 @@ impl Entries {
             }
         }
         drop(folders);
-        // Names are kept once in the tree. Sort each folder only after all
-        // entries have been collected, then discard the temporary sort keys.
+        // Sort each folder only after all entries have been collected:
+        // folders first, then names in natural order.
         for i in 0..tree.nodes.len() {
             let mut children = std::mem::take(&mut tree.nodes[i].children);
-            children.sort_by_cached_key(|&child| {
-                let node = &tree.nodes[child];
-                (!node.dir, node.name.to_lowercase(), node.name.clone())
+            children.sort_by(|&a, &b| {
+                let (a, b) = (&tree.nodes[a], &tree.nodes[b]);
+                (!a.dir)
+                    .cmp(&!b.dir)
+                    .then_with(|| natural_cmp(&a.name, &b.name))
             });
             tree.nodes[i].children = children;
         }
@@ -340,6 +343,49 @@ impl Entries {
             })
             .collect()
     }
+}
+
+/// Natural order: `part2` before `part10`. Digit runs compare by value, any
+/// length without overflow; text runs compare without case. Leading zeros
+/// and then the raw name only break ties, so the order stays total.
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (runs(a), runs(b));
+    let mut zeros = Ordering::Equal;
+    loop {
+        let (p, q) = match (x.next(), y.next()) {
+            (None, None) => return zeros.then_with(|| a.cmp(b)),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => (p, q),
+        };
+        let digits = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+        let order = if digits(p) && digits(q) {
+            let (tp, tq) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
+            zeros = zeros.then(p.len().cmp(&q.len()));
+            tp.len().cmp(&tq.len()).then_with(|| tp.cmp(tq))
+        } else {
+            p.chars()
+                .flat_map(char::to_lowercase)
+                .cmp(q.chars().flat_map(char::to_lowercase))
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+/// Splits a name into alternating runs of ASCII digits and everything else.
+fn runs(s: &str) -> impl Iterator<Item = &str> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let digit = rest.chars().next()?.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != digit)
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some(run)
+    })
 }
 
 pub struct EntriesModel {
@@ -596,6 +642,41 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["alpha.txt", "Beta.txt", "z.txt"]
         );
+    }
+
+    #[test]
+    fn names_sort_in_natural_order() {
+        let tree = Entries::new(vec![
+            file("file2", 1),
+            file("file10", 1),
+            file("File1", 1),
+            file("a01", 1),
+            file("a1", 1),
+            file("data10/x", 1),
+            file("data2/x", 1),
+        ]);
+        assert_eq!(
+            tree.rows()
+                .iter()
+                .map(|r| r.name.as_str().to_string())
+                .collect::<Vec<_>>(),
+            ["data2", "data10", "a1", "a01", "File1", "file2", "file10"]
+        );
+    }
+
+    #[test]
+    fn natural_order_handles_long_digit_runs_and_ties() {
+        let long = format!("x{}", "9".repeat(40));
+        let longer = format!("x1{}", "0".repeat(40));
+        assert_eq!(natural_cmp(&long, &longer), Ordering::Less);
+        assert_eq!(natural_cmp(&longer, &long), Ordering::Greater);
+        let padded = format!("x{}5", "0".repeat(40));
+        assert_eq!(natural_cmp("x5", &padded), Ordering::Less);
+        assert_eq!(natural_cmp(&padded, "x6"), Ordering::Less);
+        assert_eq!(natural_cmp("a", "A"), "a".cmp("A"));
+        assert_eq!(natural_cmp("abc", "abc"), Ordering::Equal);
+        assert_eq!(natural_cmp("part", "part1"), Ordering::Less);
+        assert_eq!(natural_cmp("", "a"), Ordering::Less);
     }
 
     #[test]

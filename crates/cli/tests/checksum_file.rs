@@ -1,6 +1,6 @@
 //! `extract` with a checksum file next to the archive: `SHA256SUMS`,
-//! `sha256sums.txt` or `<archive>.sha256` is checked like `--sha256`, before
-//! anything is modified.
+//! `sha256sums.txt` or `<archive>.sha256`, or the same for SHA-512, is
+//! checked like `--sha256`, before anything is modified.
 
 mod common;
 
@@ -389,6 +389,40 @@ fn a_sha512_sidecar_is_checked_too() {
     let done = run(&archive, &out, &[], &[]);
     assert_ok(&done);
     assert!(stdout(&done).contains(&sha512), "{}", stdout(&done));
+    assert!(
+        stdout(&done).contains("SHA-512 matches"),
+        "{}",
+        stdout(&done)
+    );
+    assert!(!stdout(&done).contains("SHA-256"), "{}", stdout(&done));
+    assert_tree(&out, &files());
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_sha512sums_file_says_sha512() {
+    use sha2::Sha512;
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha512: String = Sha512::digest(fs::read(&archive).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    fs::write(
+        tmp.path().join("SHA512SUMS"),
+        format!("{sha512}  game.tar\n"),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(
+        stdout(&done).contains("SHA-512 matches"),
+        "{}",
+        stdout(&done)
+    );
+    assert!(stdout(&done).contains("SHA512SUMS"), "{}", stdout(&done));
     assert_tree(&out, &files());
     assert_consumed(&archive);
 }

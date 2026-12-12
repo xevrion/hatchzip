@@ -165,7 +165,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <p>以下情况它帮不上忙：</p>
 <ul>
 <li>磁盘连解压出的文件本身都放不下。这时只能换一块磁盘或更大的磁盘。</li>
-<li>压缩包是用 7-Zip 默认设置创建的 7z。这种压缩包可能是单个固实块，HatchZip 只有在整个固实块解压完后才能释放它，所以所需空间与普通解压差不多。<code>hatchzip check</code> 会事先告诉你，就像上面的测试那样。</li>
+<li>压缩包是用 7-Zip 默认设置创建的 7z。内容不到 512 MiB 的小型 7z 是单个固实块，HatchZip 要等整个固实块解压完才能一次性释放它，所以所需空间约等于其内容大小，与普通解压一样。用 4 个或更多线程创建的大型 7z（7-Zip 在大多数电脑上的默认设置）在支持的磁盘上会边解压边释放空间。<code>hatchzip check</code> 会事先告诉你属于哪种情况，就像上面的测试那样。</li>
 <li>压缩包是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，因此需要完整的空间。</li>
 <li>问题出在 WinRAR 或 7-Zip 的临时文件夹，或者 FAT32 磁盘拒绝写入 4 GiB 或更大的文件。这些并不是磁盘空间不足；请参阅 <a href="zh-winrar-not-enough-space.html">WinRAR</a> 和 <a href="zh-7zip-not-enough-space.html">7-Zip</a> 的指南。</li>
 <li>你希望解压后保留压缩包。</li>

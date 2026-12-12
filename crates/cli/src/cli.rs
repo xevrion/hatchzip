@@ -38,7 +38,8 @@ unchanged; free space is then required for all extracted files.
 
 Supported: ZIP (including ZIP64 and self-extracting .exe), 7z, uncompressed tar, \
 gzip-compressed tar (.tar.gz, .tgz), bzip2-compressed tar (.tar.bz2, .tbz2, .tbz), \
-xz-compressed tar (.tar.xz, .txz), zstd-compressed tar (.tar.zst, .tzst), split archives (.001, .002, ...) of any of those",
+xz-compressed tar (.tar.xz, .txz), zstd-compressed tar (.tar.zst, .tzst), split archives (.001, .002, ...) of any of those, \
+native split ZIP (.z01, .z02, ..., .zip)",
             $formats
         )
     };
@@ -108,13 +109,17 @@ lists what was extracted and what was not. check, test and list process every ar
 
 Exit status:
   0    success
-  1    failure (progress, if any, is saved)
+  1    failure (progress, if any, is saved), including a disk that fills or a damaged
+       entry found during an extraction
   2    invalid command line
-  3    insufficient disk space; the archive was not modified. With pack
-       --remove-sources, a disk that fills during the run leaves the batches before it
-       packed and their files removed from the folder: that progress is saved, and the
-       same command goes on once space is free
-  4    the archive is damaged; no files were removed
+  3    not enough free space. This run changed nothing; a resumed extraction keeps
+       its saved progress. With pack --remove-sources, a disk that fills during the
+       run leaves the batches before it packed and their files removed from the
+       folder: that progress is saved, and the same command goes on once space is free.
+       extract - keeps the files it wrote before the one that did not fit
+  4    the archive is damaged, found by check, test or the checks before an extraction
+       starts; nothing was removed. extract - also exits 4 when the stream ends early
+       or does not decode, keeping the files before that point
   5    the archive is password protected and no correct password was provided
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
        which are listed and were not extracted whole; with --salvage, entries were lost

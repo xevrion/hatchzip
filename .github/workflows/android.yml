@@ -33,7 +33,9 @@ permissions:
   contents: read
 
 # A new push to a pull request makes the running build for the old one moot.
-# On main every commit finishes.
+# On main a started build is never cancelled, but GitHub keeps only one run
+# waiting per group: during a burst of merges the newest commit always gets
+# a build and the commits in between may get none.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result};
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::storage::{EmptiedVolumes, Reads};
 use hatchzip_core::archive::{self, Kind};
 use hatchzip_core::engine::{self, Job, Outcome, Progress as EngineProgress, Run};
 use hatchzip_core::journal::{Journal, Paths};
@@ -172,6 +172,10 @@ pub struct Plan {
     pub solid_block_bound: bool,
     pub archive_kept_whole: bool,
     pub refused_names: Vec<String>,
+    /// The archive could be extracted in place, but the output folder is on
+    /// another volume, where cutting the archive frees nothing: it is kept,
+    /// and `needed` is room for every file.
+    pub kept_for_other_volume: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -202,7 +206,26 @@ pub struct Snapshot {
     /// more, but nothing tells it from another file closely enough to delete
     /// it, so it stays for the person to delete.
     pub archive_left: bool,
+    /// For a split set extracted in place, each volume after the first that
+    /// the run has emptied. The app deletes each document while its file is
+    /// this one, as it does the first volume at the end.
+    pub parts_emptied: Vec<EmptiedPart>,
     pub error: Option<BridgeError>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptiedPart {
+    pub uri: String,
+    pub inode: u64,
+}
+
+/// A volume of a split set the app handed over: its document, and its
+/// descriptor, `None` for one the app found gone (deleted once emptied).
+pub struct Part {
+    pub file: Option<File>,
+    pub uri: String,
+    pub name: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -227,6 +250,13 @@ pub struct Unfinished {
     /// emptied document behind. After a restart nothing ties a document to
     /// the run closely enough to delete it, so the app tells the person.
     pub in_place: bool,
+    /// For a split set, the folder grant its volumes are found through
+    /// again, and every volume's name, the first's included.
+    pub tree_uri: Option<String>,
+    pub part_names: Vec<String>,
+    /// The folder grant the person chose the output folder through, held
+    /// until the run ends; `None` for the default folder in Download.
+    pub output_tree_uri: Option<String>,
 }
 
 /// How [`Bridge::restore`] ended.
@@ -261,6 +291,16 @@ struct Record {
     name: String,
     output: PathBuf,
     keep: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<String>,
+    /// The grant on a folder the person chose for the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_tree: Option<String>,
+    /// The archive is kept only because the output is on another volume.
+    #[serde(default)]
+    kept_for_other_volume: bool,
     /// Set once the journal is written, before the engine runs, and only
     /// read when the journal is gone: false then means the run never began.
     /// Records written before this field were all of runs that began.
@@ -276,6 +316,8 @@ struct Archive {
     file: File,
     uri: String,
     name: String,
+    /// For a split set: the folder grant, and the volumes after the first.
+    set: Option<(String, Vec<Part>)>,
     /// The app says the document is on the phone's own shared storage
     /// (`StorageVolume.isPrimary`), which keeps a file's number for as long
     /// as the file lives. Only there is an archive extracted in place: an
@@ -287,10 +329,76 @@ struct Archive {
 }
 
 impl Archive {
+    /// Every volume's name, the first's included.
+    fn names(&self) -> Vec<String> {
+        let later = self.set.iter().flat_map(|(_, parts)| parts);
+        std::iter::once(self.name.clone())
+            .chain(later.map(|p| p.name.clone()))
+            .collect()
+    }
+
+    /// Opens the archive for the core, as one file or as a split set.
+    fn open(
+        &self,
+        paths: &Paths,
+        output: Output,
+        writable: bool,
+        password: Option<&str>,
+    ) -> Result<State> {
+        let reads = Arc::new(Reads::default());
+        let Some((_, parts)) = &self.set else {
+            return session::open_held(
+                &self.file,
+                Path::new(&self.name),
+                paths,
+                output,
+                None,
+                writable,
+                password,
+                &reads,
+            );
+        };
+        let later = parts
+            .iter()
+            .map(|p| p.file.as_ref().map(File::try_clone).transpose())
+            .collect::<std::io::Result<Vec<_>>>()
+            .context("opening the parts of the archive")?;
+        let names: Vec<PathBuf> = self.names().into_iter().map(PathBuf::from).collect();
+        session::open_held_set(
+            &self.file, later, &names, paths, output, None, writable, password, &reads,
+        )
+    }
+
+    /// The documents of the volumes the engine emptied, from its own list:
+    /// only volumes its identity check accepted are on it, so an empty file
+    /// that took a volume's name is never offered for deletion.
+    fn emptied_parts(&self, emptied: &EmptiedVolumes) -> Vec<EmptiedPart> {
+        let Some((_, parts)) = &self.set else {
+            return Vec::new();
+        };
+        emptied
+            .list()
+            .into_iter()
+            .filter_map(|(i, inode)| {
+                let part = parts.get(i.checked_sub(1)?)?;
+                Some(EmptiedPart {
+                    uri: part.uri.clone(),
+                    inode,
+                })
+            })
+            .collect()
+    }
+
     /// Whether a new run of this archive extracts in place, when the bridge
-    /// allows it at all ([`Bridge::in_place`]).
-    fn in_place(&self, allowed: bool, job: &Job) -> bool {
-        allowed && self.primary && self.writable && job.in_place_refusal().is_none()
+    /// allows it at all ([`Bridge::in_place`]), and if not, whether only an
+    /// output on another volume keeps it. `other_volume` is the app's
+    /// answer, from `StorageVolume`, for a folder the person chose; the
+    /// default folder in Download never is. Not from `st_dev`: the provider
+    /// opens a document on the lower file system, while an output path goes
+    /// through FUSE, so the two differ on the same storage.
+    fn in_place(&self, allowed: bool, job: &Job, other_volume: bool) -> (bool, bool) {
+        let could = allowed && self.primary && self.writable && job.in_place_refusal().is_none();
+        (could && !other_volume, could && other_volume)
     }
 
     /// Refuses to go on with a run that cuts its archive through a
@@ -346,6 +454,8 @@ struct Slot {
     /// forgotten, so the file number the app compares the document with
     /// can't be given to another file meanwhile.
     held: Arc<Archive>,
+    /// What the engine has emptied of a split set; see [`Archive::emptied_parts`].
+    emptied: Arc<EmptiedVolumes>,
     end: Mutex<(RunState, Option<BridgeError>, Ended)>,
 }
 
@@ -370,12 +480,18 @@ impl Slot {
             keep: journal.keep,
             units,
             held,
+            emptied: job.storage.emptied_volumes(),
             end: Mutex::new((RunState::Running, None, Ended::default())),
         }
     }
 
     /// A run that is already over: one finished after its last commit.
-    fn finished(journal: &Journal, held: Arc<Archive>, ended: Ended) -> Self {
+    fn finished(
+        journal: &Journal,
+        held: Arc<Archive>,
+        ended: Ended,
+        emptied: Arc<EmptiedVolumes>,
+    ) -> Self {
         Slot {
             stop: AtomicBool::new(false),
             done: AtomicU64::new(journal.total_size),
@@ -385,6 +501,7 @@ impl Slot {
             keep: journal.keep,
             units: Vec::new(),
             held,
+            emptied,
             end: Mutex::new((RunState::Finished, None, ended)),
         }
     }
@@ -430,6 +547,11 @@ impl Slot {
                 0
             },
             archive_left: finished && ended.left,
+            parts_emptied: if self.keep {
+                Vec::new()
+            } else {
+                self.held.emptied_parts(&self.emptied)
+            },
             error,
         }
     }
@@ -472,46 +594,64 @@ impl Bridge {
     /// write only or for appending. `primary`: the document is on the
     /// phone's own shared storage (see [`Archive::primary`]).
     pub fn open(&self, file: File, uri: &str, name: &str, primary: bool) -> BridgeResult<Opened> {
-        let meta = file
-            .metadata()
-            .map_err(|e| BridgeError::new(ErrorKind::Io, format!("reading the archive: {e}")))?;
-        if !meta.is_file() {
-            return Err(BridgeError::new(
-                ErrorKind::NotInPlace,
-                "this document is not a file on this phone. Copy the archive to this phone first",
-            ));
-        }
-        // SAFETY: F_GETFL only reads the flags of a descriptor `file` owns.
-        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 {
-            let e = std::io::Error::last_os_error();
-            return Err(BridgeError::new(
-                ErrorKind::Io,
-                format!("reading the archive: {e}"),
-            ));
-        }
-        let mode = flags & libc::O_ACCMODE;
-        if (mode != libc::O_RDWR && mode != libc::O_RDONLY) || flags & libc::O_APPEND != 0 {
-            return Err(BridgeError::new(
-                ErrorKind::NotInPlace,
-                "this app may not change that file. Copy the archive to this phone first",
-            ));
-        }
-        let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        lock(&self.archives).insert(
-            handle,
-            Arc::new(Archive {
+        let (size, writable) = check_descriptor(&file)?;
+        Ok(self.keep_open(
+            Archive {
                 file,
                 uri: uri.to_string(),
                 name: name.to_string(),
+                set: None,
                 primary,
-                writable: mode == libc::O_RDWR,
-            }),
-        );
-        Ok(Opened {
-            handle,
-            size: meta.len(),
-        })
+                writable,
+            },
+            size,
+        ))
+    }
+
+    /// [`Bridge::open`] for a split set found through the folder grant
+    /// `tree`: `first` is its first volume and `later` the others, in the
+    /// order [`volume_names`] gives. A volume the app found gone has no
+    /// descriptor, which only a run that emptied it already accepts.
+    pub fn open_set(
+        &self,
+        first: Part,
+        later: Vec<Part>,
+        tree: &str,
+        primary: bool,
+    ) -> BridgeResult<Opened> {
+        let file = first.file.ok_or_else(|| {
+            BridgeError::new(
+                ErrorKind::Refused,
+                format!(
+                    "{} is missing. Put every volume in one folder and try again. Nothing was \
+                     modified",
+                    first.name
+                ),
+            )
+        })?;
+        let mut size = writable_descriptor(&file)?;
+        for part in &later {
+            if let Some(f) = &part.file {
+                size += writable_descriptor(f)?;
+            }
+        }
+        Ok(self.keep_open(
+            Archive {
+                file,
+                uri: first.uri,
+                name: first.name,
+                set: Some((tree.to_string(), later)),
+                primary,
+                writable: true,
+            },
+            size,
+        ))
+    }
+
+    fn keep_open(&self, archive: Archive, size: u64) -> Opened {
+        let handle = self.next.fetch_add(1, Ordering::Relaxed);
+        lock(&self.archives).insert(handle, Arc::new(archive));
+        Opened { handle, size }
     }
 
     /// Closes the descriptor, once no call that is using it still is.
@@ -523,29 +663,22 @@ impl Bridge {
     /// chose, or the one a recorded run of the same document began in. An
     /// encrypted archive needs its `password` here already: the plan proves
     /// it, so a wrong one is caught on the Check screen, not in the run.
+    /// `other_volume`: the person chose a folder on another storage volume
+    /// than the archive's ([`Archive::in_place`]).
     pub fn plan(
         &self,
         handle: i64,
         output_dir: &Path,
         password: Option<&str>,
+        other_volume: bool,
     ) -> BridgeResult<Plan> {
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
         let paths = self.paths(&key, &archive.name);
         let output = self.output_for(&key, output_dir);
         // Only looking: no lock, and nothing is written.
-        let reads = Arc::new(Reads::default());
-        let state = core(session::open_held(
-            &archive.file,
-            Path::new(&archive.name),
-            &paths,
-            Output::Named(output.clone()),
-            None,
-            false,
-            password,
-            &reads,
-        ))?;
-        let (job, out, resuming, keep) = match state {
+        let state = core(archive.open(&paths, Output::Named(output.clone()), false, password))?;
+        let (job, out, resuming, keep, kept_for_other_volume) = match state {
             State::Fresh(job, out) => {
                 check_password(&job)?;
                 // A read-only open skips the checks of the folder; the app
@@ -553,13 +686,23 @@ impl Bridge {
                 // is checked here as start will check it.
                 let out = core(session::retarget(&job, &out))?;
                 archive.vouch(&job);
-                let keep = !archive.in_place(self.in_place, &job);
-                (job, out, false, keep)
+                let (in_place, kept_for_volume) =
+                    archive.in_place(self.in_place, &job, other_volume);
+                (job, out, false, !in_place, kept_for_volume)
             }
             State::Resume(job, journal) => {
                 check_password(&job)?;
                 archive.vouch(&job);
-                (job, journal.output.clone(), true, journal.keep)
+                // A kept run says why again when it goes on.
+                let kept_for_volume = journal.keep
+                    && read_record(&self.run_dir(&key)).is_ok_and(|r| r.kept_for_other_volume);
+                (
+                    job,
+                    journal.output.clone(),
+                    true,
+                    journal.keep,
+                    kept_for_volume,
+                )
             }
             // Every entry is out; starting it only finishes the cleanup.
             State::Orphan(journal) => {
@@ -571,6 +714,7 @@ impl Bridge {
                     solid_block_bound: false,
                     archive_kept_whole: journal.keep,
                     refused_names: Vec::new(),
+                    kept_for_other_volume: false,
                 });
             }
         };
@@ -582,6 +726,7 @@ impl Bridge {
             solid_block_bound: plan.solid_block_bound,
             archive_kept_whole: plan.archive_kept_whole,
             refused_names: Vec::new(),
+            kept_for_other_volume,
         })
     }
 
@@ -591,11 +736,17 @@ impl Bridge {
     /// before anything is written or cut, and only the run's thread holds it:
     /// it is never written down, so a run resumed after the app was killed
     /// needs it again.
+    ///
+    /// `output_tree` is the grant on a folder the person chose for the
+    /// output, kept in the run's record until it ends; a run that goes on
+    /// keeps the one it began with. `other_volume` as for [`Bridge::plan`].
     pub fn start(
         &self,
         handle: i64,
         output_dir: &Path,
         password: Option<&str>,
+        output_tree: Option<&str>,
+        other_volume: bool,
     ) -> BridgeResult<String> {
         let _changing = lock(&self.changing);
         let archive = self.archive(handle)?;
@@ -612,28 +763,27 @@ impl Bridge {
         let paths = self.paths(&key, &archive.name);
         // A writable open checks the folder as session::retarget does.
         let output = self.output_for(&key, output_dir);
-        let reads = Arc::new(Reads::default());
-        let state = core(session::open_held(
-            &archive.file,
-            Path::new(&archive.name),
-            &paths,
-            Output::Named(output.clone()),
-            None,
-            true,
-            password,
-            &reads,
-        ))?;
+        let state = core(archive.open(&paths, Output::Named(output.clone()), true, password))?;
         let (job, journal) = match state {
             State::Fresh(job, out) => {
                 check_password(&job)?;
                 archive.vouch(&job);
-                let keep = !archive.in_place(self.in_place, &job);
+                let (in_place, kept_for_other_volume) =
+                    archive.in_place(self.in_place, &job, other_volume);
+                let keep = !in_place;
                 fits(core(session::plan(&job, &out, false, 0, keep))?)?;
                 let mut record = Record {
                     uri: archive.uri.clone(),
                     name: archive.name.clone(),
                     output: out.clone(),
                     keep,
+                    tree: archive.set.as_ref().map(|(tree, _)| tree.clone()),
+                    parts: match archive.set {
+                        Some(_) => archive.names(),
+                        None => Vec::new(),
+                    },
+                    output_tree: output_tree.map(str::to_string),
+                    kept_for_other_volume,
                     started: false,
                 };
                 write_record(&self.run_dir(&key), &record)
@@ -682,7 +832,10 @@ impl Bridge {
                 archive.may_go_on(journal.keep)?;
                 core(engine::finish_orphaned(&mut journal, &paths))?;
                 let ended = archive.ended(journal.keep);
-                let slot = Arc::new(Slot::finished(&journal, archive.clone(), ended));
+                // Killed after the last cut, before the app saw the parts
+                // emptied: the ones still the run's and empty are offered.
+                let emptied = Arc::new(journal.emptied_held_volumes().into());
+                let slot = Arc::new(Slot::finished(&journal, archive.clone(), ended, emptied));
                 lock(&self.runs).insert(key.clone(), slot);
                 return Ok(key);
             }
@@ -713,6 +866,7 @@ impl Bridge {
                 archive_emptied: false,
                 archive_inode: 0,
                 archive_left: false,
+                parts_emptied: Vec::new(),
                 error: Some(BridgeError::new(
                     ErrorKind::Internal,
                     format!("no run {run} is going"),
@@ -791,6 +945,9 @@ impl Bridge {
                         finished: true,
                         started: record.started,
                         in_place: !record.keep,
+                        tree_uri: record.tree,
+                        part_names: record.parts,
+                        output_tree_uri: record.output_tree,
                     });
                 }
                 let (journal, _) = Journal::load(&paths).ok()?;
@@ -805,6 +962,9 @@ impl Bridge {
                     finished: false,
                     started: true,
                     in_place: !journal.keep,
+                    tree_uri: record.tree,
+                    part_names: record.parts,
+                    output_tree_uri: record.output_tree,
                 })
             })
             .collect();
@@ -934,6 +1094,61 @@ impl Bridge {
             _ => chosen.to_path_buf(),
         }
     }
+}
+
+/// The volumes of the split set `picked` belongs to, first to last, among
+/// `names`, the files in its folder; `None` for a whole archive. A volume
+/// missing before the last one found is refused with the desktop's words.
+pub fn volume_names(picked: &str, names: &[String]) -> BridgeResult<Option<Vec<String>>> {
+    hatchzip_core::archive::storage::held_volume_names(picked, names)
+        .map_err(|e| BridgeError::new(ErrorKind::Refused, format!("{e:#}")))
+}
+
+/// Checks a handed-over descriptor can be extracted, and gives its length
+/// and whether it was opened for writing. Anything but a regular file (a
+/// pipe from a provider that streams) is refused, as is a descriptor opened
+/// write only or for appending. A read-only one is only extracted with the
+/// archive kept.
+fn check_descriptor(file: &File) -> BridgeResult<(u64, bool)> {
+    let meta = file
+        .metadata()
+        .map_err(|e| BridgeError::new(ErrorKind::Io, format!("reading the archive: {e}")))?;
+    if !meta.is_file() {
+        return Err(BridgeError::new(
+            ErrorKind::NotInPlace,
+            "this document is not a file on this phone. Copy the archive to this phone first",
+        ));
+    }
+    // SAFETY: F_GETFL only reads the flags of a descriptor `file` owns.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(BridgeError::new(
+            ErrorKind::Io,
+            format!("reading the archive: {e}"),
+        ));
+    }
+    let mode = flags & libc::O_ACCMODE;
+    if (mode != libc::O_RDWR && mode != libc::O_RDONLY) || flags & libc::O_APPEND != 0 {
+        return Err(not_changeable());
+    }
+    Ok((meta.len(), mode == libc::O_RDWR))
+}
+
+/// [`check_descriptor`] for a volume of a split set, which comes through a
+/// folder grant and so is always opened for reading and writing.
+fn writable_descriptor(file: &File) -> BridgeResult<u64> {
+    match check_descriptor(file)? {
+        (len, true) => Ok(len),
+        (_, false) => Err(not_changeable()),
+    }
+}
+
+fn not_changeable() -> BridgeError {
+    BridgeError::new(
+        ErrorKind::NotInPlace,
+        "this app may not change that file. Copy the archive to this phone first",
+    )
 }
 
 fn read_record(dir: &Path) -> Result<Record> {

@@ -63,8 +63,10 @@ internal fun localized(error: EngineError, kinds: Map<ErrorKind, Int> = kindText
 /** A byte count, formatted when shown. */
 data class Bytes(val count: Long)
 
-fun Message.Text.resolve(res: Resources): String =
-    res.getString(id, *args.map { if (it is Bytes) formatBytes(it.count) else it }.toTypedArray())
+fun Message.Text.resolve(res: Resources): String {
+    val locale = res.appLocale()
+    return res.getString(id, *args.map { if (it is Bytes) formatBytes(it.count, locale) else it }.toTypedArray())
+}
 
 /**
  * The whole message as one string, for a snackbar, a notification or a

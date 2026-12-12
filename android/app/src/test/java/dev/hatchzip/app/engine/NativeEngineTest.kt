@@ -12,10 +12,10 @@ class NativeEngineTest {
     private open class Canned : NativeEngine.Calls {
         override fun init(stateDir: String) = """{"ok":null}"""
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) = """{"ok":{"handle":3,"size":9}}"""
-        override fun plan(handle: Long, outputParent: String, password: String) =
+        override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean) =
             """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
                 """"archiveKeptWhole":false,"refusedNames":["CON"]}}"""
-        override fun start(handle: Long, outputParent: String, password: String) = """{"ok":"00ff00ff00ff00ff"}"""
+        override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean) = """{"ok":"00ff00ff00ff00ff"}"""
         override fun progress(run: String) =
             """{"ok":{"state":"Paused","bytesDone":1,"bytesTotal":2,"filesDone":3,"filesTotal":4,""" +
                 """"bytesFreed":5,"error":null}}"""
@@ -60,12 +60,12 @@ class NativeEngineTest {
     fun passesThePasswordAndReadsWhatItSaysAboutIt() {
         val seen = mutableListOf<String>()
         val engine = NativeEngine(object : Canned() {
-            override fun plan(handle: Long, outputParent: String, password: String): String {
+            override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean): String {
                 seen += password
                 return """{"err":{"kind":"PasswordNeeded","message":"this archive is password protected"}}"""
             }
 
-            override fun start(handle: Long, outputParent: String, password: String): String {
+            override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean): String {
                 seen += password
                 return """{"err":{"kind":"WrongPassword","message":"incorrect password"}}"""
             }
@@ -124,7 +124,7 @@ class NativeEngineTest {
         val engine = NativeEngine(object : Canned() {
             override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String =
                 throw RuntimeException("panicked")
-            override fun plan(handle: Long, outputParent: String, password: String) = "not json"
+            override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean) = "not json"
             override fun restore(run: String) = """{"err":{"kind":"SomethingNew","message":"m"}}"""
         })
         assertEquals(
@@ -157,7 +157,7 @@ class NativeEngineTest {
     @Test
     fun anUnexpectedShapeOrStateIsNotACrash() {
         val engine = NativeEngine(object : Canned() {
-            override fun start(handle: Long, outputParent: String, password: String) = """{"ok":{"not":"a string"}}"""
+            override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean) = """{"ok":{"not":"a string"}}"""
             override fun progress(run: String) =
                 """{"ok":{"state":"Exploded","bytesDone":1,"bytesTotal":2,"filesDone":0,"filesTotal":4,""" +
                     """"bytesFreed":0,"error":null}}"""

@@ -24,9 +24,9 @@
     <string name="share_unreadable">HatchZip can\'t open what that app handed over.</string>
     <string name="open_read_only">This app can\'t change that file. Copy the archive to this phone first.</string>
     <string name="home_restored">%1$s is a normal archive again</string>
-    <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in Download/HatchZip</string>
-    <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in Download/HatchZip</string>
-    <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in Download/HatchZip</string>
+    <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in %2$s</string>
     <string name="home_closed_before_start">HatchZip was closed before extracting %1$s began. Nothing was changed.</string>
     <string name="home_finished_while_closed">%1$s finished before HatchZip was closed. If an empty %1$s is still in Download, delete it yourself.</string>
     <string name="home_try_again_kept">Try again; the extraction is kept.</string>
@@ -37,4 +37,7 @@
     <string name="forget_text">It was being extracted in place, so part of it is already gone, and it can\'t be found as it was left. Forgetting the extraction can\'t be undone: what is left of the archive can no longer be recovered. The files already extracted stay in Download/HatchZip. If you moved the archive, put it back instead, and then restore it.</string>
     <string name="action_forget">Forget</string>
     <string name="action_keep">Keep</string>
+    <string name="run_part_not_deleted">A part of %1$s is empty now but could not be deleted. Delete it yourself.</string>
+    <string name="split_bad_zip_name">That file is not named like a part of a split ZIP, whose parts are .z01, .z02 and so on, ending with a .zip. Rename the parts that way and pick one again. Nothing was modified.</string>
+    <string name="split_move_parts">Android doesn\'t let apps open the folder %1$s is in. Move every part of the archive into a folder of its own inside Download, such as Download/%2$s, and pick a part from there. Nothing was modified.</string>
 </resources>

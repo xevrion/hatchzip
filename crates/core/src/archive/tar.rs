@@ -178,10 +178,12 @@ fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>, resuming: bool) -
                     } else {
                         "The archive was not changed"
                     };
-                    bail!(
+                    // Damage, like a cut inside an entry's data, so both
+                    // exit with the same status.
+                    return Err(anyhow::Error::new(super::Damaged(anyhow!(
                         "reading the tar headers: the archive ends inside an entry's header, so \
                          it is incomplete. {state}; download or create it again"
-                    );
+                    ))));
                 }
             }
         }
@@ -447,6 +449,10 @@ mod tests {
     }
 
     fn open_error(bytes: &[u8]) -> String {
+        format!("{:#}", refusal(bytes))
+    }
+
+    fn refusal(bytes: &[u8]) -> anyhow::Error {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("example.tar");
         std::fs::write(&path, bytes).unwrap();
@@ -454,7 +460,7 @@ mod tests {
         let Err(e) = open(&storage, None) else {
             panic!("the archive was accepted");
         };
-        format!("{e:#}")
+        e
     }
 
     fn two_files() -> Vec<u8> {
@@ -506,7 +512,9 @@ mod tests {
     fn a_cut_off_tar_says_it_was_not_changed() {
         let whole = two_files();
         // Inside the second entry's header.
-        let error = open_error(&whole[..1024 + 100]);
+        let e = refusal(&whole[..1024 + 100]);
+        assert!(e.is::<super::super::Damaged>(), "{e:#}");
+        let error = format!("{e:#}");
         assert!(
             error.contains("the archive ends inside an entry's header, so it is incomplete"),
             "{error}"

@@ -157,7 +157,17 @@ pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Resto
         );
     }
     let run = paths.lock_run()?;
-    let (journal, tail) = session::load_held(file, name, paths, Some(run))?;
+    // A split set handed over open is not rebuilt: the parts the run
+    // emptied are deleted by whoever handed them over, and a split ZIP's
+    // index would need a new file there.
+    if Journal::load(paths).is_ok_and(|(j, _)| j.parts.len() > 1) {
+        bail!(
+            "{} is a split archive that can't be given back what is left of it on this device. \
+             Continue the extraction instead. Nothing was modified",
+            name.display()
+        );
+    }
+    let (journal, tail) = session::load_held(file, Vec::new(), name, paths, Some(run))?;
     restore_loaded(journal, tail, paths, name.to_path_buf(), Password::NotTaken)
 }
 
