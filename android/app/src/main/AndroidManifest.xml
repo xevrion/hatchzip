@@ -38,6 +38,8 @@
               ignored: it would need a storage permission. Plain gzip, bzip2, xz
               and zstd types are listed because Android names a .tar.gz by
               them; the name is checked before anything is opened for a run.
+              IncomingTest fails if these types or the names below differ
+              from Incoming's.
             -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -76,30 +78,30 @@
                 <data android:pathPattern=".*\\.tar" />
                 <data android:pathPattern=".*\\..*\\.tar" />
                 <data android:pathPattern=".*\\..*\\..*\\.tar" />
-                <data android:pathPattern=".*\\.gz" />
-                <data android:pathPattern=".*\\..*\\.gz" />
-                <data android:pathPattern=".*\\..*\\..*\\.gz" />
+                <data android:pathPattern=".*\\.tar\\.gz" />
+                <data android:pathPattern=".*\\..*\\.tar\\.gz" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.gz" />
                 <data android:pathPattern=".*\\.tgz" />
                 <data android:pathPattern=".*\\..*\\.tgz" />
                 <data android:pathPattern=".*\\..*\\..*\\.tgz" />
-                <data android:pathPattern=".*\\.bz2" />
-                <data android:pathPattern=".*\\..*\\.bz2" />
-                <data android:pathPattern=".*\\..*\\..*\\.bz2" />
+                <data android:pathPattern=".*\\.tar\\.bz2" />
+                <data android:pathPattern=".*\\..*\\.tar\\.bz2" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.bz2" />
                 <data android:pathPattern=".*\\.tbz2" />
                 <data android:pathPattern=".*\\..*\\.tbz2" />
                 <data android:pathPattern=".*\\..*\\..*\\.tbz2" />
                 <data android:pathPattern=".*\\.tbz" />
                 <data android:pathPattern=".*\\..*\\.tbz" />
                 <data android:pathPattern=".*\\..*\\..*\\.tbz" />
-                <data android:pathPattern=".*\\.xz" />
-                <data android:pathPattern=".*\\..*\\.xz" />
-                <data android:pathPattern=".*\\..*\\..*\\.xz" />
+                <data android:pathPattern=".*\\.tar\\.xz" />
+                <data android:pathPattern=".*\\..*\\.tar\\.xz" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.xz" />
                 <data android:pathPattern=".*\\.txz" />
                 <data android:pathPattern=".*\\..*\\.txz" />
                 <data android:pathPattern=".*\\..*\\..*\\.txz" />
-                <data android:pathPattern=".*\\.zst" />
-                <data android:pathPattern=".*\\..*\\.zst" />
-                <data android:pathPattern=".*\\..*\\..*\\.zst" />
+                <data android:pathPattern=".*\\.tar\\.zst" />
+                <data android:pathPattern=".*\\..*\\.tar\\.zst" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.zst" />
                 <data android:pathPattern=".*\\.tzst" />
                 <data android:pathPattern=".*\\..*\\.tzst" />
                 <data android:pathPattern=".*\\..*\\..*\\.tzst" />

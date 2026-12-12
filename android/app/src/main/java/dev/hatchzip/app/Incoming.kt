@@ -22,7 +22,8 @@ object Incoming {
         "com.android.providers.downloads.documents",
     )
 
-    private val SUFFIXES = listOf(
+    /** The names taken; the manifest's path patterns match the same. */
+    internal val SUFFIXES = listOf(
         ".zip", ".7z", ".tar",
         ".tar.gz", ".tgz",
         ".tar.bz2", ".tbz2", ".tbz",
@@ -30,8 +31,22 @@ object Incoming {
         ".tar.zst", ".tzst",
     )
 
-    /** Types that name a supported archive on their own; the manifest lists the same. */
-    private val TYPES = setOf(
+    /**
+     * Types Android also gives a compressed tar, so the manifest lists them,
+     * but a plain .gz of one file has them too: taken only by the name.
+     */
+    internal val STREAM_TYPES = setOf(
+        "application/gzip",
+        "application/x-gzip",
+        "application/x-bzip2",
+        "application/x-bzip",
+        "application/x-xz",
+        "application/zstd",
+        "application/x-zstd",
+    )
+
+    /** Types that name a supported archive on their own; the manifest lists these and [STREAM_TYPES]. */
+    internal val TYPES = setOf(
         "application/zip",
         "application/x-zip-compressed",
         "application/x-7z-compressed",
