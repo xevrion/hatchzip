@@ -362,6 +362,42 @@ fn only_the_mounts_a_batch_wrote_into_are_flushed() {
     );
 }
 
+/// A folder is on the innermost mount it is in, and a mount covers only
+/// its own folder and what is below it, never a folder whose name merely
+/// starts the same. With `a` and `a/data` taken for mount points, one
+/// batch flushes each of them once, and `a/database` goes with `a`.
+#[test]
+fn a_folder_is_flushed_with_the_innermost_mount_it_is_in() {
+    let mut files = Files::new();
+    files.insert("a/x.txt".into(), b"x".to_vec());
+    files.insert("a/data/y.txt".into(), b"y".to_vec());
+    files.insert("a/database/z.txt".into(), b"z".to_vec());
+    files.insert("b/w.txt".into(), b"w".to_vec());
+    let tmp = TempDir::new().unwrap();
+    let archive = zip(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let mounts = std::env::join_paths(["a", "a/data"]).unwrap();
+    let run = extract(
+        &archive,
+        &out,
+        &[("HATCHZIP_MOUNT_BELOW", mounts.to_str().unwrap())],
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let mut flushed: Vec<PathBuf> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("flushing the file system at "))
+        .map(PathBuf::from)
+        .collect();
+    if std::env::consts::OS != "linux" {
+        assert!(flushed.is_empty(), "{stderr}");
+        return;
+    }
+    flushed.sort();
+    assert_eq!(flushed, [out.join("a"), out.join("a/data")], "{stderr}");
+}
+
 /// With nothing mounted below the output, a batch is still one `syncfs`:
 /// the flush of other file systems, made to fail, never runs.
 #[test]
