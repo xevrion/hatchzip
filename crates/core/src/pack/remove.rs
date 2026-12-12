@@ -1364,6 +1364,12 @@ impl Run<'_> {
         self.journal.save(&self.places.journal)
     }
 
+    /// Appends to the journal what it holds from `from` on (see
+    /// [`Journal::append`]).
+    fn append(&self, from: (usize, usize)) -> Result<()> {
+        self.journal.append(&self.places.journal, from)
+    }
+
     /// Drops whatever was written past the last commit, unless a failed
     /// save left it unknown where that is.
     fn cut_back(&mut self) {
@@ -1633,7 +1639,7 @@ impl Run<'_> {
         self.journal
             .entries
             .extend(pending.iter().map(|p| p.entry.clone()));
-        if let Err(e) = self.save() {
+        if let Err(e) = self.append((before.1, self.journal.kept.len())) {
             self.journal.committed_len = before.0;
             self.journal.entries.truncate(before.1);
             self.unsure = true;
@@ -1669,8 +1675,9 @@ impl Run<'_> {
             kept.push(Kept { name, why, same });
         }
         if !kept.is_empty() {
+            let from = (self.journal.entries.len(), self.journal.kept.len());
             self.journal.kept.extend(kept);
-            self.save()?;
+            self.append(from)?;
         }
         flush_folders(source, &touched)?;
         crash_point("pack-after-folder-flush");
