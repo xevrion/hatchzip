@@ -973,6 +973,13 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// Kept below that, with room for the prefix and `.hatchzip-part`.
 pub const MAX_PATH_LEN: usize = 32_000;
 
+/// How long one name is, in the UTF-16 units Windows and [`name_problem`]
+/// count, up to 255.
+pub fn name_len(name: &std::ffi::OsStr) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    name.encode_wide().count()
+}
+
 /// How long `path` is, in UTF-16 units.
 pub fn path_len(path: &Path) -> usize {
     use std::os::windows::ffi::OsStrExt;
@@ -2072,6 +2079,15 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A name's length as the 255 a name may have counts it: UTF-16 units.
+    #[test]
+    fn a_name_is_measured_as_this_system_counts_it() {
+        use std::ffi::OsStr;
+        assert_eq!(super::name_len(OsStr::new(&"\u{65e5}".repeat(100))), 100);
+        assert_eq!(super::name_len(OsStr::new(&"\u{e9}".repeat(200))), 200);
+        assert_eq!(super::name_len(OsStr::new(&"e".repeat(255))), 255);
+    }
     use std::fs::{self, File};
     use std::io::Write;
 

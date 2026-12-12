@@ -2233,9 +2233,12 @@ pub(crate) fn part_path(dest: &Path) -> PathBuf {
 pub(crate) fn working_path(dest: &Path, suffix: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
 
+    // Counted as the system counts a name (UTF-16 units on Windows), so
+    // every name an older release wrote a long-form part for keeps it.
     const MAX: usize = 255;
     let name = dest.file_name().unwrap_or_default();
-    if name.len() + suffix.len() <= MAX {
+    let len = |s: &str| platform::name_len(std::ffi::OsStr::new(s));
+    if platform::name_len(name) + suffix.len() <= MAX {
         let mut path = dest.as_os_str().to_owned();
         path.push(suffix);
         return PathBuf::from(path);
@@ -2245,10 +2248,13 @@ pub(crate) fn working_path(dest: &Path, suffix: &str) -> PathBuf {
         .map(|b| format!("{b:02x}"))
         .collect();
     let text = name.to_string_lossy();
-    let mut keep = (MAX - 1 - hash.len() - 2 * suffix.len()).min(text.len());
-    while !text.is_char_boundary(keep) {
-        keep -= 1;
-    }
+    let room = MAX - 1 - len(&hash) - 2 * len(suffix);
+    let keep = text
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .take_while(|&end| len(&text[..end]) <= room)
+        .last()
+        .unwrap_or(0);
     dest.with_file_name(format!("{}~{hash}{suffix}{suffix}", &text[..keep]))
 }
 
@@ -8893,6 +8899,23 @@ mod link_tests {
 mod working_path_tests {
     use super::*;
 
+    /// Windows counts these names in UTF-16 units, 100 and 200, and older
+    /// releases wrote their parts as `<name>.hatchzip-part`; a resume after
+    /// an upgrade must look there. Unix counts 300 and 400 bytes and refuses
+    /// them, so there they never had a part.
+    #[test]
+    fn names_an_older_release_took_keep_the_long_form() {
+        let dir = Path::new("out");
+        for n in ["\u{65e5}".repeat(100), "\u{e9}".repeat(200)] {
+            let dest = dir.join(&n);
+            let part = part_path(&dest);
+            let units = platform::name_len(std::ffi::OsStr::new(&n));
+            let long = units + PART_SUFFIX.len() <= 255;
+            assert_eq!(part == dir.join(format!("{n}{PART_SUFFIX}")), long, "{n}");
+            assert!(platform::name_len(part.file_name().unwrap()) <= 255, "{n}");
+        }
+    }
+
     fn name(p: &Path) -> String {
         p.file_name().unwrap().to_string_lossy().into_owned()
     }
@@ -8924,13 +8947,17 @@ mod working_path_tests {
 
         // Cut on a character boundary, and the same for the pipe's and a
         // damaged entry's names.
-        let wide = dir.join("\u{e9}".repeat(127));
+        let wide = dir.join("\u{e9}".repeat(250));
         for (p, suffix) in [
             (part_path(&wide), PART_SUFFIX),
             (working_path(&wide, PIPE_PART_SUFFIX), PIPE_PART_SUFFIX),
             (damaged_path(&wide), DAMAGED_SUFFIX),
         ] {
-            assert!(name(&p).len() <= 255, "{}", name(&p));
+            assert!(
+                platform::name_len(p.file_name().unwrap()) <= 255,
+                "{}",
+                name(&p)
+            );
             assert!(
                 name(&p).ends_with(&format!("{suffix}{suffix}")),
                 "{}",

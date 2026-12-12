@@ -589,6 +589,12 @@ pub fn shown_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// How long one name is, in the units the 255 a name may have counts:
+/// bytes on Unix, as [`name_problem`] counts them.
+pub fn name_len(name: &std::ffi::OsStr) -> usize {
+    name.len()
+}
+
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
 /// counts: bytes on Unix.
 pub fn path_len(path: &Path) -> usize {
@@ -929,6 +935,15 @@ pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A name's length as the 255 a name may have counts it: bytes.
+    #[test]
+    fn a_name_is_measured_as_this_system_counts_it() {
+        use std::ffi::OsStr;
+        assert_eq!(name_len(OsStr::new(&"\u{65e5}".repeat(100))), 300);
+        assert_eq!(name_len(OsStr::new(&"\u{e9}".repeat(200))), 400);
+        assert_eq!(name_len(OsStr::new(&"e".repeat(255))), 255);
+    }
     use super::*;
 
     #[test]
