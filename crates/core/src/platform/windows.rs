@@ -172,7 +172,9 @@ pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
 }
 
 /// Whether `file` was opened for reading and writing, asked of the handle's
-/// own access rights without writing anything.
+/// own access rights without writing anything. A handle opened for
+/// appending is refused, as `fcntl` refuses one on Unix: it can write only
+/// at the end, and must not pass for one that only reads.
 pub fn opened_for_writing(file: &File) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
@@ -182,6 +184,7 @@ pub fn opened_for_writing(file: &File) -> io::Result<bool> {
     const FILE_ACCESS_INFORMATION: i32 = 8;
     const FILE_READ_DATA: u32 = 0x1;
     const FILE_WRITE_DATA: u32 = 0x2;
+    const FILE_APPEND_DATA: u32 = 0x4;
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn NtQueryInformationFile(
@@ -209,6 +212,12 @@ pub fn opened_for_writing(file: &File) -> io::Result<bool> {
         return Err(io::Error::other(format!(
             "could not read the handle's access rights (status {result:#x})"
         )));
+    }
+    if access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it was opened for appending; open it for reading and writing",
+        ));
     }
     Ok(access & (FILE_READ_DATA | FILE_WRITE_DATA) == FILE_READ_DATA | FILE_WRITE_DATA)
 }

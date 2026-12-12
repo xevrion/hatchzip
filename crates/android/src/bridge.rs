@@ -281,13 +281,29 @@ struct Archive {
     /// as the file lives. Only there is an archive extracted in place: an
     /// SD card behind the same FUSE can be FAT, which renumbers files.
     primary: bool,
+    /// Opened read and write. A document another app shared read only is
+    /// opened read only, and only ever extracted with the archive kept.
+    writable: bool,
 }
 
 impl Archive {
     /// Whether a new run of this archive extracts in place, when the bridge
     /// allows it at all ([`Bridge::in_place`]).
     fn in_place(&self, allowed: bool, job: &Job) -> bool {
-        allowed && self.primary && job.in_place_refusal().is_none()
+        allowed && self.primary && self.writable && job.in_place_refusal().is_none()
+    }
+
+    /// Refuses to go on with a run that cuts its archive through a
+    /// descriptor that can't write.
+    fn may_go_on(&self, keep: bool) -> BridgeResult<()> {
+        if keep || self.writable {
+            return Ok(());
+        }
+        Err(BridgeError::new(
+            ErrorKind::NotInPlace,
+            "this run extracts in place, and HatchZip may only read the archive as it was handed \
+             over. Pick the archive in HatchZip to continue",
+        ))
     }
 
     /// Tells the core what only the app knows about where the document is.
@@ -449,11 +465,12 @@ impl Bridge {
         }
     }
 
-    /// Takes `file`, opened read and write on a picked document. Anything
-    /// but a regular file (a pipe from a provider that streams) can't be
-    /// extracted in place and is refused, and dropped, here, as is a
-    /// descriptor opened read only or for appending. `primary`: the document
-    /// is on the phone's own shared storage (see [`Archive::primary`]).
+    /// Takes `file`, opened read and write on a picked document, or read
+    /// only on one another app shared, which is then only extracted with the
+    /// archive kept. Anything but a regular file (a pipe from a provider that
+    /// streams) is refused, and dropped, here, as is a descriptor opened
+    /// write only or for appending. `primary`: the document is on the
+    /// phone's own shared storage (see [`Archive::primary`]).
     pub fn open(&self, file: File, uri: &str, name: &str, primary: bool) -> BridgeResult<Opened> {
         let meta = file
             .metadata()
@@ -473,7 +490,8 @@ impl Bridge {
                 format!("reading the archive: {e}"),
             ));
         }
-        if flags & libc::O_ACCMODE != libc::O_RDWR || flags & libc::O_APPEND != 0 {
+        let mode = flags & libc::O_ACCMODE;
+        if (mode != libc::O_RDWR && mode != libc::O_RDONLY) || flags & libc::O_APPEND != 0 {
             return Err(BridgeError::new(
                 ErrorKind::NotInPlace,
                 "this app may not change that file. Copy the archive to this phone first",
@@ -487,6 +505,7 @@ impl Bridge {
                 uri: uri.to_string(),
                 name: name.to_string(),
                 primary,
+                writable: mode == libc::O_RDWR,
             }),
         );
         Ok(Opened {
@@ -635,6 +654,7 @@ impl Bridge {
                 (job, journal)
             }
             State::Resume(job, journal) => {
+                archive.may_go_on(journal.keep)?;
                 check_password(&job)?;
                 archive.vouch(&job);
                 // A kill between the journal and the record's mark above
@@ -659,6 +679,7 @@ impl Bridge {
             // The run got past its last commit before it was stopped: only
             // the cleanup is left, and the archive is not cut any more.
             State::Orphan(mut journal) => {
+                archive.may_go_on(journal.keep)?;
                 core(engine::finish_orphaned(&mut journal, &paths))?;
                 let ended = archive.ended(journal.keep);
                 let slot = Arc::new(Slot::finished(&journal, archive.clone(), ended));

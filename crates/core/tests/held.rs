@@ -1165,10 +1165,11 @@ fn a_failed_held_open_lets_go_of_the_lock() {
     drop(file);
 }
 
-/// A held archive opened only for reading can't be held for a run, and is
-/// refused before anything is written.
+/// A held archive opened only for reading (a document another app shared)
+/// is held for a run that keeps it, never for one in place: that is refused
+/// before anything is written.
 #[test]
-fn a_held_archive_opened_read_only_is_refused_for_writing() {
+fn a_held_archive_opened_read_only_is_only_kept() {
     let files = files();
     let tmp = tempfile::tempdir().unwrap();
     let l = Layout::new(tmp.path(), "a.zip");
@@ -1176,15 +1177,24 @@ fn a_held_archive_opened_read_only_is_refused_for_writing() {
     let before = fs::read(&l.name).unwrap();
     let file = File::open(&l.name).unwrap();
     let paths = l.paths();
-    let refused = open_held(&file, &l, &paths, Output::Named(l.out.clone()), true)
+    let Ok(State::Fresh(job, out)) =
+        open_held(&file, &l, &paths, Output::Named(l.out.clone()), true)
+    else {
+        panic!("a read-only handle was not taken for a kept run");
+    };
+    let why = job.in_place_refusal().expect("offered in place read only");
+    assert!(why.contains("so it is kept"), "unexpected reason: {why}");
+    let refused = session::begin(&job, &paths, out, false, None)
         .err()
-        .expect("a read-only handle was taken for writing");
+        .expect("began in place through a read-only handle");
     assert!(
-        format!("{refused:#}").contains("reading and writing"),
+        // begin's own refusal, not something later that also mentions it.
+        format!("{refused:#}").contains("can't be cut through a handle that only reads"),
         "unexpected refusal: {refused:#}"
     );
     assert_eq!(fs::read(&l.name).unwrap(), before);
     assert!(!paths.exists());
+    drop(job);
     assert!(matches!(
         open_held(&file, &l, &paths, Output::Named(l.out.clone()), false),
         Ok(State::Fresh(..))

@@ -189,12 +189,12 @@ fn refuses_what_is_not_a_regular_file() {
 }
 
 #[test]
-fn refuses_a_descriptor_it_may_not_write_through() {
+fn refuses_a_descriptor_it_may_not_read_through_as_a_file() {
     let (s, _) = setup(1);
-    let read_only = File::open(&s.archive).unwrap();
+    let write_only = OpenOptions::new().write(true).open(&s.archive).unwrap();
     let e = s
         .bridge
-        .open(read_only, URI, "picked.zip", false)
+        .open(write_only, URI, "picked.zip", false)
         .unwrap_err();
     assert_eq!(e.kind, ErrorKind::NotInPlace);
     let append = OpenOptions::new()
@@ -1022,4 +1022,47 @@ fn asks_for_the_password_again_after_a_wrong_one_and_after_a_restart() {
     assert_extracted(&out, &files);
     bridge.finish(&run).unwrap();
     assert!(bridge.list_runs().is_empty());
+}
+
+/// A document another app shared read only ("Open with", the share sheet)
+/// is extracted with the archive kept, even on primary storage, and never
+/// written to.
+#[test]
+fn a_read_only_document_is_extracted_and_kept() {
+    let (s, files) = setup(300);
+    let original = fs::read(&s.archive).unwrap();
+    let out = s.parent.join("shared");
+    let opened = s
+        .bridge
+        .open(File::open(&s.archive).unwrap(), URI, "shared.zip", true)
+        .unwrap();
+    let run = s.bridge.start(opened.handle, &out, None).unwrap();
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(!end.archive_emptied);
+    assert_eq!(end.bytes_freed, 0);
+    assert_extracted(&out, &files);
+    assert_eq!(fs::read(&s.archive).unwrap(), original);
+}
+
+/// A run that cuts its archive does not go on through a read-only
+/// descriptor; it waits for the archive to be picked again.
+#[test]
+fn an_in_place_run_is_not_continued_read_only() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("cut");
+    let (opened, run) = start_and_pause(&s, "cut.zip", &out, true);
+    s.bridge.release(opened.handle);
+    let len = fs::metadata(&s.archive).unwrap().len();
+    let again = s
+        .bridge
+        .open(File::open(&s.archive).unwrap(), URI, "cut.zip", true)
+        .unwrap();
+    let e = s.bridge.start(again.handle, &out, None).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotInPlace);
+    assert_eq!(fs::metadata(&s.archive).unwrap().len(), len);
+    let runs = s.bridge.list_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].run, run);
+    s.bridge.release(again.handle);
 }

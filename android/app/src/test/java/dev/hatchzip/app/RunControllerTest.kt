@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -156,6 +157,12 @@ class RunControllerTest {
             return PickedArchive(7, uri, "a.zip", continuing, 0)
         }
 
+        override fun openReadOnly(uri: String): PickedArchive {
+            failure?.let { throw it }
+            opened += "r $uri"
+            return PickedArchive(8, uri, "a.zip", grantModesTaken = 0, sharedReadOnly = true)
+        }
+
         override fun discard(picked: PickedArchive) = Unit
 
         override fun deleteIfEmptied(uri: String, inode: Long): Deletion = error("not after a restart")
@@ -280,12 +287,59 @@ class RunControllerTest {
     fun aKeptRunWhoseDocumentIsAnotherFileIsDroppedWithoutAsking() {
         val engine = Unopenable(listOf(kept))
         val grants = TestGrants(kept.documentUri)
-        home(engine, grants, Opener()) { home ->
+        val documents = Opener()
+        home(engine, grants, documents) { home ->
             home.restore(kept)
             advanceUntilIdle()
             assertNull(home.state.value.forgetting)
-            assertTrue("forget k" in engine.calls)
+            // A kept archive has nothing to rebuild: its progress is dropped
+            // without opening the document at all.
+            assertTrue("restore k" in engine.calls)
+            assertTrue(documents.opened.isEmpty())
             assertTrue(kept.documentUri !in grants.held)
+        }
+    }
+
+    /**
+     * A kept run from a document another app shared: its one-time read
+     * grant is gone after the app was stopped (SecurityException, not
+     * FileNotFoundException). Restore drops it without opening anything, and
+     * Continue, which opens it read only, drops it with a message instead
+     * of leaving it stuck.
+     */
+    @Test
+    fun aKeptRunWhoseSharedGrantIsGoneIsDroppedNotStuck() {
+        val denied = IllegalStateException("The archive could not be opened.", SecurityException("no grant"))
+        val engine = Finished(listed = listOf(kept))
+        home(engine, TestGrants(), Opener(denied)) { home ->
+            home.restore(kept)
+            advanceUntilIdle()
+            assertTrue("restore k" in engine.calls)
+            assertNull(home.state.value.forgetting)
+        }
+        val again = Finished(listed = listOf(kept))
+        home(again, TestGrants(), Opener(denied)) { home ->
+            home.continueRun(kept)
+            advanceUntilIdle()
+            assertTrue("forget k" in again.calls)
+            assertNull(home.state.value.opened)
+            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip")), home.state.value.message)
+        }
+    }
+
+    /** Continue opens a kept run's document read only, an in-place run's read and write. */
+    @Test
+    fun continueOpensAKeptRunReadOnly() {
+        val documents = Opener()
+        home(Finished(listed = listOf(kept, cut)), TestGrants(), documents) { home ->
+            home.continueRun(kept)
+            advanceUntilIdle()
+            val picked = checkNotNull(home.takeOpened())
+            assertTrue(picked.continuing)
+            assertFalse(picked.sharedReadOnly)
+            home.continueRun(cut)
+            advanceUntilIdle()
+            assertEquals(listOf("r ${kept.documentUri}", cut.documentUri), documents.opened)
         }
     }
 

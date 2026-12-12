@@ -1535,6 +1535,12 @@ impl Job {
         if !self.storage.is_held() {
             return None;
         }
+        if self.storage.held_read_only() {
+            return Some(format!(
+                "{} was handed over to be read only, so it is kept",
+                self.storage.primary().display()
+            ));
+        }
         match self.storage.keeps_file_numbers() {
             Ok(Some(true)) => None,
             Ok(Some(false)) => Some(format!(

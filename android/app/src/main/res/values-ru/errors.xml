@@ -14,10 +14,14 @@
     <string name="error_refused_name">Одно из имён в этом архиве нельзя использовать здесь.</string>
     <string name="error_unsupported">Этот архив использует то, что HatchZip не может извлечь.</string>
     <string name="open_failed">Не удалось открыть архив.</string>
+    <string name="open_not_archive">HatchZip не может открыть %1$s. Он извлекает архивы zip, 7z и tar, включая .tar.gz, .tar.bz2, .tar.xz и .tar.zst.</string>
+    <string name="share_file_path">Это приложение передало путь к файлу, а HatchZip не может открыть его без разрешения на доступ к хранилищу. Используйте «Выбрать архив».</string>
+    <string name="share_unreadable">HatchZip не может открыть то, что передало это приложение.</string>
     <string name="open_read_only">Это приложение не может изменить этот файл. Сначала скопируйте архив на этот телефон.</string>
     <string name="home_restored">%1$s снова обычный архив</string>
     <string name="home_only_progress_dropped">Сброшен только прогресс %1$s; извлечённая папка остаётся в Download/HatchZip</string>
     <string name="home_progress_dropped">Прогресс %1$s сброшен; извлечённая папка остаётся в Download/HatchZip</string>
+    <string name="home_unreadable_dropped">HatchZip больше не может прочитать %1$s, поэтому прогресс сброшен; извлечённая папка остаётся в Download/HatchZip</string>
     <string name="home_closed_before_start">HatchZip был закрыт до начала извлечения %1$s. Ничего не изменено.</string>
     <string name="home_finished_while_closed">Извлечение %1$s завершилось до закрытия HatchZip. Если в Download всё ещё есть пустой %1$s, удалите его сами.</string>
     <string name="home_try_again_kept">Повторите попытку; извлечение сохранено.</string>
