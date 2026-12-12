@@ -2343,7 +2343,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let other = TempDir::new().unwrap();
         let primary = copy_set(set, source.path());
         let reads = Default::default();
-        let normal = session::inspect_volumes(&primary, &[], None, &reads).unwrap();
+        let normal = session::inspect_volumes(&primary, &[], None, None, &reads).unwrap();
         let inventory = |report: &session::VolumeInspection| {
             report
                 .entries()
@@ -2359,7 +2359,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let selected_after = other_folder.join(third);
         fs::rename(source.path().join(second), &selected).unwrap();
         fs::rename(source.path().join(third), &selected_after).unwrap();
-        let Err(error) = session::inspect_volumes(&primary, &[], None, &reads) else {
+        let Err(error) = session::inspect_volumes(&primary, &[], None, None, &reads) else {
             panic!("opened {set} without {second}");
         };
         assert_eq!(
@@ -2371,7 +2371,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let before_alternate = snapshot_dir(alternate.path());
         let before_other = snapshot_dir(&other_folder);
         let choices = [selected, selected_after];
-        let opened = session::inspect_volumes(&primary, &choices, None, &reads).unwrap();
+        let opened = session::inspect_volumes(&primary, &choices, None, None, &reads).unwrap();
         assert_eq!(inventory(&opened), expected);
         let verified = AtomicU64::new(0);
         opened
@@ -2390,10 +2390,11 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         // After switching directories UnRAR may try a sibling there first.
         // Even an identical copy must not replace the path the parser used.
         fs::copy(&choices[1], alternate.path().join(third)).unwrap();
-        let grouped = session::inspect_volumes(&primary, &choices[..1], None, &reads).unwrap();
+        let grouped =
+            session::inspect_volumes(&primary, &choices[..1], None, None, &reads).unwrap();
         assert_eq!(inventory(&grouped), expected);
         grouped.verify(&|_| {}).unwrap();
-        assert!(session::inspect_volumes(&primary, &choices, None, &reads).is_err());
+        assert!(session::inspect_volumes(&primary, &choices, None, None, &reads).is_err());
     }
 }
 
@@ -2415,6 +2416,7 @@ fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
         &primary,
         std::slice::from_ref(&selected),
         None,
+        None,
         &Default::default(),
     ) else {
         panic!("the first volume was accepted in position two");
@@ -2423,7 +2425,7 @@ fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
     assert_unchanged(&before);
 
     fs::write(&selected, genuine).unwrap();
-    session::inspect_volumes(&primary, &[selected], None, &Default::default())
+    session::inspect_volumes(&primary, &[selected], None, None, &Default::default())
         .unwrap()
         .verify(&|_| {})
         .unwrap();
