@@ -1949,10 +1949,13 @@ fn check_archive_name_length(job: &Job, out: &Path) -> Result<()> {
     };
     let len = crate::platform::path_len(Path::new(name));
     let most = 255 - longest.len();
+    // Counted in bytes here and UTF-16 units on Windows, but removing a
+    // character removes at least one of either, so "characters" holds on both.
     if len > most {
         bail!(
-            "the archive's name is {len} bytes; HatchZip needs room for its progress files next \
-             to it, so rename it to at most {most} bytes. Nothing was modified"
+            "the archive's name is too long: HatchZip needs room for its progress files next \
+             to it. Shorten the name by at least {} characters. Nothing was modified",
+            len - most
         );
     }
     Ok(())

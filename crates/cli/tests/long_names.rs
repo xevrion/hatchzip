@@ -116,8 +116,9 @@ fn archive_names_past_the_limit_are_refused_before_the_archive_is_cut() {
         let tmp = TempDir::new().unwrap();
         let archive = zip_of(tmp.path(), &zip_name(len), &files());
         let err = refused_untouched(&archive);
+        let by = format!("by at least {} characters", len - 234);
         assert!(
-            err.contains(&format!("name is {len} bytes")) && err.contains("at most 234 bytes"),
+            err.contains("name is too long") && err.contains(&by),
             "{err}"
         );
         // A second try fails the same way, still before any cut.
@@ -128,7 +129,8 @@ fn archive_names_past_the_limit_are_refused_before_the_archive_is_cut() {
         let tmp = TempDir::new().unwrap();
         let archive = zip_without_folders(tmp.path(), &zip_name(len), &files());
         let err = refused_untouched(&archive);
-        assert!(err.contains("at most 237 bytes"), "{err}");
+        let by = format!("by at least {} characters", len - 237);
+        assert!(err.contains(&by), "{err}");
         assert_no_side_files(&archive);
     }
 }
@@ -152,7 +154,7 @@ fn check_refuses_an_archive_name_too_long() {
     let run = hatchzip(&["check", archive.to_str().unwrap()], &[]);
     assert!(!run.status.success(), "check passed");
     let err = stderr(&run);
-    assert!(err.contains("rename it to at most 234 bytes"), "{err}");
+    assert!(err.contains("by at least 2 characters"), "{err}");
     assert_unchanged(&before);
     assert_no_side_files(&archive);
     let tmp = TempDir::new().unwrap();
