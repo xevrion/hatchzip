@@ -40,8 +40,8 @@ slint = { version = "~1.18.1", default-features = false, features = [
     "unstable-winit-030",
 ] }
 
-# Receives the files Finder opens with HatchZip, and drags entries out of the
-# contents tree as file promises; already in the tree through winit, at the
+# Receives the files Finder opens with HatchZip, drags entries out of the
+# contents tree as file promises and badges the Dock icon; already in the tree through winit, at the
 # same versions.
 [target."cfg(target_os = \"macos\")".dependencies]
 block2 = "0.6.2"
@@ -50,6 +50,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
     "NSApplication",
+    "NSDockTile",
     "NSDragging",
     "NSDraggingItem",
     "NSDraggingSession",
@@ -74,7 +75,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSURL",
 ] }
 
-# Drags entries out of the contents tree into Explorer through OLE; already
+# Drags entries out of the contents tree into Explorer through OLE, and shows
+# a run's progress on the taskbar button; already
 # in the tree through Slint's accessibility and font crates, at this version.
 [target."cfg(windows)".dependencies]
 windows = { version = "0.101.0", features = [

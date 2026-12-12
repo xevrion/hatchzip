@@ -38,6 +38,8 @@ pub struct Runner {
     place: Cell<(usize, usize)>,
     /// Called once every queued archive is extracted.
     when_extracted: RefCell<Option<Box<dyn Fn()>>>,
+    /// Called whenever a run stops and nothing queued starts after it.
+    when_ended: RefCell<Option<Box<dyn Fn()>>>,
     /// Asked, with the bytes the finished run freed, whether to show the
     /// support line under its result.
     thanks: RefCell<Option<Thanks>>,
@@ -58,6 +60,7 @@ impl Runner {
             queue: RefCell::default(),
             place: Cell::new((1, 1)),
             when_extracted: RefCell::new(None),
+            when_ended: RefCell::new(None),
             thanks: RefCell::new(None),
         });
         RUNNER.with(|r| *r.borrow_mut() = Some(runner.clone()));
@@ -68,6 +71,12 @@ impl Runner {
     /// a restore, a pause or a failure, whose outcome is still on screen.
     pub fn when_extracted(&self, f: impl Fn() + 'static) {
         *self.when_extracted.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Runs `f` each time a run stops, however it stopped, unless the next
+    /// queued archive starts or the app is quitting.
+    pub fn when_ended(&self, f: impl Fn() + 'static) {
+        *self.when_ended.borrow_mut() = Some(Box::new(f));
     }
 
     /// Lets `f` decide, once a run is extracted, whether its result shows
@@ -393,10 +402,15 @@ impl Runner {
                     // never started are named; closing again quits.
                     self.quit_when_stopped.set(false);
                 }
-            } else if self.task.borrow().as_ref().is_some_and(Task::extracted) {
-                self.thank();
-                if let Some(f) = self.when_extracted.borrow().as_ref() {
+            } else {
+                if let Some(f) = self.when_ended.borrow().as_ref() {
                     f();
+                }
+                if self.task.borrow().as_ref().is_some_and(Task::extracted) {
+                    self.thank();
+                    if let Some(f) = self.when_extracted.borrow().as_ref() {
+                        f();
+                    }
                 }
             }
         }
