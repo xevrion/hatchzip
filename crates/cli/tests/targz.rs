@@ -1249,7 +1249,21 @@ fn a_journal_pointing_at_an_impossible_file_size_is_refused() {
 /// as one it did not create.
 #[test]
 fn a_point_at_the_first_byte_of_a_file_resumes() {
-    let files = files();
+    point_at_the_first_byte(&[]);
+}
+
+/// The same with writers on, in the run that journaled the point and in
+/// the one that resumes, with another large file after it so the resumed
+/// stream gets writers: the file the point lies inside is taken back on
+/// the decoder's thread, not handed to a writer as a new one.
+#[test]
+fn a_point_at_the_first_byte_of_a_file_resumes_with_writers() {
+    point_at_the_first_byte(&[("HATCHZIP_WRITERS_AUTO", "4")]);
+}
+
+fn point_at_the_first_byte(writers: &[(&str, &str)]) {
+    let mut files = files();
+    files.insert("game/zz/after.bin".into(), noise(2_000_000, 91));
     let tar = tar_bytes(&files);
     let start = tar
         .windows(64)
@@ -1261,12 +1275,10 @@ fn a_point_at_the_first_byte_of_a_file_resumes() {
     // only points, and the first is the one at the file.
     fs::write(&archive, gzip(&tar, &[start], 1)).unwrap();
     let out = tmp.path().join("out");
-    let crashed = extract(
-        &archive,
-        &out,
-        &stream_env(&[("HATCHZIP_CRASH_AT", "stream-after-journal")]),
-    );
-    assert!(!crashed.status.success());
+    let mut env = writers.to_vec();
+    env.push(("HATCHZIP_CRASH_AT", "stream-after-journal"));
+    let crashed = extract(&archive, &out, &stream_env(&env));
+    assert!(aborted(&crashed));
     let journal: serde_json::Value =
         serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
     let at = &journal["resume"]["stream"]["at"]["file"];
@@ -1276,7 +1288,7 @@ fn a_point_at_the_first_byte_of_a_file_resumes() {
         "{journal}"
     );
     assert_eq!(journal["resume"]["written"], 0, "{journal}");
-    let resumed = extract(&archive, &out, &stream_env(&[]));
+    let resumed = extract(&archive, &out, &stream_env(writers));
     assert_ok(&resumed);
     assert_tree(&out, &files);
     assert_consumed(&archive);

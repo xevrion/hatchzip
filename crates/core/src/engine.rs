@@ -4041,8 +4041,11 @@ impl Run<'_> {
                                 fs::create_dir_all(parent).with_context(what)?;
                             }
                             let part = part_path(&dest);
+                            // The file the resume point lies inside is taken
+                            // back here, by `open_part`, even with none of it
+                            // written: its part file is this extraction's.
                             if let Some(pool) = pool
-                                && done == 0
+                                && !resumed
                                 && item.size >= writers::MIN_SIZE
                             {
                                 // Nothing of it is written: the writer
