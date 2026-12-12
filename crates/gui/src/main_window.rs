@@ -526,7 +526,7 @@ pub fn build(
     }
 
     let weak = ui.as_weak();
-    let icon = Progress::default();
+    let icon = Progress::install(ui.window());
     let runner = Runner::install(move |task: &Task| {
         if let Some(ui) = weak.upgrade() {
             icon.show(ui.window(), task);

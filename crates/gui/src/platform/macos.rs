@@ -411,7 +411,7 @@ pub fn show_progress(_window: &slint::Window, shown: crate::progress::Indicator)
     };
     let label = match shown {
         Indicator::Normal(p) | Indicator::Paused(p) => Some(NSString::from_str(&format!("{p}%"))),
-        Indicator::None | Indicator::Busy => None,
+        Indicator::None | Indicator::Busy | Indicator::Failed => None,
     };
     NSApplication::sharedApplication(mtm)
         .dockTile()

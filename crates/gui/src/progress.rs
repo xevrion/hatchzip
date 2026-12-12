@@ -3,9 +3,11 @@
 //! while the window is in the background.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
-use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::window::UserAttentionType;
+use slint::winit_030::{EventResult, WinitWindowAccessor};
 
 use crate::Phase;
 use crate::platform;
@@ -23,6 +25,9 @@ pub enum Indicator {
     Normal(u8),
     /// Pausing or waiting for free space, at this whole percent.
     Paused(u8),
+    /// The run failed or ran out of space: red on Windows, until the person
+    /// looks at the window.
+    Failed,
 }
 
 impl Indicator {
@@ -32,9 +37,12 @@ impl Indicator {
             Phase::Checking => Self::Busy,
             Phase::Verifying | Phase::Working => Self::Normal(percent),
             Phase::Pausing | Phase::WaitingSpace => Self::Paused(percent),
-            // Paused, failed, out of space or done: the run is over, and a
-            // bar left on the icon would read as still working.
-            _ => Self::None,
+            // Something the person has to deal with, shown even while they
+            // look at another window.
+            Phase::Failed | Phase::NoSpace => Self::Failed,
+            // Paused by the person, done or nothing running: a bar left on
+            // the icon would read as still working.
+            Phase::Idle | Phase::Paused | Phase::Done => Self::None,
         }
     }
 }
@@ -53,13 +61,66 @@ fn percent(fraction: f32) -> u8 {
 #[derive(Default)]
 pub struct Progress {
     shown: Cell<Indicator>,
+    /// The person has seen the failure, by having the window in front, so
+    /// it is no longer shown on the icon until the next run.
+    seen: Cell<bool>,
 }
 
 impl Progress {
+    /// Shows `task` on `window`'s icon, and clears a failure from it once
+    /// the window is focused.
+    pub fn install(window: &slint::Window) -> Rc<Self> {
+        let progress = Rc::new(Self::default());
+        let weak = Rc::downgrade(&progress);
+        window.on_winit_window_event(move |window, event| {
+            if let WindowEvent::Focused(true) = event
+                && let Some(p) = weak.upgrade()
+                && let Some(next) = p.focused()
+            {
+                platform::show_progress(window, next);
+            }
+            EventResult::Propagate
+        });
+        progress
+    }
+
     pub fn show(&self, window: &slint::Window, task: &Task) {
-        if let Some(next) = self.change(Indicator::of(task)) {
+        let wanted = Indicator::of(task);
+        let focused = wanted == Indicator::Failed
+            && window.with_winit_window(|w| w.has_focus()) == Some(true);
+        if let Some(next) = self.next(wanted, focused) {
             platform::show_progress(window, next);
         }
+    }
+
+    /// The indicator to hand to the system for `wanted`, if it differs from
+    /// the last. A failure the person has seen, or sees now because the
+    /// window is `focused`, is not shown.
+    fn next(&self, wanted: Indicator, focused: bool) -> Option<Indicator> {
+        let wanted = if wanted == Indicator::Failed {
+            if focused {
+                self.seen.set(true);
+            }
+            if self.seen.get() {
+                Indicator::None
+            } else {
+                Indicator::Failed
+            }
+        } else {
+            self.seen.set(false);
+            wanted
+        };
+        self.change(wanted)
+    }
+
+    /// What to show once the window is focused: nothing, where a failure
+    /// was shown.
+    fn focused(&self) -> Option<Indicator> {
+        if self.shown.get() != Indicator::Failed {
+            return None;
+        }
+        self.seen.set(true);
+        self.change(Indicator::None)
     }
 
     /// The indicator to hand to the system, if it differs from the last.
@@ -123,13 +184,62 @@ mod tests {
 
     #[test]
     fn a_run_that_stops_clears_the_icon() {
-        for phase in [Phase::Paused, Phase::Failed, Phase::NoSpace, Phase::Done] {
+        for phase in [Phase::Idle, Phase::Paused, Phase::Done] {
             assert_eq!(
                 Indicator::of(&task(phase, 0.45)),
                 Indicator::None,
                 "{phase:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_run_shows_as_failed() {
+        for phase in [Phase::Failed, Phase::NoSpace] {
+            assert_eq!(
+                Indicator::of(&task(phase, 0.45)),
+                Indicator::Failed,
+                "{phase:?}"
+            );
+        }
+    }
+
+    /// Red stays until the window is focused, and the next run starts clean.
+    #[test]
+    fn a_failure_shows_until_the_window_is_focused() {
+        let p = Progress::default();
+        assert_eq!(
+            p.next(Indicator::Normal(40), false),
+            Some(Indicator::Normal(40))
+        );
+        assert_eq!(p.next(Indicator::Failed, false), Some(Indicator::Failed));
+        assert_eq!(p.next(Indicator::Failed, false), None);
+        assert_eq!(p.focused(), Some(Indicator::None));
+        assert_eq!(p.focused(), None);
+        // Refreshes of the same failed run keep it cleared.
+        assert_eq!(p.next(Indicator::Failed, false), None);
+        // A new run that fails again shows red again.
+        assert_eq!(p.next(Indicator::Busy, false), Some(Indicator::Busy));
+        assert_eq!(p.next(Indicator::Failed, false), Some(Indicator::Failed));
+        // Focus with nothing failed changes nothing.
+        let q = Progress::default();
+        assert_eq!(
+            q.next(Indicator::Normal(3), false),
+            Some(Indicator::Normal(3))
+        );
+        assert_eq!(q.focused(), None);
+    }
+
+    /// A run that fails while the person is looking at it is seen already.
+    #[test]
+    fn a_failure_in_the_focused_window_is_not_shown() {
+        let p = Progress::default();
+        assert_eq!(
+            p.next(Indicator::Normal(40), true),
+            Some(Indicator::Normal(40))
+        );
+        assert_eq!(p.next(Indicator::Failed, true), Some(Indicator::None));
+        assert_eq!(p.next(Indicator::Failed, false), None);
     }
 
     #[test]

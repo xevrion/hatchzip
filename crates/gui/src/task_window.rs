@@ -216,7 +216,7 @@ fn build_in(
     };
 
     let weak = ui.as_weak();
-    let icon = Progress::default();
+    let icon = Progress::install(ui.window());
     let runner = Runner::install(move |task: &Task| {
         if let Some(ui) = weak.upgrade() {
             ui.set_task(crate::text::localize(task, &ui.global::<Messages>()));

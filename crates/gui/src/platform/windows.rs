@@ -479,8 +479,8 @@ thread_local! {
 }
 
 /// The run's percent on the taskbar button: green while it works, yellow
-/// while it pauses or waits for space, a moving bar while it checks, and
-/// nothing once it stops.
+/// while it pauses or waits for space, a moving bar while it checks, red
+/// once it fails, and nothing once it stops otherwise.
 pub fn show_progress(window: &slint::Window, shown: crate::progress::Indicator) {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -529,7 +529,7 @@ fn set_progress(
 ) -> windows_core::Result<()> {
     use crate::progress::Indicator;
     use windows::Win32::UI::Shell::{
-        TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+        TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
     };
 
     // SAFETY: `hwnd` is this app's live window, read from winit just now.
@@ -544,6 +544,11 @@ fn set_progress(
             Indicator::Paused(p) => {
                 taskbar.SetProgressState(hwnd, TBPF_PAUSED)?;
                 taskbar.SetProgressValue(hwnd, u64::from(p), 100)
+            }
+            // A full red bar: the percent it stopped at says nothing useful.
+            Indicator::Failed => {
+                taskbar.SetProgressState(hwnd, TBPF_ERROR)?;
+                taskbar.SetProgressValue(hwnd, 100, 100)
             }
         }
     }
