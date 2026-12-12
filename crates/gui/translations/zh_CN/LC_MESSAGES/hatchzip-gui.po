@@ -76,6 +76,12 @@ msgstr "所有条目均已解压。"
 msgid "This archive is empty."
 msgstr "此压缩包为空。"
 
+msgid "Filter by name"
+msgstr "按名称筛选"
+
+msgid "No entries match the filter."
+msgstr "没有与筛选条件匹配的条目。"
+
 msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
 msgstr "换用其他编码，文件名可能会以不同方式读取。选择一种编码，用它打开压缩包。"
 

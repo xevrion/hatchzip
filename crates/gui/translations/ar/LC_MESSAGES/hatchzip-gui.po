@@ -76,6 +76,12 @@ msgstr "تم استخراج كل العناصر."
 msgid "This archive is empty."
 msgstr "هذا الأرشيف فارغ."
 
+msgid "Filter by name"
+msgstr "تصفية حسب الاسم"
+
+msgid "No entries match the filter."
+msgstr "لا توجد عناصر تطابق عامل التصفية."
+
 msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
 msgstr "قد تُقرأ أسماء الملفات بشكل مختلف بترميز آخر. اختر واحدًا لفتح الأرشيف به."
 

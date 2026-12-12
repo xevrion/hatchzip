@@ -76,6 +76,12 @@ msgstr "सभी प्रविष्टियाँ एक्सट्रै�
 msgid "This archive is empty."
 msgstr "यह आर्काइव खाली है।"
 
+msgid "Filter by name"
+msgstr "नाम से फ़िल्टर करें"
+
+msgid "No entries match the filter."
+msgstr "कोई भी प्रविष्टि फ़िल्टर से मेल नहीं खाती।"
+
 msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
 msgstr "किसी दूसरी एन्कोडिंग में फ़ाइल नाम अलग तरह से पढ़े जा सकते हैं। आर्काइव को उसके साथ खोलने के लिए एक चुनें।"
 

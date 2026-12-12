@@ -327,6 +327,17 @@ fn bundled_hindi_and_english_fallback() {
                     std::path::Path::new(&dir).join(format!("{language}-{tag}.png")),
                 );
             }
+            // The filter box with a match and with none.
+            for (tag, query) in [("filter", "one"), ("filter-none", "zzz")] {
+                preview.set_filter_text(query.into());
+                preview.invoke_filter_entries(query.into());
+                snapshot(
+                    preview.window(),
+                    std::path::Path::new(&dir).join(format!("{language}-{tag}.png")),
+                );
+            }
+            preview.set_filter_text("".into());
+            preview.invoke_filter_entries("".into());
             preview.invoke_open_settings();
             let settings = main_window::settings_window().expect("Settings opens");
             settings
