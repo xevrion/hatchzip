@@ -1,5 +1,6 @@
 mod cli;
 mod json;
+mod select;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -337,6 +338,7 @@ fn run(mut command: Command) -> Result<u8> {
             yes,
             nested,
             only,
+            exclude,
             skip_damaged,
             salvage,
             wait_for_space,
@@ -358,9 +360,10 @@ fn run(mut command: Command) -> Result<u8> {
             }
             let opts = Options {
                 // The entries left out stay in the archive, so it is kept.
-                keep: keep.keep_archive || !only.is_empty(),
-                implied_keep: !keep.keep_archive && !only.is_empty(),
+                keep: keep.keep_archive || !only.is_empty() || !exclude.is_empty(),
+                implied_keep: !keep.keep_archive && (!only.is_empty() || !exclude.is_empty()),
                 only: (!only.is_empty()).then_some(only),
+                exclude,
                 replace: replace.replace,
                 skip_existing: replace.skip_existing,
                 keep_both: replace.keep_both,
@@ -2099,6 +2102,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         yes: _,
         nested,
         only,
+        exclude,
         skip_damaged,
         salvage,
         wait_for_space,
@@ -2117,6 +2121,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (sha256.is_some(), "--sha256"),
         (nested, "--nested"),
         (!only.is_empty(), "--only"),
+        (!exclude.is_empty(), "--exclude"),
         (skip_damaged, "--skip-damaged"),
         (salvage, "--salvage"),
         (wait_for_space.is_some(), "--wait-for-space"),
@@ -2414,10 +2419,14 @@ fn wait_time(d: Duration) -> String {
 #[derive(Clone)]
 struct Options {
     keep: bool,
-    /// The archive is kept because of `--only`, not `--keep-archive`.
+    /// The archive is kept because of `--only` or `--exclude`, not
+    /// `--keep-archive`.
     implied_keep: bool,
     /// Only these entries, and the folders among them, are extracted.
     only: Option<Vec<PathBuf>>,
+    /// Entries left out; with wildcards in `only`, they are matched by
+    /// [`select`] first.
+    exclude: Vec<PathBuf>,
     replace: bool,
     skip_existing: bool,
     /// Existing files stay, and the archive's copies go beside them.
@@ -2448,6 +2457,9 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     opts.several = archives.len() > 1;
     if opts.several && opts.only.is_some() {
         bail!("--only selects entries of one archive; give a single archive with it");
+    }
+    if opts.several && !opts.exclude.is_empty() {
+        bail!("--exclude selects entries of one archive; give a single archive with it");
     }
     if opts.several && opts.sha256.is_some() {
         bail!("--sha256 is the hash of one archive; give a single archive with it");
@@ -2757,6 +2769,49 @@ fn summary(archives: &[PathBuf], done: usize, code: u8, saved: bool) {
     );
 }
 
+/// The paths to hand to `Job::select`. Wildcards and --exclude are matched
+/// against the entries the archive lists, read once without writing
+/// anything, so the journal records plain paths as it always has. A resume
+/// keeps the selection it recorded; patterns given again are only checked
+/// against it.
+fn chosen(
+    archive: &Path,
+    output: Option<&PathBuf>,
+    secret: &Secret,
+    volumes: session::Volumes,
+    opts: &Options,
+) -> Result<Option<Vec<PathBuf>>> {
+    let given = opts.only.as_deref().unwrap_or_default();
+    if opts.exclude.is_empty() && !select::has_wildcard(given) {
+        return Ok(opts.only.clone());
+    }
+    let patterns = |given: &[PathBuf]| -> Result<Vec<select::Pattern>> {
+        given.iter().map(|g| select::Pattern::new(g)).collect()
+    };
+    let (only, exclude) = (patterns(given)?, patterns(&opts.exclude)?);
+    match open(
+        archive,
+        output.cloned(),
+        None,
+        false,
+        secret.clone(),
+        volumes,
+    )?
+    .0
+    {
+        State::Fresh(job, _) => {
+            let name = session::display_name(&job);
+            Ok(Some(select::expand(&job, &name, &only, &exclude)?))
+        }
+        State::Resume(job, journal) => {
+            select::check_resume(&job, &journal, &only, &exclude)?;
+            Ok(None)
+        }
+        // Every entry is out; what is left needs no selection.
+        State::Orphan(_) => Ok(None),
+    }
+}
+
 fn extract(
     archive: &Path,
     output: Option<PathBuf>,
@@ -2779,8 +2834,8 @@ fn extract(
             if opts.implied_keep && !journal.keep {
                 bail!(
                     "this archive is partially extracted in place with every entry, and --only \
-                     needs the archive kept. Resume without --only, or run restore first. \
-                     Nothing was modified"
+                     and --exclude need the archive kept. Resume without --only or --exclude, \
+                     or run restore first. Nothing was modified"
                 );
             }
             session::keeps_archive(&journal, true)?;
@@ -2790,7 +2845,8 @@ fn extract(
         given: &opts.parts,
         keep: opts.keep,
     };
-    let (state, paths) = open(archive, output, opts.only.as_deref(), true, secret, volumes)?;
+    let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
+    let (state, paths) = open(archive, output, only.as_deref(), true, secret, volumes)?;
     let mut kept: Vec<PathBuf> = Vec::new();
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
@@ -2877,7 +2933,13 @@ fn extract(
             in_place_possible(&job, opts.keep)?;
             if opts.implied_keep {
                 say!(
-                    "Only the selected entries are extracted, so the archive is kept (--only implies --keep-archive)."
+                    "Only the selected entries are extracted, so the archive is kept ({} implies \
+                     --keep-archive).",
+                    if opts.only.is_some() {
+                        "--only"
+                    } else {
+                        "--exclude"
+                    }
                 );
             }
             let found = session::existing(&job, &out)?;

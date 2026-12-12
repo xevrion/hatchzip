@@ -78,6 +78,8 @@ Examples:
                                        archive is never stored on disk
   hatchzip extract game.zip --only docs --only bin/tool.exe
                                        Extract only those entries, keeping game.zip
+  hatchzip extract game.zip --only '**/*.txt' --exclude 'docs/**'
+                                       Extract the .txt files outside docs, keeping game.zip
   hatchzip extract big.zip --verify-first --keep-free 10GB
   hatchzip extract old.zip --skip-damaged
                                        Save what decodes of damaged entries as NAME.damaged
@@ -283,10 +285,15 @@ pub enum Command {
             is missing, if one of the archive's volumes is not in it, or if a volume's CRC-32 \
             differs.\n\n\
             With --only, only the entries given, and everything inside the folders among \
-            them, are extracted, with paths as list shows them. The archive is kept, as with \
-            --keep-archive, which --only implies: the entries left out remain in it. A hard \
-            link given brings its target along. An interrupted extraction resumes with the \
-            same entries.\n\n\
+            them, are extracted, with paths as list shows them. A path may hold wildcards: * \
+            and ? match within one name, and ** matches any number of folders, so '*.txt' is \
+            the .txt files at the top and '**/*.txt' those in every folder. --exclude leaves \
+            out what its paths match, from everything or from what --only picks. Quote \
+            patterns so the shell does not expand them. A pattern that matches nothing is \
+            refused before anything is written. The archive is kept, as with --keep-archive, \
+            which --only and --exclude imply: the entries left out remain in it. A hard link \
+            given brings its target along. An interrupted extraction resumes with the same \
+            entries.\n\n\
             An entry whose data does not decode stops the extraction where it is. With \
             --skip-damaged it does not: what decoded of the entry is saved under its name plus \
             .damaged, never under its own name, the extraction continues, and the end of the \
@@ -345,8 +352,8 @@ pub enum Command {
             status 3 at the first file that does not fit, or when the disk fills while one is \
             written, keeping the files before it. A stream that ends before the tar's end \
             marker, or whose compression does not decode to its end, exits with status 4. It \
-            takes no other archive and none of --keep-archive, --replace, --only, --nested, \
-            --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, a \
+            takes no other archive and none of --keep-archive, --replace, --only, --exclude, \
+            --nested, --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, a \
             password or --name-encoding."
     )]
     Extract {
@@ -381,9 +388,14 @@ pub enum Command {
         #[arg(long)]
         nested: bool,
         /// Extract only this entry, or everything inside this folder, as list
-        /// shows it. Repeat for several. Implies --keep-archive
+        /// shows it. Takes wildcards: * and ? within one name, ** for any
+        /// number of folders. Repeat for several. Implies --keep-archive
         #[arg(long, value_name = "PATH", conflicts_with = "nested")]
         only: Vec<PathBuf>,
+        /// Leave out the entries this path or pattern matches, as --only
+        /// takes them. Repeat for several. Implies --keep-archive
+        #[arg(long, value_name = "PATTERN", conflicts_with = "nested")]
+        exclude: Vec<PathBuf>,
         /// Go past damaged entries instead of stopping: save what decodes of
         /// each as NAME.damaged and continue. Their bytes are removed from the
         /// archive like the rest, so no other program can try them again
@@ -394,7 +406,7 @@ pub enum Command {
         /// The archive is only read, as with --keep-archive
         #[arg(
             long,
-            conflicts_with_all = ["replace", "skip_existing", "keep_both", "skip_damaged", "only", "nested", "verify_first", "wait_for_space", "name_encoding"]
+            conflicts_with_all = ["replace", "skip_existing", "keep_both", "skip_damaged", "only", "exclude", "nested", "verify_first", "wait_for_space", "name_encoding"]
         )]
         salvage: bool,
         /// When the disk fills during a run, wait for free space and resume
