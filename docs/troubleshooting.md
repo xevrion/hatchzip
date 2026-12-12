@@ -139,6 +139,46 @@ and then "Extraction paused. Run the same command to resume." A second Ctrl+C ex
 
 The output folder holds a file at a path where the archive has a link, and the file is not one this extraction created. HatchZip never overwrites a file it did not write. Move the file out of the output folder, then run the same command again.
 
+## Not a ZIP, or a ZIP without its index
+
+> this is not a ZIP archive HatchZip can read: invalid Zip archive: Could not find EOCD
+
+The file has a ZIP name but does not start like a ZIP archive, and has no ZIP end record either. It is often another kind of file saved under a `.zip` name, such as an error page from a failed download. Nothing was modified. Download the file again, or check what it is before extracting it.
+
+> this ZIP archive has no index HatchZip can read: it may be cut short, like a download that stopped early. `hatchzip extract --salvage` recovers the entries that are complete without modifying it: invalid Zip archive: Could not find EOCD
+
+The file starts like a ZIP archive, but its index (the central directory at the end) is missing or damaged, usually because the download stopped early. Nothing was modified. Download it again if possible. Otherwise run `hatchzip extract --salvage ARCHIVE`: it reads the archive from the front, writes every entry that is complete and whose checksum matches, lists the rest on screen and in `hatchzip-damaged-entries.txt` in the output folder, and exits with status 6. The archive is only read, never modified.
+
+## Names that differ only in case
+
+> 'A.txt' and 'a.txt' differ only in case, and DIR is not known to keep such names apart; extraction refused. Extract to a folder on a case-sensitive filesystem, or with another program
+
+The archive holds two entries whose names differ only in upper and lower case. Most Windows and macOS drives treat such names as the same file, so one entry would overwrite the other. Nothing was modified. Extract to a folder on a case-sensitive file system, such as a case-sensitive APFS volume or an ext4 drive, where both files are kept, or use another program and choose which file to keep.
+
+## A name that appears twice
+
+> 'same.txt' appears more than once in the archive; extraction refused
+
+The archive holds two entries with the same path, and HatchZip cannot tell which one is meant. `list` and `--only` refuse it the same way. Nothing was modified. Extract it with another program that asks which copy to keep.
+
+## An archive with another hard link
+
+> ARCHIVE has another hard link, which extracting in place would empty as well. Run the command again with --keep-archive to extract it and keep the archive, or extract it with another program
+
+The archive file has a second name elsewhere on the drive (a hard link), and both names share the same data. Extracting in place shrinks that data, so the other name would be emptied too. Nothing was modified. Run the command again with `--keep-archive`, which extracts the files and leaves the archive whole; it needs free space for all extracted files.
+
+## Already partially extracted to another folder
+
+> this archive is already partially extracted to DIR. Complete or restore that extraction first
+
+An earlier extraction of this archive stopped part way, and its progress belongs to the folder DIR, not to the one given with `-o`. A stopped extraction can only continue into the folder it started in. Nothing was modified. Run the command again without `-o`, or with `-o DIR`, to finish it there. To give it up instead, run `hatchzip restore ARCHIVE`: the entries not yet extracted become a normal archive again, and the files already extracted stay in DIR.
+
+## The destination is a file
+
+> the destination DIR is a file, not a folder. Nothing was modified
+
+The path given with `-o` already exists as a file. HatchZip writes into a folder and never replaces a file it did not write. Give another path with `-o`, or move the file away, then run the command again.
+
 ## Archive in use by another program or run
 
 > ARCHIVE is in use by another program or HatchZip process
