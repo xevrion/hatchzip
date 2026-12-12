@@ -33,7 +33,8 @@ pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Resu
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Files;
 
-/// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo, Thunar).
+/// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo,
+/// Thunar, Caja, PCManFM-Qt).
 pub fn shell_menu() -> bool {
     true
 }

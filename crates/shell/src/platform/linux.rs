@@ -1,5 +1,5 @@
-//! Dolphin (KDE) service menu, GNOME Files scripts, Nemo actions and Thunar
-//! custom actions. Thunar keeps every custom action in one file the user
+//! Dolphin (KDE) service menu, GNOME Files scripts, Nemo actions, Thunar
+//! custom actions, and file manager actions for Caja and PCManFM-Qt. Thunar keeps every custom action in one file the user
 //! edits too, so only HatchZip's own `<action>` blocks are ever touched there.
 //! Folders get one entry in each, [`PACK`], outside the HatchZip submenu.
 
@@ -77,6 +77,41 @@ fn nemo_file(dirs: &Dirs, id: &str) -> PathBuf {
     dirs.data
         .join("nemo/actions")
         .join(format!("hatchzip-{id}.nemo_action"))
+}
+
+/// Caja (through caja-actions) and PCManFM-Qt (through libfm-qt) both read
+/// the FreeDesktop file manager actions draft (DES-EMA) from
+/// `$XDG_DATA_HOME/file-manager/actions`, so one set of files serves both.
+/// caja-actions: `CADP_DESKTOP_PROVIDER_SUBDIRS` in
+/// `src/io-desktop/cadp-desktop-provider.h`; libfm-qt: `load_all_actions`
+/// in `src/customactions/fileaction.cpp`.
+fn fm_action_file(dirs: &Dirs, id: &str) -> PathBuf {
+    dirs.data
+        .join("file-manager/actions")
+        .join(format!("hatchzip-{id}.desktop"))
+}
+
+fn fm_action_files(dirs: &Dirs) -> impl Iterator<Item = PathBuf> + '_ {
+    ACTIONS
+        .iter()
+        .chain([&PACK])
+        .map(move |a| fm_action_file(dirs, a.id))
+}
+
+/// One action, its conditions in a profile, the way both readers look for
+/// them. Both read `Exec` with GKeyFile, which undoes `\\` and `\n`, expand
+/// its `%` codes, and split it with `g_shell_parse_argv`, so the program is
+/// shell quoted, a literal `%` doubled and the result escaped for GKeyFile.
+fn fm_action(gui: &Path, name: &str, icon: &str, flag: &str, condition: &str) -> String {
+    let program = sh_quote(gui).replace('%', "%%");
+    let exec = format!("{program} {flag} %F")
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    format!(
+        "# {MARK}\n[Desktop Entry]\nType=Action\nName={name}\nIcon={icon}\nProfiles=main;\n\
+         \n[X-Action-Profile main]\nExec={exec}\nSelectionCount=>0\n{condition}"
+    )
 }
 
 fn thunar_file(dirs: &Dirs) -> PathBuf {
@@ -657,6 +692,24 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
             EXTENSIONS.join(";")
         );
         write(&nemo_file(dirs, a.id), &nemo, false)?;
+
+        // The same names and conditions as Nemo's. libfm-qt reads a missing
+        // `Matchcase` as true unlike the draft, so it is spelled out.
+        let action = fm_action(
+            gui,
+            &format!("{} with HatchZip", a.label),
+            "archive-extract",
+            a.flag,
+            &format!(
+                "Basenames={};\nMatchcase=false\n",
+                EXTENSIONS
+                    .iter()
+                    .map(|e| format!("*.{e}"))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            ),
+        );
+        write(&fm_action_file(dirs, a.id), &action, false)?;
     }
     // GNOME Files can't limit a script to folders; the GUI refuses anything
     // else it is handed with `--pack`.
@@ -673,6 +726,14 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
         PACK.label, PACK.flag,
     );
     write(&nemo_file(dirs, PACK.id), &nemo, false)?;
+    let action = fm_action(
+        gui,
+        PACK.label,
+        "package-x-generic",
+        PACK.flag,
+        "MimeTypes=inode/directory;\n",
+    );
+    write(&fm_action_file(dirs, PACK.id), &action, false)?;
 
     Ok(vec![
         format!("Dolphin: {}", kde_file(dirs).display()),
@@ -681,6 +742,10 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
             dirs.data.join("nautilus/scripts").display()
         ),
         format!("Nemo: {}", dirs.data.join("nemo/actions").display()),
+        format!(
+            "Caja and PCManFM-Qt: {}",
+            dirs.data.join("file-manager/actions").display()
+        ),
         // A Thunar file HatchZip can't edit costs only the Thunar menu.
         match thunar_register(dirs, gui) {
             Ok(()) => format!(
@@ -705,6 +770,7 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
         paths.push(nautilus_file(dirs, a.label));
         paths.push(nemo_file(dirs, a.id));
     }
+    paths.extend(fm_action_files(dirs));
     for p in paths {
         match fs::remove_file(&p) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -719,14 +785,22 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
     })
 }
 
+/// Where HatchZip's entries in the data folder are there, the Caja and
+/// PCManFM-Qt ones must be too, so an install from before they existed
+/// counts as outdated and the app registers again.
 pub fn is_registered(dirs: &Dirs) -> bool {
-    (kde_file(dirs).exists() && kde_pack_file(dirs).exists())
+    let kde = kde_file(dirs).exists();
+    let fm = fm_action_files(dirs).all(|p| p.exists());
+    ((kde && kde_pack_file(dirs).exists())
         || thunar_text(dirs)
-            .is_some_and(|xml| xml.contains(&format!("{THUNAR_ID_PREFIX}{}<", PACK.id)))
+            .is_some_and(|xml| xml.contains(&format!("{THUNAR_ID_PREFIX}{}<", PACK.id))))
+        && (fm || !kde)
 }
 
 pub fn has_archive_entries(dirs: &Dirs) -> bool {
-    kde_file(dirs).exists() || thunar_text(dirs).is_some()
+    kde_file(dirs).exists()
+        || fm_action_file(dirs, ACTIONS[0].id).exists()
+        || thunar_text(dirs).is_some()
 }
 
 /// The user's Thunar file, when it holds any of HatchZip's actions.
@@ -899,6 +973,7 @@ mod tests {
         let mut files = vec![kde_file(&dirs), kde_pack_file(&dirs), thunar_file(&dirs)];
         files.extend(ACTIONS.iter().map(|a| nemo_file(&dirs, a.id)));
         files.push(nemo_file(&dirs, PACK.id));
+        files.extend(fm_action_files(&dirs));
 
         register(&dirs, gui).unwrap();
         let first: Vec<_> = files
@@ -989,5 +1064,113 @@ mod tests {
         let left = fs::read_to_string(thunar_file(&dirs)).unwrap();
         let uca = parse_uca(&left).unwrap();
         assert!(uca.actions.is_empty(), "{left}");
+    }
+
+    /// GKeyFile's reading of a value: `\\`, `\n`, `\r`, `\t` and `\s`.
+    fn key_file_value(text: &str, key: &str) -> String {
+        let line = text
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .unwrap();
+        let mut out = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            out.push(match chars.next().unwrap() {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                's' => ' ',
+                c => c,
+            });
+        }
+        out
+    }
+
+    /// Caja and PCManFM-Qt: register adds one file per entry in
+    /// `$XDG_DATA_HOME/file-manager/actions`, a second register adds none,
+    /// and unregister takes out only those, leaving the user's own.
+    #[test]
+    fn file_manager_actions_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        let folder = dirs.data.join("file-manager/actions");
+        fs::create_dir_all(&folder).unwrap();
+        let mine = "[Desktop Entry]\nType=Action\nName=Mine\nProfiles=p;\n\
+                    \n[X-Action-Profile p]\nExec=hatchzip-gui --test %F\n";
+        fs::write(folder.join("mine.desktop"), mine).unwrap();
+        fs::write(folder.join("hatchzip-mine.desktop"), mine).unwrap();
+        let gui = Path::new("/opt/a\\b 100%/it's\n/hatchzip-gui");
+
+        assert!(!is_registered(&dirs));
+        let places = register(&dirs, gui).unwrap();
+        assert!(
+            places
+                .iter()
+                .any(|p| p.starts_with("Caja and PCManFM-Qt: "))
+        );
+        assert!(is_registered(&dirs) && !crate::is_outdated(&dirs));
+        let first: Vec<_> = fm_action_files(&dirs)
+            .map(|f| fs::read_to_string(f).unwrap())
+            .collect();
+        register(&dirs, gui).unwrap();
+        let second: Vec<_> = fm_action_files(&dirs)
+            .map(|f| fs::read_to_string(f).unwrap())
+            .collect();
+        assert_eq!(first, second);
+        let mut names: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut want: Vec<_> = ACTIONS
+            .iter()
+            .chain([&PACK])
+            .map(|a| format!("hatchzip-{}.desktop", a.id))
+            .chain(["hatchzip-mine.desktop".into(), "mine.desktop".into()])
+            .collect();
+        want.sort();
+        assert_eq!(names, want, "one file per entry, nothing duplicated");
+
+        let program = "'/opt/a\\b 100%%/it'\\''s\n/hatchzip-gui'";
+        for (a, text) in ACTIONS.iter().zip(&second) {
+            assert!(text.contains("\nType=Action\n"), "{text}");
+            assert!(text.contains(&format!("\nName={} with HatchZip\n", a.label)));
+            assert_eq!(text.matches("[X-Action-Profile main]").count(), 1);
+            assert_eq!(
+                key_file_value(text, "Exec"),
+                format!("{program} {} %F", a.flag)
+            );
+            let basenames: Vec<_> = EXTENSIONS.iter().map(|e| format!("*.{e}")).collect();
+            assert!(text.contains(&format!("\nBasenames={};\n", basenames.join(";"))));
+            assert!(text.contains("\nMatchcase=false\n"));
+            assert!(!text.contains("MimeTypes="));
+        }
+        let pack = &second[ACTIONS.len()];
+        assert!(pack.contains("\nName=Pack with HatchZip\n"));
+        assert!(pack.contains("\nMimeTypes=inode/directory;\n"));
+        assert!(!pack.contains("Basenames="));
+        assert_eq!(key_file_value(pack, "Exec"), format!("{program} --pack %F"));
+
+        // An install from before these entries existed is outdated.
+        fs::remove_file(fm_action_file(&dirs, PACK.id)).unwrap();
+        assert!(!is_registered(&dirs) && crate::is_outdated(&dirs));
+        register(&dirs, gui).unwrap();
+        assert!(is_registered(&dirs));
+
+        assert!(unregister(&dirs).unwrap().is_empty());
+        assert!(fm_action_files(&dirs).all(|f| !f.exists()));
+        assert_eq!(
+            fs::read_to_string(folder.join("mine.desktop")).unwrap(),
+            mine
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("hatchzip-mine.desktop")).unwrap(),
+            mine
+        );
+        assert!(!is_registered(&dirs) && !crate::is_outdated(&dirs));
     }
 }
