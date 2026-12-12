@@ -4639,6 +4639,7 @@ impl Run<'_> {
 
         let mut all = Extracted::default();
         let mut interrupted = false;
+        let mut failed: Option<anyhow::Error> = None;
         for r in results {
             match r {
                 Ok(e) => {
@@ -4646,8 +4647,15 @@ impl Run<'_> {
                     all.written.extend(e.written);
                 }
                 Err(e) if is_interrupt(&e) => interrupted = true,
-                Err(e) => return Err(e),
+                // Units decoded side by side can each meet a writer's
+                // failure: the one whose file it was gets the failure
+                // itself, the others only stand-ins for it. The failure is
+                // what the batch stops with, whatever the units' order.
+                Err(e) => writers::keep_failure(&mut failed, e),
             }
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         Ok((!interrupted).then_some(all))
     }
