@@ -683,4 +683,112 @@ valid.zip 0A1B2C3D
         assert!(!storage.sfv_checked());
         assert_eq!(storage.reads().done.load(Ordering::Relaxed), 0);
     }
+
+    fn entry(file_name: &str, crc32: u32) -> SfvEntry {
+        SfvEntry {
+            file_name: file_name.into(),
+            crc32,
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_crlf_are_not_part_of_names() {
+        let content = "\u{feff}; comment\r\n\u{feff}a.zip 0A1B2C3D\r\nb.zip 11111111\r\n\r\n";
+        assert_eq!(
+            parse_sfv(content),
+            [entry("a.zip", 0x0A1B2C3D), entry("b.zip", 0x11111111)]
+        );
+    }
+
+    /// The checksum is the last word, so every space before it belongs to
+    /// the name, and a tab or a run of spaces separates it as well as one.
+    #[test]
+    fn names_keep_their_spaces() {
+        let content = "My Game  v2.zip 0A1B2C3D\nTabbed name.zip\t11111111\n\
+                       wide.zip     22222222\n  lead.zip 33333333  \n";
+        assert_eq!(
+            parse_sfv(content),
+            [
+                entry("My Game  v2.zip", 0x0A1B2C3D),
+                entry("Tabbed name.zip", 0x11111111),
+                entry("wide.zip", 0x22222222),
+                entry("lead.zip", 0x33333333),
+            ]
+        );
+    }
+
+    /// An asterisk is not a binary marker in an `.sfv`, which has none: it is
+    /// part of the name, and matches no volume called without it.
+    #[test]
+    fn an_asterisk_is_part_of_the_name() {
+        assert_eq!(
+            parse_sfv("*a.zip 0A1B2C3D\n"),
+            [entry("*a.zip", 0x0A1B2C3D)]
+        );
+    }
+
+    /// Bytes that are not UTF-8 in one name don't hide the lines around it.
+    #[test]
+    fn a_name_that_is_not_utf8_leaves_the_other_lines() {
+        let bytes = b"caf\xe9.zip 0A1B2C3D\n\xff\xff 11111111\nb.zip 22222222\n";
+        assert_eq!(
+            parse_sfv(&text_of(bytes)),
+            [
+                entry("caf\u{fffd}.zip", 0x0A1B2C3D),
+                entry("\u{fffd}\u{fffd}", 0x11111111),
+                entry("b.zip", 0x22222222),
+            ]
+        );
+    }
+
+    /// A volume listed twice is checked against its first checksum, as a
+    /// SHA-256 file's first hash for a name is the one kept.
+    #[test]
+    fn the_first_checksum_of_a_volume_listed_twice_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("game.zip");
+        fs::write(&archive, b"archive").unwrap();
+        let right = crc32fast::hash(b"archive");
+        let wrong = right ^ 1;
+        let sfv = dir.path().join("game.zip.sfv");
+
+        fs::write(
+            &sfv,
+            format!("game.zip {right:08X}\nGAME.ZIP {wrong:08X}\n"),
+        )
+        .unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        assert_eq!(check_volumes(&storage).unwrap(), Some(sfv.clone()));
+
+        fs::write(
+            &sfv,
+            format!("game.zip {wrong:08X}\ngame.zip {right:08X}\n"),
+        )
+        .unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        let error = check_volumes(&storage).unwrap_err().to_string();
+        assert!(
+            error.contains("game.zip does not match its CRC-32"),
+            "{error}"
+        );
+        assert!(!storage.sfv_checked());
+    }
+
+    #[test]
+    fn very_long_lines_are_read_or_passed_over_whole() {
+        let name = format!("{}.zip", "n".repeat(64 * 1024));
+        let content = format!(
+            "{}\n{name} 0A1B2C3D\n{} 11111111\nb.zip 22222222\n",
+            "x".repeat(1 << 20),
+            "1".repeat(1 << 20),
+        );
+        assert_eq!(
+            parse_sfv(&content),
+            [
+                entry(&name, 0x0A1B2C3D),
+                entry(&"1".repeat(1 << 20), 0x11111111),
+                entry("b.zip", 0x22222222),
+            ]
+        );
+    }
 }
