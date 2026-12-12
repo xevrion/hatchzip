@@ -101,6 +101,7 @@ pub(crate) fn job_for(
                 nested: None,
                 selected_parts: Vec::new(),
                 skip_damaged: false,
+                names: None,
             },
         ),
         None => (
@@ -108,6 +109,7 @@ pub(crate) fn job_for(
             Request::Test {
                 archive,
                 password: None,
+                names: None,
             },
         ),
     }
@@ -146,6 +148,7 @@ pub(crate) fn nested_job(
             nested: Some(written),
             selected_parts: Vec::new(),
             skip_damaged: false,
+            names: None,
         },
     )
 }

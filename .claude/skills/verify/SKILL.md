@@ -25,7 +25,7 @@ export CARGO_TARGET_DIR=<scratch dir outside the repo>/hz-target   # keeps targe
 - Build only once per change. Rerun `launch` after you edit `crates/core/src` or `crates/cli/src`; `doctor` tells you when the binary is stale.
 - The machine is often heavily loaded. `-j2` is the default and stays. Do not build the GUI crate just to verify engine work.
 - Teardown: see Cleanup. `launch --dry-run` shows the command and paths without building.
-- The desktop app: `launch --gui` builds `crates/gui/examples/pack_drive.rs` and `parts_drive.rs` instead, which runs the real main window on Slint's testing backend, so no window opens. The `gui-*` features drive it; the CLI binary is not needed for them.
+- The desktop app: `launch --gui` builds `crates/gui/examples/pack_drive.rs`, `parts_drive.rs` and `names_drive.rs` instead, which runs the real main window on Slint's testing backend, so no window opens. The `gui-*` features drive it; the CLI binary is not needed for them.
 - An archive handed over open: `launch --held` builds `crates/core/examples/held_drive.rs`, which the `held-*` features drive in place of the CLI.
 
 ## Doctor
@@ -57,6 +57,7 @@ Features (recipes in `features/`, index in `features/README.md`):
 | `tar-stdin` | `cat a.tar.gz \| hatchzip extract -` (and .tar, .tar.bz2, .tar.xz, .tar.zst) output identical; a run killed mid-file is rerun and touches no file that was there; a piped ZIP is refused with nothing written; a long-name or pax record over 1 MiB is refused before it is read, with a small peak RSS |
 | `gui-pack-resume` | The desktop app's Pack screen, removing files: killed after a batch is journaled, opened again, continued into a ZIP that `unzip -t` reads with every byte matching. Needs `launch --gui` |
 | `gui-split-parts` | The desktop app asks for the part of a `.7z.001` set and of a split ZIP kept on a second drive, uses the one picked, frees every part, counts space per drive; a cancelled dialog and a stray part leave every file untouched; a run killed partway resumes without asking. Needs `launch --gui` |
+| `gui-name-encoding` | The desktop app's contents view shows the encoding a ZIP's unflagged names were read in (CP932, CP437), a pick reads them again, the extraction writes those names byte for byte, and UTF-8 names show no list. Needs `launch --gui` |
 | `rar-skip-damaged` | `--skip-damaged` on a RAR 5 file and volume set the helper writes: the damaged file saved as `.damaged` and listed, the rest byte for byte, exit 6, a stopped run continued with the flag, and crashes before and at the damaged file's commit resumed. Needs `launch --features rar` |
 | `7z-solid-single-block` | A default `7zz -mmt4` archive of one LZMA2 block is streamed: killed after the first punched point, the journal, the freed space and the untouched rest are checked, then the same command resumes and every byte is compared |
 | `tar-links-and-stray-part` | A tar hard link made as a copy (`HATCHZIP_NO_HARD_LINKS=1`, the FAT32 and exFAT path) leaves a file already at its `.hatchzip-part` name as it was and stops; replaces an unfinished copy there and makes the link once that file is moved; a `.tar.001` set with an unrelated `.005` is refused untouched, then extracted without it |

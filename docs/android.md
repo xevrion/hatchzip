@@ -50,7 +50,7 @@ The two differ in scope and in how they reach storage:
 | Scope | File manager, archive creation, network | Extractor only |
 | Storage access | All files access, real paths | SAF, no storage permission |
 | Journal | Next to the archive | App-private storage |
-| Bridge | JNI passing JSON (`crates/android`, `crates/driver`) | JNI with a small typed surface (see below) |
+| Bridge | JNI passing JSON (`crates/hatch-android`, package `hatch-android`; `crates/driver`) | JNI with a small typed surface (see below) |
 | RAR | Included in its Full flavor | Not in milestone 1 |
 
 Hatch's workspace declares `MIT OR Apache-2.0`, the same as HatchZip. This design copies no code from it. Any later reuse of a file from Hatch is checked against that licence first, keeps its notice, and credits @Xnick417x in the commit and in the app's About screen.
@@ -123,7 +123,7 @@ The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOW
 
 The app chooses the folder (`OutputFolder.kt`) and passes it to the engine's `plan` and `start`, which check it as `session` checks a folder the desktop was given. An unfinished run's folder counts as taken for other archives even before it exists, compared without case.
 
-To be confirmed on a phone in milestone 1: whether files created by path show up in other apps without a `MediaScannerConnection.scanFile`.
+Files created by path do not show up in other apps right away: on Hatch, Google Photos refused to open a photo it had just written until it was scanned (from @Xnick417x's notes on #117). So when a run finishes, the app passes every file in its output folder to `MediaScannerConnection.scanFile`. Once the app deletes an emptied archive, it scans the archive's old path too, so MediaStore drops its row instead of keeping a stale one.
 
 ### Deleting the emptied archive
 
@@ -228,7 +228,7 @@ All numbers come from the engine, so the app and the command line never disagree
 The probe showed about 3 ms per small file on shared storage on the S25 with or without a flush, so the cost is the FUSE layer, not the flush. Batching cannot remove it, but it keeps flushes from adding to it:
 
 - `platform::android::SYNC_EACH_FILE` stays true: `syncfs` does not reach the disk through FUSE.
-- Files are flushed at the end of each batch rather than as each is written (`DEFER_FILE_SYNC`, as on Windows), so the engine's worker threads overlap FUSE round trips. Whether FUSE serves them in parallel is measured on both phones before this is turned on.
+- Each file is flushed as it is written (`DEFER_FILE_SYNC` stays false, as on Linux), not at the end of each batch as on Windows. Measured on both phones, deferring was slower for small files (OnePlus 15: 212 files a second deferred against 437 flushed each; S25: 219 against 346) and mixed for 1 MiB files (S25: 269 against 210, faster; OnePlus 15: 144 against 168, slower), from @Xnick417x's notes on #117. Hatch flushes each file too.
 - Each output folder is flushed once per batch, not once per file.
 - Files of 1 MiB or more that one decoder hands over in turn (a solid 7z block, or a compressed tar) are written by 4 threads, each creating, writing, flushing and naming its own files, when the output is on the primary shared storage (`/storage/emulated`, FUSE; SD cards and USB drives were not measured) ([Several writers](how-it-works.md#several-writers)). The flush bench measured four threads at 325 files of 1 MiB a second against 168 on one on the OnePlus 15, and 472 against 210 on the S25; with 100 byte files four threads were slower on both, so smaller files stay on the decoder's thread. Each resume point of a compressed tar waits for them first.
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
@@ -328,7 +328,7 @@ The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/a
 | Core: open from a held descriptor | Linux tests above; `hatchzip-ctl drive resume-after-crash` still passes. |
 | Core: journal in the state folder for a held archive, identity without `st_dev` | Linux crash and resume tests; refusal tests for each identity field. |
 | Core: "emptied" end state for front ends that delete the archive themselves | Linux tests including a kill before the deletion. |
-| Core: Android case handling and deferred per-file flushes | Linux tests with the knobs; timings from both phones pasted in the pull request before `DEFER_FILE_SYNC` is turned on. |
+| Core: Android case handling | Linux tests with the knobs. Per-file flushes stay on Android: deferring them was measured slower for small files on both phones (see [Flushes on FUSE](#flushes-on-fuse)). |
 | `crates/android` and the `android/app` skeleton | CI builds the APKs; host tests for the bridge; the manifest permission check; the measured APK and library sizes in the description. |
 | Picker, grants, output folder, Check screen | Emulator job; screenshots of the Check screen for a fitting and a non-fitting archive. |
 | Foreground service, Pause, `onTimeout`, resume on start | Emulator job with kill and resume; `onTimeout` forced with `adb shell cmd activity` on API 36 if the image allows it, otherwise stated as not verified. |
@@ -353,9 +353,9 @@ In:
 Out:
 
 - RAR.
-- Split archives (each volume needs its own grant, and the 512 grant cap needs a plan first).
+- Split archives. Each volume picked on its own would need its own grant, against the 512 grant cap; one `ACTION_OPEN_DOCUMENT_TREE` grant on the folder covers every volume, so a split set costs one grant.
 - Encrypted archives.
-- "Open with" and the share sheet (milestone 2).
+- "Open with" and the share sheet (milestone 2). Most URIs other apps hand over (chat apps, mail attachments, browsers) are read only, so those archives can only be extracted while kept. URIs from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) can usually be resolved to the real file.
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.
 - Renaming entries Android refuses.

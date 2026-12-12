@@ -108,5 +108,8 @@ winresource = { version = "0.1.34", default-features = false }
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
 # Writes the 7z sets of tests/parts.rs; already in the tree through core.
 sevenz-rust2.workspace = true
+# A ZIP whose names are written in a code page, without the UTF-8 flag.
+crc32fast = "1.5.3"
+encoding_rs = "0.8.42"
 tempfile.workspace = true
 zip.workspace = true

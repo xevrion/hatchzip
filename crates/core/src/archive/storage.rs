@@ -255,6 +255,15 @@ impl Storage {
         Ok(id)
     }
 
+    /// The first volume's length now.
+    pub(crate) fn first_len(&self) -> Result<u64> {
+        Ok(self
+            .first()
+            .metadata()
+            .with_context(|| format!("reading {}", self.primary().display()))?
+            .len())
+    }
+
     /// Reads `buf.len()` bytes of the first volume at `offset`, as they are
     /// on disk, with no saved tail in the way.
     pub(crate) fn read_first_at(&self, buf: &mut [u8], offset: u64) -> Result<()> {
@@ -1094,6 +1103,14 @@ impl Storage {
             // Emptying through the handle empties every name the file has,
             // where deleting a name would leave the others. One made since
             // the run began is someone's copy.
+            //
+            // The check and the truncation below are two calls, so a link
+            // made between them is still emptied. Nothing closes that: no
+            // system truncates only while the link count is one. It takes
+            // another program linking the archive in that instant, while
+            // the run holds it locked, and what is left by then is at most
+            // the stub in front of the first entry; every entry is already
+            // out, and the cuts before this one shrank every name alike.
             if let Some(other) = self.hard_linked() {
                 bail!(
                     "{} has another hard link now, which emptying it would empty as well, so it \

@@ -41,6 +41,7 @@ export global Messages {
     public function pack-files(size: string, number: string, n: int) -> string { return @tr("{} in {} file" | "{} in {} files" % n, size, number); }
     public function pack-left(number: string, n: int) -> string { return @tr("{} file is still in the folder." | "{} files are still in the folder." % n, number); }
     public function pack-both(number: string, n: int) -> string { return @tr("{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name." | "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names." % n, number); }
+    public function names-unreadable() -> string { return @tr("The file names can't be read in that encoding, so they are still shown as before."); }
     public function drag-busy() -> string { return @tr("Entries dragged out of the archive are still being extracted. Try again when they are done."); }
 
     public function reading-archive(percent: int) -> string { return @tr("Reading archive… {}%", percent); }

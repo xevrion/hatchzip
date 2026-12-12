@@ -289,6 +289,22 @@ impl std::fmt::Display for Damaged {
 
 impl std::error::Error for Damaged {}
 
+/// An entry's name, or the names together, can't be extracted here: a name
+/// outside the destination, one this system can't create, one listed twice,
+/// or a file where a folder must be. Found while opening, before anything
+/// was touched. With names read in another encoding, this is the reading
+/// that fails, so the app says so instead of showing the error.
+#[derive(Debug)]
+pub struct NameRefused(pub anyhow::Error);
+
+impl std::fmt::Display for NameRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NameRefused {}
+
 /// An entry's data does not decode, or decodes to something other than what
 /// the archive records for it. Unlike [`Damaged`], this is found while the
 /// entry is extracted, when part of the archive may already be gone. Only a

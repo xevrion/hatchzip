@@ -58,11 +58,13 @@ impl VolumeInspection {
 
 /// Opens the first volume and locates subsequent siblings and the explicitly
 /// selected missing volumes. A missing part is reported as a
-/// [`crate::archive::MissingVolume`].
+/// [`crate::archive::MissingVolume`]. `names` is how a ZIP's names that are
+/// not UTF-8 are read, detected when `None`.
 pub fn inspect_volumes(
     primary: &Path,
     selected: &[PathBuf],
     password: Option<&str>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
 ) -> Result<VolumeInspection> {
     if Paths::for_archive(primary).exists() {
@@ -76,7 +78,7 @@ pub fn inspect_volumes(
         false,
         true,
         password,
-        None,
+        names,
         reads.clone(),
     )
     .map(VolumeInspection)
@@ -87,11 +89,12 @@ pub fn inspect_volumes_encrypted(
     primary: &Path,
     selected: &[PathBuf],
     password: &mut Option<String>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<VolumeInspection> {
     with_password(password, ask, |password| {
-        let archive = inspect_volumes(primary, selected, password, reads)?;
+        let archive = inspect_volumes(primary, selected, password, names, reads)?;
         archive.0.check_password()?;
         Ok(archive)
     })
@@ -951,6 +954,7 @@ pub fn open_kept_volumes(
         only,
         VolumeOpenMode::Keep,
         password,
+        None,
         reads,
     )
 }
@@ -971,6 +975,7 @@ pub fn open_in_place_volumes(
         None,
         VolumeOpenMode::InPlace,
         password,
+        None,
         reads,
     )?;
     if let State::Fresh(job, _) = &state {
@@ -981,6 +986,8 @@ pub fn open_in_place_volumes(
 
 /// Opens or previews a fresh extraction of selected volumes, asking
 /// for a password as needed. Reopen the first volume through [`open`] to resume.
+/// `names` is how a ZIP's names that are not UTF-8 are read, detected when
+/// `None`.
 #[allow(clippy::too_many_arguments)]
 pub fn open_selected_volumes_encrypted(
     paths: &Paths,
@@ -989,12 +996,21 @@ pub fn open_selected_volumes_encrypted(
     only: Option<&[PathBuf]>,
     mode: VolumeOpenMode,
     password: &mut Option<String>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<State> {
     with_password(password, ask, |password| {
-        let state =
-            open_selected_volumes(paths, selected, output.clone(), only, mode, password, reads)?;
+        let state = open_selected_volumes(
+            paths,
+            selected,
+            output.clone(),
+            only,
+            mode,
+            password,
+            names,
+            reads,
+        )?;
         if let State::Fresh(job, _) = &state {
             job.check_password()?;
         }
@@ -1002,6 +1018,7 @@ pub fn open_selected_volumes_encrypted(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_selected_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -1009,6 +1026,7 @@ fn open_selected_volumes(
     only: Option<&[PathBuf]>,
     mode: VolumeOpenMode,
     password: Option<&str>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
     let writable = mode != VolumeOpenMode::Preview;
@@ -1035,7 +1053,7 @@ fn open_selected_volumes(
         writable,
         mode == VolumeOpenMode::Keep,
         password,
-        None,
+        names,
         reads.clone(),
     )?;
     if mode == VolumeOpenMode::InPlace {
