@@ -1,6 +1,9 @@
 # The desktop app from the release dmg, for the tap xevrion/homebrew-tap.
 # The dmg also carries the command line tool and its man page inside the app
 # (see packaging/macos/build-dmg.sh), so they are linked onto PATH too.
+# Both programs include UnRAR's C++ source; its license, LICENSE-UNRAR, ships
+# with LICENSE-MIT and LICENSE-APACHE in HatchZip.app/Contents/Resources, and
+# the C++ runtime is the system's libc++, so nothing else is needed.
 cask "hatchzip" do
   arch arm: "aarch64", intel: "x86_64"
 
