@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** The run the app is watching, as the Progress screen and the notification show it. */
 data class ActiveRun(
@@ -43,6 +44,12 @@ class RunController(
     private val io: CoroutineDispatcher,
     private val scope: CoroutineScope,
     private val pollMillis: Long = 250,
+    /**
+     * Hands paths to the media scanner (MediaScannerConnection.scanFile).
+     * Files written by path are not in MediaStore until they are scanned,
+     * and other apps (Google Photos) refuse to open them until then.
+     */
+    private val scan: (List<String>) -> Unit = {},
     /** Told once a run has stopped and settled, from the io dispatcher; the app posts a notification. */
     private val onSettled: (ActiveRun) -> Unit = {},
 ) {
@@ -102,6 +109,7 @@ class RunController(
                 engine.release(run.archive)
                 // Deleting the emptied document comes with the engine bridge.
                 grants.release(run.uri)
+                scan(filesUnder(run.outputDir))
             }
             // A failed or paused run keeps its journal and its grant, so it
             // can be continued or restored from the Start screen.
@@ -125,3 +133,7 @@ class RunController(
 
     fun messageShown() = _state.update { it?.copy(message = null) }
 }
+
+/** Every file under [dir], for the media scanner; none when it is not there. */
+internal fun filesUnder(dir: String): List<String> =
+    File(dir).walkTopDown().filter { it.isFile }.map { it.path }.toList()
