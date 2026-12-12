@@ -1,5 +1,6 @@
 package dev.hatchzip.app
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineError
@@ -13,6 +14,8 @@ import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
+import dev.hatchzip.app.ui.ASK_NAME
+import dev.hatchzip.app.ui.ASK_URI
 import dev.hatchzip.app.ui.FolderAsk
 import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.Message
@@ -796,6 +799,38 @@ class ViewModelTest {
         home.open("content://docs/backup.tar.gz", takeGrant = true, continuing = false)
         runCurrent()
         assertNotNull(home.takeOpened())
+    }
+
+    @Test
+    fun aFolderAskOutlivesTheProcess() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val inner = TestDocumentOpener(grants, descriptors)
+        val listed = mutableListOf<String>()
+        val documents = object : DocumentOpener by inner {
+            override fun listFolder(treeUri: String, takeGrant: Boolean): Folder {
+                listed += treeUri
+                throw IllegalStateException("not listed in this test")
+            }
+        }
+        val first = SavedStateHandle()
+        val before = store.create { HomeViewModel(engine, grants, documents, OrphanGrants(engine, grants), dispatcher, saved = first) }
+        runCurrent()
+        before.open("content://docs/game.7z.002", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals("game.7z.002", first.get<String>(ASK_NAME))
+        assertEquals("content://docs/game.7z.002", first.get<String>(ASK_URI))
+
+        // The process died while the folder picker was open; the new view
+        // model starts from what was saved and takes the granted folder.
+        val saved = SavedStateHandle(mapOf(ASK_NAME to "game.7z.002", ASK_URI to "content://docs/game.7z.002"))
+        val after = ViewModelStore().create { HomeViewModel(engine, grants, documents, OrphanGrants(engine, grants), dispatcher, saved = saved) }
+        runCurrent()
+        assertEquals(FolderAsk("game.7z.002", "content://docs/game.7z.002"), after.state.value.askFolder)
+        after.folderChosen("content://tree/game")
+        runCurrent()
+        assertEquals(listOf("content://tree/game"), listed)
+        assertNull(after.state.value.askFolder)
+        assertNull(saved.get<String>(ASK_NAME))
     }
 
     @Test

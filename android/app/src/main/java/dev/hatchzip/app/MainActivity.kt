@@ -1,6 +1,7 @@
 package dev.hatchzip.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,11 +19,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.hatchzip.app.ui.AboutScreen
 import dev.hatchzip.app.ui.CheckScreen
@@ -31,6 +34,7 @@ import dev.hatchzip.app.ui.HatchZipTheme
 import dev.hatchzip.app.ui.HomeScreen
 import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.Message
+import dev.hatchzip.app.ui.openFailed
 import dev.hatchzip.app.ui.LicenseTextsScreen
 import dev.hatchzip.app.ui.ProgressScreen
 import dev.hatchzip.app.ui.ProgressViewModel
@@ -78,6 +82,18 @@ private fun sharedArchive(intent: Intent?): Shared? {
     return Shared(uri, intent.type)
 }
 
+/**
+ * Launches a system picker, or tells [failed] when no app on the phone
+ * handles it: launch throws then, and the result callback never comes.
+ */
+private inline fun launchOr(failed: (Message) -> Unit, launch: () -> Unit) {
+    try {
+        launch()
+    } catch (e: ActivityNotFoundException) {
+        failed(openFailed(e))
+    }
+}
+
 /** A factory for one view model, built without reflection like [App]'s. */
 private inline fun <reified T : ViewModel> factory(crossinline make: () -> T) = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
@@ -100,6 +116,12 @@ private sealed interface Screen {
 private class Entry(val screen: Screen) : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
 }
+
+/**
+ * Home's saved state, held by the activity: Home's own [Entry] is no
+ * SavedStateRegistryOwner, so its view model can't make a handle itself.
+ */
+private class HomeSaved(val handle: SavedStateHandle) : ViewModel()
 
 /** The back stack. A view model itself, so it survives rotation. */
 private class Navigation : ViewModel() {
@@ -131,6 +153,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     // Built here, not by the default factory: that one uses reflection, which
     // cannot reach a private class and crashed the app on launch.
     val nav: Navigation = viewModel { Navigation() }
+    val homeSaved: HomeSaved = viewModel { HomeSaved(createSavedStateHandle()) }
     val home = nav.stack.first()
     val homeVm: HomeViewModel = viewModel(home) {
         HomeViewModel(
@@ -140,6 +163,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             app.orphanGrants,
             Dispatchers.IO,
             treeRootsRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+            saved = homeSaved.handle,
         ) { app.runs.running }
     }
     val top = nav.stack.last()
@@ -203,12 +227,21 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             LaunchedEffect(top, active?.running) { homeVm.refresh() }
             HomeScreen(
                 state = homeState,
-                onPick = { app.runs.startIfIdle(showGoing) { picker.launch(Incoming.PICK_TYPES) } },
+                onPick = {
+                    app.runs.startIfIdle(showGoing) {
+                        launchOr({ homeVm.showMessage(it) }) { picker.launch(Incoming.PICK_TYPES) }
+                    }
+                },
                 onContinue = { run -> app.runs.startIfIdle(showGoing) { homeVm.continueRun(run) } },
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
                 onKeepRun = homeVm::keepRun,
-                onChooseFolder = { folderPicker.launch(homeState.askFolder?.uri?.let(Uri::parse)) },
+                onChooseFolder = {
+                    launchOr({
+                        homeVm.folderChosen(null)
+                        homeVm.showMessage(it)
+                    }) { folderPicker.launch(homeState.askFolder?.uri?.let(Uri::parse)) }
+                },
                 onSkipFolder = { homeVm.folderChosen(null) },
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
@@ -228,7 +261,15 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             CheckScreen(
                 state = state,
                 onPassword = vm::submitPassword,
-                onChooseFolder = { if (vm.choosingFolder()) outputPicker.launch(null) },
+                onChooseFolder = {
+                    if (vm.choosingFolder()) {
+                        // Without this Check would stay "choosing" for good.
+                        launchOr({
+                            vm.folderChosen(null)
+                            homeVm.showMessage(it)
+                        }) { outputPicker.launch(null) }
+                    }
+                },
                 onDefaultFolder = vm::useDefaultFolder,
                 onExtract = extract@{
                     // The routes to this screen are guarded already; checked
