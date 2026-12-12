@@ -206,7 +206,7 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
 
 /// [`open`] for a `.bz2` that holds one file instead of a tar.
 pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
-    open_as(storage, from, true)
+    open_as(storage, from, true).map_err(super::raw::for_one_file)
 }
 
 /// Up to `max` bytes from the start of the decoded stream, every check met
