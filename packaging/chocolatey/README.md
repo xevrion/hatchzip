@@ -11,9 +11,8 @@ against the SHA-256 in `tools/chocolateyinstall.ps1`, and runs it silently.
 | `tools/chocolateyuninstall.ps1` | Runs the setup's own uninstaller |
 | `pack.py` | Builds the `.nupkg` without `choco`, for pushing from macOS or Linux |
 
-The nuspec and `tools/chocolateyinstall.ps1` are at the newest release,
-0.1.14 at the time of writing; `sh packaging/check-versions.sh` shows the
-version they are at. The commands below write that version as `<version>`.
+The nuspec and `tools/chocolateyinstall.ps1` are at the newest release;
+`sh packaging/check-versions.sh` shows the version they are at. The commands below write that version as `<version>`.
 
 Nothing is embedded in the package, so it needs no `LICENSE.txt` or
 `VERIFICATION.txt` (rules CPMR0005 and CPMR0006 apply only to packages that
