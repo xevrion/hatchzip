@@ -90,7 +90,16 @@ pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
         stream.push(":Zone.Identifier");
         stream.into()
     }
-    let mark = match fs::File::open(mark_of_web(archive)) {
+    copy_download_mark_to(fs::File::open(mark_of_web(archive)), |bytes| {
+        fs::write(mark_of_web(entry), bytes)
+    })
+}
+
+fn copy_download_mark_to(
+    mark: io::Result<impl Read>,
+    write_mark: impl FnOnce(Vec<u8>) -> io::Result<()>,
+) -> Result<()> {
+    let mark = match mark {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound || streams_unsupported(&err) => {
             return Ok(());
@@ -104,10 +113,8 @@ pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
     if bytes.len() > 16_384 {
         bail!("the archive's download mark is too large to copy");
     }
-    match fs::write(mark_of_web(entry), bytes) {
-        Err(err) if streams_unsupported(&err) => Ok(()),
-        result => result.context("preserving the archive's download mark"),
-    }
+    // Once we have a mark, opening the preview without it would discard its provenance.
+    write_mark(bytes).context("preserving the archive's download mark")
 }
 
 fn streams_unsupported(error: &io::Error) -> bool {
@@ -455,6 +462,38 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_marked_preview_requires_a_writable_download_mark() {
+        use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let code = ERROR_NOT_SUPPORTED.0 as i32;
+        let error = copy_download_mark_to(Ok(mark.as_slice()), |bytes| {
+            assert_eq!(bytes.as_slice(), mark);
+            Err(io::Error::from_raw_os_error(code))
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+            Some(code)
+        );
+    }
+
+    #[test]
+    fn an_unmarked_archive_needs_no_destination_stream() {
+        use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED.0 as i32),
+        ] {
+            copy_download_mark_to(Err::<&[u8], _>(error), |_| {
+                panic!("an unmarked archive should not write a download mark")
+            })
+            .unwrap();
+        }
+    }
 
     fn local_appdata(root: &Path) -> PathBuf {
         root.join("AppData").join("Local")

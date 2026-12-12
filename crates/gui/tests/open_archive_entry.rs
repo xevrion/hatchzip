@@ -5,12 +5,13 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hatchzip_gui::backend::Drops;
 use hatchzip_gui::settings::Settings;
-use hatchzip_gui::{MainWindow, Screen, main_window};
+use hatchzip_gui::{MainWindow, Phase, Screen, main_window};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, Timer, TimerMode};
@@ -64,7 +65,7 @@ const PHOTO: &[u8] = &[
 ];
 
 #[test]
-fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
+fn readonly_copies_survive_switching_archives_and_extracting_until_quit() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: false,
         threading: true,
@@ -94,6 +95,7 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
         &drops,
         Settings {
             keep_free: 0,
+            keep_archive: true,
             ..Settings::default()
         },
         None,
@@ -151,9 +153,14 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     assert_eq!(opened[0], opened[1], "reopening reuses the same copy");
 
     let next = dir.path().join("next.zip");
-    fs::copy(&archive, &next).unwrap();
-    (drops.on_drop.borrow().as_ref().unwrap())(next);
-    assert!(opened.iter().all(|path| !path.exists()));
+    let next_bytes = b"The second archive uses the same name for a different manual.\n";
+    let mut zip = zip::ZipWriter::new(fs::File::create(&next).unwrap());
+    zip.start_file("manual.txt", options).unwrap();
+    zip.write_all(next_bytes).unwrap();
+    zip.finish().unwrap();
+    let next_original = fs::read(&next).unwrap();
+    (drops.on_drop.borrow().as_ref().unwrap())(next.clone());
+    assert!(opened.iter().all(|path| path.exists()));
     let w = ui.as_weak();
     wait_until("the next archive to open", move || {
         let ui = w.unwrap();
@@ -177,6 +184,7 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     let last_path = Arc::new(Mutex::new(None));
     let observed = last_path.clone();
     main_window::watch_opened_entry(move |file| {
+        assert_eq!(fs::read(file)?, next_bytes);
         *observed.lock().unwrap() = Some(file.to_path_buf());
         Ok(())
     });
@@ -186,8 +194,47 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     wait_until("the new copy to open", move || {
         !w.unwrap().get_open_entry_preparing() && observed.lock().unwrap().is_some()
     });
+    let last_path = last_path.lock().unwrap().take().unwrap();
+    assert_ne!(last_path, opened[0]);
+
+    let w = ui.as_weak();
+    wait_until("the extraction plan", move || w.unwrap().get_plan().ready);
+    ui.invoke_extract();
+    assert!(last_path.exists());
+    let w = ui.as_weak();
+    wait_until("extraction to finish", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        fs::read(dir.path().join("next/manual.txt")).unwrap(),
+        next_bytes
+    );
+    assert_eq!(fs::read(&next).unwrap(), next_original);
+    assert_eq!(fs::read(&last_path).unwrap(), next_bytes);
+    assert_eq!(fs::read(&opened[0]).unwrap(), b"HatchZip sample notes\n");
+    assert_eq!(fs::read(&opened[2]).unwrap(), PHOTO);
+
+    (drops.on_drop.borrow().as_ref().unwrap())(next);
+    let w = ui.as_weak();
+    wait_until("the second archive to reopen", move || {
+        w.unwrap().get_screen() == Screen::Opened
+    });
+    let (started, in_flight) = channel();
+    let (allow_finish, finish) = channel();
+    main_window::watch_opened_entry(move |file| {
+        started.send(file.to_path_buf())?;
+        finish.recv_timeout(Duration::from_secs(10))?;
+        Ok(())
+    });
+    ui.invoke_open_entry(0);
+    let pending = in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
     ui.invoke_quit();
-    assert!(!last_path.lock().unwrap().as_ref().unwrap().exists());
+    assert!(!last_path.exists());
+    assert!(opened.iter().all(|path| !path.exists()));
+    allow_finish.send(()).unwrap();
+    wait_until("the in-flight copy to be cleaned up", move || {
+        !pending.exists()
+    });
     assert_eq!(fs::read(&archive).unwrap(), original);
     ui.hide().unwrap();
 }

@@ -205,7 +205,10 @@ struct Summary {
 struct App {
     ui: slint::Weak<MainWindow>,
     entries: RefCell<Option<Rc<EntriesModel>>>,
+    /// The copies that can be reused while the current archive is open.
     open_copies: RefCell<HashMap<open_entry::Plan, Arc<open_entry::Staged>>>,
+    /// Copies no longer in the cache can still be in use by a viewer.
+    retained_copies: RefCell<Vec<Arc<open_entry::Staged>>>,
     stop_preview: Arc<AtomicBool>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
@@ -388,7 +391,9 @@ pub fn run(archive: Option<PathBuf>, drops: Rc<Drops>) -> Result<()> {
     crate::backend::when_drawn(ui.window(), || {});
     std::thread::spawn(drag::clean_stale);
     let ran = ui.run();
-    APP.with(|a| a.borrow_mut().take());
+    if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
+        app.close_previews();
+    }
     // The file manager copies dropped entries from there; it is done by now.
     drag::cleanup();
     ran?;
@@ -439,6 +444,7 @@ pub fn build(
         ui: ui.as_weak(),
         entries: RefCell::new(None),
         open_copies: RefCell::new(HashMap::new()),
+        retained_copies: RefCell::default(),
         stop_preview: Arc::new(AtomicBool::new(false)),
         runner,
         archive: RefCell::new(None),
@@ -715,7 +721,7 @@ impl App {
             self.open_pack(path);
             return;
         }
-        self.open_copies.borrow_mut().clear();
+        self.invalidate_preview_cache();
         self.runner.clear_queue();
         self.runner.forget_request();
         let ui = self.ui();
@@ -1966,7 +1972,7 @@ impl App {
     }
 
     fn start_extraction(&self, task: Task, request: Request) {
-        self.open_copies.borrow_mut().clear();
+        self.invalidate_preview_cache();
         self.runner.clear_queue();
         // A new run may open the folder once more.
         self.folder_opened.set(false);
@@ -2106,6 +2112,9 @@ impl App {
                 }
                 Ok(staged)
             })();
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             post(move |app| {
                 if stop.load(Ordering::Acquire) {
                     return;
@@ -2114,7 +2123,12 @@ impl App {
                 ui.set_open_entry_preparing(false);
                 match staged {
                     Ok(staged) => {
-                        app.open_copies.borrow_mut().insert(plan, staged);
+                        if let Some(previous) =
+                            app.open_copies.borrow_mut().insert(plan, staged.clone())
+                            && !Arc::ptr_eq(&previous, &staged)
+                        {
+                            app.retained_copies.borrow_mut().push(previous);
+                        }
                     }
                     Err(error)
                         if error.is::<hatchzip_core::archive::PasswordNeeded>()
@@ -2129,12 +2143,19 @@ impl App {
         });
     }
 
+    fn invalidate_preview_cache(&self) {
+        self.retained_copies
+            .borrow_mut()
+            .extend(self.open_copies.borrow_mut().drain().map(|(_, copy)| copy));
+    }
+
     fn close_previews(&self) {
         self.stop_preview.store(true, Ordering::Release);
         if self.ui().get_password_shown() {
             self.ui().invoke_password_cancel();
         }
         self.open_copies.borrow_mut().clear();
+        self.retained_copies.borrow_mut().clear();
     }
 
     /// Entries dragged out are still being extracted from the archive, which

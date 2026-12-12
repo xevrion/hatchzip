@@ -327,15 +327,21 @@ fn clean_stale_in(dir: &Path, age: Duration) {
     let ours = root();
     for entry in read.flatten() {
         let path = entry.path();
-        let named = entry.file_name().to_str().is_some_and(|n| {
-            n.starts_with(PREFIX) || n.starts_with(crate::open_entry::PREVIEW_PREFIX)
-        });
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let preview = name.starts_with(crate::open_entry::PREVIEW_PREFIX);
+        let named = name.starts_with(PREFIX) || preview;
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
             .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() >= age);
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-        if named && old && is_dir && path != ours {
+        if named
+            && old
+            && is_dir
+            && path != ours
+            && (!preview || crate::open_entry::preview_is_unlocked(&path))
+        {
             let _ = fs::remove_dir_all(&path);
         }
     }
@@ -539,9 +545,14 @@ mod tests {
         let preview = dir
             .path()
             .join(format!("{}1", crate::open_entry::PREVIEW_PREFIX));
+        let active = dir
+            .path()
+            .join(format!("{}2", crate::open_entry::PREVIEW_PREFIX));
         let other = dir.path().join("unrelated");
         fs::create_dir(&stale).unwrap();
         fs::create_dir(&preview).unwrap();
+        fs::create_dir(&active).unwrap();
+        let active_lock = crate::open_entry::lock_preview(&active).unwrap();
         let readonly = preview.join("copy.txt");
         fs::write(&readonly, "temporary preview").unwrap();
         crate::platform::mark_preview_readonly(&readonly).unwrap();
@@ -557,6 +568,10 @@ mod tests {
             "stale preview, including its read-only copy"
         );
         assert!(other.exists(), "only the app's folders go");
+        assert!(active.exists(), "an older preview can still be open");
+        drop(active_lock);
+        clean_stale_in(dir.path(), Duration::ZERO);
+        assert!(!active.exists(), "a preview left after exit is removable");
     }
 
     #[test]

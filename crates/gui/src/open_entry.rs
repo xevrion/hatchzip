@@ -1,5 +1,7 @@
 //! Stage a single regular document or media file without changing the archive.
 
+use std::fs::File;
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,6 +11,7 @@ use tempfile::TempDir;
 use crate::{drag, platform};
 
 pub(crate) const PREVIEW_PREFIX: &str = "hatchzip-preview-";
+const PREVIEW_LOCK: &str = ".in-use";
 
 #[derive(Eq, Hash, PartialEq)]
 pub(crate) struct Plan(PathBuf);
@@ -24,7 +27,6 @@ pub(crate) fn is_supported(path: &Path) -> bool {
                     | "log"
                     | "csv"
                     | "pdf"
-                    | "rtf"
                     | "docx"
                     | "xlsx"
                     | "pptx"
@@ -73,8 +75,10 @@ impl Plan {
     }
 }
 
-/// Keep the copy while its archive is open so an existing viewer can use it.
+/// Keep the copy until HatchZip quits so the viewer can still use it.
 pub(crate) struct Staged {
+    // Release the lock before the temporary directory deletes it.
+    _lock: File,
     work: TempDir,
     entry: PathBuf,
 }
@@ -82,6 +86,7 @@ pub(crate) struct Staged {
 pub(crate) fn stage(source: &drag::Source, plan: &Plan, stop: &AtomicBool) -> Result<Staged> {
     let work =
         platform::new_preview_dir().context("creating a temporary folder for the preview")?;
+    let lock = lock_preview(work.path()).context("locking the temporary preview folder")?;
     let output = drag::extract_one(source, &plan.0, work.path(), stop)?;
     if stop.load(Ordering::Acquire) {
         bail!("the temporary extraction stopped");
@@ -95,7 +100,27 @@ pub(crate) fn stage(source: &drag::Source, plan: &Plan, stop: &AtomicBool) -> Re
     }
     platform::copy_download_mark(&source.archive, &entry)?;
     platform::mark_preview_readonly(&entry).context("making the temporary copy read-only")?;
-    Ok(Staged { work, entry })
+    Ok(Staged {
+        _lock: lock,
+        work,
+        entry,
+    })
+}
+
+pub(crate) fn lock_preview(dir: &Path) -> io::Result<File> {
+    let lock = File::create_new(dir.join(PREVIEW_LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Another instance opening must leave previews held by a running instance alone.
+pub(crate) fn preview_is_unlocked(dir: &Path) -> bool {
+    let lock = dir.join(PREVIEW_LOCK);
+    match lock.symlink_metadata() {
+        Ok(meta) if meta.is_file() => File::open(lock).is_ok_and(|lock| lock.try_lock().is_ok()),
+        Err(err) => err.kind() == ErrorKind::NotFound,
+        Ok(_) => false,
+    }
 }
 
 fn inside(file: &Path, root: &Path) -> bool {
@@ -147,6 +172,7 @@ mod tests {
             "shortcut.lnk",
             "script.sh",
             "item.html",
+            "notes.RTF",
             "macro.doc",
             "macro.xls",
             "macro.ppt",
