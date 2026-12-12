@@ -242,18 +242,48 @@ class RunControllerTest {
         }
     }
 
-    @Test
-    fun anArchiveTheEngineRefusesToOpenIsKept() {
-        val engine = object : Finished(listed = listOf(cut)) {
-            override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
-                EngineResult.Err(EngineError(ErrorKind.NotInPlace, "not a file on this phone"))
+    /** Another file at the same URI: the engine won't take it, so the run is offered to drop. */
+    private open class Unopenable(listed: List<UnfinishedRun>) : Finished(listed = listed) {
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
+            EngineResult.Err(EngineError(ErrorKind.NotInPlace, "not a file on this phone"))
+    }
+
+    /** The engine opens it but refuses to restore it: not the file the run began on. */
+    private class Refusing(listed: List<UnfinishedRun>) : Finished(listed = listed) {
+        override fun restore(run: RunId): EngineResult<Restored> {
+            calls += "restore ${run.id}"
+            return EngineResult.Err(EngineError(ErrorKind.Refused, "its file number is not the one the extraction began on"))
         }
-        val grants = TestGrants(cut.documentUri)
+    }
+
+    @Test
+    fun aCutRunWhoseDocumentIsAnotherFileIsOfferedToForget() {
+        for (engine in listOf(Unopenable(listOf(cut)), Refusing(listOf(cut)))) {
+            val grants = TestGrants(cut.documentUri)
+            home(engine, grants, Opener()) { home ->
+                home.restore(cut)
+                advanceUntilIdle()
+                // Asked first: never dropped on its own.
+                assertEquals(cut, home.state.value.forgetting)
+                assertTrue(engine.calls.none { it.startsWith("forget") })
+                home.forget(cut)
+                advanceUntilIdle()
+                assertTrue("forget c" in engine.calls)
+                assertTrue(cut.documentUri !in grants.held)
+            }
+        }
+    }
+
+    @Test
+    fun aKeptRunWhoseDocumentIsAnotherFileIsDroppedWithoutAsking() {
+        val engine = Unopenable(listOf(kept))
+        val grants = TestGrants(kept.documentUri)
         home(engine, grants, Opener()) { home ->
-            home.restore(cut)
+            home.restore(kept)
             advanceUntilIdle()
-            assertEquals("not a file on this phone", home.state.value.message)
-            assertTrue(engine.calls.none { it.startsWith("restore") || it.startsWith("forget") })
+            assertNull(home.state.value.forgetting)
+            assertTrue("forget k" in engine.calls)
+            assertTrue(kept.documentUri !in grants.held)
         }
     }
 

@@ -68,13 +68,13 @@ fun HomeScreen(
     state.forgetting?.let { run ->
         AlertDialog(
             onDismissRequest = onKeepRun,
-            title = { Text("${run.displayName} can't be found") },
+            title = { Text("${run.displayName} can't be restored") },
             text = {
                 Text(
-                    "It was being extracted in place, so part of it is already gone. Forgetting the " +
-                        "extraction can't be undone: what is left of the archive can no longer be " +
-                        "recovered. The files already extracted stay in Download/HatchZip. If you moved " +
-                        "the archive, put it back instead, and then restore it.",
+                    "It was being extracted in place, so part of it is already gone, and it can't be " +
+                        "found as it was left. Forgetting the extraction can't be undone: what is left of " +
+                        "the archive can no longer be recovered. The files already extracted stay in " +
+                        "Download/HatchZip. If you moved the archive, put it back instead, and then restore it.",
                 )
             },
             confirmButton = { TextButton(onClick = { onForget(run) }) { Text("Forget") } },

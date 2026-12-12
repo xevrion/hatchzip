@@ -4,6 +4,8 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -21,9 +23,10 @@ import java.util.concurrent.TimeUnit
  * and the one the check opens from the document's URI. If the two ever
  * disagree on the file number, nothing an app empties would be deleted.
  *
- * The URI is the MediaStore one of a file the app made in Download, which
- * needs no picker; [Documents.deleteIfEmptied] deletes those through the
- * content resolver rather than DocumentsContract.
+ * The URI is a document URI, as the picker hands over, for a file the app
+ * made in Download: MediaStore.getDocumentUri turns the file's MediaStore
+ * URI into the external storage provider's, with no picker, so the delete
+ * goes through DocumentsContract.deleteDocument as in a real run.
  */
 @RunWith(AndroidJUnit4::class)
 class DeleteEmptiedTest {
@@ -33,7 +36,9 @@ class DeleteEmptiedTest {
         val dir = File("/storage/emulated/0/Download/${Device.FOLDER}").apply { mkdirs() }
         val file = File(dir, "delete-emptied-api$api.zip").apply { delete() }
         file.writeBytes(ByteArray(4096) { it.toByte() })
-        val uri = scan(file)
+        val uri = MediaStore.getDocumentUri(Device.app, scan(file))
+            ?: error("no document URI for ${file.path}")
+        assertTrue("not a document URI: $uri", DocumentsContract.isDocumentUri(Device.app, uri))
         val resolver = Device.app.contentResolver
         val documents = Documents(resolver, AndroidGrants(resolver))
 

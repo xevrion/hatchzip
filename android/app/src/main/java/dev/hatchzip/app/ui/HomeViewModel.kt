@@ -7,6 +7,7 @@ import dev.hatchzip.app.Grants
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.Restored
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.UnfinishedRun
@@ -153,6 +154,15 @@ class HomeViewModel(
                     is EngineResult.Err -> _state.update { it.copy(message = result.error.message) }
                 }
                 RestoreAttempt.Gone -> _state.update { it.copy(forgetting = run) }
+                // Opened, but not something the engine can restore (a
+                // different file at the same URI). Nothing will make it so,
+                // so it can be dropped: asked first for a cut archive.
+                is RestoreAttempt.Unrestorable ->
+                    if (run.inPlace) {
+                        _state.update { it.copy(forgetting = run, message = attempt.message) }
+                    } else {
+                        dropProgress(run)
+                    }
                 is RestoreAttempt.Failed -> _state.update { it.copy(message = attempt.message) }
             }
             refresh()
@@ -163,17 +173,21 @@ class HomeViewModel(
     fun forget(run: UnfinishedRun) {
         _state.update { it.copy(forgetting = null) }
         viewModelScope.launch {
-            val result = withContext(io) { engine.forget(run.run) }
-            val message = when (result) {
-                is EngineResult.Ok -> {
-                    withContext(io) { grants.release(run.documentUri) }
-                    "The progress of ${run.displayName} was dropped; the extracted folder is left in Download/HatchZip"
-                }
-                is EngineResult.Err -> result.error.message
-            }
-            _state.update { it.copy(message = message) }
+            dropProgress(run)
             refresh()
         }
+    }
+
+    private suspend fun dropProgress(run: UnfinishedRun) {
+        val result = withContext(io) { engine.forget(run.run) }
+        val message = when (result) {
+            is EngineResult.Ok -> {
+                withContext(io) { grants.release(run.documentUri) }
+                "The progress of ${run.displayName} was dropped; the extracted folder is left in Download/HatchZip"
+            }
+            is EngineResult.Err -> result.error.message
+        }
+        _state.update { it.copy(message = message) }
     }
 
     /** The person kept [HomeState.forgetting]: nothing changes. */
@@ -210,6 +224,9 @@ class HomeViewModel(
 
         /** The document could not be opened for another reason; the run is kept. */
         data class Failed(val message: String) : RestoreAttempt
+
+        /** Opened, but the engine can't restore what it is: offered to drop. */
+        data class Unrestorable(val message: String) : RestoreAttempt
     }
 
     /**
@@ -229,10 +246,13 @@ class HomeViewModel(
         }
         val handle = when (val opened = engine.open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)) {
             is EngineResult.Ok -> opened.value.handle
-            is EngineResult.Err -> return RestoreAttempt.Failed(opened.error.message)
+            is EngineResult.Err -> return RestoreAttempt.Unrestorable(opened.error.message)
         }
         try {
-            return RestoreAttempt.Done(engine.restore(run.run))
+            val result = engine.restore(run.run)
+            val refused = result is EngineResult.Err &&
+                result.error.kind in setOf(ErrorKind.Refused, ErrorKind.Mismatch, ErrorKind.NotInPlace)
+            return if (refused) RestoreAttempt.Unrestorable((result as EngineResult.Err).error.message) else RestoreAttempt.Done(result)
         } finally {
             engine.release(handle)
         }
