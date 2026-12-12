@@ -221,6 +221,25 @@ fn units<R: Read + Seek>(
         // file's bytes would be dropped and the archive cut behind it.
         let marked_dir = e.external_attributes() & 0x10 != 0
             || e.unix_mode().is_some_and(|m| m & 0o170000 == 0o040000);
+        // Marked as a folder and holding data, under a name whose reading
+        // doesn't end in `\`: in CP932 `表` or `許`, whose second byte is
+        // 0x5C. Neither a folder, which would drop the bytes and let the
+        // archive be cut behind them, nor a file, which the archive says it
+        // isn't, so it is refused before anything is touched.
+        if let Some(raw) = raw.as_deref()
+            && raw.ends_with(b"\\")
+            && marked_dir
+            && e.size() > 0
+            && decoded.as_ref().is_some_and(|n| !n.ends_with('\\'))
+        {
+            return Err(super::NameRefused(anyhow!(
+                "'{name}' is marked as a folder but holds {} bytes, and read this way its name \
+                 does not end like a folder's. Read the names in another encoding with \
+                 --name-encoding. The archive was not modified",
+                e.size()
+            ))
+            .into());
+        }
         let is_dir = match raw.as_deref() {
             None => e.is_dir(),
             Some(raw) => {

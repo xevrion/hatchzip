@@ -361,6 +361,8 @@ export component MainWindow inherits Window {
     // A short message at the bottom of the window, such as the outcome of
     // changing the right-click menu.
     in property <string> notice;
+    // A second, smaller line under the notice, empty for most.
+    in property <string> notice-detail;
     in property <bool> notice-bad;
     // A folder being packed into a ZIP.
     in property <PackView> pack;
@@ -1027,8 +1029,8 @@ export component MainWindow inherits Window {
         // just above the footer of an opened archive, otherwise above the
         // right-click switch at the bottom of the window.
         y: root.screen == Screen.opened && root.footer-top > 0 ? root.footer-top - self.height - 12px : parent.height - self.height - 56px;
-        width: min(notice-text.preferred-width + 32px, parent.width - 32px);
-        height: notice-text.preferred-height + 24px;
+        width: min(max(notice-text.preferred-width, notice-detail-text.preferred-width) + 32px, parent.width - 32px);
+        height: notice-column.preferred-height + 24px;
         background: Palette.alternate-background;
         border-radius: Theme.card-radius;
         border-width: 1px;
@@ -1048,13 +1050,25 @@ export component MainWindow inherits Window {
                 self.shown = true;
             }
         }
-        notice-text := Text {
+        notice-column := VerticalLayout {
             x: 16px;
+            y: 12px;
             width: parent.width - 32px;
-            text: root.notice;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            color: root.notice-bad ? Theme.danger : Palette.foreground;
+            spacing: root.notice-detail == "" ? 0 : 4px;
+            notice-text := Text {
+                text: root.notice;
+                wrap: word-wrap;
+                color: root.notice-bad ? Theme.danger : Palette.foreground;
+            }
+            // The engine's own reason under the app's sentence, as the
+            // error screen gives it, untranslated like the engine's errors.
+            notice-detail-text := Text {
+                text: root.notice-detail;
+                height: root.notice-detail == "" ? 0 : self.preferred-height;
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.small-size;
+            }
         }
     }
 

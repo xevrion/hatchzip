@@ -2980,11 +2980,30 @@ fn pick_encoding(ui: &MainWindow, label: &str) {
 /// extraction already under way.
 fn names_flow(scheme: ColorScheme, tag: &str) {
     slint::select_bundled_translation("en").unwrap();
-    assert_eq!(
-        MainWindow::new().unwrap().get_name_encodings().row_count(),
-        hatchzip_core::archive::names::NameEncoding::ALL.len(),
-        "one label per encoding, in the same order"
-    );
+    // One label per encoding, in `NameEncoding::ALL`'s order, which is how
+    // the window maps a row to an encoding. The match makes a new encoding
+    // fail to build here until it has a label.
+    {
+        use hatchzip_core::archive::names::NameEncoding::{self, *};
+        let label = |e: &NameEncoding| match e {
+            Cp437 => "Western, DOS (CP437)",
+            Cp932 => "Japanese (Shift JIS / CP932)",
+            Gbk => "Chinese Simplified (GBK)",
+            Big5 => "Chinese Traditional (Big5)",
+            EucKr => "Korean (EUC-KR / CP949)",
+            Cp866 => "Cyrillic, DOS (CP866)",
+            Cp1251 => "Cyrillic, Windows (CP1251)",
+            Utf8 => "Unicode (UTF-8)",
+        };
+        let shown: Vec<String> = MainWindow::new()
+            .unwrap()
+            .get_name_encodings()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let want: Vec<&str> = NameEncoding::ALL.iter().map(label).collect();
+        assert_eq!(shown, want);
+    }
     let dir = tempfile::tempdir().unwrap();
 
     // Detected as Japanese, and another encoding reads the names again.
@@ -3110,11 +3129,41 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
         ui.get_notice(),
         "The file names can't be read in that encoding, so they are still shown as before."
     );
+    // The engine's reason is under it.
+    assert!(
+        ui.get_notice_detail().contains("more than once"),
+        "{}",
+        ui.get_notice_detail()
+    );
     assert_eq!(ui.get_names_index(), detected);
     assert_eq!(row_names(&ui), rows);
     assert_eq!(ui.get_screen(), Screen::Opened);
     let w = ui.as_weak();
     wait_until("the plan again", move || w.unwrap().get_plan().ready);
+    // The refused pick is not the one used either: Extract selected… reads
+    // the names as the tree shows them. Read as Shift JIS, the archive
+    // would be refused again.
+    let first = rows[0].clone();
+    choose_row(&ui, &first);
+    let clash_out = dir.path().join("clash-out");
+    let answer = clash_out.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    ui.invoke_extract_selected();
+    let w = ui.as_weak();
+    wait_until("the extraction of the row", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(
+        ui.get_task().phase,
+        Phase::Done,
+        "{}",
+        ui.get_task().message
+    );
+    let written: Vec<String> = std::fs::read_dir(&clash_out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(written, [first]);
     ui.hide().unwrap();
 
     // Names marked as UTF-8 say their encoding; there is nothing to pick.
@@ -3246,6 +3295,10 @@ fn names_guards_flow() {
     main_window::answer_folder_picker(move || Some(answer.clone()));
 
     start_reading(&ui, 1);
+    // One reading at a time: a second pick meanwhile is not taken, and the
+    // list goes back to the one being read.
+    start_reading(&ui, 2);
+    assert_eq!(ui.get_names_index(), 1, "a second pick waits for the first");
     assert!(!ui.get_plan().ready, "Extract waits for the new reading");
     ui.invoke_keep_free_edited("1".into());
     assert!(
@@ -3399,6 +3452,11 @@ fn names_guards_flow() {
         ui.get_notice().to_lowercase().contains("password"),
         "{}",
         ui.get_notice()
+    );
+    assert_eq!(
+        ui.get_notice_detail(),
+        "",
+        "the reason is the notice itself"
     );
     assert_eq!(ui.get_names_index(), 0);
     assert_eq!(row_names(&ui), rows);

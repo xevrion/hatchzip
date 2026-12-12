@@ -359,9 +359,105 @@ fn a_cp932_name_with_a_backslash_trail_byte_is_a_file() {
     assert_consumed(&archive);
 }
 
-/// Some writers record a size for a folder entry. A name ending in `/` is
-/// a folder whatever its size, in UTF-8 and in a code page alike, so the
-/// files inside it still have it.
+/// The ZIP `zip_bytes` writes, with the DOS folder attribute set on entry
+/// `index`, which the writer only sets for a name ending in `/`.
+fn with_folder_attribute(mut bytes: Vec<u8>, index: usize) -> Vec<u8> {
+    let central = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"PK\x01\x02")
+        .nth(index)
+        .unwrap()
+        .0;
+    // External attributes, 38 bytes into a central header.
+    bytes[central + 38..central + 42].copy_from_slice(&0x10u32.to_le_bytes());
+    bytes
+}
+
+/// Runs `extract` on `archive` with `--name-encoding encoding` into `out`.
+fn extract_as(archive: &Path, out: &Path, encoding: &str) -> std::process::Output {
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            encoding,
+        ],
+        &[],
+    )
+}
+
+/// `表` in CP932 ends in 0x5C. An entry so named, marked as a folder and
+/// holding data, is neither: as a folder its bytes would be dropped and the
+/// archive cut behind them. It is refused, and the archive is untouched.
+#[test]
+fn a_marked_folder_whose_name_ends_in_a_trail_byte_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        Entry::legacy(encoding_rs::SHIFT_JIS, "日本語ファイル.txt", b"j"),
+        Entry::legacy(encoding_rs::SHIFT_JIS, "表", b"hyou"),
+    ];
+    let bytes = with_folder_attribute(zip_bytes(&entries), 1);
+    let archive = tmp.path().join("a.zip");
+    fs::write(&archive, &bytes).unwrap();
+    let run = extract_as(&archive, &tmp.path().join("out"), "cp932");
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("is marked as a folder but holds 4 bytes"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        fs::read(&archive).unwrap(),
+        bytes,
+        "the archive is untouched"
+    );
+}
+
+/// Without the folder attribute, `Müll\` holding data is a file, which
+/// `Müll\a.txt` can't be inside: the archive is refused, and untouched.
+#[test]
+fn an_unmarked_backslash_name_with_data_beside_its_contents_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        Entry {
+            name: b"M\x81ll\\".to_vec(),
+            utf8: false,
+            extra: Vec::new(),
+            data: b"stray bytes".to_vec(),
+        },
+        Entry {
+            name: b"M\x81ll\\a.txt".to_vec(),
+            utf8: false,
+            extra: Vec::new(),
+            data: b"inside".to_vec(),
+        },
+    ];
+    let bytes = zip_bytes(&entries);
+    let archive = tmp.path().join("a.zip");
+    fs::write(&archive, &bytes).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract_as(&archive, &out, "cp437");
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("requires a folder"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        fs::read(&archive).unwrap(),
+        bytes,
+        "the archive is untouched"
+    );
+    assert!(!out.exists(), "refused before the output folder was made");
+}
+
 /// A Windows tool writes `Müll\` in CP437 with the DOS folder attribute,
 /// and some record a size for it too. The attribute makes it a folder, so
 /// `Müll\a.txt` has somewhere to go, as on main.
@@ -382,29 +478,11 @@ fn a_backslash_folder_with_the_folder_attribute_stays_a_folder() {
             data: b"inside".to_vec(),
         },
     ];
-    let mut bytes = zip_bytes(&entries);
-    // The first central header's external attributes, 38 bytes in: the
-    // DOS folder attribute, which the writer above only sets for `/`.
-    let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
-    bytes[central + 38..central + 42].copy_from_slice(&0x10u32.to_le_bytes());
+    let bytes = with_folder_attribute(zip_bytes(&entries), 0);
     let archive = tmp.path().join("a.zip");
     fs::write(&archive, bytes).unwrap();
     let out = tmp.path().join("out");
-    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
-    assert_ok(&hatchzip(
-        &[
-            "extract",
-            a,
-            "-o",
-            o,
-            "--keep-free",
-            "0",
-            "--yes",
-            "--name-encoding",
-            "cp437",
-        ],
-        &[],
-    ));
+    assert_ok(&extract_as(&archive, &out, "cp437"));
     assert!(out.join("Müll").is_dir());
     assert_eq!(fs::read(out.join("Müll/a.txt")).unwrap(), b"inside");
     assert_eq!(
@@ -414,6 +492,9 @@ fn a_backslash_folder_with_the_folder_attribute_stays_a_folder() {
     assert_consumed(&archive);
 }
 
+/// Some writers record a size for a folder entry. A name ending in `/` is
+/// a folder whatever its size, in UTF-8 and in a code page alike, so the
+/// files inside it still have it.
 #[test]
 fn a_folder_entry_with_a_size_stays_a_folder() {
     for (folder, file) in [

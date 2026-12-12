@@ -745,6 +745,9 @@ impl App {
         if self.runner.running() || self.packing.running() {
             return;
         }
+        // Whatever opens next, a folder to pack or another look at an
+        // archive, overtakes a reading of the names under way.
+        self.reading_names.set(false);
         // A folder dropped on the window is one to pack.
         if path.is_dir() {
             self.open_pack(path);
@@ -806,8 +809,6 @@ impl App {
         }
         self.names.set(names);
         self.shown_names.set(None);
-        // A whole new look at the archive overtakes a reading of its names.
-        self.reading_names.set(false);
         ui.set_names_index(-1);
 
         #[cfg(feature = "rar")]
@@ -1040,6 +1041,13 @@ impl App {
             ui.set_names_index(names_index(self.shown_names.get()));
             return;
         }
+        // One reading at a time: a second would race the first for the
+        // archive and for a password prompt. The list goes back to the
+        // pick being read, which can be changed once it is shown.
+        if self.rereading() {
+            ui.set_names_index(names_index(self.names.get()));
+            return;
+        }
         if self.names.get().or(self.shown_names.get()) == Some(names) {
             return;
         }
@@ -1086,17 +1094,18 @@ impl App {
         // Only names the pick made impossible are the encoding's fault. A
         // password asked for again and cancelled, or an archive changed or
         // gone since it was opened, says what it is.
-        let text = if error
+        // The engine's reason goes under the encoding's, so it shows which
+        // name could not be read.
+        let reason = sentence(&format!("{error:#}"));
+        if error
             .chain()
             .any(|c| c.is::<hatchzip_core::archive::NameRefused>())
         {
-            ui.global::<Messages>()
-                .invoke_names_unreadable()
-                .to_string()
+            let text = ui.global::<Messages>().invoke_names_unreadable();
+            self.notify_with_detail(&text, &reason, true);
         } else {
-            sentence(&format!("{error:#}"))
-        };
-        self.notify(&text, true);
+            self.notify(&reason, true);
+        }
         self.refresh_plan();
     }
 
@@ -1993,14 +2002,21 @@ impl App {
 
     /// A short message at the bottom of the window that goes away by itself.
     fn notify(&self, text: &str, bad: bool) {
+        self.notify_with_detail(text, "", bad);
+    }
+
+    /// [`Self::notify`], with `detail` in a smaller line under `text`.
+    fn notify_with_detail(&self, text: &str, detail: &str, bad: bool) {
         let ui = self.ui();
         ui.set_notice(text.into());
+        ui.set_notice_detail(detail.into());
         ui.set_notice_bad(bad);
         let weak = ui.as_weak();
         self.notice_timer
             .start(TimerMode::SingleShot, Duration::from_secs(6), move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_notice("".into());
+                    ui.set_notice_detail("".into());
                 }
             });
     }
@@ -2443,7 +2459,8 @@ impl App {
             // it. One with a journal reads the names as the journal says,
             // and a pick that differs would only be refused.
             let journaled = session::locate(&path).is_ok_and(|(_, paths)| paths.exists());
-            let names = self.names.get().filter(|_| {
+            // The pick the tree shows, not one still being read.
+            let names = self.shown_pick.get().filter(|_| {
                 self.archive.borrow().as_ref() == Some(&path) && path.is_file() && !journaled
             });
             self.open_with(path, names);
