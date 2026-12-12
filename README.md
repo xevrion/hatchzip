@@ -321,7 +321,8 @@ When the parts of a split archive (`.7z.001`, `.zip.001`, `.z01` ... `.zip`, or 
 |---|---|
 | `-o, --output <dir>` | Output folder. Defaults to a folder named after the archive, next to it. It may hold other files, but none where the archive's files go, unless `--replace` is given. |
 | `--keep-archive` | Keep the archive: a normal extraction that removes nothing. Space is required for all extracted files. No confirmation is asked. |
-| `--only <path>` | Extract only this entry, or everything in this folder, and keep the archive. Repeat it for several. See [Extract some entries](#extract-some-entries). |
+| `--only <path>` | Extract only this entry, or everything in this folder, and keep the archive. Takes wildcards (`*`, `?`, `**`). Repeat it for several. See [Extract some entries](#extract-some-entries). |
+| `--exclude <pattern>` | Leave out the entries this path or pattern matches, and keep the archive. Repeat it for several. |
 | `--replace` | Replace files that already exist in the output folder. See [Extract over existing files](#extract-over-existing-files). |
 | `--skip-existing` | Keep files that already exist in the output folder instead of the archive's copies. |
 | `--keep-both` | Keep files that already exist in the output folder, and add the archive's copies beside them as `name (2).ext`, or the first such name not taken. |
@@ -422,7 +423,27 @@ hatchzip extract game.zip --only docs --only bin/tool.exe
 
 `--only` takes a path as `list` shows it: a file, or a folder with everything inside it. Only those entries are extracted, with the folders above them; nothing else is written. `--only` implies `--keep-archive`, since the entries left out stay in the archive, so the archive is left byte for byte as it was and the space check counts only the selected files. A path that is not in the archive is refused before anything is written.
 
-A hard link brings its target along, since the link is made from the extracted target. A symbolic link is extracted as it is, even when what it points to is left out. An interrupted run resumes with the same entries, with or without `--only`; resuming with entries that are not part of the selection is refused. It takes one archive at a time.
+A path may hold wildcards, matched against the names `list` prints, with `/` between folders:
+
+| Wildcard | Matches |
+|---|---|
+| `*` | Any run of characters within one name, so `*.txt` is the `.txt` files at the top of the archive |
+| `?` | One character, so `file?.txt` matches `file1.txt` |
+| `**` | Any number of folders, none included, so `**/*.txt` is every `.txt` file and `docs/**` is `docs` with everything inside it |
+
+`--exclude` takes the same paths and patterns and leaves out what they match: from every entry, or with `--only`, from what `--only` picks. Like `--only` it implies `--keep-archive`. A pattern that matches a folder takes everything inside it. Quote patterns so the shell does not expand them:
+
+```sh
+hatchzip extract game.zip --only '**/*.txt'
+hatchzip extract game.zip --exclude 'docs/**' --exclude '*.log'
+hatchzip extract game.zip --only 'data/level?/**' --exclude '**/*.tmp'
+```
+
+Matching is case-sensitive, so `*.TXT` does not match `readme.txt`. `[` and `]` are plain characters, and `*` and `?` cannot be escaped: a name holding one is matched by the wildcard too.
+
+An `--only` pattern that matches no entry is refused before anything is written ("'*.mkv' matches no entry in game.zip"), and so is a selection that excludes everything. An `--exclude` pattern that matches nothing, such as `'**/Thumbs.db'` on an archive without one, is noted ("'**/Thumbs.db' excludes nothing") and the run goes on. A folder whose entries are all picked is recorded as the folder, so a wide pattern over a large archive keeps the progress file small.
+
+A hard link brings its target along, since the link is made from the extracted target. A symbolic link is extracted as it is, even when what it points to is left out. An interrupted run resumes with the same entries, with or without `--only`, since the progress file records the entries picked, not the patterns. Running the same command again resumes; resuming with entries that are not part of the selection, or with `--exclude` matching an entry still to extract, is refused. It takes one archive at a time.
 
 ### Extract over existing files
 
