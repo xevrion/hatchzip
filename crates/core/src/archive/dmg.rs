@@ -17,8 +17,10 @@ use flate2::read::ZlibDecoder;
 
 const SECTOR: u64 = 512;
 const KOLY_LEN: u64 = 512;
-/// The property lists measured in docs/dmg.md are about 10 KiB.
-const MAX_PLIST: u64 = 64 << 20;
+/// The property lists measured in docs/dmg.md are about 10 KiB. Each chunk
+/// takes about 54 bytes of base64, so 16 MiB still lists some 300,000
+/// chunks, 300 GiB of disk at the 1 MiB `hdiutil` writes.
+const MAX_PLIST: u64 = 16 << 20;
 /// `hdiutil` writes chunks of at most 2048 sectors (1 MiB); this leaves room
 /// for other writers while keeping one decoded chunk at 16 MiB.
 const MAX_CHUNK_SECTORS: u64 = 1 << 15;
@@ -389,6 +391,7 @@ fn parse_mish(t: &[u8], koly: &Koly) -> Result<Vec<Chunk>> {
         );
         let first_sector = part_first
             .checked_add(sector)
+            .filter(|first| first.checked_add(count).is_some())
             .ok_or_else(|| damaged("lies past the largest disk", sector))?;
         let mut offset = 0;
         if kind != Kind::Zero {
@@ -659,6 +662,21 @@ mod tests {
             &fork,
             &[(u64::MAX, 4, vec![entry(CHUNK_ZERO, 1, 2, 0, 0)])],
             4,
+        );
+        assert!(refused(img).contains("past the largest disk"));
+        // Each partition fits on its own, but the second one's chunk ends
+        // past u64::MAX sectors.
+        let img = image(
+            &fork,
+            &[
+                (
+                    0,
+                    u64::MAX - 1,
+                    vec![entry(CHUNK_ZERO, 0, u64::MAX - 1, 0, 0)],
+                ),
+                (u64::MAX - 1, 4, vec![entry(CHUNK_ZERO, 0, 4, 0, 0)]),
+            ],
+            u64::MAX,
         );
         assert!(refused(img).contains("past the largest disk"));
         let img = image(
