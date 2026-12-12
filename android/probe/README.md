@@ -61,6 +61,8 @@ Results are written to `android/probe/results/<model>-<android version>.jsonl` (
 
 By default the probe writes one 64 MB file and 2,000 small files per location and deletes them again; `--large-mb` and `--small-files` change that. It refuses to use the full sizes when the phone has too little free space.
 
+The build comes from the latest successful `android-probe` run on any branch. `--branch NAME` takes it from that branch's latest successful run instead, for example to measure a pull request before it is merged. A downloaded build is kept in `android/probe/build/artifact-<run id>`; `--no-download` uses a build already there (the highest run id) without asking GitHub, for a machine with no network. `run.sh --help` lists every option.
+
 ### Flush speed only
 
 ```sh
