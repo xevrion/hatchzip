@@ -1400,3 +1400,106 @@ fn a_set_missing_a_part_it_still_needs_is_refused() {
     assert!(err.message.contains("set.7z.002 is missing"), "{err:?}");
     assert!(!bridge.state_dir.join(RUNS).exists());
 }
+
+/// The child of [`a_set_finished_after_a_restart_offers_its_emptied_parts`]:
+/// one in-place run of the set in its folder until a crash point stops it.
+/// Does nothing in a normal run.
+#[test]
+fn child_runs_a_set_until_it_crashes() {
+    let (Some(folder), Some(state), Some(out)) = (
+        std::env::var_os("BRIDGE_CHILD_SET"),
+        std::env::var_os("BRIDGE_CHILD_STATE"),
+        std::env::var_os("BRIDGE_CHILD_OUT"),
+    ) else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    let names = volume_names("game.z01", &listing(&folder))
+        .unwrap()
+        .unwrap();
+    let mut bridge = Bridge::new(PathBuf::from(state));
+    bridge.in_place = true;
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    let run = bridge.start(opened.handle, Path::new(&out)).unwrap();
+    let end = wait(&bridge, &run);
+    panic!("the run ended {:?} without crashing", end.state);
+}
+
+/// A set whose run was killed after its last commit, before the app saw a
+/// progress update, is finished by start, which offers the later parts
+/// that are still the run's and empty, so none is left behind for good.
+#[test]
+fn a_set_finished_after_a_restart_offers_its_emptied_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    // A ZIP's entries are units of their own, so the commits before the
+    // last one cut the later parts away.
+    let whole = dir.path().join("whole.zip");
+    let files = make_zip(&whole, 12);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    let names: Vec<String> = ["game.z01", "game.z02", "game.zip"]
+        .map(String::from)
+        .into();
+    for (seg, name) in split_zip_segments(&bytes, bytes.len() / 2)
+        .iter()
+        .zip(&names)
+    {
+        fs::write(folder.join(name), seg).unwrap();
+    }
+    let state = dir.path().join("state");
+    let out = dir.path().join("out");
+    let journal = state
+        .join(RUNS)
+        .join(run_key(&part_uri(&names[0])))
+        .join("journal");
+    let env = [
+        ("BRIDGE_CHILD_SET", folder.to_str().unwrap()),
+        ("BRIDGE_CHILD_STATE", state.to_str().unwrap()),
+        ("BRIDGE_CHILD_OUT", out.to_str().unwrap()),
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        // Each child makes three whole commits, cuts included, and is
+        // killed at the next journal save: the last one leaves the later
+        // parts cut away and the app never told.
+        ("HATCHZIP_CRASH_AT", "after-journal"),
+        ("HATCHZIP_CRASH_AFTER", "3"),
+    ];
+    let mut done = false;
+    for _ in 0..50 {
+        let child = run_child("bridge::tests::child_runs_a_set_until_it_crashes", &env);
+        assert!(
+            !child.status.success(),
+            "the child finished:\n{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        let j: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        if j["done"] == serde_json::Value::Bool(true) {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "the journal never got to its last commit");
+
+    let mut bridge = Bridge::new(state);
+    bridge.in_place = true;
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    let run = bridge.start(opened.handle, &out).unwrap();
+    let end = bridge.progress(&run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    // Past its last commit the first part is not cut again, as a single
+    // archive is not: only an empty one is reported as emptied.
+    let left = fs::metadata(folder.join(&names[0])).unwrap().len();
+    assert_eq!(end.archive_emptied, left == 0);
+    assert_extracted(&out, &files);
+    let mut emptied: Vec<_> = end.parts_emptied.iter().map(|p| p.uri.clone()).collect();
+    emptied.sort();
+    assert_eq!(emptied, vec![part_uri(&names[1]), part_uri(&names[2])]);
+    for n in &names[1..] {
+        assert_eq!(fs::metadata(folder.join(n)).unwrap().len(), 0, "{n}");
+    }
+    bridge.finish(&run).unwrap();
+    bridge.release(opened.handle);
+}

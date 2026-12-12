@@ -367,6 +367,28 @@ class RunControllerTest {
     }
 
     @Test
+    fun aFolderGrantAPickOrAWatchedRunUsesIsKept() {
+        val tree = "content://tree/Game"
+        val finished = UnfinishedRun(
+            RunId("f"), "a.7z.001", "$tree/document/a.7z.001", "/out/a", 0, 0,
+            finished = true, inPlace = true, treeUri = tree, partNames = listOf("a.7z.001", "a.7z.002"),
+        )
+        // Set B in the same folder is on the Check screen, or running: the
+        // engine lists neither, but its grant is in use.
+        GrantsInUse.hold(tree)
+        try {
+            val grants = TestGrants(tree)
+            home(Finished(listed = listOf(finished)), grants, Opener()) { }
+            assertEquals(setOf(tree), grants.held)
+        } finally {
+            GrantsInUse.letGo(tree)
+        }
+        val grants = TestGrants(tree)
+        home(Finished(listed = listOf(finished)), grants, Opener()) { }
+        assertTrue(grants.held.isEmpty())
+    }
+
+    @Test
     fun theStartScreenSettlesARunThatFinishedBeforeTheAppStopped() {
         val finished = UnfinishedRun(RunId("f"), "b.zip", "content://docs/b.zip", "/out/b", 0, 0, finished = true, inPlace = true)
         val open = UnfinishedRun(RunId("o"), "c.zip", "content://docs/c.zip", "/out/c", 5, 10)

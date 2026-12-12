@@ -63,6 +63,7 @@ class ViewModelTest {
     fun tearDown() {
         store.clear()
         Dispatchers.resetMain()
+        GrantsInUse.clear()
     }
 
     private fun picked(fd: Int, name: String, size: Long, continuing: Boolean = false): PickedArchive {

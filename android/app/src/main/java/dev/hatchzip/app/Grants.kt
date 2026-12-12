@@ -67,7 +67,30 @@ data class PickedSet(val treeUri: String, val later: List<SetPart>)
  * that folder's grant.
  */
 fun Grants.releaseUnlessARunHolds(uri: String, engine: Engine) {
-    if (engine.listRuns().none { it.grantUri == uri }) release(uri)
+    if (!GrantsInUse.holds(uri) && engine.listRuns().none { it.grantUri == uri }) release(uri)
+}
+
+/**
+ * Grants in use where the engine's list of runs can't see them: a pick
+ * waiting for or on the Check screen, and the run the app is watching.
+ * Counted, since one folder can hold two sets.
+ */
+object GrantsInUse {
+    private val counts = mutableMapOf<String, Int>()
+
+    @Synchronized fun hold(uri: String) {
+        counts[uri] = (counts[uri] ?: 0) + 1
+    }
+
+    @Synchronized fun letGo(uri: String) {
+        val n = (counts[uri] ?: return) - 1
+        if (n > 0) counts[uri] = n else counts.remove(uri)
+    }
+
+    @Synchronized fun holds(uri: String): Boolean = uri in counts
+
+    /** For tests, which share the process. */
+    @Synchronized internal fun clear() = counts.clear()
 }
 
 /**

@@ -89,6 +89,12 @@ pub struct Storage {
 #[derive(Debug, Default)]
 pub struct EmptiedVolumes(Mutex<Vec<(usize, u64)>>);
 
+impl From<Vec<(usize, u64)>> for EmptiedVolumes {
+    fn from(list: Vec<(usize, u64)>) -> Self {
+        Self(Mutex::new(list))
+    }
+}
+
 impl EmptiedVolumes {
     fn note(&self, index: usize, file: u64) {
         let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);

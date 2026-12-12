@@ -74,8 +74,10 @@ class RunController(
         // its pause was seen) replaces its poll, which gives back the
         // archive handle it held.
         synchronized(polls) {
+            GrantsInUse.hold(run.grantUri)
             polls.remove(run.run)?.let { (job, old) ->
                 job.cancel()
+                GrantsInUse.letGo(old.grantUri)
                 if (old.archive != run.archive) scope.launch(io + NonCancellable) { engine.release(old.archive) }
             }
             _state.value = ActiveRun(run, Progress(RunState.Running, 0, 0, 0, 0, 0))
@@ -116,6 +118,7 @@ class RunController(
     }
 
     private fun settle(run: StartedRun, p: Progress) {
+        if (p.state != RunState.Running) GrantsInUse.letGo(run.grantUri)
         when (p.state) {
             RunState.Finished -> {
                 // The engine stops at an emptied archive. The document goes

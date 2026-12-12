@@ -467,7 +467,12 @@ impl Slot {
     }
 
     /// A run that is already over: one finished after its last commit.
-    fn finished(journal: &Journal, held: Arc<Archive>, ended: Ended) -> Self {
+    fn finished(
+        journal: &Journal,
+        held: Arc<Archive>,
+        ended: Ended,
+        emptied: Arc<EmptiedVolumes>,
+    ) -> Self {
         Slot {
             stop: AtomicBool::new(false),
             done: AtomicU64::new(journal.total_size),
@@ -477,7 +482,7 @@ impl Slot {
             keep: journal.keep,
             units: Vec::new(),
             held,
-            emptied: Arc::default(),
+            emptied,
             end: Mutex::new((RunState::Finished, None, ended)),
         }
     }
@@ -783,7 +788,10 @@ impl Bridge {
                 archive.may_go_on(journal.keep)?;
                 core(engine::finish_orphaned(&mut journal, &paths))?;
                 let ended = archive.ended(journal.keep);
-                let slot = Arc::new(Slot::finished(&journal, archive.clone(), ended));
+                // Killed after the last cut, before the app saw the parts
+                // emptied: the ones still the run's and empty are offered.
+                let emptied = Arc::new(journal.emptied_held_volumes().into());
+                let slot = Arc::new(Slot::finished(&journal, archive.clone(), ended, emptied));
                 lock(&self.runs).insert(key.clone(), slot);
                 return Ok(key);
             }

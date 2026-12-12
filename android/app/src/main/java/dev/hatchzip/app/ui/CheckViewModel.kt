@@ -3,6 +3,7 @@ package dev.hatchzip.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.Grants
+import dev.hatchzip.app.GrantsInUse
 import dev.hatchzip.app.OutputFolder
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.engine.ArchiveHandle
@@ -197,6 +198,9 @@ class CheckViewModel(
     override fun onCleared() {
         synchronized(lock) {
             cleared = true
+            // The hold the Start screen took for this pick; a run started
+            // from it holds the grant itself (RunController.adopt).
+            GrantsInUse.letGo(picked.grantUri)
             when (phase) {
                 // The engine call in flight sees cleared and cleans up.
                 Phase.Opening, Phase.Starting -> Unit
@@ -218,6 +222,7 @@ class CheckViewModel(
     private fun releaseGrantUnlessARunNeedsIt() {
         if (picked.continuing || picked.grantModesTaken == 0) return
         // Picking the archive of an unfinished run again continues that run.
+        if (GrantsInUse.holds(picked.grantUri)) return
         if (engine.listRuns().any { it.documentUri == picked.uri || it.grantUri == picked.grantUri }) return
         grants.release(picked.grantUri, picked.grantModesTaken)
     }

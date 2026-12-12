@@ -938,7 +938,10 @@ impl HeldIdentity {
                         "its length is {len} bytes, not between {needed} and {original} bytes"
                     )));
                 }
-                if !recorded.binding.matches(file, stable)? {
+                // One the run emptied already has nothing left to compare,
+                // and is known by its identity, as on the desktop.
+                let emptied = needed == 0 && recorded.binding.emptied(file)?;
+                if !emptied && !recorded.binding.matches(file, stable)? {
                     return Ok(Some(
                         "its first bytes are not the ones the extraction began with".into(),
                     ));
@@ -1199,6 +1202,23 @@ impl Journal {
 
     /// Whether the archive is still there to work on. One handed over open
     /// is, through its handle.
+    /// For a split set handed over open, the volumes after the first that
+    /// are empty now, by index in the set and file number. Only volumes the
+    /// identity check accepted as the run's are held, so a run finished
+    /// after its last commit (`engine::finish_orphaned`) offers these for
+    /// the front end to delete, as a run going on offers
+    /// [`Storage::emptied_volumes`].
+    pub fn emptied_held_volumes(&self) -> Vec<(usize, u64)> {
+        let later = self.held.iter().flat_map(|h| h.later.iter().enumerate());
+        later
+            .filter_map(|(i, f)| {
+                let m = f.as_ref()?.metadata().ok()?;
+                let inode = crate::platform::file_identity(f.as_ref()?).ok()?.file;
+                (m.len() == 0).then_some((i + 1, inode))
+            })
+            .collect()
+    }
+
     pub(crate) fn archive_present(&self) -> bool {
         self.held.is_some() || self.active_parts()[0].0.exists()
     }

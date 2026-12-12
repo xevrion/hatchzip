@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.DocumentOpener
 import dev.hatchzip.app.Grants
+import dev.hatchzip.app.GrantsInUse
 import dev.hatchzip.app.Incoming
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.R
@@ -250,6 +251,8 @@ class HomeViewModel(
                         documents.discard(picked)
                     } else {
                         pending = picked
+                        // Until the Check screen lets go of it (CheckViewModel.onCleared).
+                        GrantsInUse.hold(picked.grantUri)
                         _state.update { it.copy(opening = false, opened = picked) }
                     }
                 }
@@ -412,7 +415,10 @@ class HomeViewModel(
     override fun onCleared() {
         synchronized(lock) {
             cleared = true
-            pending?.let(documents::discard)
+            pending?.let {
+                GrantsInUse.letGo(it.grantUri)
+                documents.discard(it)
+            }
             pending = null
         }
     }
