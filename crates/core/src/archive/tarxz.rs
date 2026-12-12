@@ -49,6 +49,13 @@ const BUF: usize = targz::BUF;
 /// built to exhaust the extractor's memory.
 const MAX_DICT: u32 = 1 << 30;
 
+/// The next step for a cut-off archive. xz writes what it decodes as it
+/// goes and tar extracts each entry as it arrives, so from an untouched
+/// copy that pipe keeps the entries before the cut.
+const CUT_NEXT: &str = "To get the files, copy or download the archive again. From a copy \
+                        HatchZip has not extracted from, `xz -dc ARCHIVE | tar -x` recovers \
+                        the files before the damage";
+
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
 const fn make_crc64_table() -> [u64; 256] {
@@ -191,6 +198,13 @@ impl Solid {
         let xz = {
             let mut reader = storage.reader(None);
             Xz::parse_resumed(&mut reader, storage.original_len(), from_byte)
+                .map_err(|e| {
+                    if super::xz::is_ends_early(&e) {
+                        io::Error::new(io::ErrorKind::InvalidData, format!("{e}. {CUT_NEXT}"))
+                    } else {
+                        e
+                    }
+                })
                 .context("reading the xz stream's structure")?
         };
         // A resume reads the same container, so it meets the same refusals;
@@ -905,6 +919,42 @@ mod tests {
         let xz = parse("t1");
         assert!(xz.streams[0].blocks.len() < 2);
         policy(&xz).unwrap();
+    }
+
+    #[test]
+    fn a_cut_off_archive_names_the_xz_pipe_as_the_next_step() {
+        let bytes = fixture("multi");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.xz");
+        // Inside a block, and inside the footer.
+        for len in [bytes.len() / 2, bytes.len() - 3] {
+            std::fs::write(&path, &bytes[..len]).unwrap();
+            let storage = Arc::new(Storage::open(&path, false).unwrap());
+            let Err(err) = Solid::new(storage, None) else {
+                panic!("{len}: a cut-off archive parsed");
+            };
+            let io = err.downcast_ref::<io::Error>().expect("an io::Error");
+            assert_eq!(io.kind(), io::ErrorKind::InvalidData, "{len}: {err:#}");
+            let err = format!("{err:#}");
+            assert!(
+                err.ends_with(
+                    "missing the footer magic bytes. To get the files, copy or download the \
+                     archive again. From a copy HatchZip has not extracted from, `xz -dc \
+                     ARCHIVE | tar -x` recovers the files before the damage"
+                ),
+                "{len}: {err}"
+            );
+        }
+        // Damage that is not a cut says only what it is.
+        let mut flipped = bytes.to_vec();
+        let n = flipped.len();
+        flipped[n - 8] ^= 1;
+        std::fs::write(&path, &flipped).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let Err(err) = Solid::new(storage, None) else {
+            panic!("a damaged footer parsed");
+        };
+        assert!(!format!("{err:#}").contains("xz -dc"), "{err:#}");
     }
 
     #[test]

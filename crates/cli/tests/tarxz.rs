@@ -541,6 +541,9 @@ fn crashing_again_and_again_inside_one_tar_xz_entry_is_harmless() {
 /// opening the archive makes, before anything is touched.
 #[test]
 fn a_damaged_tar_xz_is_refused_before_anything_is_touched() {
+    const CUT: &str = "To get the files, copy or download the archive again. From a copy \
+                       HatchZip has not extracted from, `xz -dc ARCHIVE | tar -x` recovers the \
+                       files before the damage";
     let files = files();
     let tmp = TempDir::new().unwrap();
     let archive = build(tmp.path(), &files);
@@ -560,10 +563,15 @@ fn a_damaged_tar_xz_is_refused_before_anything_is_touched() {
     let mut index = good.clone();
     index[n - 8] ^= 1;
     cases.push(("", index));
-    cases.push(("", good[..n - 100].to_vec()));
+    // Cut off: whether the end lands in compressed data or in a run of
+    // nulls inside it, the message says what to do.
+    cases.push((CUT, good[..n - 100].to_vec()));
+    cases.push((CUT, good[..n / 2].to_vec()));
     let mut garbage = good.clone();
     garbage.extend(b"not xz");
-    cases.push(("", garbage));
+    // Read from the end, bytes after the stream look like a cut, and the
+    // pipe still recovers the whole stream before them.
+    cases.push((CUT, garbage));
     let mut one_block_short = good.clone();
     one_block_short[n / 3] ^= 0xFF;
     cases.push(("", one_block_short));
@@ -581,6 +589,9 @@ fn a_damaged_tar_xz_is_refused_before_anything_is_touched() {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(stderr.contains(expect), "{expect}: {stderr}");
         assert!(stderr.contains("nothing was changed"), "{stderr}");
+        if expect != CUT {
+            assert!(!stderr.contains("xz -dc"), "{expect}: {stderr}");
+        }
         assert_eq!(fs::read(&archive).unwrap(), bytes, "{expect}: changed");
         assert!(!side_files(&archive)[0].exists());
         assert!(!out.exists());
