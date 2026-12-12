@@ -753,6 +753,25 @@ class ViewModelTest {
     }
 
     @Test
+    fun aPickedFileThatIsNotAnArchiveIsRefusedAndGivenBack() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        runCurrent()
+        // The picker offers application/gzip for .tar.gz, so a lone .gz can be picked.
+        home.open("content://docs/notes.txt.gz", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals(Message.Text(R.string.open_not_archive, listOf("notes.txt.gz")), home.state.value.message)
+        assertNull(home.takeOpened())
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/notes.txt.gz"), documents.discarded.map { it.uri })
+
+        home.open("content://docs/backup.tar.gz", takeGrant = true, continuing = false)
+        runCurrent()
+        assertNotNull(home.takeOpened())
+    }
+
+    @Test
     fun aSplitSetInTheRootOfDownloadIsMovedIntoAFolderFirst() = runTest(dispatcher) {
         assertEquals("Download", folderThePickerRefuses("/storage/emulated/0/Download/game.7z.001"))
         assertEquals("the phone's storage", folderThePickerRefuses("/storage/emulated/0/game.z01"))

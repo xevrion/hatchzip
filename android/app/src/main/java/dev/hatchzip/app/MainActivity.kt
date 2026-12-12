@@ -37,14 +37,6 @@ import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.Dispatchers
 
-/** The archive types the picker offers; many providers report archives as octet-stream. */
-private val ARCHIVE_TYPES = arrayOf(
-    "application/zip",
-    "application/x-7z-compressed",
-    "application/x-tar",
-    "application/octet-stream",
-)
-
 /** A document another app handed over and the type it said it was, or why it can't be taken. */
 private data class Shared(val uri: String?, val type: String?, @StringRes val refusal: Int? = null)
 
@@ -196,7 +188,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             LaunchedEffect(top, active?.running) { homeVm.refresh() }
             HomeScreen(
                 state = homeState,
-                onPick = { picker.launch(ARCHIVE_TYPES) },
+                onPick = { picker.launch(Incoming.PICK_TYPES) },
                 onContinue = homeVm::continueRun,
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
