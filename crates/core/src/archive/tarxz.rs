@@ -253,7 +253,7 @@ impl Solid {
             }
             None => Raw {
                 path: raw::output_name(solid.storage.primary(), &[".xz"]),
-                size,
+                size: Some(size),
             },
         });
         Ok(solid)

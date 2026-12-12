@@ -851,17 +851,27 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
     let mut w = solid.walk(from)?;
     let mut items = Vec::new();
     let mut p = Profile::default();
-    let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
+    let (mut out, mut last) = (0u64, 0u64);
+    // The open file's bytes so far, an earlier run's included. A tar walker
+    // ends a file at exactly its size; a raw file still being counted ends
+    // where the stream does, which is how its listed size is set.
+    let mut seen = 0u64;
     loop {
         match w.next(usize::MAX)? {
-            Event::Entry { item, .. } => {
-                if item.kind == Kind::File {
-                    size = item.size;
-                }
+            Event::Entry { item, done, .. } => {
+                seen = done;
                 items.push(item);
             }
-            Event::Data(d) => out += d.len() as u64,
-            Event::FileEnd => out += size.next_multiple_of(4096) - size,
+            Event::Data(d) => {
+                out += d.len() as u64;
+                seen += d.len() as u64;
+            }
+            Event::FileEnd => {
+                if let Some(file) = items.last_mut() {
+                    file.size = seen;
+                }
+                out += seen.next_multiple_of(4096) - seen;
+            }
             Event::Point => {
                 let consumed = w
                     .point_byte()
