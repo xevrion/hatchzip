@@ -1133,16 +1133,18 @@ fn archives_from_tar_gzip_and_pigz_extract_and_resume() {
     }
 }
 
+/// A gzip file that is not a tar is the one file it holds, named after the
+/// archive without `.gz`.
 #[test]
-fn a_gzip_file_that_is_not_a_tar_is_refused() {
+fn a_gzip_file_that_is_not_a_tar_extracts_as_one_file() {
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("notes.txt.gz");
-    let bytes = gzip(&text(100_000), &[], 6);
-    fs::write(&archive, &bytes).unwrap();
-    let run = extract(&archive, &tmp.path().join("out"), &[]);
-    assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("does not contain a tar archive"));
-    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    let data = text(100_000);
+    fs::write(&archive, gzip(&data, &[], 6)).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert!(fs::read(out.join("notes.txt")).unwrap() == data);
+    assert_consumed(&archive);
 }
 
 #[test]
@@ -1164,15 +1166,22 @@ fn plain_gzip_is_not_treated_as_tar_gz_from_parent_folder_or_suffix() {
         };
         let archive = dir.join(name);
         fs::write(&archive, &bytes).unwrap();
-        let run = extract(&archive, &tmp.path().join("out"), &[]);
-        assert!(!run.status.success(), "{name}");
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(
-            stderr.contains("does not contain a tar archive"),
-            "{name}: {stderr}"
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        // One file, not a tar's entries: `notes`, or the whole name with
+        // `.out` when it does not end in `.gz`.
+        let names: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let expected = name
+            .strip_suffix(".gz")
+            .map_or(format!("{name}.out"), String::from);
+        assert_eq!(names, std::slice::from_ref(&expected), "{name}");
+        assert_eq!(
+            fs::read(out.join(&expected)).unwrap(),
+            b"not a tar archive\n"
         );
-        assert_eq!(fs::read(&archive).unwrap(), bytes, "{name}");
-        assert_no_side_files(&archive);
     }
 }
 

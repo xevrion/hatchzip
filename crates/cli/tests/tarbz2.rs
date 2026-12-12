@@ -551,18 +551,23 @@ fn kept_archives_resume_without_changing_any_volume() {
     }
 }
 
+/// A bzip2 file that is not a tar is the one file it holds, named after the
+/// archive without `.bz2`.
 #[test]
-fn a_bare_bzip2_file_is_refused_unchanged_with_a_next_step() {
+fn a_bare_bzip2_file_extracts_as_one_file() {
+    use std::io::Read;
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("plain.bz2");
     let bytes = fixture("not-tar.bz2");
+    let mut data = Vec::new();
+    bzip2::read::MultiBzDecoder::new(bytes.as_slice())
+        .read_to_end(&mut data)
+        .unwrap();
     fs::write(&archive, &bytes).unwrap();
     let out = tmp.path().join("out");
-    let run = extract(&archive, &out, &[]);
-    assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("Decompress it with bzip2"));
-    assert_eq!(fs::read(&archive).unwrap(), bytes);
-    assert!(!out.exists());
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("plain")).unwrap(), data);
+    assert_consumed(&archive);
 }
 
 /// Every file finished since the last resume point, and the stretch of the

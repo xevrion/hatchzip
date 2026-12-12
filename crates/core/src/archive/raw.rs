@@ -68,6 +68,20 @@ pub(super) fn output_name(primary: &Path, suffixes: &[&str]) -> PathBuf {
     }
 }
 
+/// Decodes all of `feed`, every check verified, to count the output: the
+/// size of a file whose container does not record it (bzip2), or records it
+/// only modulo 4 GiB (gzip's ISIZE).
+pub(super) fn count(feed: &mut impl Feed) -> Result<u64> {
+    let mut buf = vec![0u8; BUF];
+    let mut total = 0u64;
+    loop {
+        match feed.fill(&mut buf)? {
+            0 => return Ok(total),
+            n => total += n as u64,
+        }
+    }
+}
+
 /// The file a resumed run continues, from its journal: the point has to be
 /// inside a file at the start of the stream, with a name that is one plain
 /// component. `size` is checked against it when the container still says

@@ -723,11 +723,13 @@ fn xz_blocks(data: &[u8]) -> Vec<u8> {
     w.finish().unwrap()
 }
 
-/// A bare `.xz` is offered as whatever its stream holds, as `extract` opens
-/// it: one file, or a tar when the first header says so, even one whose
-/// first entry the tar parser refuses. A name that says tar must hold one.
+/// Only real archives are offered. A bare `.xz`, `.zst`, `.gz` or `.bz2` is
+/// usually a log, a man page or a web asset, and extracting it in place
+/// removes a file gzip may not write again byte for byte, so it is left as
+/// it landed, even one that holds a tar. A `.tar.xz` is offered when its
+/// first header is a tar's, and not when it holds no tar.
 #[test]
-fn compressed_files_inside_are_offered_as_extract_opens_them() {
+fn only_compressed_tars_are_offered_not_bare_compressed_files() {
     let tmp = TempDir::new().unwrap();
     let out = tmp.path().join("out");
     let image = noise(3_000_000, 17);
@@ -736,22 +738,37 @@ fn compressed_files_inside_are_offered_as_extract_opens_them() {
     // Big enough for several blocks, so it is not refused in place.
     files.insert("backup/big.bin".into(), noise(2_500_000, 18));
     let tar = tar_bytes_of(&files);
-    let outer = zip_bytes(&[
-        ("disk.img.xz", &xz_blocks(&image)),
-        ("backup.xz", &xz_blocks(&tar)),
-        ("lying.tar.xz", &xz_blocks(&image)),
-    ]);
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&image).unwrap();
+    let gz = enc.finish().unwrap();
+    let bare = [
+        ("disk.img.xz", xz_blocks(&image)),
+        ("backup.xz", xz_blocks(&tar)),
+        ("dump.sql.gz", gz),
+    ];
+    let mut entries: Vec<(&str, &[u8])> = bare.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    let game = xz_blocks(&tar);
+    let lying = xz_blocks(&image);
+    entries.push(("game.tar.xz", &game));
+    entries.push(("lying.tar.xz", &lying));
     let archive = tmp.path().join("outer.zip");
-    fs::write(&archive, outer).unwrap();
+    fs::write(&archive, zip_bytes(&entries)).unwrap();
 
     assert_ok(&extract_nested(&archive, &out, &[]));
-    assert!(fs::read(out.join("disk.img.xz-extracted/disk.img")).unwrap() == image);
-    assert!(!out.join("disk.img.xz").exists());
+    for (name, bytes) in &bare {
+        assert_eq!(
+            &fs::read(out.join(name)).unwrap(),
+            bytes,
+            "{name} was touched"
+        );
+    }
+    assert!(!out.join("disk.img").exists() && !out.join("dump.sql").exists());
+    assert!(!out.join("backup.xz-extracted").exists());
     assert_eq!(
-        fs::read(out.join("backup.xz-extracted/backup/notes.txt")).unwrap(),
+        fs::read(out.join("game/backup/notes.txt")).unwrap(),
         b"in a tar"
     );
-    assert!(!out.join("backup.xz").exists());
+    assert!(!out.join("game.tar.xz").exists());
     assert!(
         out.join("lying.tar.xz").exists() && !out.join("lying").exists(),
         "a .tar.xz that holds no tar is not offered"
