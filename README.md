@@ -735,10 +735,10 @@ After an extraction that frees 5 GB or more, the command line may print one line
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Failure. If extraction had started, progress is saved. |
+| 1 | Failure. If extraction had started, progress is saved. This includes a disk that fills during an extraction and a damaged entry found during one. |
 | 2 | Invalid command line |
-| 3 | Not enough free space. Nothing was changed, except by `pack --remove-sources` when the disk fills during the run: the batches before that are packed and their files removed from the folder. That progress is saved, and the same command goes on once space is free. |
-| 4 | The archive is damaged. Nothing was deleted. |
+| 3 | Not enough free space. This run changed nothing; a resumed extraction keeps its saved progress. The exception is `pack --remove-sources` when the disk fills during the run: the batches before that are packed and their files removed from the folder. That progress is saved, and the same command goes on once space is free. `extract -` keeps the files it wrote before the one that did not fit. |
+| 4 | The archive is damaged, found by `check`, `test` or the checks before an extraction starts. Nothing was deleted. `extract -` also exits 4 when the stream ends early or does not decode, keeping the files before that point. |
 | 5 | The archive is password protected and no correct password was given. |
 | 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. With `--salvage`: entries were skipped, listed the same way, or the archive ends before its index. |
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
