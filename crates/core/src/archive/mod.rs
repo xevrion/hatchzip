@@ -921,6 +921,22 @@ pub fn rebuild_index(
 }
 
 fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
+    let name = storage
+        .primary()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // Nothing in any format is an empty file. Without this a 0-byte `.tar`
+    // "extracts" its no entries and removes the file, which hides a failed
+    // download behind a success.
+    if storage.original_len() == 0 {
+        return Err(Damaged(anyhow::anyhow!(
+            "{name} is empty (0 bytes), so there is nothing to extract; download it again. \
+             Nothing was modified"
+        ))
+        .into());
+    }
     // Named `.z01` and opened with its `.zip`: the first segment of a native
     // split ZIP. Its index is in the last segment, in a form only `zip`'s
     // split reader takes.
@@ -939,15 +955,24 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     if is_tar(head) {
         return Ok("tar");
     }
-    let name = storage
-        .primary()
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
     if starts(b"\x1F\x8B") {
         // Look inside: a plain .gz of one file is not an archive.
         let named = named_with(&name, &[".tar.gz", ".tgz", ".taz"]);
-        if gzip_holds_tar(storage)? || named {
+        let holds_tar = gzip_holds_tar(storage)
+            // A volume that can't be read is not damage in the stream.
+            .map_err(|e| {
+                if e.downcast_ref::<std::io::Error>().is_some() {
+                    e
+                } else {
+                    anyhow::Error::new(Damaged(e))
+                }
+            })
+            .with_context(|| {
+                format!(
+                    "checking {name} (nothing was changed); if it is damaged, download it again"
+                )
+            })?;
+        if holds_tar || named {
             return Ok(targz::NAME);
         }
         bail!(
@@ -1026,6 +1051,13 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     if let Some(why) = not_supported_yet(storage, head, &name)? {
         return Err(Unsupported(why).into());
     }
+    if let Some(what) = misnamed(storage, head, &name) {
+        return Err(Damaged(anyhow::anyhow!(
+            "{name} does not start like {what} archive, so it is damaged or not what its \
+             name says; download it again. Nothing was modified"
+        ))
+        .into());
+    }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".tar") || lower.contains(".tar.") {
         return Ok("tar");
@@ -1033,6 +1065,45 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     // Anything else gets a ZIP parse: self-extracting archives put an
     // executable in front, so the signature isn't at the start.
     Ok("zip")
+}
+
+/// The format `name` promises when the signatures already looked for are not
+/// there, so the file would otherwise fall through to a ZIP parse that
+/// refuses it with "Could not find EOCD". A ZIP whose index is found still
+/// opens whatever it is named, as a self-extracting archive does, and a tar
+/// header that adds up still opens as a tar.
+fn misnamed(storage: &Storage, head: &[u8], name: &str) -> Option<&'static str> {
+    const NAMES: &[(&[&str], &str)] = &[
+        (&[".7z"], "a 7z"),
+        (&[".rar"], "a RAR"),
+        (&[".tar.gz", ".tgz", ".taz"], "a gzip-compressed tar"),
+        (&[".tar.bz2", ".tbz2", ".tbz"], "a bzip2-compressed tar"),
+        (&[".tar.xz", ".txz"], "an xz-compressed tar"),
+        (&[".tar.zst", ".tzst"], "a zstd-compressed tar"),
+    ];
+    let what = NAMES.iter().find(|(exts, _)| named_with(name, exts))?.1;
+    if tar_header_adds_up(head) || zip_has_an_index(storage.primary()) {
+        return None;
+    }
+    Some(what)
+}
+
+/// Whether `head` starts with a tar header block whose checksum adds up,
+/// which an old tar without the `ustar` mark still has.
+fn tar_header_adds_up(head: &[u8]) -> bool {
+    let Some(block) = head.get(..512) else {
+        return false;
+    };
+    let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
+        return false;
+    };
+    // The checksum counts its own 8 bytes as spaces.
+    let sum: u32 = block
+        .iter()
+        .enumerate()
+        .map(|(i, b)| u32::from(if (148..156).contains(&i) { b' ' } else { *b }))
+        .sum();
+    sum == stored
 }
 
 /// Why a file in a format people bring but HatchZip doesn't extract yet is
