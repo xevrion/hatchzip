@@ -146,3 +146,14 @@ pub fn salvage(data: &[u8]) {
     );
     let _ = fs::remove_dir_all(&out);
 }
+
+/// Reads `data` as an `.xz` container alone, with no tar behind it: the
+/// index, the block headers and their filter chains, a resumed run's parse
+/// from block headers with everything before them zeroed, and every block
+/// decoded and checked when the blocks declare at most `MAX_DECODED` bytes.
+pub fn xz(data: &[u8]) {
+    if data.len() > MAX_INPUT {
+        return;
+    }
+    hatchzip_core::archive::tarxz::fuzz_container(data, MAX_DECODED);
+}

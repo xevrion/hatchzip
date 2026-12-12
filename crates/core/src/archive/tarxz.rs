@@ -690,6 +690,92 @@ impl SolidWalker for Walker {
     }
 }
 
+/// What the `xz` fuzz target drives, with no tar parser behind it: the
+/// container parse of `data`, again as a resumed run reads it from a block
+/// header with everything before zeroed, and every block decoded through
+/// its filter chain and checked. Nothing is decoded when the blocks declare
+/// more than `max_decoded` bytes. Not an API: an error is the expected
+/// answer to damage, and a broken invariant panics so the fuzzer sees it.
+#[doc(hidden)]
+pub fn fuzz_container(data: &[u8], max_decoded: u64) {
+    let len = data.len() as u64;
+    let Ok(xz) = Xz::parse_resumed(&mut Cursor::new(data), len, 0) else {
+        return;
+    };
+    for s in &xz.streams {
+        // The blocks tile the stream from its header to its index.
+        let mut next = s.start + 12;
+        for b in &s.blocks {
+            assert!(b.validated, "a fresh parse left a block unvalidated");
+            assert_eq!(b.header_off, next, "a block does not follow the last");
+            assert_eq!(b.data_off, b.header_off + b.header_len);
+            next = b.check_off + s.check.size();
+        }
+        assert_eq!(next, s.index_off, "the blocks do not reach the index");
+        assert!(s.index_off < s.end && s.end <= len);
+    }
+
+    // A resume point sits at a block header, and the punches zero what lies
+    // before it. A few of them, spread over the stream, so an input with
+    // thousands of blocks stays fast.
+    if let [s] = xz.streams.as_slice() {
+        let step = s.blocks.len().div_ceil(8).max(1);
+        let mut freed = data.to_vec();
+        for (i, b) in s.blocks.iter().enumerate().skip(1).step_by(step) {
+            let skip = b.header_off;
+            freed[..skip as usize].fill(0);
+            let resumed = Xz::parse_resumed(&mut Cursor::new(&freed), len, skip)
+                .expect("a resume from a block header fails to parse what parsed whole");
+            let [r] = resumed.streams.as_slice() else {
+                panic!("a resumed parse found another stream count");
+            };
+            assert_eq!(r.blocks.len(), s.blocks.len());
+            for (j, (rb, wb)) in r.blocks.iter().zip(&s.blocks).enumerate() {
+                assert_eq!(rb.header_off, wb.header_off);
+                assert_eq!(rb.uncomp_len, wb.uncomp_len);
+                assert_eq!(rb.validated, j >= i, "block {j} resumed at {i}");
+            }
+        }
+    }
+
+    let declared = xz
+        .streams
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .try_fold(0u64, |sum, b| sum.checked_add(b.uncomp_len));
+    if declared.is_none_or(|d| d > max_decoded) {
+        return;
+    }
+    let mut buf = vec![0u8; BUF];
+    for s in &xz.streams {
+        for b in &s.blocks {
+            let from = b.data_off as usize;
+            let Ok(mut stage) = Stage::over(
+                Cursor::new(data[from..from + b.comp_len as usize].to_vec()),
+                b,
+            ) else {
+                continue;
+            };
+            let mut running = Running::new(s.check);
+            let mut left = b.uncomp_len;
+            while left > 0 {
+                let want = left.min(buf.len() as u64) as usize;
+                match stage.read(&mut buf[..want]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        running.update(&buf[..n]);
+                        left -= n as u64;
+                    }
+                }
+            }
+            if left == 0 && matches!(s.check, Check::Crc32 | Check::Crc64) {
+                let at = b.check_off as usize;
+                let _ = running.finish() == data[at..at + s.check.size() as usize];
+            }
+        }
+    }
+}
+
 /// Decodes the whole stream in one go, for `test` and `--verify-first`. The
 /// extraction itself goes through the engine's streaming path instead.
 struct TarXzWorker<'a> {
@@ -863,6 +949,18 @@ mod tests {
         assert_eq!(filtered.len(), 8192);
         assert_eq!(decode("delta"), filtered, "delta decoded differently");
         assert!(filtered.starts_with(b"MZ"));
+    }
+
+    /// The fuzz target's invariants hold on what the real xz CLI writes, so
+    /// a panic there is the input's doing, never the target's.
+    #[test]
+    fn the_fuzz_entry_accepts_real_archives() {
+        for name in [
+            "t1", "multi", "uneven", "crc32", "nocheck", "sha256", "bcj", "delta",
+        ] {
+            fuzz_container(fixture(name), 64 << 20);
+        }
+        fuzz_container(fixture("multistream"), 64 << 20);
     }
 
     #[test]
