@@ -735,7 +735,11 @@ fn compressed_tar_streams_are_refused_without_touching_them() {
             "xz stream's structure",
         ),
         ("game.tar.bz2", &b"BZh9pretend bzip2"[..], "bzip2"),
-        ("zeros.tar.bz2", &[0; 32][..], "tar headers"),
+        (
+            "zeros.tar.bz2",
+            &[0; 32][..],
+            "does not start like a bzip2-compressed tar archive",
+        ),
         (
             "game.tar.gz",
             &b"\x1F\x8B\x08\x00pretend gzip"[..],
