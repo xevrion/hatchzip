@@ -2030,6 +2030,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "tempfile",
  "zip",
 ]

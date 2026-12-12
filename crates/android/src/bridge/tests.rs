@@ -329,9 +329,15 @@ fn answers_in_the_shape_the_app_reads() {
         archive_emptied: true,
         archive_inode: 7,
         archive_left: false,
+        parts_emptied: vec![EmptiedPart {
+            uri: "content://x".into(),
+            inode: 8,
+        }],
         error: None,
     })
     .unwrap();
+    assert_eq!(snap["partsEmptied"][0]["uri"], "content://x");
+    assert_eq!(snap["partsEmptied"][0]["inode"], 8);
     assert_eq!(snap["state"], "Paused");
     assert_eq!(snap["bytesDone"], 1);
     assert_eq!(snap["filesTotal"], 4);
@@ -857,6 +863,8 @@ fn a_record_without_a_journal_is_a_finished_run() {
             output: s.parent.join("old"),
             keep: false,
             started: false,
+            tree: None,
+            parts: Vec::new(),
         },
     )
     .unwrap();
@@ -1065,4 +1073,251 @@ fn an_in_place_run_is_not_continued_read_only() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].run, run);
     s.bridge.release(again.handle);
+}
+
+const TREE: &str = "content://com.android.externalstorage.documents/tree/primary%3ADownload";
+
+fn part_uri(name: &str) -> String {
+    format!("{TREE}/document/primary%3ADownload%2F{name}")
+}
+
+/// The volumes `names` in `dir`, as the app hands them over after finding
+/// them through the folder grant: `None` for one that is not there.
+fn parts(dir: &Path, names: &[String]) -> (Part, Vec<Part>) {
+    let mut all = names.iter().map(|n| {
+        let path = dir.join(n);
+        Part {
+            file: path.exists().then(|| open_rw(&path)),
+            uri: part_uri(n),
+            name: n.clone(),
+        }
+    });
+    let first = all.next().unwrap();
+    (first, all.collect())
+}
+
+fn listing(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// A 7z of `count` files, one block each so the cuts free space as it goes.
+fn sevenz_bytes(count: usize) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    let mut files = Vec::new();
+    for i in 0..count {
+        let name = format!("dir{}/file{i}.bin", i % 5);
+        let body: Vec<u8> = (0..(4096 + i * 37))
+            .map(|n| (n * 7 + i * 3) as u8)
+            .collect();
+        w.push_archive_entry(ArchiveEntry::new_file(&name), Some(body.as_slice()))
+            .unwrap();
+        files.push((name, body));
+    }
+    (w.finish().unwrap().into_inner(), files)
+}
+
+/// The segments of a native split ZIP holding what `zip` holds, a ZIP of
+/// one file without a comment or ZIP64 records, cut at `cut` and where its
+/// central directory starts, as `zip -s` names them `.z01`, `.z02`, `.zip`.
+/// Every offset in the index becomes a disk and an offset in that segment,
+/// counting the split marker the first one starts with.
+fn split_zip_segments(zip: &[u8], cut: usize) -> Vec<Vec<u8>> {
+    let u16_at = |b: &[u8], i: usize| usize::from(u16::from_le_bytes([b[i], b[i + 1]]));
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+    let eocd = zip.len() - 22;
+    assert_eq!(u32_at(zip, eocd), 0x0605_4b50, "a ZIP without a comment");
+    let (count, cd_at) = (u16_at(zip, eocd + 10), u32_at(zip, eocd + 16));
+    let marker = b"PK\x07\x08";
+    let mut joined = marker.to_vec();
+    joined.extend_from_slice(&zip[..cd_at]);
+    let cd_start = joined.len();
+    let starts = [0, cut, cd_start];
+    let place = |p: usize| {
+        let d = starts.partition_point(|&x| x <= p) - 1;
+        (d, p - starts[d])
+    };
+    let mut at = cd_at;
+    for _ in 0..count {
+        let len = 46 + u16_at(zip, at + 28) + u16_at(zip, at + 30) + u16_at(zip, at + 32);
+        let mut r = zip[at..at + len].to_vec();
+        let (disk, off) = place(u32_at(zip, at + 42) + marker.len());
+        r[34..36].copy_from_slice(&(disk as u16).to_le_bytes());
+        r[42..46].copy_from_slice(&(off as u32).to_le_bytes());
+        joined.extend(r);
+        at += len;
+    }
+    let cd_size = joined.len() - cd_start;
+    joined.extend(0x0605_4b50u32.to_le_bytes());
+    joined.extend(2u16.to_le_bytes());
+    joined.extend(2u16.to_le_bytes());
+    joined.extend((count as u16).to_le_bytes());
+    joined.extend((count as u16).to_le_bytes());
+    joined.extend((cd_size as u32).to_le_bytes());
+    joined.extend(0u32.to_le_bytes());
+    joined.extend(0u16.to_le_bytes());
+    vec![
+        joined[..cut].to_vec(),
+        joined[cut..cd_start].to_vec(),
+        joined[cd_start..].to_vec(),
+    ]
+}
+
+#[test]
+fn finds_the_parts_of_a_set_by_name() {
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let folder = names(&["a.7z.003", "a.7z.001", "notes.txt", "a.7z.002", "b.7z.001"]);
+    assert_eq!(
+        volume_names("a.7z.002", &folder).unwrap(),
+        Some(names(&["a.7z.001", "a.7z.002", "a.7z.003"]))
+    );
+    let zip = names(&["g.zip", "g.z02", "g.z01"]);
+    assert_eq!(
+        volume_names("g.zip", &zip).unwrap(),
+        Some(names(&["g.z01", "g.z02", "g.zip"]))
+    );
+    // A .zip with no .z01 next to it is a whole archive.
+    assert_eq!(volume_names("g.zip", &names(&["g.zip"])).unwrap(), None);
+    assert_eq!(volume_names("a.7z", &folder).unwrap(), None);
+
+    // A gap is refused in the desktop's words, naming the missing part.
+    let gap = volume_names("a.7z.001", &names(&["a.7z.001", "a.7z.003"])).unwrap_err();
+    assert_eq!(gap.kind, ErrorKind::Refused);
+    assert!(gap.message.contains("a.7z.002 is missing"), "{gap:?}");
+    let no_index = volume_names("g.z01", &names(&["g.z01", "g.z02"])).unwrap_err();
+    assert!(
+        no_index.message.contains("g.zip is missing"),
+        "{no_index:?}"
+    );
+}
+
+#[test]
+fn extracts_a_three_part_7z_in_place_and_empties_every_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let (bytes, files) = sevenz_bytes(60);
+    let size = bytes.len().div_ceil(3);
+    for (i, chunk) in bytes.chunks(size).enumerate() {
+        fs::write(folder.join(format!("set.7z.{:03}", i + 1)), chunk).unwrap();
+    }
+    let mut bridge = Bridge::new(dir.path().join("state"));
+    bridge.in_place = true;
+
+    let names = volume_names("set.7z.003", &listing(&folder))
+        .unwrap()
+        .unwrap();
+    assert_eq!(names.len(), 3);
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    assert_eq!(opened.size, bytes.len() as u64);
+    let out = dir.path().join("out");
+    let plan = bridge.plan(opened.handle, &out, None).unwrap();
+    assert!(!plan.archive_kept_whole, "{plan:?}");
+
+    let run = bridge.start(opened.handle, &out, None).unwrap();
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(end.archive_emptied);
+    assert_eq!(end.bytes_freed, bytes.len() as u64);
+    assert_extracted(&out, &files);
+    // Every part is emptied through its descriptor; the later ones are
+    // named for the app to delete, the first by archive_inode as before.
+    let emptied: Vec<_> = end.parts_emptied.iter().map(|p| p.uri.clone()).collect();
+    assert_eq!(emptied, vec![part_uri(&names[1]), part_uri(&names[2])]);
+    for n in &names {
+        assert_eq!(fs::metadata(folder.join(n)).unwrap().len(), 0, "{n}");
+    }
+    bridge.finish(&run).unwrap();
+    bridge.release(opened.handle);
+}
+
+#[test]
+fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let whole = dir.path().join("whole.zip");
+    let files = make_zip(&whole, 3000);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    let segments = split_zip_segments(&bytes, bytes.len() / 2);
+    for (seg, name) in segments.iter().zip(["game.z01", "game.z02", "game.zip"]) {
+        fs::write(folder.join(name), seg).unwrap();
+    }
+    let state = dir.path().join("state");
+    let out = dir.path().join("out");
+    let names = volume_names("game.z01", &listing(&folder))
+        .unwrap()
+        .unwrap();
+
+    let run = {
+        let mut bridge = Bridge::new(state.clone());
+        bridge.in_place = true;
+        let (first, later) = parts(&folder, &names);
+        let opened = bridge.open_set(first, later, TREE, true).unwrap();
+        let run = bridge.start(opened.handle, &out, None).unwrap();
+        // Paused once the first commit has cut the .zip, which holds only
+        // the index.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while bridge.progress(&run).parts_emptied.is_empty() {
+            assert!(Instant::now() < deadline, "no part was ever emptied");
+            thread::sleep(Duration::from_millis(1));
+        }
+        bridge.cancel(&run);
+        let end = wait(&bridge, &run);
+        assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+        assert_eq!(end.parts_emptied.len(), 1, "{end:?}");
+        assert_eq!(end.parts_emptied[0].uri, part_uri("game.zip"));
+        bridge.release(opened.handle);
+        run
+    };
+    // The app deleted the emptied part, then was killed.
+    fs::remove_file(folder.join("game.zip")).unwrap();
+
+    let mut bridge = Bridge::new(state);
+    bridge.in_place = true;
+    let listed = bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tree_uri.as_deref(), Some(TREE));
+    assert_eq!(listed[0].part_names, names);
+    // Found again through the folder grant, without the deleted part.
+    let (first, later) = parts(&folder, &listed[0].part_names);
+    assert!(later[1].file.is_none());
+    let again = bridge.open_set(first, later, TREE, true).unwrap();
+    assert_eq!(bridge.start(again.handle, &out, None).unwrap(), run);
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(end.archive_emptied);
+    assert_extracted(&out, &files);
+    assert_eq!(fs::metadata(folder.join("game.z01")).unwrap().len(), 0);
+    assert_eq!(fs::metadata(folder.join("game.z02")).unwrap().len(), 0);
+    bridge.finish(&run).unwrap();
+    bridge.release(again.handle);
+}
+
+#[test]
+fn a_set_missing_a_part_it_still_needs_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let (bytes, _) = sevenz_bytes(10);
+    let size = bytes.len().div_ceil(3);
+    for (i, chunk) in bytes.chunks(size).enumerate() {
+        fs::write(folder.join(format!("set.7z.{:03}", i + 1)), chunk).unwrap();
+    }
+    let names: Vec<String> = (1..=3).map(|i| format!("set.7z.{i:03}")).collect();
+    fs::remove_file(folder.join(&names[1])).unwrap();
+    let bridge = Bridge::new(dir.path().join("state"));
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    let err = bridge
+        .plan(opened.handle, &dir.path().join("out"), None)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Refused);
+    assert!(err.message.contains("set.7z.002 is missing"), "{err:?}");
+    assert!(!bridge.state_dir.join(RUNS).exists());
 }

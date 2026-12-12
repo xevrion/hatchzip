@@ -584,6 +584,17 @@ pub(crate) struct HeldIdentity {
     /// cut to the old length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     above: Option<Sample>,
+    /// For a split set, each volume after the first: its file number and
+    /// a binding of its first bytes, which the cuts from the end leave as
+    /// they were for as long as the volume holds anything the run needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    later: Vec<LaterVolume>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct LaterVolume {
+    file: u64,
+    binding: VolumeBinding,
 }
 
 /// Bytes of the archive and their SHA-256.
@@ -633,6 +644,9 @@ pub(crate) struct Held {
     /// again under the lock.
     pub(crate) journal_at: PathBuf,
     pub(crate) identity_at: PathBuf,
+    /// For a split set, the volumes after the first, `None` for one the
+    /// run emptied and the front end deleted.
+    pub(crate) later: Vec<Option<fs::File>>,
     /// The run folder's lock ([`Paths::lock_run`]), for a writable open:
     /// no other run, and no discard, works on these progress files while
     /// this journal does.
@@ -643,12 +657,21 @@ impl HeldIdentity {
     pub(crate) fn capture(storage: &Storage) -> Result<Self> {
         let (id, binding) = storage.held_identity()?;
         let original = storage.original_len();
+        let later = storage
+            .held_later_identities()?
+            .into_iter()
+            .map(|(id, binding)| LaterVolume {
+                file: id.file,
+                binding,
+            })
+            .collect();
         let mut identity = Self {
             file: id.file,
             volume: id.volume,
             binding,
             near: None,
             above: None,
+            later,
         };
         identity.near = identity.sample(storage, near_range(false, original, original, None))?;
         Ok(identity)
@@ -658,6 +681,11 @@ impl HeldIdentity {
         let Some((at, end)) = range else {
             return Ok(None);
         };
+        // Only the first volume is sampled: the others are told apart by
+        // their own number and first bytes ([`Self::later`]).
+        if end > storage.parts()[0].len {
+            return Ok(None);
+        }
         let mut bytes = vec![0; (end - at) as usize];
         storage.read_first_at(&mut bytes, at)?;
         Ok(Some(Sample {
@@ -759,6 +787,7 @@ impl HeldIdentity {
             return Err(not_it("it has another hard link".to_string()));
         }
         let original = journal.parts[0].1;
+        let committed = journal.committed_len.min(original);
         let len = file.metadata().with_context(reading)?.len();
         // A crash between a journal save and the cut that follows leaves
         // the archive longer than the journal's length, never shorter. An
@@ -769,9 +798,9 @@ impl HeldIdentity {
         } else if journal.done {
             (0, original)
         } else if journal.restoring.is_some() {
-            (journal.committed_len, u64::MAX)
+            (committed, u64::MAX)
         } else {
-            (journal.committed_len, original)
+            (committed, original)
         };
         if !(low..=high).contains(&len) {
             let expected = match (low, high) {
@@ -791,11 +820,7 @@ impl HeldIdentity {
         } else if journal.done {
             0
         } else {
-            let mut n = journal.committed_len;
-            if let Some(r) = &journal.resume {
-                n = n.min(r.unit);
-            }
-            n
+            journal_unchanged(journal)
         };
         let n = unchanged.min(len).min(VolumeBinding::SAMPLED as u64);
         if n > 0 {
@@ -806,7 +831,7 @@ impl HeldIdentity {
                 ));
             }
         }
-        if let Some(near) = &self.near {
+        if let Some(near) = self.near.as_ref().filter(|n| n.at + n.len <= original) {
             let end = near.at.saturating_add(near.len);
             // Emptied after its last commit, as a run that gets to the end
             // leaves it: there is nothing left to compare, and nothing is
@@ -830,8 +855,9 @@ impl HeldIdentity {
         }
         // Above the cut: the bytes the last commit was about to cut, or
         // while a restore is under way the index it appends there. The
-        // archive emptied after its last commit holds nothing there.
-        if let Some(above) = &self.above
+        // archive emptied after its last commit holds nothing there. Only
+        // the first volume of a split set is sampled.
+        if let Some(above) = self.above.as_ref().filter(|a| a.at + a.len <= original)
             && len > above.at
         {
             let end = above.at.saturating_add(above.len);
@@ -856,6 +882,103 @@ impl HeldIdentity {
         }
         Ok(())
     }
+}
+
+impl HeldIdentity {
+    /// [`Self::check`] for the volumes after the first of a split set,
+    /// `later` in order. One that still holds bytes the run needs must be
+    /// there and be the volume the run began on. One the run has emptied
+    /// already is dropped from `later` when it is another file, or missing:
+    /// the front end deletes a volume once it is emptied.
+    pub(crate) fn check_later(
+        &self,
+        later: &mut [Option<fs::File>],
+        journal: &Journal,
+    ) -> Result<()> {
+        if later.len() != self.later.len() || journal.parts.len() != later.len() + 1 {
+            bail!(
+                "the volumes handed over are not the ones {} was split into. Nothing was \
+                 modified",
+                paths_name(journal)
+            );
+        }
+        let unchanged = if journal.keep {
+            u64::MAX
+        } else if journal.done {
+            0
+        } else {
+            journal_unchanged(journal)
+        };
+        let mut start = journal.parts[0].1;
+        for (i, (slot, recorded)) in later.iter_mut().zip(&self.later).enumerate() {
+            let (name, original) = &journal.parts[i + 1];
+            let needed = if journal.keep {
+                *original
+            } else if journal.done {
+                0
+            } else {
+                journal.committed_len.saturating_sub(start).min(*original)
+            };
+            let stable = unchanged.saturating_sub(start).min(*original);
+            start += original;
+            let matches = |file: &fs::File| -> io::Result<Option<String>> {
+                let id = crate::platform::file_identity(file)?;
+                if id.file != recorded.file {
+                    return Ok(Some(format!(
+                        "its file number is {}, not {}",
+                        id.file, recorded.file
+                    )));
+                }
+                if crate::platform::file_link_count(file)? != 1 {
+                    return Ok(Some("it has another hard link".into()));
+                }
+                let len = file.metadata()?.len();
+                if len < needed || len > *original {
+                    return Ok(Some(format!(
+                        "its length is {len} bytes, not between {needed} and {original} bytes"
+                    )));
+                }
+                if !recorded.binding.matches(file, stable)? {
+                    return Ok(Some(
+                        "its first bytes are not the ones the extraction began with".into(),
+                    ));
+                }
+                Ok(None)
+            };
+            let why = match slot.as_ref() {
+                Some(file) => {
+                    matches(file).with_context(|| format!("reading {}", name.display()))?
+                }
+                None => Some("it is missing".into()),
+            };
+            match why {
+                None => {}
+                // Nothing is left to extract from it: a file there now is
+                // not the run's, and is left alone.
+                Some(_) if needed == 0 => *slot = None,
+                Some(_) if slot.is_none() => {
+                    return Err(crate::archive::MissingVolume::new(name.clone()).into());
+                }
+                Some(why) => bail!(
+                    "{} is not the volume this extraction began on: {why}. Put the original \
+                     volume back to continue, or discard the extraction. Nothing was modified",
+                    name.display()
+                ),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The bytes of the joined archive nothing has changed yet in a run that
+/// cuts it: below the cut, and below the unit whose bytes are freed as it
+/// streams.
+fn journal_unchanged(journal: &Journal) -> u64 {
+    let mut n = journal.committed_len;
+    if let Some(r) = &journal.resume {
+        n = n.min(r.unit);
+    }
+    n
 }
 
 /// Reads `len` bytes of `file` at `at` as the run left them: bytes an
@@ -1007,11 +1130,29 @@ impl Journal {
     pub(crate) fn reopen_storage(&self, writable: bool) -> Result<Storage> {
         match &self.held {
             Some(held) => {
-                let (name, len) = &self.parts[0];
-                let storage = Storage::reopen_held(&held.file, name, writable, *len)?;
+                let mut later = held
+                    .later
+                    .iter()
+                    .map(|f| f.as_ref().map(fs::File::try_clone).transpose())
+                    .collect::<io::Result<Vec<_>>>()
+                    .with_context(|| format!("opening {}", self.parts[0].0.display()))?;
+                // Volumes that are not the run's any more are left out
+                // before the storage holds them.
+                held.identity.check_later(&mut later, self)?;
+                let kept: Vec<bool> = later.iter().map(Option::is_some).collect();
+                let storage = Storage::reopen_held(&held.file, &self.parts, later, writable)?;
                 if writable {
                     self.check_unchanged(held)?;
                     held.identity.check(&held.file, self)?;
+                    let mut again = storage.held_later()?;
+                    held.identity.check_later(&mut again, self)?;
+                    if again.iter().map(Option::is_some).collect::<Vec<_>>() != kept {
+                        bail!(
+                            "the volumes of {} changed while they were being opened. Nothing \
+                             was modified",
+                            self.parts[0].0.display()
+                        );
+                    }
                     storage.release_held();
                 }
                 Ok(storage)
