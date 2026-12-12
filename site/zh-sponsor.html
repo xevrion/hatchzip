@@ -105,7 +105,7 @@
 <ul>
 <li><strong>兼职维护，每年 25,000 美元。</strong>审查贡献者的拉取请求，修复错误和安全问题，回复问题报告，发布新版本。每个涉及压缩包释放方式的改动，都要在 Linux、macOS 和 Windows 上通过崩溃测试。</li>
 <li><strong>一次独立安全审查，10,000 美元。</strong>HatchZip 会在解压过程中删除压缩包的字节，因此决定哪些部分可以安全释放的代码、崩溃后用于继续解压的日志，以及压缩包解析器，都值得由外部审查，并在之后修复发现的问题。</li>
-<li><strong>更多格式，5,000 美元。</strong><code>.tar.bz2</code>、<code>.tar.zst</code> 和原生 ZIP 分卷（<code>.z01</code>）现在都能就地解压。文件名加密的 RAR 可以用密码恢复；<code>.dmg</code>、<code>.iso</code>、<code>.cab</code> 和 <code>.lz4</code> 文件会在改动任何内容之前被拒绝，并提示可以打开它们的工具。<code>.dmg</code> 的<a href="https://github.com/xevrion/hatchzip/blob/main/docs/dmg.md" hreflang="en">调研（英文）</a>已经发布，块读取器正在试做；以单个帧创建的 <code>.tar.zst</code> 的就地解压还没有完成。</li>
+<li><strong>更多格式，5,000 美元。</strong><code>.tar.bz2</code>、由多个帧组成的 <code>.tar.zst</code> 和原生 ZIP 分卷（<code>.z01</code>）现在都能就地解压。文件名加密的 RAR 可以用密码恢复；<code>.dmg</code>、<code>.iso</code>、<code>.cab</code> 和 <code>.lz4</code> 文件会在改动任何内容之前被拒绝，并提示可以打开它们的工具。<code>.dmg</code> 的<a href="https://github.com/xevrion/hatchzip/blob/main/docs/dmg.md" hreflang="en">调研（英文）</a>已经发布，块读取器正在试做；以单个帧创建的 <code>.tar.zst</code> 的就地解压还没有完成。</li>
 <li><strong>代码签名，赞助者无需承担费用。</strong>macOS 签名已在 0.1.12 中完成：应用、dmg 和命令行工具都使用 Developer ID 签名并经过 Apple 公证，每年 99 美元的 Apple Developer Program 费用由维护者支付。Windows 签名预计在申请获批后由 <a href="code-signing.html">SignPath Foundation</a>（英文）免费提供。</li>
 </ul>
 <p>同样的目标也以机器可读的形式发布在 <a href="funding.json">funding.json</a> 中。</p>
