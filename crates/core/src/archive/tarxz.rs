@@ -29,6 +29,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
 use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
+use sha2::{Digest, Sha256};
 
 use super::storage::Storage;
 use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt, TarStream};
@@ -109,6 +110,7 @@ impl Crc64 {
 enum Running {
     Crc32(crc32fast::Hasher),
     Crc64(Crc64),
+    Sha256(Sha256),
     None,
 }
 
@@ -117,7 +119,8 @@ impl Running {
         match check {
             Check::Crc32 => Running::Crc32(crc32fast::Hasher::new()),
             Check::Crc64 => Running::Crc64(Crc64::new()),
-            Check::None | Check::Sha256 | Check::Other { .. } => Running::None,
+            Check::Sha256 => Running::Sha256(Sha256::new()),
+            Check::None | Check::Other { .. } => Running::None,
         }
     }
 
@@ -125,6 +128,7 @@ impl Running {
         match self {
             Running::Crc32(h) => h.update(data),
             Running::Crc64(h) => h.update(data),
+            Running::Sha256(h) => h.update(data),
             Running::None => {}
         }
     }
@@ -133,6 +137,8 @@ impl Running {
         match self {
             Running::Crc32(h) => h.finalize().to_le_bytes().to_vec(),
             Running::Crc64(h) => h.finalize().to_le_bytes().to_vec(),
+            // A hash, not a number: stored as it comes out.
+            Running::Sha256(h) => h.finalize().to_vec(),
             Running::None => Vec::new(),
         }
     }
@@ -151,11 +157,7 @@ fn policy(xz: &Xz) -> Result<()> {
         );
     };
     match stream.check {
-        Check::None | Check::Crc32 | Check::Crc64 => {}
-        Check::Sha256 => bail!(
-            "the archive checks every xz block with SHA-256, which is not supported. \
-             xz's default --check=crc64, or --check=crc32, works"
-        ),
+        Check::None | Check::Crc32 | Check::Crc64 | Check::Sha256 => {}
         Check::Other { .. } => bail!(
             "the archive checks its xz blocks with a check of an unknown kind, which \
              is not supported"
@@ -485,7 +487,7 @@ impl XzFeed {
             // Nothing to compare. The format refuses in-place extraction of
             // an unchecked stream, so only a kept run gets here.
             Check::None => {}
-            Check::Crc32 | Check::Crc64 => {
+            Check::Crc32 | Check::Crc64 | Check::Sha256 => {
                 let b = &self.blocks[self.block];
                 let stored = {
                     let mut r = self.storage.reader(None);
@@ -505,10 +507,10 @@ impl XzFeed {
                     out
                 };
                 if stored != computed {
-                    let name = if self.check == Check::Crc32 {
-                        "CRC-32"
-                    } else {
-                        "CRC-64"
+                    let name = match self.check {
+                        Check::Crc32 => "CRC-32",
+                        Check::Crc64 => "CRC-64",
+                        _ => "SHA-256",
                     };
                     bail!(
                         "the archive's block {} fails its {name} check; it is damaged",
@@ -518,7 +520,7 @@ impl XzFeed {
             }
             // The policy refuses these before a byte is decoded; reaching
             // one means the container changed under the run.
-            Check::Sha256 | Check::Other { .. } => bail!(
+            Check::Other { .. } => bail!(
                 "the archive's blocks are checked with a kind HatchZip does not verify, \
                  which is not supported"
             ),
@@ -787,7 +789,7 @@ pub fn fuzz_container(data: &[u8], max_decoded: u64) {
                     }
                 }
             }
-            if left == 0 && matches!(s.check, Check::Crc32 | Check::Crc64) {
+            if left == 0 && matches!(s.check, Check::Crc32 | Check::Crc64 | Check::Sha256) {
                 let at = b.check_off as usize;
                 let _ = running.finish() == data[at..at + s.check.size() as usize];
             }
@@ -1026,9 +1028,10 @@ mod tests {
     }
 
     #[test]
-    fn sha256_checks_are_refused() {
-        let err = policy(&parse("sha256")).unwrap_err();
-        assert!(err.to_string().contains("SHA-256"), "got: {err:#}");
+    fn sha256_checks_pass_policy() {
+        let xz = parse("sha256");
+        assert_eq!(xz.streams[0].check, Check::Sha256);
+        policy(&xz).unwrap();
     }
 
     #[test]
@@ -1044,7 +1047,7 @@ mod tests {
     fn real_archives_decode_through_their_block_chains() {
         let plain = decode("t1");
         assert_eq!(plain.len(), 8192);
-        for name in ["multi", "crc32", "nocheck"] {
+        for name in ["multi", "crc32", "nocheck", "sha256"] {
             assert_eq!(decode(name), plain, "{name} decoded differently");
         }
         // BCJ and Delta were made from another payload; both filters must
