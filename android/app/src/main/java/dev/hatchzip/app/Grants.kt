@@ -36,8 +36,11 @@ data class PickedArchive(
     val grantModesTaken: Int = if (continuing) 0 else GRANT_READ_WRITE,
     /** The document is on the phone's own shared storage, where it is extracted in place. */
     val onPrimaryStorage: Boolean = false,
-    /** Set when the archive can only be extracted kept, as the Check screen says. */
-    val keptReason: String? = null,
+    /**
+     * Another app shared it read only, so it can only be extracted kept,
+     * which the Check screen says.
+     */
+    val sharedReadOnly: Boolean = false,
 )
 
 /** Opens a document for the engine, and undoes that if nobody takes the result. */
@@ -50,7 +53,7 @@ interface DocumentOpener {
 
     /**
      * Opens [uri], which another app shared, "r" with no grant taken: it is
-     * extracted with the archive kept ([Incoming.KEPT_REASON]).
+     * extracted with the archive kept ([PickedArchive.sharedReadOnly]).
      */
     fun openReadOnly(uri: String): PickedArchive
 

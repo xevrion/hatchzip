@@ -29,8 +29,8 @@ sealed interface CheckState {
         val archive: OpenedArchive,
         val plan: SpacePlan,
         val starting: Boolean = false,
-        /** Why the archive is kept rather than extracted in place, for one that can only be. */
-        val keptReason: String? = null,
+        /** Another app shared it read only, so it is kept ([PickedArchive.sharedReadOnly]). */
+        val sharedReadOnly: Boolean = false,
     ) : CheckState
 
     data class Failed(val name: String, val error: EngineError) : CheckState
@@ -117,7 +117,7 @@ class CheckViewModel(
 
     private fun planned(opened: OpenedArchive): CheckState =
         when (val r = engine.plan(opened.handle, outputDir, password)) {
-            is EngineResult.Ok -> CheckState.Ready(opened, r.value, keptReason = picked.keptReason)
+            is EngineResult.Ok -> CheckState.Ready(opened, r.value, sharedReadOnly = picked.sharedReadOnly)
             is EngineResult.Err -> askAgain(opened, r.error) ?: CheckState.Failed(picked.displayName, r.error)
         }
 

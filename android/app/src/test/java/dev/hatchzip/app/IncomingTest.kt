@@ -42,7 +42,7 @@ class IncomingTest {
         val picked = Incoming.open(uri, "application/zip", opener)
         assertEquals(listOf("rw"), opener.calls)
         assertEquals(GRANT_READ_WRITE, picked.grantModesTaken)
-        assertNull(picked.keptReason)
+        assertFalse(picked.sharedReadOnly)
     }
 
     @Test
@@ -51,13 +51,13 @@ class IncomingTest {
         val system = Opener(writable = false)
         val kept = Incoming.open(downloads, "application/zip", system)
         assertEquals(listOf("rw", "r"), system.calls)
-        assertEquals(Incoming.KEPT_REASON, kept.keptReason)
+        assertTrue(kept.sharedReadOnly)
         assertEquals(0, kept.grantModesTaken)
         // Another app's URI is never tried for writing.
         val other = Opener(writable = true)
         val shared = Incoming.open(Incoming.uri(Incoming.VIEW, chat, null)!!, null, other)
         assertEquals(listOf("r"), other.calls)
-        assertEquals(Incoming.KEPT_REASON, shared.keptReason)
+        assertTrue(shared.sharedReadOnly)
         assertFalse(shared.onPrimaryStorage)
     }
 
@@ -74,7 +74,7 @@ class IncomingTest {
         assertNull(Incoming.refusal("android.intent.action.MAIN", null, null))
         val opener = Opener(writable = true, name = "backup.tar.zst")
         val picked = Incoming.open(Incoming.uri(Incoming.SEND, null, chat)!!, "application/zstd", opener)
-        assertEquals(Incoming.KEPT_REASON, picked.keptReason)
+        assertTrue(picked.sharedReadOnly)
     }
 
     @Test

@@ -9,9 +9,6 @@ object Incoming {
     const val VIEW = "android.intent.action.VIEW"
     const val SEND = "android.intent.action.SEND"
 
-    /** Shown on the Check screen for an archive another app only lets HatchZip read. */
-    const val KEPT_REASON = "The app that shared this archive only lets HatchZip read it, so the archive is kept."
-
     /**
      * Android's own providers, whose documents the picker hands out too: a
      * grant on one can be made persistable and writable, so it may be

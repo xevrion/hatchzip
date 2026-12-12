@@ -29,6 +29,7 @@
     <string name="check_refused_names">Android refuses these names, so nothing was changed:</string>
     <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
     <string name="check_kept_whole">This archive stays whole until the end.</string>
+    <string name="check_kept_shared">The app that shared this archive only lets HatchZip read it, so the archive is kept.</string>
     <string name="action_extract">Extract</string>
     <string name="check_fits">Fits</string>
     <string name="check_needs_more">Needs %1$s more</string>

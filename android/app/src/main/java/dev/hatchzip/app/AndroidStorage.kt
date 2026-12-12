@@ -117,7 +117,7 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         } catch (e: Exception) {
             throw IllegalStateException("The archive could not be opened.", e)
         } ?: throw IllegalStateException("The archive could not be opened.")
-        return PickedArchive(pfd.detachFd(), uri, name, grantModesTaken = 0, keptReason = Incoming.KEPT_REASON)
+        return PickedArchive(pfd.detachFd(), uri, name, grantModesTaken = 0, sharedReadOnly = true)
     }
 
     private fun heldModes(uri: Uri): Int =

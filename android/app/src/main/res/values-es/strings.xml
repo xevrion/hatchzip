@@ -18,6 +18,7 @@
     <string name="check_refused_names">Android rechaza estos nombres, así que no se ha cambiado nada:</string>
     <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
     <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
+    <string name="check_kept_shared">La app que compartió este archivo solo permite a HatchZip leerlo, así que el archivo se conserva.</string>
     <string name="action_extract">Extraer</string>
     <string name="check_fits">Cabe</string>
     <string name="check_needs_more">Faltan %1$s</string>

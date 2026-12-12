@@ -18,6 +18,7 @@
     <string name="check_refused_names">Android не допускает эти имена, поэтому ничего не изменено:</string>
     <string name="check_solid_block">Один большой блок этого архива можно освободить только после его полного извлечения.</string>
     <string name="check_kept_whole">Этот архив остаётся целым до конца.</string>
+    <string name="check_kept_shared">Приложение, которое поделилось этим архивом, разрешает HatchZip только читать его, поэтому архив сохраняется.</string>
     <string name="action_extract">Извлечь</string>
     <string name="check_fits">Места хватает</string>
     <string name="check_needs_more">Нужно ещё %1$s</string>

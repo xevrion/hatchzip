@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -159,7 +160,7 @@ class RunControllerTest {
         override fun openReadOnly(uri: String): PickedArchive {
             failure?.let { throw it }
             opened += "r $uri"
-            return PickedArchive(8, uri, "a.zip", grantModesTaken = 0, keptReason = Incoming.KEPT_REASON)
+            return PickedArchive(8, uri, "a.zip", grantModesTaken = 0, sharedReadOnly = true)
         }
 
         override fun discard(picked: PickedArchive) = Unit
@@ -335,7 +336,7 @@ class RunControllerTest {
             advanceUntilIdle()
             val picked = checkNotNull(home.takeOpened())
             assertTrue(picked.continuing)
-            assertNull(picked.keptReason)
+            assertFalse(picked.sharedReadOnly)
             home.continueRun(cut)
             advanceUntilIdle()
             assertEquals(listOf("r ${kept.documentUri}", cut.documentUri), documents.opened)

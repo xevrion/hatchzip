@@ -123,7 +123,7 @@ class HomeViewModel(
     fun continueRun(run: UnfinishedRun) {
         if (run.inPlace) return open(run.documentUri, takeGrant = false, continuing = true)
         openWith(onFail = { dropProgress(run, R.string.home_unreadable_dropped) }) {
-            documents.openReadOnly(run.documentUri).copy(continuing = true, keptReason = null)
+            documents.openReadOnly(run.documentUri).copy(continuing = true, sharedReadOnly = false)
         }
     }
 

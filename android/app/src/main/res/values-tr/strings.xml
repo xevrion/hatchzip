@@ -18,6 +18,7 @@
     <string name="check_refused_names">Android bu adları kabul etmiyor, bu yüzden hiçbir şey değiştirilmedi:</string>
     <string name="check_solid_block">Bu arşivdeki büyük bir blok ancak tamamen çıkarıldıktan sonra boşaltılabilir.</string>
     <string name="check_kept_whole">Bu arşiv sonuna kadar bütün kalır.</string>
+    <string name="check_kept_shared">Bu arşivi paylaşan uygulama HatchZip\'in yalnızca okumasına izin veriyor, bu yüzden arşiv korunur.</string>
     <string name="action_extract">Çıkar</string>
     <string name="check_fits">Sığıyor</string>
     <string name="check_needs_more">%1$s daha gerekiyor</string>
