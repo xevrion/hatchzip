@@ -46,6 +46,8 @@ FEATURES = [
     "rar-skip-damaged",
     "tar-links-and-stray-part",
     "held-extract",
+    "rar-extract",
+    "tar-compressed-extract",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
 GUI_FEATURES = {"gui-pack-resume", "gui-split-parts", "gui-name-encoding"}
@@ -1634,6 +1636,93 @@ def drive_rar_skip_damaged(r: Run) -> dict:
     return {"batches": batches, "comparison": results}
 
 
+def volumes_flow(r: Run, label: str, volumes: list) -> dict:
+    """list/check/test a generated archive (or volume set) without touching it,
+    extract it in place from its first volume, then prove every volume is gone
+    and the output equals the source byte for byte."""
+    hz = str(binary())
+    first = volumes[0]
+    shas = {v.name: sha256_file(v) for v in volumes}
+    sizes = {v.name: v.stat().st_size for v in volumes}
+    r.notes.append(f"{label}: {len(volumes)} file(s), {sum(sizes.values())} bytes, sha256 {shas}")
+    out = r.work / f"out-{label}"
+    listed = r.run(f"{label}: list", [hz, "list", "--json", first])
+    r.save(f"{label}-list.json", listed.stdout)
+    r.run(f"{label}: check", [hz, "check", "--json", "--keep-free", "1MB", "-o", out, first])
+    r.save(f"{label}-check.json", r.commands[-1]["stdout"])
+    r.run(f"{label}: test (read-only)", [hz, "test", first])
+    r.check(f"{label}: untouched by list, check and test", all(v.exists() and sha256_file(v) == shas[v.name] for v in volumes))
+    r.run(f"{label}: extract in place", [hz, "extract", first, "-o", out, "-y", "--keep-free", "1MB"])
+    left = [v.name for v in volumes if v.exists()]
+    r.check(f"{label}: every archive file is gone", left == [], left)
+    r.check(f"{label}: no progress files left", progress_files(first) == [], progress_files(first))
+    cmp = compare_trees(r.src, out)
+    r.check(f"{label}: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save(f"{label}-output-manifest.txt", manifest(out))
+    return {"volumes": len(volumes), "archive_bytes_before": sum(sizes.values()), "comparison": cmp}
+
+
+def drive_rar_extract(r: Run) -> dict:
+    """A stored RAR 5 written by make_rar5, as one file and as a set of 1 MB
+    volumes, each extracted in place."""
+    hz = str(binary())
+    tree = make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    results = {}
+    single_dir = r.work / "single"
+    single_dir.mkdir()
+    single = make_rar5(r.src, single_dir, "sample", None)
+    probe = r.run("list (does this build read RAR?)", [hz, "list", single[0]], expect=(0, 1))
+    if "does not include RAR support" in probe.stdout + probe.stderr:
+        raise Blocked("the binary was built without RAR support: run hatchzip-ctl launch --features rar")
+    results["single"] = volumes_flow(r, "single", single)
+    set_dir = r.work / "set"
+    set_dir.mkdir()
+    volumes = make_rar5(r.src, set_dir, "sample", 1 << 20)
+    r.check("the set has several volumes", len(volumes) > 1, [v.name for v in volumes])
+    results["set"] = volumes_flow(r, "set", volumes)
+    return {"files_generated": len(tree), "comparison": results}
+
+
+def drive_tar_compressed_extract(r: Run) -> dict:
+    """.tar.gz and .tar.bz2 from Python's tarfile; .tar.xz and .tar.zst from a
+    plain tarfile tar compressed by the system xz and zstd in 1 MiB blocks and
+    frames, since a single xz block or zstd frame can't be freed early and is
+    refused in place. Each extracted in place."""
+    tree = make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    plain = r.dir / "plain.tar"
+    make_tar(r.src, plain)
+    results = {}
+    for ext, mode, tool in [("tar.gz", "w:gz", None), ("tar.bz2", "w:bz2", None), ("tar.xz", None, "xz"), ("tar.zst", None, "zstd")]:
+        folder = r.work / ext
+        folder.mkdir()
+        archive = folder / f"sample.{ext}"
+        if mode:
+            how = make_tar_packed(r.src, archive, mode)
+        else:
+            exe = shutil.which(tool)
+            if exe is None:
+                r.notes.append(f"{ext} skipped: no {tool} on PATH, so not verified")
+                results[ext] = f"skipped: no {tool} on PATH"
+                continue
+            data = plain.read_bytes()
+            if tool == "xz":
+                packed = subprocess.run([exe, "-q", "-c", "--block-size=1MiB"], input=data, check=True, capture_output=True).stdout
+                how = "python tarfile, then xz --block-size=1MiB"
+            else:
+                # The zstd CLI writes one frame per input, so each 1 MiB of
+                # the tar is compressed alone and the frames are concatenated.
+                frames = [subprocess.run([exe, "-q", "-c", "--check"], input=data[i : i + (1 << 20)], check=True, capture_output=True).stdout for i in range(0, len(data), 1 << 20)]
+                packed = b"".join(frames)
+                how = f"python tarfile, then zstd --check per 1 MiB ({len(frames)} frames)"
+            archive.write_bytes(packed)
+            how += f" ({tool_version([exe, '--version']) or tool})"
+        r.notes.append(f"{ext} written by {how}")
+        results[ext] = volumes_flow(r, ext, [archive])
+    plain.unlink()
+    return {"files_generated": len(tree), "comparison": results}
+
 def drive_tar_links_and_stray_part(r: Run) -> dict:
     """A hard link made as a copy (the FAT32 and exFAT path) next to a file of
     another run's at its part name, then a `.tar.001` set with a stray part."""
@@ -1824,6 +1913,8 @@ DRIVERS = {
     "7z-solid-single-block": drive_7z_single_block,
     "rar-skip-damaged": drive_rar_skip_damaged,
     "tar-links-and-stray-part": drive_tar_links_and_stray_part,
+    "rar-extract": drive_rar_extract,
+    "tar-compressed-extract": drive_tar_compressed_extract,
 }
 
 
