@@ -81,11 +81,11 @@ A damaged `.tar.zst` stops with a message that names the problem and ends with w
 
 Archive features HatchZip cannot extract are refused before the archive is touched. Each message says which feature it is, and most say which tool extracts it instead:
 
-- A 7z archive compressed with a method this build does not decode: "this 7z archive uses the ... compression method, which this build does not decode. Nothing was modified".
+- A 7z archive compressed with a method this build does not decode: "this 7z archive uses the ... compression method, which this build does not decode. Nothing was modified; 7-Zip can extract it". For the Zstandard, Brotli, LZ4, LZ5 and Lizard methods the message names 7-Zip ZS instead.
 - A 7z archive with deletion records: "this 7z archive contains deletion records (anti-items), which HatchZip cannot extract. The archive was not modified; 7-Zip can extract it".
 - A sparse file in a tar archive: "'NAME' is a sparse file, which HatchZip cannot extract. The archive was not modified; GNU tar can extract it". In a `.tar.gz`, the message reads "'NAME' is a sparse file, which is not supported".
 - A `.tar.xz` with several xz streams one after another, a SHA-256 check or an unknown filter: the message names the feature and says it "is not supported".
-- A RAR archive with links: "RAR archives with links are not supported yet". A RAR file compressed with an old RAR version or encrypted with a method this build does not know: "this build of HatchZip cannot decode".
+- A RAR archive with hard links, junctions, file references, Windows links to an absolute path, or encrypted or split RAR 4 links: "RAR archives with those are not supported yet; other symbolic links are. The archive was not modified; WinRAR or unrar can extract it". A RAR file compressed with a RAR version or encrypted with a method this build does not know: "this build of HatchZip cannot decode", followed by "the latest WinRAR or unrar can extract it".
 
 Extract these archives with the tool the message names, or with the tool that created them.
 
