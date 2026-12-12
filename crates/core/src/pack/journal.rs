@@ -195,6 +195,12 @@ pub(super) struct Journal {
     /// the next write replaces the file whole.
     #[serde(skip)]
     log_end: Cell<Option<u64>>,
+    /// The load applied records from the log, which may not have reached
+    /// the disk: a run killed before an append's flush returned, or one
+    /// whose flush failed, leaves records a read finds and a power cut
+    /// loses. See [`Journal::make_durable`].
+    #[serde(skip)]
+    replayed: Cell<bool>,
 }
 
 pub(super) fn secs(t: Option<SystemTime>) -> Option<i64> {
@@ -292,6 +298,7 @@ impl Journal {
             adopted: false,
             extracted: false,
             log_end: Cell::new(None),
+            replayed: Cell::new(false),
         }
     }
 
@@ -307,11 +314,22 @@ impl Journal {
     /// the records appended to the old one.
     pub fn save(&self, path: &Path) -> Result<()> {
         self.log_end.set(None);
+        self.replayed.set(false);
         let mut bytes = serde_json::to_vec(self)?;
         bytes.push(b'\n');
         fsutil::write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))?;
         self.log_end.set(Some(bytes.len() as u64));
         fail_after_save(path)
+    }
+
+    /// Saves the journal whole if its load took anything from the log, so
+    /// that what it commits is on the disk before anything is removed on
+    /// its word. A record found by a read was not necessarily flushed.
+    pub fn make_durable(&self, path: &Path) -> Result<()> {
+        if self.replayed.get() {
+            self.save(path)?;
+        }
+        Ok(())
     }
 
     /// Writes to the journal on disk what this one holds past what it held
@@ -411,6 +429,7 @@ impl Journal {
             (_, Some(at)) => {
                 let end = journal.replay(&bytes, at + 1).map_err(unlike)?;
                 journal.log_end.set(Some(end as u64));
+                journal.replayed.set(end > at + 1);
             }
         }
         journal.version = VERSION;
@@ -485,6 +504,10 @@ impl Journal {
         }
         if let Some(k) = self.kept.iter().find(|k| !names.contains(k.name.as_str())) {
             return Err(format!("'{}' kept but not packed", k.name));
+        }
+        let mut kept = HashSet::new();
+        if let Some(k) = self.kept.iter().find(|k| !kept.insert(k.name.as_str())) {
+            return Err(format!("'{}' kept twice", k.name));
         }
         for f in &self.folders {
             if !inside(&f.name) {
@@ -617,6 +640,18 @@ mod tests {
                         why: String::new(),
                         same: false,
                     })
+                }),
+            ),
+            (
+                "kept twice",
+                Box::new(|j| {
+                    for _ in 0..2 {
+                        j.kept.push(Kept {
+                            name: "a.txt".into(),
+                            why: String::new(),
+                            same: false,
+                        })
+                    }
                 }),
             ),
             ("final length", Box::new(|j| j.done = true)),
