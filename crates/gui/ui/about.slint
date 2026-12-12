@@ -35,7 +35,9 @@ export component AboutWindow inherits Window {
             spacing: 10px;
             alignment: start;
 
-            HorizontalLayout {
+            FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
                 spacing: 14px;
                 alignment: start;
                 Image {
@@ -50,11 +52,13 @@ export component AboutWindow inherits Window {
                     alignment: center;
                     spacing: 2px;
                     Text {
+                        horizontal-alignment: Theme.text-lead;
                         text: "HatchZip";
                         font-size: Theme.title-size;
                         font-weight: 600;
                     }
                     Text {
+                        horizontal-alignment: Theme.text-lead;
                         text: @tr("Version {}", root.version);
                         color: Theme.muted;
                     }
@@ -63,14 +67,17 @@ export component AboutWindow inherits Window {
             // A little short of the padding: some Devanagari runs draw wider
             // than they are measured, and the last letters ran past the edge.
             HorizontalLayout {
-                padding-right: 8px;
+                padding-left: Theme.rtl ? 8px : 0;
+                padding-right: Theme.rtl ? 0 : 8px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required.");
                     wrap: word-wrap;
                     height: self.preferred-height;
                 }
             }
             Text {
+                horizontal-alignment: Theme.text-lead;
                 text: @tr("Licensed under MIT or Apache-2.0");
                 color: Theme.muted;
                 wrap: word-wrap;
@@ -91,7 +98,7 @@ export component AboutWindow inherits Window {
                     reject
                 }
                 HorizontalLayout {
-                    alignment: start;
+                    alignment: Theme.lead;
                     label := Text {
                         text: "github.com/xevrion/hatchzip";
                         color: Palette.accent-background;
@@ -119,7 +126,7 @@ export component AboutWindow inherits Window {
                 max-height: 110px;
             }
             HorizontalLayout {
-                alignment: end;
+                alignment: Theme.trail;
                 Button {
                     text: @tr("Close");
                     clicked => {

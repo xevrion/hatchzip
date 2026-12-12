@@ -340,6 +340,38 @@ fn bundled_hindi_and_english_fallback() {
                 );
             }
             settings.hide().unwrap();
+            preview.invoke_about();
+            let about = main_window::about_window().expect("About opens");
+            snapshot(
+                about.window(),
+                std::path::Path::new(&dir).join(format!("{language}-about.png")),
+            );
+            about.hide().unwrap();
+            // The pack screen for a small folder, then with removing chosen
+            // for the checkbox's warning.
+            let folder = dir_path.join("photos");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("one.txt"), b"hello").unwrap();
+            main_window::answer_folder_picker(move || Some(folder.clone()));
+            preview.invoke_pack_folder();
+            let weak = preview.as_weak();
+            wait_until("the pack plan", move || {
+                weak.upgrade().is_some_and(|w| {
+                    w.get_screen() == Screen::Pack
+                        && w.get_pack().phase == hatchzip_gui::PackPhase::Idle
+                })
+            });
+            for remove in [false, true] {
+                preview.set_pack_remove(remove);
+                snapshot(
+                    preview.window(),
+                    std::path::Path::new(&dir).join(format!(
+                        "{language}-pack{}.png",
+                        if remove { "-remove" } else { "" }
+                    )),
+                );
+            }
+            preview.set_pack_remove(false);
             preview.hide().unwrap();
             let (task, start) = hatchzip_gui::task_window::build(
                 hatchzip_gui::args::TaskArgs {
