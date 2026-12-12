@@ -2471,6 +2471,7 @@ impl App {
                             && !Arc::ptr_eq(&previous, &staged)
                         {
                             app.retained_copies.borrow_mut().push(previous);
+                            app.prune_retained_copies();
                         }
                     }
                     Err(error)
@@ -2490,6 +2491,16 @@ impl App {
         self.retained_copies
             .borrow_mut()
             .extend(self.open_copies.borrow_mut().drain().map(|(_, copy)| copy));
+        self.prune_retained_copies();
+    }
+
+    fn prune_retained_copies(&self) {
+        // A copy another thread still holds is about to go to a viewer.
+        open_entry::prune_retained(
+            &mut self.retained_copies.borrow_mut(),
+            |copy| copy.len(),
+            |copy| Arc::strong_count(copy) == 1 && copy.remove(),
+        );
     }
 
     fn close_previews(&self) {
