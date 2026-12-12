@@ -302,13 +302,24 @@ before their first launch: on macOS 15 and later, allow the app in System
 Settings > Privacy & Security; on macOS 14 and earlier, Control-click it in
 Applications and choose Open.
 
-The CLI and its man page are inside the app. To use them from a terminal:
+The CLI, its man page and its shell completions are inside the app. To use
+them from a terminal:
 
 ```sh
-sudo mkdir -p /usr/local/bin /usr/local/share/man/man1
-sudo ln -sf /Applications/HatchZip.app/Contents/MacOS/hatchzip /usr/local/bin/hatchzip
-sudo ln -sf /Applications/HatchZip.app/Contents/MacOS/hatchzip /usr/local/bin/hz
-sudo ln -sf /Applications/HatchZip.app/Contents/Resources/man/man1/hatchzip.1 /usr/local/share/man/man1/hatchzip.1
+app=/Applications/HatchZip.app/Contents
+sudo mkdir -p /usr/local/bin /usr/local/share/man/man1 /usr/local/share/zsh/site-functions
+sudo ln -sf "$app/MacOS/hatchzip" /usr/local/bin/hatchzip
+sudo ln -sf "$app/MacOS/hatchzip" /usr/local/bin/hz
+sudo ln -sf "$app/Resources/man/man1/hatchzip.1" /usr/local/share/man/man1/hatchzip.1
+sudo ln -sf "$app/Resources/man/man1/hatchzip.1" /usr/local/share/man/man1/hz.1
+# zsh, which looks in /usr/local/share/zsh/site-functions already
+sudo ln -sf "$app/Resources/completions/_hatchzip" /usr/local/share/zsh/site-functions/_hatchzip
+sudo ln -sf "$app/Resources/completions/_hz" /usr/local/share/zsh/site-functions/_hz
+# bash
+printf 'source %s\n' "$app/Resources/completions/hatchzip.bash" "$app/Resources/completions/hz.bash" >> ~/.bash_profile
+# fish
+mkdir -p ~/.config/fish/completions
+ln -sf "$app/Resources/completions/hatchzip.fish" "$app/Resources/completions/hz.fish" ~/.config/fish/completions/
 ```
 
 ## macOS: signing and notarization
