@@ -127,8 +127,11 @@ fn entry_name_of_256_bytes_is_refused_up_front() {
     files.insert(format!("game/{}", "e".repeat(256)), b"long".to_vec());
     let archive = zip_of(tmp.path(), "x.zip", &files);
     let err = refused_untouched(&archive);
+    // Each system words it its own way: "this file system" or "Windows".
     assert!(
-        err.contains("the name is longer than this file system allows"),
+        err.contains("the name is longer than")
+            && err.contains("allows")
+            && err.contains("not modified"),
         "{err}"
     );
     assert_no_side_files(&archive);
