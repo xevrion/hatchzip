@@ -660,3 +660,48 @@ fn an_incomplete_or_mixed_numbered_split_is_not_extracted() {
     assert_parts(&out, &mixed.iter().collect::<Vec<_>>());
     assert!(!out.join("mix").exists());
 }
+
+/// xz in 1 MiB blocks, so a nested file of several can be freed in place.
+fn xz_blocks(data: &[u8]) -> Vec<u8> {
+    use lzma_rust2::{XzOptions, XzWriter};
+    let mut opts = XzOptions::with_preset(0);
+    opts.set_block_size(std::num::NonZeroU64::new(1024 * 1024));
+    let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+    w.write_all(data).unwrap();
+    w.finish().unwrap()
+}
+
+/// A bare `.xz` is offered as whatever its stream holds, as `extract` opens
+/// it: one file, or a tar when the first header says so, even one whose
+/// first entry the tar parser refuses. A name that says tar must hold one.
+#[test]
+fn compressed_files_inside_are_offered_as_extract_opens_them() {
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let image = noise(3_000_000, 17);
+    let mut files = Files::new();
+    files.insert("backup/notes.txt".into(), b"in a tar".to_vec());
+    // Big enough for several blocks, so it is not refused in place.
+    files.insert("backup/big.bin".into(), noise(2_500_000, 18));
+    let tar = tar_bytes_of(&files);
+    let outer = zip_bytes(&[
+        ("disk.img.xz", &xz_blocks(&image)),
+        ("backup.xz", &xz_blocks(&tar)),
+        ("lying.tar.xz", &xz_blocks(&image)),
+    ]);
+    let archive = tmp.path().join("outer.zip");
+    fs::write(&archive, outer).unwrap();
+
+    assert_ok(&extract_nested(&archive, &out, &[]));
+    assert!(fs::read(out.join("disk.img.xz-extracted/disk.img")).unwrap() == image);
+    assert!(!out.join("disk.img.xz").exists());
+    assert_eq!(
+        fs::read(out.join("backup.xz-extracted/backup/notes.txt")).unwrap(),
+        b"in a tar"
+    );
+    assert!(!out.join("backup.xz").exists());
+    assert!(
+        out.join("lying.tar.xz").exists() && !out.join("lying").exists(),
+        "a .tar.xz that holds no tar is not offered"
+    );
+}

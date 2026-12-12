@@ -436,23 +436,6 @@ impl Solid {
     }
 }
 
-/// Whether the zstd stream opens with a tar header, reading only as far as
-/// the first one. Used to tell a plain `.zst` of one file from a compressed
-/// tar before either is offered.
-pub(crate) fn holds_tar(storage: &Arc<Storage>) -> Result<bool> {
-    let solid = Solid::new(storage.clone(), None)?;
-    let mut feed = ZstdFeed::new(storage.clone(), solid.frames.clone(), 0, 0);
-    let mut first = [0u8; 512];
-    let mut n = 0;
-    while n < first.len() {
-        match feed.fill(&mut first[n..])? {
-            0 => break,
-            k => n += k,
-        }
-    }
-    Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
-}
-
 /// Up to `max` bytes from the start of the decoded stream, each frame's
 /// checksum verified as it completes. What tells a tar from one compressed
 /// file; see `super::sniff`.
