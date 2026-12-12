@@ -101,7 +101,9 @@ export struct TaskView {
     saved: string,
 }
 
-component Row inherits HorizontalLayout {
+// A grid, not a row, so a right-to-left language can swap the columns: a
+// FlexboxLayout turned at run time can't hold the wrapped label.
+component Row inherits GridLayout {
     in property <string> label;
     in property <string> value;
     in property <bool> strong;
@@ -109,8 +111,11 @@ component Row inherits HorizontalLayout {
     in property <bool> bad;
     // The plan is from before a run that has since finished.
     in property <bool> stale;
-    spacing: 12px;
+    spacing-horizontal: 12px;
     Text {
+        row: 0;
+        col: Theme.rtl ? 1 : 0;
+        horizontal-alignment: Theme.text-lead;
         text: root.label;
         color: Theme.muted;
         horizontal-stretch: 1;
@@ -120,8 +125,10 @@ component Row inherits HorizontalLayout {
         height: self.preferred-height;
     }
     Text {
+        row: 0;
+        col: Theme.rtl ? 0 : 1;
         text: root.value;
-        horizontal-alignment: right;
+        horizontal-alignment: Theme.text-trail;
         font-weight: root.strong ? 600 : 400;
         color: root.bad ? Theme.danger : root.stale ? Theme.muted : Palette.foreground;
     }
@@ -130,6 +137,7 @@ component Row inherits HorizontalLayout {
 // The one-line answer of a plan, shared by the space panel and the small
 // task window.
 export component SpaceVerdict inherits Text {
+    horizontal-alignment: Theme.text-lead;
     in property <PlanView> plan;
     in property <bool> stale;
     text: root.plan.refusal != "" ? root.plan.refusal : root.plan.fits ? @tr("Sufficient disk space") : @tr("Insufficient disk space. {} more is required.", root.plan.short);
@@ -149,6 +157,7 @@ export component SpaceNotes inherits VerticalLayout {
     spacing: 2px;
 
     if root.plan.note-in-place != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("Removing the archive during extraction requires only {}.", root.plan.note-in-place);
         wrap: word-wrap;
         height: self.preferred-height;
@@ -156,6 +165,7 @@ export component SpaceNotes inherits VerticalLayout {
         font-size: Theme.small-size;
     }
     if root.plan.note-keep: Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("There is also enough space to keep the archive.");
         wrap: word-wrap;
         height: self.preferred-height;
@@ -163,6 +173,7 @@ export component SpaceNotes inherits VerticalLayout {
         font-size: Theme.small-size;
     }
     if root.plan.note-solid: Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("Most of the required space is one solid block, which can only be released after it is fully extracted.");
         wrap: word-wrap;
         height: self.preferred-height;
@@ -170,6 +181,7 @@ export component SpaceNotes inherits VerticalLayout {
         font-size: Theme.small-size;
     }
     if root.plan.note-other-drive: Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("The destination is on another drive, so removing the archive does not free space there.");
         wrap: word-wrap;
         height: self.preferred-height;
@@ -177,6 +189,7 @@ export component SpaceNotes inherits VerticalLayout {
         font-size: Theme.small-size;
     }
     if root.plan.note-kept-whole: Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes.");
         wrap: word-wrap;
         height: self.preferred-height;
@@ -199,12 +212,15 @@ export component SpacePanel inherits VerticalLayout {
     // A section label like the tree's column headers, so the verdict under
     // it reads as the heading.
     Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("Disk space");
         color: Theme.muted;
         font-size: Theme.small-size;
         font-weight: 600;
     }
-    if !root.plan.ready: HorizontalLayout {
+    if !root.plan.ready: FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
         alignment: start;
         spacing: 8px;
         Spinner {
@@ -213,6 +229,7 @@ export component SpacePanel inherits VerticalLayout {
             height: 16px;
         }
         Text {
+            horizontal-alignment: Theme.text-lead;
             text: @tr("Calculating…");
             color: Theme.muted;
             vertical-alignment: center;
@@ -283,9 +300,13 @@ export component Progress inherits VerticalLayout {
         accessible-value-minimum: 0;
         accessible-value-maximum: 100;
     }
-    HorizontalLayout {
+    FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
+        alignment: stretch;
         spacing: 12px;
         Text {
+            horizontal-alignment: Theme.text-lead;
             text: root.task.amounts;
             horizontal-stretch: 1;
             overflow: elide;
@@ -293,10 +314,11 @@ export component Progress inherits VerticalLayout {
         Text {
             text: root.task.rate;
             color: Theme.muted;
-            horizontal-alignment: right;
+            horizontal-alignment: Theme.text-trail;
         }
     }
     if root.task.archive-left != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.task.archive-left;
         color: Theme.muted;
         font-size: Theme.small-size;
@@ -312,12 +334,14 @@ export component Outcome inherits VerticalLayout {
     alignment: center;
     spacing: 4px;
     Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.task.warning == "" ? root.task.message : @tr("{} {}.", root.task.message, root.task.warning);
         wrap: word-wrap;
         height: self.preferred-height;
         color: root.task.phase == Phase.failed || root.task.phase == Phase.no-space ? Theme.danger : Palette.foreground;
     }
     if root.task.reason != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.task.reason;
         wrap: word-wrap;
         height: self.preferred-height;
@@ -325,12 +349,14 @@ export component Outcome inherits VerticalLayout {
         font-size: Theme.small-size;
     }
     if root.task.damaged-offer: Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.task.damaged-note;
         wrap: word-wrap;
         height: self.preferred-height;
         font-size: Theme.small-size;
     }
     if root.task.damaged-summary != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.task.damaged-summary;
         wrap: word-wrap;
         height: self.preferred-height;
@@ -342,6 +368,7 @@ export component Outcome inherits VerticalLayout {
         height: min(damaged-lines.preferred-height, 110px);
         content-height: damaged-lines.preferred-height;
         damaged-lines := Text {
+            horizontal-alignment: Theme.text-lead;
             width: parent.width - 14px;
             text: root.task.damaged-list;
             wrap: word-wrap;
@@ -349,6 +376,7 @@ export component Outcome inherits VerticalLayout {
         }
     }
     if root.task.damaged-where != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.task.damaged-where;
         wrap: word-wrap;
         height: self.preferred-height;
@@ -357,16 +385,20 @@ export component Outcome inherits VerticalLayout {
     }
     // One quiet line, never a dialog: it opens the sponsor page only when
     // clicked, and Hide takes it away.
-    if root.task.phase == Phase.done && root.task.saved != "": HorizontalLayout {
+    if root.task.phase == Phase.done && root.task.saved != "": FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
         spacing: 8px;
         alignment: start;
         Text {
+            horizontal-alignment: Theme.text-lead;
             text: @tr("HatchZip saved you {}.", root.task.saved);
             color: Theme.muted;
             font-size: Theme.small-size;
             vertical-alignment: center;
         }
         Text {
+            horizontal-alignment: Theme.text-lead;
             // A link that opens the sponsor page in the browser.
             text: @tr("Support HatchZip");
             color: Palette.accent-background;
@@ -385,6 +417,7 @@ export component Outcome inherits VerticalLayout {
             }
         }
         Text {
+            horizontal-alignment: Theme.text-lead;
             // Hides the support line.
             text: @tr("Hide");
             color: Theme.muted;
@@ -405,7 +438,9 @@ export component Outcome inherits VerticalLayout {
     }
 }
 
-export component Busy inherits HorizontalLayout {
+export component Busy inherits FlexboxLayout {
+    flex-direction: Theme.flow;
+    flex-wrap: no-wrap;
     in property <string> text;
     alignment: start;
     spacing: 8px;
@@ -415,13 +450,14 @@ export component Busy inherits HorizontalLayout {
         height: 16px;
     }
     Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.text;
         color: Theme.muted;
         vertical-alignment: center;
     }
 }
 
-export component TaskButtons inherits HorizontalLayout {
+export component TaskButtons inherits FlexboxLayout {
     in property <TaskView> task;
     // The task window offers Close; the main window has its own way out.
     in property <bool> closable;
@@ -441,6 +477,8 @@ export component TaskButtons inherits HorizontalLayout {
     // to confirm; nothing else is offered until they answer.
     property <bool> asking: false;
 
+    flex-direction: Theme.flow;
+    flex-wrap: no-wrap;
     alignment: end;
     spacing: 8px;
 
@@ -581,11 +619,13 @@ export component PasswordPrompt inherits Rectangle {
                 padding: Theme.gutter;
                 spacing: 10px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Password required");
                     font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Enter the password for {}.", root.name);
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -598,10 +638,13 @@ export component PasswordPrompt inherits Rectangle {
                     }
                 }
                 if root.wrong: Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Incorrect password.");
                     color: Theme.danger;
                 }
-                HorizontalLayout {
+                FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
                     alignment: end;
                     spacing: 8px;
                     Button {
@@ -684,15 +727,18 @@ export component ReplacePrompt inherits Rectangle {
                 padding: Theme.gutter;
                 spacing: 8px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Replace or skip files");
                     font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: root.text;
                     wrap: word-wrap;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: root.note;
                     color: Theme.muted;
                     font-size: Theme.small-size;
@@ -702,7 +748,9 @@ export component ReplacePrompt inherits Rectangle {
                     text: root.rest;
                     checked <=> root.for-rest;
                 }
-                HorizontalLayout {
+                FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
                     alignment: end;
                     spacing: 8px;
                     Button {

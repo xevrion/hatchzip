@@ -302,8 +302,10 @@ fn bundled_hindi_and_english_fallback() {
     );
     window.hide().unwrap();
     if let Some(dir) = std::env::var_os("HATCHZIP_TRANSLATION_SHOTS") {
-        for language in ["en", "hi"] {
-            slint::select_bundled_translation(language).unwrap();
+        // Arabic is drawn right to left: `locale::select` sets the layout
+        // direction each window picks up when it is built.
+        for language in ["en", "hi", "ar"] {
+            hatchzip_gui::locale::select(Some(language));
             let preview = main_window::build(
                 Some(dir_path.join("sample.zip")),
                 &drops,
@@ -325,7 +327,40 @@ fn bundled_hindi_and_english_fallback() {
                     std::path::Path::new(&dir).join(format!("{language}-{tag}.png")),
                 );
             }
+            preview.invoke_open_settings();
+            let settings = main_window::settings_window().expect("Settings opens");
+            settings
+                .window()
+                .set_size(slint::LogicalSize::new(720.0, 520.0));
+            for section in [0, 1] {
+                settings.set_section(section);
+                snapshot(
+                    settings.window(),
+                    std::path::Path::new(&dir).join(format!("{language}-settings-{section}.png")),
+                );
+            }
+            settings.hide().unwrap();
             preview.hide().unwrap();
+            let (task, start) = hatchzip_gui::task_window::build(
+                hatchzip_gui::args::TaskArgs {
+                    kind: hatchzip_gui::args::TaskKind::Test,
+                    archives: vec![dir_path.join("sample.zip")],
+                    keep_archive: false,
+                },
+                Settings::default(),
+            )
+            .unwrap();
+            start();
+            let weak = task.as_weak();
+            wait_until("the test in the task window", move || {
+                weak.upgrade()
+                    .is_some_and(|w| w.get_task().phase == hatchzip_gui::Phase::Done)
+            });
+            snapshot(
+                task.window(),
+                std::path::Path::new(&dir).join(format!("{language}-task.png")),
+            );
+            task.hide().unwrap();
         }
     }
     // GB is deliberately absent from the catalog and falls back to English.

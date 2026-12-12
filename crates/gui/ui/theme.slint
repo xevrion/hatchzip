@@ -52,6 +52,18 @@ export global Theme {
     // needs an edge between it and the content.
     in property <bool> menu-edge;
     out property <length> small-size: 12px + script-boost;
+    // Set from Rust for a right-to-left language (`locale::style`). Slint has
+    // no layout direction, so the rows whose order means something are
+    // FlexboxLayouts that run in `flow`, and the rest align to `lead` or
+    // `trail` instead of start and end. Text set in one of these rows takes
+    // `text-lead` or `text-trail`, since a Latin file name starts on the left
+    // even in an Arabic window.
+    in property <bool> rtl;
+    out property <FlexboxLayoutDirection> flow: rtl ? FlexboxLayoutDirection.row-reverse : FlexboxLayoutDirection.row;
+    out property <LayoutAlignment> lead: rtl ? LayoutAlignment.end : LayoutAlignment.start;
+    out property <LayoutAlignment> trail: rtl ? LayoutAlignment.start : LayoutAlignment.end;
+    out property <TextHorizontalAlignment> text-lead: rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.start;
+    out property <TextHorizontalAlignment> text-trail: rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
 }
 
 export component Line inherits Rectangle {

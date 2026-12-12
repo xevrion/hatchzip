@@ -130,6 +130,20 @@ pub fn style(theme: crate::Theme<'_>) {
     theme.set_font_family(crate::platform::font_family(&language).into());
     theme.set_script_boost(if language == "hi" { 1.0 } else { 0.0 });
     theme.set_menu_edge(crate::platform::IN_WINDOW_MENU);
+    theme.set_rtl(is_rtl(&language));
+}
+
+/// Whether a language is written right to left, which mirrors the windows.
+/// Takes a folder name (`ar`) or a locale (`ar-EG`, `fa_IR.UTF-8`).
+pub fn is_rtl(language: &str) -> bool {
+    let code = language
+        .split(['_', '-', '.', '@'])
+        .next()
+        .unwrap_or_default();
+    matches!(
+        code.to_ascii_lowercase().as_str(),
+        "ar" | "fa" | "he" | "ur" | "ps" | "sd" | "ug" | "yi" | "ckb" | "dv"
+    )
 }
 
 #[cfg(test)]
@@ -247,6 +261,19 @@ mod tests {
         assert_eq!(first(&["sv-FI"]), "sv");
         assert_eq!(first(&["hi-IN"]), "hi");
         assert_eq!(first(&["hi_IN.UTF-8"]), "hi");
+    }
+
+    #[test]
+    fn arabic_is_right_to_left_and_the_rest_are_not() {
+        for l in ["ar", "ar-EG", "ar_EG.UTF-8", "AR"] {
+            assert!(is_rtl(l), "{l}");
+        }
+        for l in ["", "en", "es", "hi", "ru", "sv", "tr", "zh_CN", "arn"] {
+            assert!(!is_rtl(l), "{l}");
+        }
+        for language in LANGUAGES {
+            assert_eq!(is_rtl(language), *language == "ar", "{language}");
+        }
     }
 
     #[test]
