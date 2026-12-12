@@ -45,6 +45,10 @@ pub enum Loss {
     Name(&'static str),
     /// Something is already at the entry's path, which is never replaced.
     Exists,
+    /// A part file is at the entry's path plus `.hatchzip-part`, most likely
+    /// left by a salvage that was stopped while writing it. Salvage never
+    /// removes it: it cannot tell it from someone else's file.
+    PartLeft(PathBuf),
     /// Bytes that are not an entry header, skipped to the next one found.
     Unreadable {
         len: u64,
@@ -65,6 +69,10 @@ impl Loss {
             Loss::Exists => "something is already at its path in the output folder, and \
                              salvage never replaces anything"
                 .into(),
+            Loss::PartLeft(part) => format!(
+                "a part file left by an interrupted salvage is at {}: delete it and run again",
+                part.display()
+            ),
             Loss::Unreadable { len } => {
                 format!("{len} bytes that are not an entry header were skipped")
             }
@@ -95,6 +103,10 @@ pub struct Salvaged {
     pub files: u64,
     pub bytes: u64,
     pub folders: u64,
+    /// Files already in the output folder with the entry's size and CRC-32,
+    /// as an earlier salvage into it left them. Not written again, and not
+    /// lost.
+    pub already: u64,
     pub lost: Vec<Lost>,
     /// Whether the scan ended at the central directory, so every entry the
     /// archive was written with was looked at. When it did not, entries
@@ -162,6 +174,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         files: 0,
         bytes: 0,
         folders: 0,
+        already: 0,
         lost: Vec::new(),
         index_reached: false,
         archive_len: len,
@@ -266,6 +279,9 @@ enum Next {
 /// What becomes of an entry's data.
 enum Dest {
     File(PathBuf),
+    /// A file is already at the path: the entry was salvaged before if it
+    /// has the same size and CRC-32.
+    Present(PathBuf),
     Folder(PathBuf),
     Drop(Loss),
 }
@@ -337,16 +353,16 @@ fn salvage_one(
                 .map(Path::to_path_buf);
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
             match platform::create_new_no_follow(&part) {
-                Ok(f) => Some((part, f, made)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                Ok(f) => Ok(Some((part, f, made))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(part),
                 Err(e) => return Err(e).with_context(|| format!("creating {}", part.display())),
             }
         }
-        _ => None,
+        _ => Ok(None),
     };
-    let dest = match (dest, &part) {
-        (Dest::File(_), None) => Dest::Drop(Loss::Exists),
-        (d, _) => d,
+    let (dest, part) = match (dest, part) {
+        (Dest::File(_), Err(left)) => (Dest::Drop(Loss::PartLeft(left)), None),
+        (d, part) => (d, part.unwrap_or(None)),
     };
     let mut part = part;
     let drop_part = |part: &mut Option<(PathBuf, File, Option<PathBuf>)>| {
@@ -363,15 +379,15 @@ fn salvage_one(
             return Err(e);
         }
     };
-    let (next, failed, size) = match result {
-        Ok((end, size)) => (Next::At(end), None, size),
+    let (next, failed, size, crc) = match result {
+        Ok((end, size, crc)) => (Next::At(end), None, size, crc),
         Err(Fail { why, end }) => {
             let next = match (&why, end) {
                 (Loss::Cut, _) => Next::Stop,
                 (_, Some(end)) => Next::At(end),
                 (_, None) => Next::Search,
             };
-            (next, Some(why), 0)
+            (next, Some(why), 0, 0)
         }
     };
 
@@ -381,6 +397,13 @@ fn salvage_one(
             lose(done, why);
         }
         (Dest::Drop(why), None) => lose(done, why),
+        (Dest::Present(path), None) => {
+            if same_file_there(&path, size, crc)? {
+                done.already += 1;
+            } else {
+                lose(done, Loss::Exists);
+            }
+        }
         (Dest::Folder(path), None) => {
             if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
                 lose(done, Loss::Exists);
@@ -420,6 +443,29 @@ fn salvage_one(
         }
     }
     Ok(next)
+}
+
+/// Whether the regular file at `path` has `size` bytes whose CRC-32 is
+/// `crc`: the entry, as an earlier salvage into this folder wrote it.
+fn same_file_there(path: &Path, size: u64, crc: u32) -> Result<bool> {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size) {
+        return Ok(false);
+    }
+    let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut hash = crc32fast::Hasher::new();
+    let mut buf = vec![0; CHUNK];
+    let mut read = 0u64;
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        hash.update(&buf[..n]);
+        read += n as u64;
+    }
+    Ok(read == size && hash.finalize() == crc)
 }
 
 /// Removes a part file, and the folders up to `made` that were created for
@@ -474,10 +520,11 @@ fn destination(h: &Header, out: &Path) -> Dest {
     if folder {
         return Dest::Folder(path);
     }
-    if fs::symlink_metadata(&path).is_ok() {
-        return Dest::Drop(Loss::Exists);
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => Dest::Present(path),
+        Ok(_) => Dest::Drop(Loss::Exists),
+        Err(_) => Dest::File(path),
     }
-    Dest::File(path)
 }
 
 /// An entry that could not be salvaged, and where its data ends if known.
@@ -487,14 +534,15 @@ struct Fail {
 }
 
 /// Decodes `h`'s data into `sink`, checking its CRC-32 and sizes. Returns
-/// where the next header should start and the entry's size. The outer error
+/// where the next header should start, the entry's size and its CRC-32.
+/// The outer error
 /// is a failed read or write, which stops the run.
 fn decode(
     src: &mut Source,
     h: &Header,
     sized: bool,
     sink: Option<&File>,
-) -> Result<Result<(u64, u64), Fail>> {
+) -> Result<Result<(u64, u64, u32), Fail>> {
     let got = match (h.method, sized) {
         (0, true) => stored(src, h.data_start, h.csize, sink)?,
         (0, false) => return stored_to_descriptor(src, h, sink),
@@ -551,7 +599,7 @@ fn decode(
             end: Some(next),
         }));
     }
-    Ok(Ok((next, got.usize)))
+    Ok(Ok((next, got.usize, got.crc)))
 }
 
 /// What came out of an entry's data.
@@ -606,7 +654,7 @@ fn stored_to_descriptor(
     src: &mut Source,
     h: &Header,
     sink: Option<&File>,
-) -> Result<Result<(u64, u64), Fail>> {
+) -> Result<Result<(u64, u64, u32), Fail>> {
     const AHEAD: usize = 24;
     let start = h.data_start;
     let mut crc = crc32fast::Hasher::new();
@@ -633,7 +681,7 @@ fn stored_to_descriptor(
             };
             let fields = &buf[i + 4..n];
             if let Some(len) = descriptor_fields(fields, &got, h.zip64) {
-                return Ok(Ok((start + size + 4 + len as u64, size)));
+                return Ok(Ok((start + size + 4 + len as u64, size, got.crc)));
             }
             if sized_only.is_none()
                 && let Some(stored) = u32_at(fields, 0)

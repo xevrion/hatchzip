@@ -88,6 +88,8 @@ The scan starts at the first local header (offset 0, or the first plausible one 
 | Encrypted (ZipCrypto or AES) | Skipped and listed; no password is asked |
 | Another method (bzip2, zstd, LZMA, Deflate64, PPMd and so on) | Skipped and listed; the scan goes on after its compressed size, or by signature when the size is unknown |
 | A name outside the output folder, one the system cannot create, a path through a link, or a path already taken | Skipped and listed; nothing in the output folder is replaced |
+| A regular file already at the path with the entry's size and CRC-32 | Counted as already there, as a second salvage into the same folder finds its own files; not written again and not listed |
+| A `<name>.hatchzip-part` at the path, left by a salvage that was stopped (salvage has no Ctrl+C handler) | Skipped and listed with the part file's path, to delete before running again; never removed by salvage |
 | Damaged data | Listed. The next header is after the entry's known end, or found by searching for the next plausible local header signature (a known method, a version up to 6.3, a name) |
 | Bytes that are not a header | Listed as damaged bytes, up to the next plausible header |
 | The file ends inside an entry | Listed, and the scan ends |
@@ -96,7 +98,7 @@ Names are decoded as UTF-8 when flag bit 11 says so, from Info-ZIP's Unicode pat
 
 A searched-for header can be a false one inside an entry's data. It is checked like any other, so it is listed as damaged or cut and never written unless its data and CRC-32 check out. Salvage reads the one file it is given; it does not join `.zip.001` sets or native split parts.
 
-`crates/cli/tests/salvage.rs` cuts archives inside a header, inside stored and deflated data, at an entry's end, right after the last entry, inside the central directory and inside the end record; cuts streamed archives (every entry with a data descriptor, a stored entry whose data holds a false descriptor signature, ZIP64 entries) inside each entry's data and descriptor; damages one entry's data, and one header's signature, in the middle with and without the index; and checks names with `../`, an AES entry, an output file that is already there, and that the archive's bytes are unchanged after every run.
+`crates/cli/tests/salvage.rs` cuts archives inside a header, inside stored and deflated data, at an entry's end, right after the last entry, inside the central directory and inside the end record; cuts streamed archives (every entry with a data descriptor, a stored entry whose data holds a false descriptor signature, ZIP64 entries) inside each entry's data and descriptor; damages one entry's data, and one header's signature, in the middle with and without the index; and checks names with `../`, an AES entry, an output file that is already there (with other bytes, and as an earlier salvage left it), a part file left behind, and that the archive's bytes are unchanged after every run.
 
 ## 7z solid blocks
 
