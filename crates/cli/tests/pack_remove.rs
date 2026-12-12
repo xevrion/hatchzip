@@ -706,8 +706,9 @@ fn killed_in_the_middle_of_a_record() {
         assert_packed(&t, &format!("pack-torn-record#{after}"));
     }
     // One file a batch: the torn append is the batch's only record, so the
-    // journal commits only the batches before it, and the resume appends
-    // over the torn bytes before it removes anything.
+    // journal commits only the batches before it. With none committed
+    // (`after` 0) the resume appends over the torn bytes; with some, it
+    // first saves the journal whole, which drops them.
     for (after, whole) in [(0, 0), (1, 1), (4, 4)] {
         let t = tree();
         let out = pack(
