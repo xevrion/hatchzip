@@ -564,12 +564,18 @@ mod tests {
         let out = tmp.path();
         fs::create_dir(out.join("sub")).unwrap();
         stage_dir(&out.join("sub"), out).unwrap();
+        // Unix opens the folder to flush it, so a missing one fails and is
+        // named. Windows flushes no folders (names are made durable by the
+        // file and rename flushes), so there it has nothing to fail on.
         let gone = out.join("gone");
-        let e = stage_dir(&gone, out).unwrap_err();
-        assert!(
-            format!("{e:#}").contains(&format!("syncing directory {}", gone.display())),
-            "{e:#}"
-        );
+        match stage_dir(&gone, out) {
+            Err(e) => assert!(
+                format!("{e:#}").contains(&format!("syncing directory {}", gone.display())),
+                "{e:#}"
+            ),
+            Ok(()) if cfg!(unix) => panic!("a missing folder was flushed"),
+            Ok(()) => {}
+        }
     }
 
     /// Each file has its own temporary file, so writing the journal leaves
