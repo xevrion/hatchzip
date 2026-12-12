@@ -2253,6 +2253,12 @@ fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<
             count(done.already, "file was", "files were")
         );
     }
+    if done.links > 0 {
+        say!(
+            "Made {} the archive's index records.",
+            count(done.links, "symbolic link", "symbolic links")
+        );
+    }
     if !done.lost.is_empty() {
         eprintln!(
             "{ERROR}{} could not be salvaged:{ERROR:#}",
