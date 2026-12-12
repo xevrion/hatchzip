@@ -326,19 +326,20 @@ fn a_missing_part_stops_the_run_before_anything_is_touched() {
 }
 
 /// A part missing from the middle of a numbered set in one folder is named,
-/// with exit 1, rather than reported as a set cut short (7z) or one with no
-/// index to salvage (ZIP, exit 4).
+/// with exit 1, rather than reported as a set cut short (7z, tar) or one
+/// with no index to salvage (ZIP, exit 4).
 #[test]
 fn a_part_missing_from_the_middle_is_named() {
     let tmp = TempDir::new().unwrap();
     type Make = fn(&Path) -> PathBuf;
-    let sets: [(Make, usize, &str); 2] = [
+    let sets: [(Make, usize, &str); 3] = [
         (
             |d| sevenz_of(d, "game.7z", &files(), true),
             9,
             "game.7z.005",
         ),
         (|d| zip_of(d, "game.zip", &files()), 5, "game.zip.003"),
+        (|d| tar_of(d, "game.tar", &files()), 5, "game.tar.003"),
     ];
     for (i, (make, parts, gone)) in sets.into_iter().enumerate() {
         let dir = tmp.path().join(i.to_string());
