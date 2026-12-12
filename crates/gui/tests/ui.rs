@@ -1042,13 +1042,6 @@ fn type_text(ui: &MainWindow, text: &str) {
     }
 }
 
-fn press(ui: &MainWindow, key: Key) {
-    ui.window()
-        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
-    ui.window()
-        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
-}
-
 /// Ctrl+F, which Slint reads as Cmd+F on macOS.
 fn find_shortcut(ui: &MainWindow) {
     ui.window().dispatch_event(WindowEvent::KeyPressed {
@@ -1088,6 +1081,7 @@ fn filter_flow(scheme: ColorScheme, tag: &str) {
         click_control(&ui, "Verify archive before extracting");
     }
     find_shortcut(&ui);
+    assert_eq!(focused(&ui), "Filter by name");
     type_text(&ui, "LEVEL0");
     assert_eq!(ui.get_filter_text(), "LEVEL0");
     let mut expected = vec!["Northwind".to_string(), "Northwind/data".to_string()];
@@ -1125,6 +1119,18 @@ fn filter_flow(scheme: ColorScheme, tag: &str) {
     shot(ui.window(), &format!("{tag}-24-filter-none"));
     press(&ui, Key::Escape);
     assert_eq!(row_names(&ui), all);
+    // Escape in the box only cleared it; with the box empty, the next one
+    // goes back to the list, where Escape empties the selection.
+    assert_eq!(ui.get_selection_count(), 1);
+    press(&ui, Key::Escape);
+    assert_eq!(focused(&ui), "entry list");
+    assert_eq!(ui.get_selection_count(), 1);
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_selection_count(), 0, "Escape on the list empties it");
+    // README.txt chosen again, for the extraction below.
+    click_control(&ui, "Northwind/README.txt");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
 
     // The main button under a filter extracts only the rows shown, keeping
     // the archive although "Remove the archive during extraction" is on.
@@ -3138,6 +3144,7 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Test",
             "Extract",
             "Settings",
+            "Filter by name",
         ],
         "every Tab stop has a name, and Extract is one"
     );
