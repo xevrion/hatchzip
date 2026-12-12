@@ -30,6 +30,10 @@ pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Resu
     Ok(())
 }
 
+/// Characters an entry name can't hold here. Only `/` and NUL are special,
+/// and the path is already split on `/`, so `notes: 2024.txt` is a plain name.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &[];
+
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Files;
 

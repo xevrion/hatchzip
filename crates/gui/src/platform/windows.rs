@@ -95,6 +95,11 @@ pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
     })
 }
 
+/// Characters an entry name can't hold here. `:` would name an alternate data
+/// stream of the file before it (the same trick `mark_of_web` uses on
+/// purpose), and the rest are refused by the file system.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &['<', '>', ':', '"', '|', '?', '*'];
+
 fn copy_download_mark_to(
     mark: io::Result<impl Read>,
     write_mark: impl FnOnce(Vec<u8>) -> io::Result<()>,
