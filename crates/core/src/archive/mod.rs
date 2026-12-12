@@ -1045,20 +1045,21 @@ fn surfaced(head: Result<Vec<u8>>, name: &str) -> Result<Vec<u8>> {
     })
 }
 
-/// How much of an xz or zstd stream [`compressed_tar`] looks at: more than
-/// the 10240 bytes GNU tar and bsdtar write as an empty archive.
-const HEAD: usize = 64 * 1024 + 1;
+/// How much of a compressed stream [`compressed_tar`] looks at: the first
+/// tar header block.
+const HEAD: usize = 512;
 
 /// Whether an xz or zstd stream whose name does not say holds a tar, from
 /// the first [`HEAD`] bytes it decodes to: one file otherwise, a disk
 /// image or a dump. Only what a tar header looks like decides, never
 /// whether the tar parser takes it: a tar whose first entry the parser
 /// refuses (a sparse file, an oversized header) must be refused as a tar,
-/// not extracted as one file and deleted. An empty tar is all zeros, so a
-/// stream of whole zero blocks that ends within the head is one too; a
-/// longer run of zeros is the start of a disk image (an ISO begins with
-/// 32 KiB of them). A stream that can't be read this far goes the tar way,
-/// as every xz and zstd stream did before, and its open says what is wrong.
+/// not extracted as one file and deleted. A stream of zeros is one file
+/// under a bare name, even one as short as an empty tar: taken as a tar it
+/// would extract nothing and the file and its length would be gone. A tar
+/// name still opens an empty tar as one. A stream that can't be read this
+/// far goes the tar way, as every xz and zstd stream did before, and its
+/// open says what is wrong.
 fn compressed_tar(head: Result<Vec<u8>>) -> bool {
     head.map_or(true, |head| looks_like_tar(&head))
 }
@@ -1066,11 +1067,7 @@ fn compressed_tar(head: Result<Vec<u8>>) -> bool {
 /// [`compressed_tar`]'s answer for a head that was read whole.
 fn looks_like_tar(head: &[u8]) -> bool {
     let ustar = head.len() >= 263 && &head[257..262] == b"ustar";
-    let empty = head.len() >= 1024
-        && head.len() < HEAD
-        && head.len().is_multiple_of(512)
-        && head.iter().all(|b| *b == 0);
-    ustar || tar_header_adds_up(head) || empty
+    ustar || tar_header_adds_up(head)
 }
 
 /// The format `name` promises when the signatures already looked for are not
@@ -1473,6 +1470,9 @@ pub fn parts_in_one_folder(primary: &Path, format: &str) -> anyhow::Error {
 /// The format `path` holds if its name claims an archive format and its
 /// signature agrees. Both matter: `.jar`, `.docx`, `.pk3` and `.apk` are
 /// ZIPs, and `.ova` and `.gem` are tars, and none of them should be offered.
+/// Nor is a bare `.xz`, `.zst`, `.gz` or `.bz2`, which `extract` opens as
+/// one file: those are mostly logs, man pages and web assets, and gzip may
+/// not write one again byte for byte once an in-place run removed it.
 ///
 /// A `.z01` that starts like the first segment of a native split ZIP is
 /// [`SPLIT_ZIP`]. That says nothing about the rest of the set, which
@@ -1482,19 +1482,7 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
     }
     let expected = named_format(path)?;
-    let found = detect(path)?;
-    // A bare `.xz` or `.zst` is opened as whatever its stream holds, a tar
-    // or one file, as `extract` opens it. A name that says tar must hold one.
-    let either = |raw: &str, tar: &str| expected == raw && found == tar;
-    if found == expected
-        || either(tarxz::RAW, tarxz::NAME)
-        || either(tarzst::RAW, tarzst::NAME)
-        || either(targz::RAW, targz::NAME)
-        || either(tarbz2::RAW, tarbz2::NAME)
-    {
-        return Some(found);
-    }
-    None
+    (detect(path)? == expected).then_some(expected)
 }
 
 /// The archive format the name of `path` claims, the first part of a
@@ -1528,14 +1516,6 @@ pub fn named_format(path: &Path) -> Option<&'static str> {
         tarbz2::NAME
     } else if name.ends_with(".rar") {
         RAR
-    } else if name.ends_with(".xz") {
-        tarxz::RAW
-    } else if name.ends_with(".gz") {
-        targz::RAW
-    } else if name.ends_with(".bz2") {
-        tarbz2::RAW
-    } else if [".zst", ".zstd"].iter().any(|e| name.ends_with(e)) {
-        tarzst::RAW
     } else {
         return None;
     };

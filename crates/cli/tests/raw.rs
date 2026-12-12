@@ -305,10 +305,30 @@ fn blocks_or_frames_without_a_check_are_refused_in_place() {
     }
 }
 
+/// A file of zeros as short as an empty tar is still one file under a bare
+/// name: its zeros are extracted, so neither it nor its length is lost.
+#[test]
+fn a_short_file_of_zeros_is_extracted_as_a_file() {
+    for codec in CODECS {
+        let tmp = TempDir::new().unwrap();
+        let ext = codec.format();
+        let archive = tmp.path().join(format!("blank.img.{ext}"));
+        fs::write(&archive, codec.compress(&[0u8; 4096], usize::MAX, true)).unwrap();
+        let out = tmp.path().join("out");
+        // One block or frame is kept by xz and zstd, so keep it for all.
+        assert_ok(&keep(&archive, &out));
+        assert_eq!(
+            fs::read(out.join("blank.img")).unwrap(),
+            [0u8; 4096],
+            "{codec:?}"
+        );
+    }
+}
+
 /// An empty file has nothing to free, so even one block extracts in place.
 #[test]
 fn an_empty_file_extracts_in_place() {
-    for codec in [Codec::Xz, Codec::ZstdSized] {
+    for codec in [Codec::Xz, Codec::ZstdSized, Codec::Gz, Codec::Bz2] {
         let tmp = TempDir::new().unwrap();
         let archive = tmp.path().join(codec.name());
         fs::write(&archive, codec.compress(b"", usize::MAX, true)).unwrap();
@@ -452,7 +472,7 @@ fn runs_survive_a_crash_at_every_step_of_a_point() {
 #[test]
 fn crashing_again_and_again_is_harmless() {
     let data = image();
-    for codec in [Codec::Xz, Codec::Zstd] {
+    for codec in [Codec::Xz, Codec::Zstd, Codec::Gz, Codec::Bz2] {
         let tmp = TempDir::new().unwrap();
         let archive = codec.build(tmp.path(), &data);
         let out = tmp.path().join("out");
@@ -597,11 +617,12 @@ fn a_tar_whose_first_entry_is_refused_stays_a_tar() {
     }
 }
 
-/// An empty tar is all zeros, and an old tar has no `ustar` mark: both are
-/// still tars under a bare name. A long run of zeros is the start of a disk
-/// image, an ISO's 32 KiB of them for one, and is one file.
+/// An old tar has no `ustar` mark and is still a tar under a bare name. An
+/// empty tar is nothing but zeros, so under a bare name it is one file of
+/// zeros, which loses nothing; under a tar name it is a tar. Zeros before
+/// data, as an ISO starts, are one file.
 #[test]
-fn empty_and_old_tars_are_tars_and_zeros_then_data_are_one_file() {
+fn old_tars_are_tars_and_zeros_are_one_file_unless_named_tar() {
     let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
     let mut b = tar::Builder::new(Vec::new());
     let mut h = tar::Header::new_old();
@@ -617,7 +638,7 @@ fn empty_and_old_tars_are_tars_and_zeros_then_data_are_one_file() {
         let tar_name = tar_name.as_str();
         let tmp = TempDir::new().unwrap();
         for (what, data, expected) in [
-            ("empty", &empty, tar_name),
+            ("empty", &empty, raw_name),
             ("old", &old, tar_name),
             ("iso", &iso, raw_name),
         ] {
@@ -625,6 +646,9 @@ fn empty_and_old_tars_are_tars_and_zeros_then_data_are_one_file() {
             fs::write(&archive, codec.compress(data, CHUNK, true)).unwrap();
             assert_eq!(format_of(&archive), expected, "{codec:?} {what}");
         }
+        let named = tmp.path().join(format!("empty.{tar_name}"));
+        fs::write(&named, codec.compress(&empty, CHUNK, true)).unwrap();
+        assert_eq!(format_of(&named), tar_name, "{codec:?} named empty tar");
     }
 }
 

@@ -255,7 +255,7 @@ pub enum Command {
             its own folder next to it. One level only: archives inside those are not scanned. \
             A split set counts once, by its first volume, and only names with an archive \
             extension are considered, so a .jar or a .docx is left alone. A bare .xz, .zst, .gz or \
-            .bz2 is extracted as whatever it holds, a tar or one file.\n\n\
+            .bz2 is left alone; a .tar.xz and the like must hold a tar.\n\n\
             With --sha256, the archive is read once in full before anything is modified, and \
             the run stops with nothing changed if its SHA-256 differs from the one given, \
             which usually means a partial or different download. For a single file it is the \
