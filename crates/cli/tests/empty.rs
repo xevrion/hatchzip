@@ -215,9 +215,9 @@ cases! {
     tarbz2_empty: tarbz2, "tar.bz2", EMPTY;
     tarbz2_zero_file: tarbz2, "tar.bz2", ZERO_FILE;
     tarbz2_folders: tarbz2, "tar.bz2", FOLDERS;
-    tarxz_empty: tarxz, "tar.xz", EMPTY, "empty single-block tar.xz refused in place; fix after #472";
-    tarxz_zero_file: tarxz, "tar.xz", ZERO_FILE, "empty single-block tar.xz refused in place; fix after #472";
-    tarxz_folders: tarxz, "tar.xz", FOLDERS, "empty single-block tar.xz refused in place; fix after #472";
+    tarxz_empty: tarxz, "tar.xz", EMPTY;
+    tarxz_zero_file: tarxz, "tar.xz", ZERO_FILE;
+    tarxz_folders: tarxz, "tar.xz", FOLDERS;
     tarzst_empty: tarzst, "tar.zst", EMPTY;
     tarzst_zero_file: tarzst, "tar.zst", ZERO_FILE;
     tarzst_folders: tarzst, "tar.zst", FOLDERS;

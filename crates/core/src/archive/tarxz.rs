@@ -263,9 +263,10 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
         })
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
+    let empty = items.iter().all(|i| i.size == 0);
     Ok(Opened {
         name: NAME,
-        format: Box::new(TarXz { solid }),
+        format: Box::new(TarXz { solid, empty }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.
         units: vec![Unit {
@@ -281,6 +282,9 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
 
 struct TarXz {
     solid: Solid,
+    /// No entry carries data, only folders and 0-byte files, so a single
+    /// block frees nothing because there is nothing to free.
+    empty: bool,
 }
 
 impl Format for TarXz {
@@ -297,6 +301,7 @@ impl Format for TarXz {
         let whole = stream.blocks.len() < 2;
         let unchecked = stream.check == Check::None;
         Some(match (whole, unchecked) {
+            (true, false) if self.empty => return None,
             (true, true) => String::from(
                 "the archive's whole tar is inside one xz block and its blocks carry no \
                  check, so nothing of it can be freed as it is extracted",
@@ -905,6 +910,55 @@ mod tests {
         let xz = parse("t1");
         assert!(xz.streams[0].blocks.len() < 2);
         policy(&xz).unwrap();
+    }
+
+    /// One checked block holding `tar`, as `xz -T1` writes it.
+    fn opened_tar(tar: &[u8]) -> (tempfile::TempDir, super::super::Opened) {
+        let mut w =
+            lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(6)).unwrap();
+        std::io::Write::write_all(&mut w, tar).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.xz");
+        std::fs::write(&path, w.finish().unwrap()).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let opened = open(&storage, None).unwrap();
+        (dir, opened)
+    }
+
+    #[test]
+    fn a_single_block_with_no_file_data_is_extracted_in_place() {
+        let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_size(0);
+        h.set_mode(0o755);
+        b.append_data(&mut h, "folder/", std::io::empty()).unwrap();
+        let mut h = tar::Header::new_ustar();
+        h.set_size(0);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "folder/zero", std::io::empty())
+            .unwrap();
+        let folders = b.into_inner().unwrap();
+
+        for (name, tar, count) in [("empty", empty, 0), ("folders", folders, 2)] {
+            let (_dir, o) = opened_tar(&tar);
+            assert_eq!(o.units[0].items.len(), count, "{name}");
+            assert_eq!(
+                o.format.refuses_in_place(),
+                None,
+                "{name}: nothing to free is nothing to refuse"
+            );
+        }
+
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_size(1);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "one", &b"x"[..]).unwrap();
+        let (_dir, o) = opened_tar(&b.into_inner().unwrap());
+        let why = o.format.refuses_in_place().expect("one byte is file data");
+        assert!(why.contains("one xz block"), "got: {why}");
     }
 
     #[test]
