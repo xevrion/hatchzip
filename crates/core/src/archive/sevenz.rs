@@ -152,8 +152,10 @@ pub fn open(
             // data: the file is cut short, or a set is missing its later parts.
             // Matched by sevenz-rust2's own words; should they change, this is
             // read as damage instead, and the app asks for no part.
+            // Damage, so front ends report it as such (exit 4); the engine
+            // and the app still read it as cut short to ask for a later part.
             Error::Other(ref m) if m == NEXT_HEADER_OUT_OF_RANGE => {
-                anyhow::Error::new(super::CutShort(cut_short()))
+                super::Damaged(anyhow::Error::new(super::CutShort(cut_short()))).into()
             }
             Error::BadSignature(_) | Error::UnsupportedVersion { .. } => anyhow!(unreadable(&e)),
             // sevenz-rust2 0.24.2 refuses a block with no packed stream while
@@ -2001,6 +2003,7 @@ mod tests {
         let whole = fixture("dense");
         let e = refusal(&whole[..whole.len() / 2]);
         assert!(super::super::reads_cut_short(&e), "{e:#}");
+        assert!(e.is::<super::super::Damaged>(), "{e:#}");
         let e = format!("{e:#}");
         assert!(
             e.contains(
