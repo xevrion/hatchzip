@@ -147,16 +147,16 @@ class ExtractionService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
-        if (a == null) return builder.setContentTitle("HatchZip").build()
+        if (a == null) return builder.setContentTitle(getString(R.string.app_name)).build()
         val p = a.progress
         return builder
             .setContentTitle(a.run.displayName)
-            .setContentText("${formatPercent(p.fraction)}, ${formatBytes(p.bytesDone)} of ${formatBytes(p.bytesTotal)}")
+            .setContentText(getString(R.string.progress_bytes, formatPercent(p.fraction), formatBytes(p.bytesDone), formatBytes(p.bytesTotal)))
             .setProgress(1000, (p.fraction * 1000).toInt(), p.bytesTotal <= 0)
             .addAction(
                 Notification.Action.Builder(
                     null,
-                    "Pause",
+                    getString(R.string.action_pause),
                     PendingIntent.getService(
                         this,
                         0,
@@ -200,9 +200,9 @@ class ExtractionService : Service() {
          */
         fun showEnd(context: Context, a: ActiveRun) {
             val text = when (a.progress.state) {
-                RunState.Finished -> "Finished"
-                RunState.Paused -> "Paused. Open HatchZip to continue."
-                RunState.Failed -> a.progress.error?.message ?: "Stopped"
+                RunState.Finished -> context.getString(R.string.progress_finished)
+                RunState.Paused -> context.getString(R.string.notification_paused)
+                RunState.Failed -> a.progress.error?.message ?: context.getString(R.string.progress_stopped)
                 RunState.Running -> return
             }
             ensureChannel(context)
@@ -225,8 +225,8 @@ class ExtractionService : Service() {
 
         private fun ensureChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL) != null) return
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Extraction", NotificationManager.IMPORTANCE_LOW))
+            // Also for an existing channel: it renames it after a language change.
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
         }
     }
 }

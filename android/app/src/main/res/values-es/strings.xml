@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="home_intro">Extrae un archivo en su sitio: se reduce a medida que salen los ficheros, así que solo se necesita espacio para los ficheros.</string>
+    <string name="home_pick">Elegir un archivo</string>
+    <string name="home_about">Acerca de</string>
+    <string name="home_unfinished">Sin terminar</string>
+    <string name="run_out">%1$s de %2$s extraídos (%3$s)</string>
+    <string name="action_continue">Continuar</string>
+    <string name="action_restore">Restaurar</string>
+    <string name="check_title">Comprobar</string>
+    <string name="check_nothing_changed">No se ha cambiado nada.</string>
+    <string name="action_back">Atrás</string>
+    <string name="check_size">Tamaño</string>
+    <string name="check_output">Destino</string>
+    <string name="check_needed">Espacio necesario</string>
+    <string name="check_free">Disponible</string>
+    <string name="check_refused_names">Android rechaza estos nombres, así que no se ha cambiado nada:</string>
+    <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
+    <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
+    <string name="action_extract">Extraer</string>
+    <string name="check_fits">Cabe</string>
+    <string name="check_needs_more">Faltan %1$s</string>
+    <string name="check_cannot">No se puede extraer</string>
+    <string name="progress_title">Extrayendo</string>
+    <string name="progress_bytes">%1$s, %2$s de %3$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d de %2$d fichero</item>
+        <item quantity="many">%1$d de %2$d ficheros</item>
+        <item quantity="other">%1$d de %2$d ficheros</item>
+    </plurals>
+    <string name="progress_freed">%1$s liberados</string>
+    <string name="progress_into">En %1$s</string>
+    <string name="action_pausing">Pausando</string>
+    <string name="action_pause">Pausar</string>
+    <string name="progress_paused">En pausa. Continúa desde la pantalla de inicio. Si desinstalas la aplicación ahora, se perderá el registro de esta extracción.</string>
+    <string name="action_done">Hecho</string>
+    <string name="progress_finished">Terminado</string>
+    <string name="progress_stopped">Detenido</string>
+    <string name="progress_failed_hint">Lo que ya se ha extraído se conserva. Continúa o restaura el archivo desde la pantalla de inicio.</string>
+    <string name="notification_paused">En pausa. Abre HatchZip para continuar.</string>
+    <string name="notification_channel">Extracción</string>
+    <string name="about_title">Acerca de</string>
+    <string name="about_version">Versión %1$s</string>
+    <string name="about_summary">Extrae archivos en su sitio.</string>
+    <string name="about_permissions">Sin permiso de internet ni permiso de almacenamiento.</string>
+    <string name="about_license">Con licencia MIT o Apache-2.0.</string>
+    <string name="about_thanks">Agradecimientos</string>
+    <string name="about_credits">Hatch, una adaptación no oficial de HatchZip para Android creada por %1$s, demostró pronto que el motor funciona en Android. %1$s también hizo en dos teléfonos las pruebas de almacenamiento en las que se basa esta aplicación.</string>
+    <string name="about_licenses">Licencias de código abierto</string>
+    <string name="about_licenses_intro">La aplicación incluye estas bibliotecas, cada una con la licencia indicada.</string>
+    <string name="about_rust">Crates de Rust</string>
+    <string name="about_android_libs">Bibliotecas de Android y Kotlin</string>
+    <string name="about_license_texts">Textos de las licencias</string>
+</resources>

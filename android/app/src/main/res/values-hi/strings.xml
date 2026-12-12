@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="home_intro">आर्काइव को उसी जगह एक्सट्रैक्ट करें: फ़ाइलें निकलने के साथ यह छोटा होता जाता है, इसलिए केवल फ़ाइलों के लिए जगह चाहिए।</string>
+    <string name="home_pick">आर्काइव चुनें</string>
+    <string name="home_about">जानकारी</string>
+    <string name="home_unfinished">अधूरे</string>
+    <string name="run_out">%2$s में से %1$s निकल चुका है (%3$s)</string>
+    <string name="action_continue">जारी रखें</string>
+    <string name="action_restore">पुनर्स्थापित करें</string>
+    <string name="check_title">जाँच</string>
+    <string name="check_nothing_changed">कुछ भी नहीं बदला गया।</string>
+    <string name="action_back">वापस</string>
+    <string name="check_size">आकार</string>
+    <string name="check_output">गंतव्य</string>
+    <string name="check_needed">ज़रूरी जगह</string>
+    <string name="check_free">उपलब्ध</string>
+    <string name="check_refused_names">Android इन नामों को स्वीकार नहीं करता, इसलिए कुछ भी नहीं बदला गया:</string>
+    <string name="check_solid_block">इस आर्काइव का एक बड़ा ब्लॉक पूरी तरह एक्सट्रैक्ट होने के बाद ही खाली हो सकता है।</string>
+    <string name="check_kept_whole">यह आर्काइव अंत तक पूरा रहता है।</string>
+    <string name="action_extract">एक्सट्रैक्ट करें</string>
+    <string name="check_fits">जगह पर्याप्त है</string>
+    <string name="check_needs_more">%1$s और चाहिए</string>
+    <string name="check_cannot">एक्सट्रैक्ट नहीं किया जा सकता</string>
+    <string name="progress_title">एक्सट्रैक्ट हो रहा है</string>
+    <string name="progress_bytes">%1$s, %3$s में से %2$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%2$d में से %1$d फ़ाइल</item>
+        <item quantity="other">%2$d में से %1$d फ़ाइलें</item>
+    </plurals>
+    <string name="progress_freed">%1$s खाली हुआ</string>
+    <string name="progress_into">%1$s में</string>
+    <string name="action_pausing">रोका जा रहा है</string>
+    <string name="action_pause">रोकें</string>
+    <string name="progress_paused">रुका हुआ है। इसे शुरुआती स्क्रीन से जारी रखें। अभी ऐप अनइंस्टॉल करने पर इस एक्सट्रैक्शन का रिकॉर्ड खो जाएगा।</string>
+    <string name="action_done">हो गया</string>
+    <string name="progress_finished">पूरा हुआ</string>
+    <string name="progress_stopped">रुक गया</string>
+    <string name="progress_failed_hint">जो पहले ही निकल चुका है, वह रखा जाता है। शुरुआती स्क्रीन से एक्सट्रैक्शन जारी रखें या आर्काइव पुनर्स्थापित करें।</string>
+    <string name="notification_paused">रुका हुआ है। जारी रखने के लिए HatchZip खोलें।</string>
+    <string name="notification_channel">एक्सट्रैक्शन</string>
+    <string name="about_title">जानकारी</string>
+    <string name="about_version">संस्करण %1$s</string>
+    <string name="about_summary">आर्काइव को उसी जगह एक्सट्रैक्ट करता है।</string>
+    <string name="about_permissions">न इंटरनेट की अनुमति, न स्टोरेज की अनुमति।</string>
+    <string name="about_license">MIT या Apache-2.0 लाइसेंस के तहत उपलब्ध।</string>
+    <string name="about_thanks">आभार</string>
+    <string name="about_credits">%1$s के बनाए HatchZip के अनौपचारिक Android पोर्ट Hatch ने शुरू में ही दिखा दिया कि इंजन Android पर चलता है। %1$s ने दो फ़ोनों पर वे स्टोरेज जाँचें भी चलाईं जिन पर यह ऐप आधारित है।</string>
+    <string name="about_licenses">ओपन-सोर्स लाइसेंस</string>
+    <string name="about_licenses_intro">इस ऐप में ये लाइब्रेरी शामिल हैं, हर एक अपने साथ दिखाए गए लाइसेंस के तहत।</string>
+    <string name="about_rust">Rust क्रेट</string>
+    <string name="about_android_libs">Android और Kotlin लाइब्रेरी</string>
+    <string name="about_license_texts">लाइसेंस के पूरे पाठ</string>
+</resources>

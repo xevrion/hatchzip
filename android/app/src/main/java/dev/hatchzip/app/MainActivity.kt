@@ -26,6 +26,7 @@ import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HatchZipTheme
 import dev.hatchzip.app.ui.HomeScreen
 import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.LicenseTextsScreen
 import dev.hatchzip.app.ui.ProgressScreen
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
@@ -61,6 +62,8 @@ private sealed interface Screen {
     data object Home : Screen
 
     data object About : Screen
+
+    data object LicenseTexts : Screen
 
     data class Check(val picked: PickedArchive) : Screen
 
@@ -148,7 +151,8 @@ private fun App(app: HatchZipApp, version: String) {
                 onMessageShown = homeVm::messageShown,
             )
         }
-        Screen.About -> AboutScreen(version, onBack = nav::pop)
+        Screen.About -> AboutScreen(version, onLicenseTexts = { nav.push(Screen.LicenseTexts) }, onBack = nav::pop)
+        Screen.LicenseTexts -> LicenseTextsScreen()
         is Screen.Check -> {
             val vm: CheckViewModel = viewModel(top) {
                 CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs)

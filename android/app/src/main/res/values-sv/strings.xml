@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="home_intro">Packa upp ett arkiv på plats: det krymper medan filerna kommer ut, så det behövs bara utrymme för filerna.</string>
+    <string name="home_pick">Välj ett arkiv</string>
+    <string name="home_about">Om</string>
+    <string name="home_unfinished">Inte klara</string>
+    <string name="run_out">%1$s av %2$s uppackat (%3$s)</string>
+    <string name="action_continue">Fortsätt</string>
+    <string name="action_restore">Återställ</string>
+    <string name="check_title">Kontroll</string>
+    <string name="check_nothing_changed">Inget har ändrats.</string>
+    <string name="action_back">Tillbaka</string>
+    <string name="check_size">Storlek</string>
+    <string name="check_output">Mål</string>
+    <string name="check_needed">Utrymme som behövs</string>
+    <string name="check_free">Tillgängligt</string>
+    <string name="check_refused_names">Android tillåter inte de här namnen, så inget har ändrats:</string>
+    <string name="check_solid_block">Ett stort block i det här arkivet kan frigöras först när hela blocket har packats upp.</string>
+    <string name="check_kept_whole">Det här arkivet förblir helt till slutet.</string>
+    <string name="action_extract">Packa upp</string>
+    <string name="check_fits">Får plats</string>
+    <string name="check_needs_more">Behöver %1$s till</string>
+    <string name="check_cannot">Kan inte packas upp</string>
+    <string name="progress_title">Packar upp</string>
+    <string name="progress_bytes">%1$s, %2$s av %3$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d av %2$d fil</item>
+        <item quantity="other">%1$d av %2$d filer</item>
+    </plurals>
+    <string name="progress_freed">%1$s frigjort</string>
+    <string name="progress_into">Till %1$s</string>
+    <string name="action_pausing">Pausar</string>
+    <string name="action_pause">Pausa</string>
+    <string name="progress_paused">Pausad. Fortsätt från startskärmen. Om du avinstallerar appen nu försvinner uppgifterna om den här uppackningen.</string>
+    <string name="action_done">Klar</string>
+    <string name="progress_finished">Klart</string>
+    <string name="progress_stopped">Stoppad</string>
+    <string name="progress_failed_hint">Det som redan har packats upp behålls. Fortsätt eller återställ arkivet från startskärmen.</string>
+    <string name="notification_paused">Pausad. Öppna HatchZip för att fortsätta.</string>
+    <string name="notification_channel">Uppackning</string>
+    <string name="about_title">Om</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_summary">Packar upp arkiv på plats.</string>
+    <string name="about_permissions">Ingen internetbehörighet, ingen lagringsbehörighet.</string>
+    <string name="about_license">Licensierat under MIT eller Apache-2.0.</string>
+    <string name="about_thanks">Tack</string>
+    <string name="about_credits">Hatch, en inofficiell Android-version av HatchZip av %1$s, visade tidigt att motorn fungerar på Android. %1$s körde också de lagringstester på två telefoner som den här appen bygger på.</string>
+    <string name="about_licenses">Licenser för öppen källkod</string>
+    <string name="about_licenses_intro">Appen innehåller de här biblioteken, vart och ett under licensen som anges.</string>
+    <string name="about_rust">Rust-crates</string>
+    <string name="about_android_libs">Android- och Kotlin-bibliotek</string>
+    <string name="about_license_texts">Licenstexter</string>
+</resources>
