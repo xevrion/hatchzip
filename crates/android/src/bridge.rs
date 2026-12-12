@@ -571,13 +571,23 @@ impl Bridge {
             .find(|a| a.uri == record.uri)
             .cloned();
         match open {
-            Some(archive) => {
-                core(hatchzip_core::restore::restore_held(
-                    &archive.file,
-                    Path::new(&record.name),
-                    &paths,
-                ))?;
-            }
+            Some(archive) => match hatchzip_core::restore::restore_held(
+                &archive.file,
+                Path::new(&record.name),
+                &paths,
+            ) {
+                Ok(_) => {}
+                // Refused, not failed: the document at that URI is no longer
+                // the file the run began on (replaced or edited), and nothing
+                // will hand that file over again. A run that kept its archive
+                // never touched it, so dropping the progress loses nothing,
+                // where refusing would leave the run listed, holding its
+                // grant, for good.
+                Err(e) if record.keep && BridgeError::from_core(&e).kind == ErrorKind::Refused => {
+                    core(session::discard_held(&paths))?;
+                }
+                Err(e) => return Err(BridgeError::from_core(&e)),
+            },
             None if record.keep => {
                 core(session::discard_held(&paths))?;
             }

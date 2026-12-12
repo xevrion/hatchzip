@@ -472,3 +472,26 @@ fn in_place_is_off_for_now() {
     }
     assert_extracted(&out, &files);
 }
+
+/// A kept run whose document changed is forgotten, not stuck: the identity
+/// check refuses the file handed over, and since the run never touched its
+/// archive, dropping the progress loses nothing.
+#[test]
+fn a_kept_run_whose_document_changed_is_forgotten() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("changed");
+    let (opened, run) = start_and_pause(&s, "changed.zip", &out, false);
+    s.bridge.release(opened.handle);
+    // Edited at the same URI: no longer the file the run began on.
+    let mut f = OpenOptions::new().append(true).open(&s.archive).unwrap();
+    f.write_all(b"appended by another app").unwrap();
+    drop(f);
+    let again = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "changed.zip", false)
+        .unwrap();
+    s.bridge.restore(&run).unwrap();
+    assert!(s.bridge.list_runs().is_empty());
+    assert!(!s.bridge.run_dir(&run).exists());
+    s.bridge.release(again.handle);
+}
