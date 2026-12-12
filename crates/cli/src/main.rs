@@ -1923,11 +1923,26 @@ fn existing_files(n: usize) -> String {
 /// uses for the archive's copies.
 fn keeping_both(n: usize) -> String {
     format!(
-        "{} will be kept, and the archive's {} added beside {} as name (2).ext",
+        "{} will be kept, and the archive's {} added beside {} under a new name such as \
+         name (2).ext",
         existing_files(n),
         if n == 1 { "copy" } else { "copies" },
         if n == 1 { "it" } else { "them" },
     )
+}
+
+/// Where `--keep-both` put the archive's copies, by the names they got.
+fn report_beside(beside: &[hatchzip_core::replace::Beside], output: &Path) {
+    for b in beside.iter().take(10) {
+        say!(
+            "The archive's copy of {} was saved as {}.",
+            shown_path(&output.join(&b.entry)),
+            shown_path(&output.join(&b.beside))
+        );
+    }
+    if beside.len() > 10 {
+        say!("and {} more", beside.len() - 10);
+    }
 }
 
 fn already_exist(n: usize) -> String {
@@ -2793,6 +2808,7 @@ fn extract(
                     shown_path(&journal.output)
                 );
             }
+            report_beside(&done.beside, &journal.output);
             return Ok(Ended::Extracted {
                 output: journal.output,
                 written: Vec::new(),
@@ -2802,6 +2818,11 @@ fn extract(
         }
         State::Resume(mut job, mut journal) => {
             skip_sha256_note(opts, Some(&job.storage));
+            // As on a fresh run: the files the person kept are put back at
+            // these paths, so --nested must not take them for extracted ones.
+            if let Some(r) = &journal.replace {
+                kept.extend(r.keep.iter().chain(&r.both).cloned());
+            }
             let keep = session::keeps_archive(&journal, opts.keep)?;
             if journal.only.is_some() && opts.only.is_none() {
                 say!(
@@ -3036,9 +3057,13 @@ fn extract(
                     shown_path(&output)
                 );
             }
+            report_beside(&done.beside, &output);
+            // The archive's copies renamed beside the person's files were
+            // written by this run under names the archive doesn't list.
             let written = candidates
                 .into_iter()
                 .filter(|p| !kept.contains(p))
+                .chain(done.beside.iter().map(|b| b.beside.clone()))
                 .filter_map(|p| std::path::absolute(output.join(p)).ok())
                 .collect();
             Ok(Ended::Extracted {

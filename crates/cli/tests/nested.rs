@@ -179,6 +179,58 @@ fn a_skipped_file_is_not_extracted() {
     assert_eq!(fs::read(out.join("first.zip")).unwrap(), user);
 }
 
+/// With `--keep-both`, the archive's copy of a nested archive is renamed
+/// beside the person's file at its path. That copy is one this run wrote,
+/// so it is extracted under its new name; the person's file is not, and the
+/// summary names the name the copy really got.
+#[test]
+fn keep_both_nested_extracts_the_archives_copy() {
+    for taken in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let user = zip_bytes(&[("user.txt", b"mine")]);
+        fs::write(out.join("inner.zip"), &user).unwrap();
+        let older = zip_bytes(&[("older.txt", b"older")]);
+        if taken {
+            fs::write(out.join("inner (2).zip"), &older).unwrap();
+        }
+        let copy = if taken { "inner (3)" } else { "inner (2)" };
+
+        let inner = zip_bytes(&[("a.txt", b"from the archive")]);
+        let outer = zip_bytes(&[("inner.zip", &inner), ("x.txt", b"x")]);
+        let archive = tmp.path().join("outer.zip");
+        fs::write(&archive, outer).unwrap();
+
+        let run = extract_nested(&archive, &out, &["--keep-both"]);
+        assert_ok(&run);
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            !said.contains("No archives among the extracted files"),
+            "{said}"
+        );
+        let note = format!(
+            "The archive's copy of {} was saved as {}.",
+            out.join("inner.zip").display(),
+            out.join(format!("{copy}.zip")).display()
+        );
+        assert!(said.contains(&note), "{taken}: {said}");
+        assert_eq!(
+            fs::read(out.join(copy).join("a.txt")).unwrap(),
+            b"from the archive"
+        );
+        assert!(!out.join(format!("{copy}.zip")).exists(), "{taken}");
+        // The person's archives stay as they were, and are not extracted.
+        assert_eq!(fs::read(out.join("inner.zip")).unwrap(), user);
+        assert!(!out.join("inner").exists());
+        if taken {
+            assert_eq!(fs::read(out.join("inner (2).zip")).unwrap(), older);
+            assert!(!out.join("inner (2)").exists());
+        }
+        assert_eq!(fs::read(out.join("x.txt")).unwrap(), b"x");
+    }
+}
+
 /// A `.zip` this run wrote next to the person's own `.z01` names a split set
 /// whose first part is theirs. Extracting it in place would remove their
 /// file, so it is not offered.

@@ -3132,12 +3132,20 @@ pub struct Finished {
     /// ([`DAMAGED_LIST`]). `None` with entries in `damaged` means it could
     /// not be written, which `warning` then says.
     pub list: Option<PathBuf>,
+    /// The archive's copies that were renamed to sit beside a file of the
+    /// person's at their path ("Keep both").
+    pub beside: Vec<replace::Beside>,
 }
 
 impl Finished {
     /// Called once everything else is done and before the journal goes, so
     /// a run stopped in between writes the list again.
-    fn of(journal: &Journal, warning: Option<String>, out: &Path) -> Self {
+    fn of(
+        journal: &Journal,
+        warning: Option<String>,
+        out: &Path,
+        beside: Vec<replace::Beside>,
+    ) -> Self {
         let (list, failed) = match write_damaged_list(journal, out) {
             Ok(list) => (list, None),
             // Every file is safe by now, so this stops nothing.
@@ -3156,6 +3164,7 @@ impl Finished {
             warning,
             damaged: journal.damaged.clone(),
             list,
+            beside,
         }
     }
 
@@ -4912,11 +4921,11 @@ impl Run<'_> {
     }
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
-        make_links_and_settle(&mut self.journal, &self.paths, out)?;
+        let beside = make_links_and_settle(&mut self.journal, &self.paths, out)?;
         // Last, since every file, link and put-back file changes its
         // folder's time.
         let warning = set_folders(&self.journal, &self.paths, out)?;
-        let done = Finished::of(&self.journal, warning, out);
+        let done = Finished::of(&self.journal, warning, out, beside);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
             self.paths.remove()?;
@@ -5772,9 +5781,9 @@ fn finish_orphaned_with(
     } else {
         None
     };
-    make_links_and_settle(journal, paths, &out)?;
+    let beside = make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
-    let done = Finished::of(journal, warning, &out);
+    let done = Finished::of(journal, warning, &out, beside);
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
@@ -5825,9 +5834,13 @@ fn finish_orphaned_with(
 /// got past them. With folders still to set, the journal then says only
 /// they are left, so a resume never makes a link again inside a folder
 /// whose mode no longer lets it.
-fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
+fn make_links_and_settle(
+    journal: &mut Journal,
+    paths: &Paths,
+    out: &Path,
+) -> Result<Vec<replace::Beside>> {
     if journal.folders_left {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if journal.shared {
         let links = make_way_for_links(journal, paths, out)?;
@@ -5853,8 +5866,9 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
     }
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
+    let mut beside = Vec::new();
     if let Some(r) = &journal.replace {
-        replace::settle(out, r, journal.shared)?;
+        beside = replace::settle(out, r, journal.shared)?;
         if journal.shared {
             replace::remove_emptied(out)?;
         } else {
@@ -5865,7 +5879,7 @@ fn make_links_and_settle(journal: &mut Journal, paths: &Paths, out: &Path) -> Re
         journal.folders_left = true;
         journal.save(paths)?;
     }
-    Ok(())
+    Ok(beside)
 }
 
 /// Sets the saved folders' permissions and times. The journal stays until
@@ -7543,6 +7557,7 @@ mod tests {
             warning: warning.map(String::from),
             damaged,
             list: None,
+            beside: Vec::new(),
         };
         assert_eq!(done(Vec::new(), None).notice(), None);
         assert_eq!(done(Vec::new(), Some("w")).notice().as_deref(), Some("w"));
