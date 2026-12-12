@@ -219,7 +219,11 @@ jobs:
           Check $same 'the archive up to committed_len is byte for byte the original'
           $list = & $hz list $zip 2>&1 | Out-String
           "  hatchzip list exit code $LASTEXITCODE"
-          Check ($list -match [regex]::Escape($eicarName)) "hatchzip list shows $eicarName"
+          $lines = @($list -split "`r?`n")
+          $lines | Select-Object -First 3
+          $lines | Where-Object { $_ -match 'eicar' }
+          $lines | Select-Object -Last 3
+          Check ($list -match 'eicar[\\/]eicar\.com') "hatchzip list shows $eicarName"
 
           '=== 3. every other file is intact'
           $extracted = @{}
