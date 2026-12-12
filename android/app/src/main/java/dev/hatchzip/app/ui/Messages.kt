@@ -66,7 +66,7 @@ fun Message.Text.resolve(res: Resources): String =
  * The whole message as one string, for a snackbar, a notification or a
  * screen: the translated text, then the English on its own line.
  */
-fun Message.text(res: Resources): String = lines({ resolve(res) }, { res.getString(it) }).joinToString("\n")
+fun Message.text(res: Resources): String = lines({ it.resolve(res) }, { res.getString(it) }).joinToString("\n")
 
 /** The lines of a message, top to bottom; [text] and [string] look up the resources. */
 internal fun Message.lines(text: (Message.Text) -> String, string: (Int) -> String): List<String> = when (this) {
