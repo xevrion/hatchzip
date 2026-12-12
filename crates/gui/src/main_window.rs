@@ -682,6 +682,15 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
     }
 }
 
+/// How many rows "Extract selected…" takes, under the tree.
+fn show_chosen(ui: &MainWindow, count: usize) {
+    ui.set_selection_count(plural_count(count));
+    ui.set_selection_text(
+        ui.global::<Messages>()
+            .invoke_selection_count(text::count(count).into(), plural_count(count)),
+    );
+}
+
 fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_navigate_entry(move |row, right| {
@@ -710,12 +719,14 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
             (Some(tree), Ok(index)) => tree.choose(index, mode),
             _ => return,
         };
-        let ui = a.ui();
-        ui.set_selection_count(plural_count(count));
-        ui.set_selection_text(
-            ui.global::<Messages>()
-                .invoke_selection_count(text::count(count).into(), plural_count(count)),
-        );
+        show_chosen(&a.ui(), count);
+    });
+    let a = app.clone();
+    ui.on_filter_entries(move |query| {
+        let Some(count) = a.entries.borrow().as_ref().map(|tree| tree.filter(&query)) else {
+            return;
+        };
+        show_chosen(&a.ui(), count);
     });
     let a = app.clone();
     ui.on_drag_entries(move |row| a.drag_out(row));
@@ -893,6 +904,9 @@ impl App {
             });
         // Opening the same archive again, after a run, needn't ask again.
         let same = self.archive.borrow().as_ref() == Some(&path);
+        if !same {
+            ui.set_filter_text("".into());
+        }
         let password = if same {
             self.password
                 .borrow()
@@ -1122,6 +1136,8 @@ impl App {
         });
         self.show_summary();
         let tree = Rc::new(EntriesModel::new(loaded.entries));
+        // The same archive read again keeps what the filter box says.
+        tree.filter(&ui.get_filter_text());
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);

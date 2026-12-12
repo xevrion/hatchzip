@@ -76,6 +76,12 @@ msgstr "Alla poster har packats upp."
 msgid "This archive is empty."
 msgstr "Arkivet är tomt."
 
+msgid "Filter by name"
+msgstr "Filtrera efter namn"
+
+msgid "No entries match the filter."
+msgstr "Inga poster matchar filtret."
+
 msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
 msgstr "Filnamnen kan läsas annorlunda med en annan teckenkodning. Välj en för att öppna arkivet med den."
 

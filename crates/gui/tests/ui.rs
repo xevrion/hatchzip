@@ -1032,6 +1032,117 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+fn type_text(ui: &MainWindow, text: &str) {
+    for c in text.chars() {
+        let text: slint::SharedString = c.to_string().into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+fn press(ui: &MainWindow, key: Key) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
+/// Ctrl+F, which Slint reads as Cmd+F on macOS.
+fn find_shortcut(ui: &MainWindow) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    type_text(ui, "f");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+/// The filter box over the tree: typed into, cleared with Escape, reached
+/// with Ctrl+F from the footer, and "Extract selected…" taking only the
+/// chosen rows it shows.
+fn filter_flow(scheme: ColorScheme, tag: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let ui = open_in_window(&archive);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    let all = row_names(&ui);
+    assert_eq!(
+        all,
+        [
+            "Northwind",
+            "Northwind/bin",
+            "Northwind/data",
+            "Northwind/README.txt"
+        ]
+    );
+    // README.txt is chosen before filtering.
+    click_control(&ui, "Northwind/README.txt");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+
+    // From a control in the footer, Ctrl+F goes to the box.
+    for _ in 0..2 {
+        click_control(&ui, "Verify archive before extracting");
+    }
+    find_shortcut(&ui);
+    type_text(&ui, "LEVEL0");
+    assert_eq!(ui.get_filter_text(), "LEVEL0");
+    let mut expected = vec!["Northwind".to_string(), "Northwind/data".to_string()];
+    expected.extend((0..10).map(|i| format!("Northwind/data/level{i:02}.pak")));
+    assert_eq!(row_names(&ui), expected, "case is ignored, folders open");
+    assert_eq!(
+        ui.get_selection_count(),
+        0,
+        "README.txt is hidden, so it is not part of what is extracted"
+    );
+    shot(ui.window(), &format!("{tag}-23-filter"));
+
+    // A path matches too.
+    press(&ui, Key::Escape);
+    assert_eq!(row_names(&ui), all, "Escape clears the box");
+    assert_eq!(ui.get_selection_count(), 1, "and the choice is back");
+    type_text(&ui, "data/level29");
+    assert_eq!(
+        row_names(&ui),
+        ["Northwind", "Northwind/data", "Northwind/data/level29.pak"]
+    );
+    type_text(&ui, "x");
+    assert!(row_names(&ui).is_empty());
+    inside_window(&ui, "No entries match the filter.");
+    shot(ui.window(), &format!("{tag}-24-filter-none"));
+    press(&ui, Key::Escape);
+    assert_eq!(row_names(&ui), all);
+
+    // Chosen among the shown rows: level03 joins the hidden README.txt,
+    // and only level03 is extracted.
+    find_shortcut(&ui);
+    type_text(&ui, "level03");
+    click_control(&ui, "Northwind/data/level03.pak");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+    let picked = dir.path().join("picked");
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    ui.invoke_extract_selected();
+    let w = ui.as_weak();
+    wait_until("the extraction of the filtered selection", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        std::fs::read(picked.join("Northwind/data/level03.pak")).unwrap(),
+        vec![3u8; 43_000]
+    );
+    assert!(
+        !picked.join("Northwind/README.txt").exists(),
+        "a chosen row the filter hid is not extracted"
+    );
+    assert!(!picked.join("Northwind/data/level04.pak").exists());
+    ui.hide().unwrap();
+}
+
 /// "Extract here (keep archive)" from the right-click menu.
 fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
@@ -2848,6 +2959,7 @@ fn windows_end_to_end() {
         entry_list_keys_flow(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
+        filter_flow(scheme, tag);
         task_window_flow(scheme, tag);
         reserve_offer_flow(scheme, tag);
         damaged_offer_flow(scheme, tag);

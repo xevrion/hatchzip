@@ -59,6 +59,16 @@ pub struct Entries {
     visible: Vec<(usize, i32)>,
     /// The row a Shift-click selects from: the last one clicked.
     anchor: Option<usize>,
+    /// Set while the filter box has text.
+    filter: Option<Filter>,
+}
+
+struct Filter {
+    /// The rows the filter leaves: matches, the folders they are in, and
+    /// what is inside a matching folder. A row shown has its folders shown.
+    shown: Vec<bool>,
+    /// Which folders were open before the filter, put back when it clears.
+    expanded: Vec<bool>,
 }
 
 impl Entries {
@@ -70,6 +80,7 @@ impl Entries {
             }],
             visible: Vec::new(),
             anchor: None,
+            filter: None,
         };
         let mut folders: HashMap<(usize, String), usize> = HashMap::new();
         for entry in entries {
@@ -137,26 +148,107 @@ impl Entries {
         tree
     }
 
+    fn shown(&self, node: usize) -> bool {
+        self.filter.as_ref().is_none_or(|f| f.shown[node])
+    }
+
+    /// The children of `node` the filter leaves.
+    fn kids(&self, node: usize) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.nodes[node]
+            .children
+            .iter()
+            .copied()
+            .filter(|&n| self.shown(n))
+    }
+
     fn rebuild(&mut self) {
         self.visible.clear();
+        let mut stack: Vec<_> = self.kids(0).rev().map(|n| (n, 0)).collect();
+        while let Some((node, depth)) = stack.pop() {
+            self.visible.push((node, depth));
+            if self.nodes[node].expanded {
+                stack.extend(self.kids(node).rev().map(|n| (n, depth + 1)));
+            }
+        }
+    }
+
+    /// Shows only the rows whose name has `query` in it, ignoring case, or
+    /// whose path does, such as `data/x`, with the folders they are in open.
+    /// An empty query shows every row again, with the folders open as they
+    /// were before the filter. Returns whether the rows changed.
+    ///
+    /// The selection stays, but rows the filter hides are left out of
+    /// [`Self::chosen`] and drags: what is extracted is what is on screen.
+    pub fn set_filter(&mut self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            let Some(filter) = self.filter.take() else {
+                return false;
+            };
+            for (node, expanded) in self.nodes.iter_mut().zip(filter.expanded) {
+                node.expanded = expanded;
+            }
+        } else {
+            let expanded = match self.filter.take() {
+                Some(filter) => filter.expanded,
+                None => self.nodes.iter().map(|n| n.expanded).collect(),
+            };
+            let (shown, open) = self.matching(&query);
+            for (node, open) in self.nodes.iter_mut().zip(open) {
+                node.expanded = open;
+            }
+            self.filter = Some(Filter { shown, expanded });
+        }
+        self.rebuild();
+        true
+    }
+
+    /// Which nodes `query`, already lowercase, shows, and which folders it
+    /// opens: those with a match inside. One walk over the tree, building
+    /// each path from its folder's, so a large archive filters as it types.
+    fn matching(&self, query: &str) -> (Vec<bool>, Vec<bool>) {
+        let mut shown = vec![false; self.nodes.len()];
+        let mut open = vec![false; self.nodes.len()];
+        shown[0] = true;
+        let mut path = String::new();
+        // A node, where its folder's path ends, whether that path has the
+        // query, and whether a folder it is in matched.
         let mut stack: Vec<_> = self.nodes[0]
             .children
             .iter()
             .rev()
-            .map(|&n| (n, 0))
+            .map(|&n| (n, 0, false, false))
             .collect();
-        while let Some((node, depth)) = stack.pop() {
-            self.visible.push((node, depth));
-            if self.nodes[node].expanded {
-                stack.extend(
-                    self.nodes[node]
-                        .children
-                        .iter()
-                        .rev()
-                        .map(|&n| (n, depth + 1)),
-                );
+        while let Some((node, at, outer, inside)) = stack.pop() {
+            path.truncate(at);
+            if at > 0 {
+                path.push('/');
             }
+            let name = self.nodes[node].name.to_lowercase();
+            path.push_str(&name);
+            let has = path.contains(query);
+            // A path match counts once, at the row it ends in: "data"
+            // matches the folder, not each file inside it.
+            let hit = name.contains(query) || (has && !outer);
+            if hit {
+                let mut up = self.nodes[node].parent;
+                while up != 0 && !open[up] {
+                    open[up] = true;
+                    shown[up] = true;
+                    up = self.nodes[up].parent;
+                }
+            }
+            shown[node] |= hit || inside;
+            let end = path.len();
+            stack.extend(
+                self.nodes[node]
+                    .children
+                    .iter()
+                    .rev()
+                    .map(|&c| (c, end, has, inside || hit)),
+            );
         }
+        (shown, open)
     }
 
     pub fn toggle(&mut self, row: usize, expand: Option<bool>) -> Option<(bool, usize)> {
@@ -178,23 +270,12 @@ impl Entries {
             self.visible.drain(row + 1..end);
             Some((false, count))
         } else {
-            let mut stack: Vec<_> = self.nodes[node]
-                .children
-                .iter()
-                .rev()
-                .map(|&n| (n, depth + 1))
-                .collect();
+            let mut stack: Vec<_> = self.kids(node).rev().map(|n| (n, depth + 1)).collect();
             let mut added = Vec::new();
             while let Some((child, child_depth)) = stack.pop() {
                 added.push((child, child_depth));
                 if self.nodes[child].expanded {
-                    stack.extend(
-                        self.nodes[child]
-                            .children
-                            .iter()
-                            .rev()
-                            .map(|&n| (n, child_depth + 1)),
-                    );
+                    stack.extend(self.kids(child).rev().map(|n| (n, child_depth + 1)));
                 }
             }
             let count = added.len();
@@ -258,20 +339,23 @@ impl Entries {
         }
     }
 
-    /// How many paths [`Self::chosen`] gives, without building them.
-    pub fn chosen_count(&self) -> usize {
+    /// The chosen rows that count: those the filter shows, except those
+    /// inside a chosen folder, which comes with everything in it anyway.
+    /// A row the filter hides is never extracted unseen, unless a chosen
+    /// folder on screen holds it.
+    fn picked(&self) -> impl Iterator<Item = usize> + '_ {
         (1..self.nodes.len())
-            .filter(|&i| self.nodes[i].selected && !self.inside_chosen(i))
-            .count()
+            .filter(|&i| self.nodes[i].selected && self.shown(i) && !self.inside_chosen(i))
     }
 
-    /// The paths to extract: every chosen row, except those inside a chosen
-    /// folder, which comes with everything in it anyway.
+    /// How many paths [`Self::chosen`] gives, without building them.
+    pub fn chosen_count(&self) -> usize {
+        self.picked().count()
+    }
+
+    /// The paths to extract, from [`Self::picked`].
     pub fn chosen(&self) -> Vec<String> {
-        (1..self.nodes.len())
-            .filter(|&i| self.nodes[i].selected && !self.inside_chosen(i))
-            .map(|i| self.path(i))
-            .collect()
+        self.picked().map(|i| self.path(i)).collect()
     }
 
     /// What dragging the row at `row` takes: the whole selection when the
@@ -282,9 +366,7 @@ impl Entries {
         let &(node, _) = self.visible.get(row)?;
         let chosen = self.nodes[node].selected || self.inside_chosen(node);
         let picked: Vec<usize> = if chosen {
-            (1..self.nodes.len())
-                .filter(|&i| self.nodes[i].selected && !self.inside_chosen(i))
-                .collect()
+            self.picked().collect()
         } else {
             vec![node]
         };
@@ -408,7 +490,7 @@ impl EntriesModel {
         };
         let current = &tree.nodes[node];
         match (right, current.expanded) {
-            (true, true) if !current.children.is_empty() => row + 1,
+            (true, true) if tree.kids(node).next().is_some() => row + 1,
             (false, false) if depth > 0 => {
                 // Walk the visible indices without building any display rows.
                 tree.visible[..row]
@@ -436,6 +518,16 @@ impl EntriesModel {
 
     pub fn chosen(&self) -> Vec<String> {
         self.tree.borrow().chosen()
+    }
+
+    /// See [`Entries::set_filter`]. Returns how many rows are chosen now,
+    /// counting only those shown.
+    pub fn filter(&self, query: &str) -> usize {
+        let changed = self.tree.borrow_mut().set_filter(query);
+        if changed {
+            self.notify.reset();
+        }
+        self.tree.borrow().chosen_count()
     }
 
     /// See [`Entries::dragged`].
@@ -775,6 +867,102 @@ mod tests {
         assert_eq!(model.row_data(1).unwrap().path, "d/e.txt");
         assert!(model.dragged(1).unwrap().2);
         assert_eq!(model.dragged(99), None);
+    }
+
+    fn paths(tree: &Entries) -> Vec<String> {
+        tree.rows().iter().map(|r| r.path.to_string()).collect()
+    }
+
+    fn sample() -> Entries {
+        Entries::new(vec![
+            file("Docs/Readme.md", 1),
+            file("docs2/notes.txt", 1),
+            file("data/x/one.bin", 1),
+            file("data/x/two.bin", 1),
+            file("data/y/README", 1),
+            file("top.txt", 1),
+        ])
+    }
+
+    #[test]
+    fn filter_keeps_matches_and_opens_their_folders() {
+        let mut tree = sample();
+        assert!(tree.set_filter("readme"));
+        assert_eq!(
+            paths(&tree),
+            ["data", "data/y", "data/y/README", "Docs", "Docs/Readme.md"],
+            "case is ignored, and only the folders holding a match stay"
+        );
+        assert!(tree.rows().iter().filter(|r| r.dir).all(|r| r.expanded));
+    }
+
+    #[test]
+    fn filter_matches_the_path_once_where_it_ends() {
+        let mut tree = sample();
+        tree.set_filter("DATA/X");
+        assert_eq!(paths(&tree), ["data", "data/x"]);
+        // The match is a closed folder that still opens on what it holds.
+        assert!(!tree.rows()[1].expanded);
+        tree.toggle(1, Some(true));
+        assert_eq!(
+            paths(&tree),
+            ["data", "data/x", "data/x/one.bin", "data/x/two.bin"]
+        );
+        tree.set_filter("x/one");
+        assert_eq!(paths(&tree), ["data", "data/x", "data/x/one.bin"]);
+        tree.set_filter("nothing like it");
+        assert!(tree.rows().is_empty());
+    }
+
+    #[test]
+    fn clearing_the_filter_puts_folders_back_as_they_were() {
+        let mut tree = sample();
+        // data, Docs, docs2, top.txt: open Docs only.
+        tree.toggle(1, Some(true));
+        let before = paths(&tree);
+        tree.set_filter("bin");
+        tree.toggle(0, Some(false));
+        tree.set_filter("bi");
+        assert!(tree.set_filter("  "));
+        assert_eq!(paths(&tree), before);
+        assert!(!tree.set_filter(""), "nothing to clear");
+    }
+
+    #[test]
+    fn hidden_chosen_rows_are_not_extracted() {
+        let model = EntriesModel::new(sample());
+        // data, Docs, docs2, top.txt.
+        model.choose(3, 1);
+        assert_eq!(model.filter("docs"), 0, "top.txt is hidden now");
+        assert!(model.chosen().is_empty());
+        // Docs, docs2: choose docs2 among the shown rows.
+        assert_eq!(model.choose(1, 1), 1);
+        assert_eq!(model.chosen(), ["docs2"]);
+        assert_eq!(model.dragged(1).unwrap().0, [("docs2".to_string(), true)]);
+        // Cleared, the choice made before the filter is back.
+        assert_eq!(model.filter(""), 2);
+        assert_eq!(model.chosen(), ["docs2", "top.txt"]);
+    }
+
+    #[test]
+    fn filter_over_a_large_archive_is_quick() {
+        let entries = (0..200_000)
+            .map(|i| file(&format!("root/{:03}/file{i}.dat", i % 500), 1))
+            .collect();
+        let mut tree = Entries::new(entries);
+        let start = std::time::Instant::now();
+        tree.set_filter("file123456.");
+        let took = start.elapsed();
+        assert_eq!(
+            paths(&tree),
+            ["root", "root/456", "root/456/file123456.dat"]
+        );
+        tree.set_filter("");
+        assert_eq!(tree.visible.len(), 501);
+        // Generous for a debug build on a busy CI machine; a release build
+        // takes a few milliseconds.
+        eprintln!("filtered 200k entries in {took:?}");
+        assert!(took.as_secs() < 5, "{took:?}");
     }
 
     #[test]
