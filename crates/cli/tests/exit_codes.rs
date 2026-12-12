@@ -5,9 +5,9 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use std::io::{Cursor, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 
 use common::*;
 use tempfile::TempDir;
@@ -122,6 +122,20 @@ fn exit_1_for_a_file_that_is_no_archive() {
 }
 
 #[test]
+fn exit_1_for_a_folder() {
+    let tmp = TempDir::new().unwrap();
+    let folder = tmp.path().join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.txt"), b"keep me").unwrap();
+    let f = folder.to_str().unwrap();
+    for args in [&["check", f][..], &["extract", f, "--keep-free", "0", "-y"]] {
+        let run = hatchzip(args, &[]);
+        assert_eq!(code(&run), Some(1), "{args:?}: {}", text(&run));
+    }
+    assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"keep me");
+}
+
+#[test]
 fn exit_2_for_a_bad_flag() {
     let run = hatchzip(&["extract", "x.zip", "--no-such-flag"], &[]);
     assert_eq!(code(&run), Some(2), "{}", text(&run));
@@ -187,6 +201,18 @@ fn exit_4_for_a_damaged_archive() {
 }
 
 #[test]
+fn exit_4_for_an_empty_archive() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("empty.zip");
+    fs::write(&archive, b"").unwrap();
+    let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+    assert_eq!(code(&check), Some(4), "{}", text(&check));
+    let run = extract(&archive, &tmp.path().join("out"), &[]);
+    assert_eq!(code(&run), Some(4), "{}", text(&run));
+    assert_eq!(fs::read(&archive).unwrap(), b"", "not modified");
+}
+
+#[test]
 fn exit_5_for_a_wrong_password() {
     let tmp = TempDir::new().unwrap();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -239,6 +265,9 @@ fn exit_6_for_skip_damaged_on_a_damaged_zip() {
 #[cfg(unix)]
 #[test]
 fn exit_130_when_paused_with_ctrl_c() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+
     let tmp = TempDir::new().unwrap();
     let files = sample_files();
     let archive = zip_of(tmp.path(), "game.zip", &files);
