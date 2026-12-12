@@ -1963,3 +1963,61 @@ fn a_held_run_left_to_its_app_is_refused_elsewhere() {
     assert_ok(&resumed);
     assert_left_emptied_then_finished(tmp.path(), &l, &files);
 }
+
+/// A ZIP of links to files, with a file last, so the first unit a run
+/// extracts on its own holds no link.
+#[cfg(unix)]
+fn linked_zip(files: &Files) -> Vec<u8> {
+    use zip::CompressionMethod;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in files.keys() {
+        w.add_symlink(format!("{name}.link"), "../x", SimpleFileOptions::default())
+            .unwrap();
+    }
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, data) in files {
+        w.start_file(name, stored).unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// The record of an archive handed over open is written before the journal
+/// at each commit. When the disk is too full for it after a batch of
+/// several units, the batch is taken back with its links, so the next
+/// commit claims none of them, and the run ends with every link made once
+/// (#424).
+#[cfg(unix)]
+#[test]
+fn a_held_record_the_disk_cannot_hold_takes_the_batch_back() {
+    let mut files = Files::new();
+    for i in 0..4 {
+        files.insert(format!("data/f{i}.bin"), noise(20_000, 30 + i as u64));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&linked_zip(&files));
+    let crashed = first_run(
+        tmp.path(),
+        &l,
+        &[
+            ("HELD_IN_PLACE", "1"),
+            ("HATCHZIP_JOURNAL_FULL_ABOVE", "1"),
+            ("HATCHZIP_JOURNAL_FULL_AT", "held"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success(), "{}", said(&crashed));
+    // The first commit after the batch was taken back: the last file alone.
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&l.paths().journal).unwrap()).unwrap();
+    assert_eq!(journal["links"], serde_json::json!([]), "{journal}");
+    assert_ok(&spawn(tmp.path(), &l, &[("HELD_IN_PLACE", "1")]));
+    assert_tree(&l.out, &files);
+    for name in files.keys() {
+        let link = l.out.join(format!("{name}.link"));
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("../x"), "{name}");
+    }
+    assert_emptied(&l, "after the record failed");
+}
