@@ -95,6 +95,11 @@ pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
     })
 }
 
+/// Characters an entry name can't hold here. `:` would name an alternate data
+/// stream of the file before it (the same trick `mark_of_web` uses on
+/// purpose), and the rest are refused by the file system.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &['<', '>', ':', '"', '|', '?', '*'];
+
 fn copy_download_mark_to(
     mark: io::Result<impl Read>,
     write_mark: impl FnOnce(Vec<u8>) -> io::Result<()>,
@@ -144,6 +149,11 @@ pub fn shell_menu() -> bool {
     !packaged()
 }
 
+/// The installer registers the menu entries again on every update, so the
+/// app never does it on its own. Doing it from any window that opens would
+/// also point Explorer at whatever program opened it, such as a test.
+pub const REPAIRS_SHELL_MENU: bool = false;
+
 /// The Microsoft Store's page for HatchZip, opened in the Store app.
 const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N7B59N6WPKC";
 
@@ -156,6 +166,10 @@ pub fn packaged() -> bool {
     let status = unsafe { GetCurrentPackageFullName(&mut len, None) };
     status != APPMODEL_ERROR_NO_PACKAGE
 }
+
+/// Release builds have no console (`windows_subsystem` in `main.rs`), so
+/// stderr goes nowhere there.
+pub const HAS_CONSOLE: bool = cfg!(debug_assertions);
 
 /// The menu bar is a native Win32 menu, with its own edge.
 pub const IN_WINDOW_MENU: bool = false;

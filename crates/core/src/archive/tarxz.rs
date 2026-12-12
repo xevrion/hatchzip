@@ -49,6 +49,13 @@ const BUF: usize = targz::BUF;
 /// built to exhaust the extractor's memory.
 const MAX_DICT: u32 = 1 << 30;
 
+/// The next step for a cut-off archive. xz writes what it decodes as it
+/// goes and tar extracts each entry as it arrives, so from an untouched
+/// copy that pipe keeps the entries before the cut.
+const CUT_NEXT: &str = "To get the files, copy or download the archive again. From a copy \
+                        HatchZip has not extracted from, `xz -dc ARCHIVE | tar -x` recovers \
+                        the files before the damage";
+
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
 const fn make_crc64_table() -> [u64; 256] {
@@ -191,6 +198,13 @@ impl Solid {
         let xz = {
             let mut reader = storage.reader(None);
             Xz::parse_resumed(&mut reader, storage.original_len(), from_byte)
+                .map_err(|e| {
+                    if super::xz::is_ends_early(&e) {
+                        io::Error::new(io::ErrorKind::InvalidData, format!("{e}. {CUT_NEXT}"))
+                    } else {
+                        e
+                    }
+                })
                 .context("reading the xz stream's structure")?
         };
         // A resume reads the same container, so it meets the same refusals;
@@ -263,9 +277,10 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
         })
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
+    let empty = items.iter().all(|i| i.size == 0);
     Ok(Opened {
         name: NAME,
-        format: Box::new(TarXz { solid }),
+        format: Box::new(TarXz { solid, empty }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.
         units: vec![Unit {
@@ -281,6 +296,9 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
 
 struct TarXz {
     solid: Solid,
+    /// No entry carries data, only folders and 0-byte files, so a single
+    /// block frees nothing because there is nothing to free.
+    empty: bool,
 }
 
 impl Format for TarXz {
@@ -297,6 +315,7 @@ impl Format for TarXz {
         let whole = stream.blocks.len() < 2;
         let unchecked = stream.check == Check::None;
         Some(match (whole, unchecked) {
+            (true, false) if self.empty => return None,
             (true, true) => String::from(
                 "the archive's whole tar is inside one xz block and its blocks carry no \
                  check, so nothing of it can be freed as it is extracted",
@@ -690,6 +709,92 @@ impl SolidWalker for Walker {
     }
 }
 
+/// What the `xz` fuzz target drives, with no tar parser behind it: the
+/// container parse of `data`, again as a resumed run reads it from a block
+/// header with everything before zeroed, and every block decoded through
+/// its filter chain and checked. Nothing is decoded when the blocks declare
+/// more than `max_decoded` bytes. Not an API: an error is the expected
+/// answer to damage, and a broken invariant panics so the fuzzer sees it.
+#[doc(hidden)]
+pub fn fuzz_container(data: &[u8], max_decoded: u64) {
+    let len = data.len() as u64;
+    let Ok(xz) = Xz::parse_resumed(&mut Cursor::new(data), len, 0) else {
+        return;
+    };
+    for s in &xz.streams {
+        // The blocks tile the stream from its header to its index.
+        let mut next = s.start + 12;
+        for b in &s.blocks {
+            assert!(b.validated, "a fresh parse left a block unvalidated");
+            assert_eq!(b.header_off, next, "a block does not follow the last");
+            assert_eq!(b.data_off, b.header_off + b.header_len);
+            next = b.check_off + s.check.size();
+        }
+        assert_eq!(next, s.index_off, "the blocks do not reach the index");
+        assert!(s.index_off < s.end && s.end <= len);
+    }
+
+    // A resume point sits at a block header, and the punches zero what lies
+    // before it. A few of them, spread over the stream, so an input with
+    // thousands of blocks stays fast.
+    if let [s] = xz.streams.as_slice() {
+        let step = s.blocks.len().div_ceil(8).max(1);
+        let mut freed = data.to_vec();
+        for (i, b) in s.blocks.iter().enumerate().skip(1).step_by(step) {
+            let skip = b.header_off;
+            freed[..skip as usize].fill(0);
+            let resumed = Xz::parse_resumed(&mut Cursor::new(&freed), len, skip)
+                .expect("a resume from a block header fails to parse what parsed whole");
+            let [r] = resumed.streams.as_slice() else {
+                panic!("a resumed parse found another stream count");
+            };
+            assert_eq!(r.blocks.len(), s.blocks.len());
+            for (j, (rb, wb)) in r.blocks.iter().zip(&s.blocks).enumerate() {
+                assert_eq!(rb.header_off, wb.header_off);
+                assert_eq!(rb.uncomp_len, wb.uncomp_len);
+                assert_eq!(rb.validated, j >= i, "block {j} resumed at {i}");
+            }
+        }
+    }
+
+    let declared = xz
+        .streams
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .try_fold(0u64, |sum, b| sum.checked_add(b.uncomp_len));
+    if declared.is_none_or(|d| d > max_decoded) {
+        return;
+    }
+    let mut buf = vec![0u8; BUF];
+    for s in &xz.streams {
+        for b in &s.blocks {
+            let from = b.data_off as usize;
+            let Ok(mut stage) = Stage::over(
+                Cursor::new(data[from..from + b.comp_len as usize].to_vec()),
+                b,
+            ) else {
+                continue;
+            };
+            let mut running = Running::new(s.check);
+            let mut left = b.uncomp_len;
+            while left > 0 {
+                let want = left.min(buf.len() as u64) as usize;
+                match stage.read(&mut buf[..want]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        running.update(&buf[..n]);
+                        left -= n as u64;
+                    }
+                }
+            }
+            if left == 0 && matches!(s.check, Check::Crc32 | Check::Crc64) {
+                let at = b.check_off as usize;
+                let _ = running.finish() == data[at..at + s.check.size() as usize];
+            }
+        }
+    }
+}
+
 /// Decodes the whole stream in one go, for `test` and `--verify-first`. The
 /// extraction itself goes through the engine's streaming path instead.
 struct TarXzWorker<'a> {
@@ -821,6 +926,91 @@ mod tests {
         policy(&xz).unwrap();
     }
 
+    /// One checked block holding `tar`, as `xz -T1` writes it.
+    fn opened_tar(tar: &[u8]) -> (tempfile::TempDir, super::super::Opened) {
+        let mut w =
+            lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(6)).unwrap();
+        std::io::Write::write_all(&mut w, tar).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.xz");
+        std::fs::write(&path, w.finish().unwrap()).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let opened = open(&storage, None).unwrap();
+        (dir, opened)
+    }
+
+    #[test]
+    fn a_single_block_with_no_file_data_is_extracted_in_place() {
+        let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_size(0);
+        h.set_mode(0o755);
+        b.append_data(&mut h, "folder/", std::io::empty()).unwrap();
+        let mut h = tar::Header::new_ustar();
+        h.set_size(0);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "folder/zero", std::io::empty())
+            .unwrap();
+        let folders = b.into_inner().unwrap();
+
+        for (name, tar, count) in [("empty", empty, 0), ("folders", folders, 2)] {
+            let (_dir, o) = opened_tar(&tar);
+            assert_eq!(o.units[0].items.len(), count, "{name}");
+            assert_eq!(
+                o.format.refuses_in_place(),
+                None,
+                "{name}: nothing to free is nothing to refuse"
+            );
+        }
+
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_size(1);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "one", &b"x"[..]).unwrap();
+        let (_dir, o) = opened_tar(&b.into_inner().unwrap());
+        let why = o.format.refuses_in_place().expect("one byte is file data");
+        assert!(why.contains("one xz block"), "got: {why}");
+    }
+
+    #[test]
+    fn a_cut_off_archive_names_the_xz_pipe_as_the_next_step() {
+        let bytes = fixture("multi");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.xz");
+        // Inside a block, and inside the footer.
+        for len in [bytes.len() / 2, bytes.len() - 3] {
+            std::fs::write(&path, &bytes[..len]).unwrap();
+            let storage = Arc::new(Storage::open(&path, false).unwrap());
+            let Err(err) = Solid::new(storage, None) else {
+                panic!("{len}: a cut-off archive parsed");
+            };
+            let io = err.downcast_ref::<io::Error>().expect("an io::Error");
+            assert_eq!(io.kind(), io::ErrorKind::InvalidData, "{len}: {err:#}");
+            let err = format!("{err:#}");
+            assert!(
+                err.ends_with(
+                    "missing the footer magic bytes. To get the files, copy or download the \
+                     archive again. From a copy HatchZip has not extracted from, `xz -dc \
+                     ARCHIVE | tar -x` recovers the files before the damage"
+                ),
+                "{len}: {err}"
+            );
+        }
+        // Damage that is not a cut says only what it is.
+        let mut flipped = bytes.to_vec();
+        let n = flipped.len();
+        flipped[n - 8] ^= 1;
+        std::fs::write(&path, &flipped).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let Err(err) = Solid::new(storage, None) else {
+            panic!("a damaged footer parsed");
+        };
+        assert!(!format!("{err:#}").contains("xz -dc"), "{err:#}");
+    }
+
     #[test]
     fn several_blocks_pass_policy() {
         policy(&parse("multi")).unwrap();
@@ -863,6 +1053,18 @@ mod tests {
         assert_eq!(filtered.len(), 8192);
         assert_eq!(decode("delta"), filtered, "delta decoded differently");
         assert!(filtered.starts_with(b"MZ"));
+    }
+
+    /// The fuzz target's invariants hold on what the real xz CLI writes, so
+    /// a panic there is the input's doing, never the target's.
+    #[test]
+    fn the_fuzz_entry_accepts_real_archives() {
+        for name in [
+            "t1", "multi", "uneven", "crc32", "nocheck", "sha256", "bcj", "delta",
+        ] {
+            fuzz_container(fixture(name), 64 << 20);
+        }
+        fuzz_container(fixture("multistream"), 64 << 20);
     }
 
     #[test]

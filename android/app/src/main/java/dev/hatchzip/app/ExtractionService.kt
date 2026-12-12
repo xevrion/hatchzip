@@ -11,9 +11,11 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.ui.Message
+import dev.hatchzip.app.ui.appLocale
 import dev.hatchzip.app.ui.formatBytes
 import dev.hatchzip.app.ui.formatPercent
 import dev.hatchzip.app.ui.text
@@ -40,6 +42,11 @@ class ExtractionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var shownPercent = -1
     private var shownState: RunState? = null
+    private var shownPausing = false
+    private val countdown = Countdown()
+
+    /** The wall clock time the notification counts down to, null for no countdown. */
+    private var shownEnd: Long? = null
 
     private val runs get() = (application as HatchZipApp).runs
 
@@ -127,13 +134,22 @@ class ExtractionService : Service() {
         wakeLock = null
     }
 
-    /** Posts the notification again only when what it says changed; Android throttles frequent updates. */
+    /**
+     * Posts the notification again only when what it says changed; Android
+     * throttles frequent updates. The countdown takes every update but only
+     * rides along on those posts, so it never adds one of its own.
+     */
     private fun refreshNotification() {
-        val p = runs.state.value?.progress ?: return
+        val a = runs.state.value ?: return
+        val p = a.progress
+        val end = countdown.update(SystemClock.elapsedRealtime(), System.currentTimeMillis(), p.bytesDone, p.bytesTotal, a.running && !a.pausing)
         val percent = (p.fraction * 100).toInt()
-        if (percent == shownPercent && p.state == shownState) return
+        // Pausing is posted too, once, to take the clock off while the run winds down to its batch boundary.
+        if (percent == shownPercent && p.state == shownState && a.pausing == shownPausing) return
         shownPercent = percent
         shownState = p.state
+        shownPausing = a.pausing
+        shownEnd = Countdown.steady(shownEnd, end)
         manager().notify(NOTIFICATION_ID, notification())
     }
 
@@ -151,9 +167,10 @@ class ExtractionService : Service() {
         }
         if (a == null) return builder.setContentTitle(getString(R.string.app_name)).build()
         val p = a.progress
+        shownEnd?.let { builder.setWhen(it).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true) }
         return builder
             .setContentTitle(a.run.displayName)
-            .setContentText(getString(R.string.progress_bytes, formatPercent(p.fraction), formatBytes(p.bytesDone), formatBytes(p.bytesTotal)))
+            .setContentText(resources.appLocale().let { l -> getString(R.string.progress_bytes, formatPercent(p.fraction, l), formatBytes(p.bytesDone, l), formatBytes(p.bytesTotal, l)) })
             .setProgress(1000, (p.fraction * 1000).toInt(), p.bytesTotal <= 0)
             .addAction(
                 Notification.Action.Builder(

@@ -21,6 +21,11 @@ use crate::fsutil;
 const SPARSE: &str =
     ", which HatchZip cannot extract. The archive was not modified; GNU tar can extract it";
 
+/// Ends the refusal of an entry type HatchZip doesn't create, such as a named
+/// pipe or a device. Like [`SPARSE`], it is refused while the headers are read.
+const CANNOT_CREATE: &str =
+    ", which HatchZip cannot create. The archive was not modified; GNU tar can extract it";
+
 struct Entry {
     data_start: u64,
     size: u64,
@@ -41,7 +46,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     let mut end = 0u64;
     let mut headers = Vec::new();
 
-    while read_headers(&mut reader, &mut headers)? {
+    while read_headers(&mut reader, &mut headers, resuming.is_some())? {
         let last = ::tar::Header::from_byte_slice(&headers[headers.len() - 512..]);
         if last.entry_type().is_gnu_sparse() {
             let name = last.path_bytes();
@@ -148,7 +153,11 @@ fn only_zeros(mut r: impl Read) -> std::io::Result<bool> {
     }
 }
 
-fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>) -> Result<bool> {
+/// Reads the next entry's header records. They are read while the archive is
+/// opened, before this run cuts anything, but a resumed run's earlier one
+/// already took entries from the end, so only a fresh run can say the
+/// archive is as it was.
+fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>, resuming: bool) -> Result<bool> {
     headers.clear();
     loop {
         match group(headers)? {
@@ -164,7 +173,17 @@ fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>) -> Result<bool> {
                     if headers.is_empty() {
                         return Ok(false);
                     }
-                    bail!("reading the tar headers: unexpected end of archive");
+                    let state = if resuming {
+                        "This run cut nothing more from it"
+                    } else {
+                        "The archive was not changed"
+                    };
+                    // Damage, like a cut inside an entry's data, so both
+                    // exit with the same status.
+                    return Err(anyhow::Error::new(super::Damaged(anyhow!(
+                        "reading the tar headers: the archive ends inside an entry's header, so \
+                         it is incomplete. {state}; download or create it again"
+                    ))));
                 }
             }
         }
@@ -210,7 +229,7 @@ pub(crate) fn describe<R: Read>(
         EntryType::GNUSparse => {
             bail!("'{name}' is a sparse file{SPARSE}")
         }
-        other => bail!("'{name}' is a {other:?} entry, which cannot be created"),
+        other => bail!("'{name}' is {}{CANNOT_CREATE}", entry_kind(other)),
     };
     if pax_sparse {
         bail!("'{name}' is a sparse file{SPARSE}");
@@ -251,6 +270,25 @@ pub(crate) fn describe<R: Read>(
         },
         target,
     )))
+}
+
+/// An entry type [`describe`] refuses, in plain words, with its article.
+fn entry_kind(t: EntryType) -> String {
+    match t {
+        EntryType::Fifo => "a named pipe (FIFO)".into(),
+        EntryType::Char => "a character device".into(),
+        EntryType::Block => "a block device".into(),
+        EntryType::GNULongName | EntryType::GNULongLink => {
+            "a long-name record with no entry after it".into()
+        }
+        EntryType::XHeader => "a pax extended header with no entry after it".into(),
+        other => match other.as_byte() {
+            b'V' => "a volume label".into(),
+            b'M' => "the continuation of a file from the previous volume".into(),
+            b if b.is_ascii_graphic() => format!("an entry of unknown type '{}'", b as char),
+            b => format!("an entry of unknown type {b}"),
+        },
+    }
 }
 
 /// The pax `mtime` record (in whole seconds rounded down) and whether any
@@ -360,11 +398,11 @@ mod tests {
                 .chain(std::io::repeat(b'a').take(MAX_HEADER - 512))
                 .chain(file.as_bytes().as_slice());
             let mut headers = Vec::new();
-            assert!(read_headers(&mut reader, &mut headers)?);
+            assert!(read_headers(&mut reader, &mut headers, false)?);
             assert_eq!(headers.len() as u64, MAX_HEADER + 512);
 
             extension.set_size(MAX_HEADER - 511);
-            let error = read_headers(&mut extension.as_bytes().as_slice(), &mut headers)
+            let error = read_headers(&mut extension.as_bytes().as_slice(), &mut headers, false)
                 .expect_err("the group is over the limit after rounding");
             assert!(error.to_string().contains("exceed 1 MiB"));
             assert_eq!(headers.len(), 512, "the extension payload was never read");
@@ -408,5 +446,96 @@ mod tests {
             1536
         );
         Ok(())
+    }
+
+    fn open_error(bytes: &[u8]) -> String {
+        format!("{:#}", refusal(bytes))
+    }
+
+    fn refusal(bytes: &[u8]) -> anyhow::Error {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.tar");
+        std::fs::write(&path, bytes).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let Err(e) = open(&storage, None) else {
+            panic!("the archive was accepted");
+        };
+        e
+    }
+
+    fn two_files() -> Vec<u8> {
+        let mut tar = ::tar::Builder::new(Vec::new());
+        for name in ["a.txt", "b.txt"] {
+            let mut header = ::tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(5);
+            tar.append_data(&mut header, name, b"hello".as_slice())
+                .unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    #[test]
+    fn a_named_pipe_is_refused_in_plain_words() {
+        let mut tar = ::tar::Builder::new(Vec::new());
+        let mut header = ::tar::Header::new_gnu();
+        header.set_entry_type(EntryType::Fifo);
+        header.set_mode(0o644);
+        header.set_size(0);
+        tar.append_data(&mut header, "pipe", std::io::empty())
+            .unwrap();
+        let error = open_error(&tar.into_inner().unwrap());
+        assert!(
+            error.contains("'pipe' is a named pipe (FIFO), which HatchZip cannot create"),
+            "{error}"
+        );
+        assert!(error.contains("The archive was not modified"), "{error}");
+        assert!(!error.contains("Fifo"), "{error}");
+    }
+
+    #[test]
+    fn refused_entry_types_are_named_in_plain_words() {
+        for (byte, words) in [
+            (b'3', "a character device"),
+            (b'4', "a block device"),
+            (b'6', "a named pipe (FIFO)"),
+            (b'V', "a volume label"),
+            (b'M', "the continuation of a file from the previous volume"),
+            (b'Q', "an entry of unknown type 'Q'"),
+            (0x01, "an entry of unknown type 1"),
+        ] {
+            assert_eq!(entry_kind(EntryType::new(byte)), words);
+        }
+    }
+
+    #[test]
+    fn a_cut_off_tar_says_it_was_not_changed() {
+        let whole = two_files();
+        // Inside the second entry's header.
+        let e = refusal(&whole[..1024 + 100]);
+        assert!(e.is::<super::super::Damaged>(), "{e:#}");
+        let error = format!("{e:#}");
+        assert!(
+            error.contains("the archive ends inside an entry's header, so it is incomplete"),
+            "{error}"
+        );
+        assert!(
+            error.contains("The archive was not changed; download or create it again"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_cut_off_tar_on_resume_claims_only_this_run() {
+        let whole = two_files();
+        let mut headers = Vec::new();
+        let error = read_headers(&mut &whole[1024..1024 + 100], &mut headers, true)
+            .expect_err("the header is cut off");
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("This run cut nothing more from it; download or create it again"),
+            "{error}"
+        );
+        assert!(!error.contains("was not changed"), "{error}");
     }
 }

@@ -1042,7 +1042,9 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
 ///
 /// Only small reads: the head already read, the last 512 bytes and three
 /// 5-byte fields. A file that also ends as a ZIP, such as an ISO with a ZIP
-/// appended, is left to the ZIP parse as before.
+/// appended, is left to the ZIP parse as before. Short magics also check a
+/// byte of structure after them, so a stray `1F 9D` or `60 EA` at the start
+/// of some other file still gets the ZIP message.
 fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Option<anyhow::Error>> {
     let len = storage.original_len();
     let mut r = storage.reader(None);
@@ -1060,6 +1062,8 @@ fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Optio
         ))
     } else if head.starts_with(b"MSCF\0\0\0\0") {
         Some(("is a cabinet file (.cab)", "7-Zip can extract it"))
+    } else if let Some(what) = by_head(head) {
+        Some(what)
     } else if is_udif(len, &mut at)? {
         Some((
             "is a disk image (.dmg)",
@@ -1080,6 +1084,115 @@ fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Optio
         "{name} {is}, which HatchZip doesn't extract yet. {tool}; see \
          github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified"
     )))
+}
+
+/// The formats `not_supported_yet` knows by the first 512 bytes alone,
+/// past the LZ4 and cabinet magics.
+fn by_head(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    let all = |range: std::ops::Range<usize>, ok: fn(&u8) -> bool| {
+        head.get(range).is_some_and(|b| b.iter().all(ok))
+    };
+    let octal = |b: &u8| (b'0'..=b'7').contains(b);
+    if starts(b"MSWIM\0\0\0") {
+        return Some((
+            "is a Windows image (.wim)",
+            "7-Zip or wimlib can extract it",
+        ));
+    }
+    // Version 1 follows the magic and the header size.
+    if starts(b"xar!") && head.get(6..8) == Some(&[0, 1]) {
+        return Some((
+            "is a xar archive (.xar or .pkg)",
+            "xar -x extracts it, and on macOS pkgutil --expand opens a .pkg",
+        ));
+    }
+    // A .deb is an ar archive whose first member is debian-binary. Any
+    // other ar archive, a static library say, only gets the generic words.
+    if starts(b"!<arch>\n") {
+        if head.get(8..21) == Some(b"debian-binary") {
+            return Some((
+                "is a Debian package (.deb)",
+                "dpkg-deb -x extracts it, or ar x and then tar on the data.tar inside",
+            ));
+        }
+        return Some(("is an ar archive", "ar x extracts it"));
+    }
+    // The lead's major version, 3 or 4, follows the magic.
+    if starts(b"\xED\xAB\xEE\xDB") && matches!(head.get(4), Some(3 | 4)) {
+        return Some((
+            "is an RPM package (.rpm)",
+            "rpm2cpio piped into cpio -id extracts it, and so does 7-Zip",
+        ));
+    }
+    // The ASCII cpio headers are all digits up to the name.
+    let cpio = (starts(b"070701") || starts(b"070702")) && all(6..110, u8::is_ascii_hexdigit)
+        || starts(b"070707") && all(6..76, octal)
+        || is_binary_cpio(head);
+    if cpio {
+        return Some((
+            "is a cpio archive (.cpio)",
+            "cpio -id or bsdtar -xf extracts it",
+        ));
+    }
+    // compress(1): the third byte holds the code size, 9 to 16 bits, and two
+    // bits that are always zero.
+    if starts(b"\x1F\x9D")
+        && head
+            .get(2)
+            .is_some_and(|b| b & 0x60 == 0 && (9..=16).contains(&(b & 0x1F)))
+    {
+        return Some((
+            "is compress-compressed (.Z)",
+            "Decompress it with uncompress or gzip -d first; if it holds a tar, HatchZip can \
+             extract that",
+        ));
+    }
+    // LHA: the method, -lh0- to -lh7- or -lhd-, after the header size and
+    // checksum.
+    if head.get(2..5) == Some(b"-lh")
+        && head.get(5).is_some_and(|b| b"01234567d".contains(b))
+        && head.get(6) == Some(&b'-')
+    {
+        return Some((
+            "is an LHA archive (.lzh or .lha)",
+            "lha x or 7-Zip can extract it",
+        ));
+    }
+    // ARJ: the main header comes first, with file type 2 and a basic header
+    // of at most 2600 bytes.
+    if starts(b"\x60\xEA") && head.len() > 10 {
+        let size = u16::from_le_bytes([head[2], head[3]]);
+        if (1..=2600).contains(&size) && head[10] == 2 {
+            return Some(("is an ARJ archive (.arj)", "7-Zip or arj x can extract it"));
+        }
+    }
+    None
+}
+
+/// Whether `head` starts with an old binary cpio header, in either byte
+/// order: 26 bytes of fields, then a name whose size they give, ending in
+/// a zero byte.
+fn is_binary_cpio(head: &[u8]) -> bool {
+    let u16_at = |at: usize, le: bool| {
+        let b = [head[at], head[at + 1]];
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
+    };
+    if head.len() < 28 {
+        return false;
+    }
+    let le = match head[..2] {
+        [0xC7, 0x71] => true,
+        [0x71, 0xC7] => false,
+        _ => return false,
+    };
+    let mode = u16_at(6, le);
+    let name = u16_at(20, le) as usize;
+    mode & 0o170000 != 0 && name >= 1 && head.get(26 + name - 1) == Some(&0)
 }
 
 /// Whether a file of `len` bytes ends with a UDIF koly block: its magic,

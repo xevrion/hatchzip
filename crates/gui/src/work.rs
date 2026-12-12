@@ -193,6 +193,10 @@ pub enum Update {
         keep: bool,
     },
     Paused,
+    /// The disk filled during the run. Progress is saved, and the run goes
+    /// on by itself once this many more bytes are free; sent again each
+    /// time the free space is looked at.
+    WaitingForSpace(u64),
     Extracted {
         output: PathBuf,
         keep: bool,
@@ -271,30 +275,66 @@ pub fn run(
             selected_parts,
             skip_damaged,
             names,
-        } => extract(
-            archive,
-            output.clone(),
-            Choices {
-                keep_free: *keep_free,
-                verify_first: *verify_first,
-                // The entries left out stay in the archive.
-                keep_archive: *keep_archive || only.is_some(),
-                here: *here,
-                existing: *existing,
-                only: only.clone(),
-                nested: nested.clone(),
-                selected_parts,
-                skip_damaged: *skip_damaged,
-                names: *names,
-            },
-            Secret {
-                password: password.clone(),
-                ask,
-            },
-            replace,
-            counters,
-            send,
-        ),
+        } => {
+            // A password typed for the first run opens the archive for the
+            // runs after a wait too.
+            let mut password = password.clone();
+            let mut short = false;
+            loop {
+                let typed = std::cell::RefCell::new(None);
+                let relay = |u: Update| {
+                    if let Update::Unlocked(p) = &u {
+                        *typed.borrow_mut() = Some(p.clone());
+                    }
+                    send(u);
+                };
+                let ran = extract(
+                    archive,
+                    output.clone(),
+                    Choices {
+                        keep_free: *keep_free,
+                        verify_first: *verify_first,
+                        // The entries left out stay in the archive.
+                        keep_archive: *keep_archive || only.is_some(),
+                        here: *here,
+                        existing: *existing,
+                        only: only.clone(),
+                        nested: nested.clone(),
+                        selected_parts,
+                        skip_damaged: *skip_damaged,
+                        names: *names,
+                        short,
+                    },
+                    Secret {
+                        password: password.clone(),
+                        ask: &mut *ask,
+                    },
+                    &mut *replace,
+                    counters,
+                    &relay,
+                );
+                if let Some(p) = typed.take() {
+                    password = Some(p);
+                }
+                let (more, out) = match ran {
+                    Ok(Ran::Short { more, output }) => (more, output),
+                    Ok(Ran::Ended) => break Ok(()),
+                    Err(e) => break Err(e),
+                };
+                let stop = || counters.stop.load(Ordering::Relaxed);
+                let waited = session::wait_for_space(&out, more, None, &stop, &mut |n| {
+                    send(Update::WaitingForSpace(n))
+                });
+                match waited {
+                    Ok(session::Waited::Freed) => short = true,
+                    Ok(_) => {
+                        send(Update::Paused);
+                        break Ok(());
+                    }
+                    Err(e) => break Err(e),
+                }
+            }
+        }
         Request::Test {
             archive,
             password,
@@ -397,6 +437,10 @@ fn open(
 
 /// What the person chose for an extraction, besides where it goes.
 struct Choices<'a> {
+    /// The run before this one stopped for want of space and the wait for
+    /// it is over: a plan that is short again goes back to waiting instead
+    /// of asking.
+    short: bool,
     keep_free: u64,
     verify_first: bool,
     keep_archive: bool,
@@ -409,6 +453,15 @@ struct Choices<'a> {
     names: Option<NameEncoding>,
 }
 
+/// How [`extract`] ended, when not with an error.
+enum Ran {
+    /// Reported through the updates: finished, paused or refused.
+    Ended,
+    /// Stopped for want of space with the progress saved. `more` is how much
+    /// is missing, when the stop knows.
+    Short { more: Option<u64>, output: PathBuf },
+}
+
 fn extract(
     archive: &Path,
     output: Output,
@@ -417,8 +470,9 @@ fn extract(
     replace: Confirm,
     counters: &Arc<Counters>,
     send: &dyn Fn(Update),
-) -> Result<()> {
+) -> Result<Ran> {
     let Choices {
+        short,
         keep_free,
         verify_first,
         keep_archive,
@@ -517,7 +571,7 @@ fn extract(
                 list: done.list,
                 freed: 0,
             });
-            return Ok(());
+            return Ok(Ran::Ended);
         }
         State::Resume(mut job, mut journal) => {
             resumed = true;
@@ -530,9 +584,16 @@ fn extract(
                 .unwrap_or_default();
             let keep = session::keeps_archive(&journal, keep_archive)?;
             let plan = session::plan(&job, &journal.output, true, keep_free, keep)?;
+            if !plan.fits && short {
+                // Something else took the space that was freed.
+                return Ok(Ran::Short {
+                    more: Some((plan.needed + plan.keep_free).saturating_sub(plan.free)),
+                    output: journal.output,
+                });
+            }
             if !plan.fits {
                 send(Update::NoSpace(plan));
-                return Ok(());
+                return Ok(Ran::Ended);
             }
             send(Update::Planned(plan));
             // The person confirmed this before the request was made, and a
@@ -572,7 +633,7 @@ fn extract(
                                 appeared: false,
                                 damaged: false,
                             }));
-                            return Ok(());
+                            return Ok(Ran::Ended);
                         };
                         Some(c)
                     }
@@ -590,13 +651,13 @@ fn extract(
             let plan = session::plan(&job, &out, false, keep_free, keep_archive)?;
             if !plan.fits {
                 send(Update::NoSpace(plan));
-                return Ok(());
+                return Ok(Ran::Ended);
             }
             send(Update::Planned(plan));
             let sfv = session::check_sfv(&job.storage, &|| counters.stop.load(Ordering::Relaxed));
             if sfv.is_err() && counters.stop.load(Ordering::Relaxed) {
                 send(Update::Paused);
-                return Ok(());
+                return Ok(Ran::Ended);
             }
             sfv?;
             if verify_first {
@@ -604,7 +665,7 @@ fn extract(
                     .context("the archive is damaged; no files were extracted")?;
                 if counters.stop.load(Ordering::Relaxed) {
                     send(Update::Paused);
-                    return Ok(());
+                    return Ok(Ran::Ended);
                 }
             }
             // A file written while the prompt was open or the archive was
@@ -621,7 +682,7 @@ fn extract(
                     appeared: true,
                     damaged: false,
                 }));
-                return Ok(());
+                return Ok(Ran::Ended);
             }
             let journal = session::begin(&job, &paths, out, keep_archive, choices.as_ref())?;
             (job, journal)
@@ -675,7 +736,14 @@ fn extract(
         },
         keep_free,
     };
-    match run.execute()? {
+    let outcome = match run.execute() {
+        Err(e) => match engine::no_room(&e) {
+            Some(more) => return Ok(Ran::Short { more, output }),
+            None => return Err(e),
+        },
+        Ok(outcome) => outcome,
+    };
+    match outcome {
         Outcome::Finished(done) => {
             counters.archive.store(0, Ordering::Relaxed);
             let parent_primary = session::locate(archive).ok().map(|(p, _)| p);
@@ -717,7 +785,7 @@ fn extract(
         }
         Outcome::Paused => send(Update::Paused),
     }
-    Ok(())
+    Ok(Ran::Ended)
 }
 
 fn test(
@@ -1499,6 +1567,7 @@ mod tests {
             Update::Working { keep: false, .. } => "working".to_string(),
             Update::Working { keep: true, .. } => "working, keeping the archive".to_string(),
             Update::Paused => "paused".to_string(),
+            Update::WaitingForSpace(_) => "waiting for space".to_string(),
             Update::Extracted { keep: false, .. } => "extracted".to_string(),
             Update::Extracted { keep: true, .. } => "extracted, archive kept".to_string(),
             Update::Tested(n) => format!("tested {n}"),

@@ -170,7 +170,13 @@ fn wrong_password_changes_nothing() {
 
         let run = extract_with(&archive, &out, Some("not it"), &[]);
         assert_eq!(run.status.code(), Some(5));
-        assert!(String::from_utf8_lossy(&run.stderr).contains("password"));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("The password given does not open this archive"),
+            "{stderr}"
+        );
+        // It was passed with --password; don't tell the person to pass one.
+        assert!(!stderr.contains("Pass --password"), "{stderr}");
         assert_untouched(&archive, &before);
         assert!(!out.exists());
     }

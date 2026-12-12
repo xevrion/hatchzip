@@ -147,7 +147,7 @@ jobs:
             native && /^ +name +:/ { name = $3 }
             native && /^ +access +:/ && /NATIVE/ { gsub("\047", "", name); print name }' | sort | tr '\n' ' ')
           echo "native methods kept: $kept"
-          [ "$kept" = "cancel finish forget init listRuns open plan progress release restore start " ] \
+          [ "$kept" = "cancel finish forget init listRuns open openSet plan progress release restore start volumeNames " ] \
             || { echo "R8 did not keep dev.hatchzip.app.engine.Native's native methods" >&2; exit 1; }
 
       - name: The version code is the tag's

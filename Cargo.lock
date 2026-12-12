@@ -1995,6 +1995,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "bzip2",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -2029,6 +2030,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "tempfile",
  "zip",
 ]

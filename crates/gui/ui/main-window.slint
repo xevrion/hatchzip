@@ -991,7 +991,7 @@ export component MainWindow inherits Window {
             if root.task.phase == Phase.checking: Busy {
                 text: root.task.busy;
             }
-            if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused: Progress {
+            if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space: Progress {
                 task: root.task;
             }
             if root.task.rest != "": Text {
@@ -1057,32 +1057,65 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.screen == Screen.pack: PackScreen {
-        pack: root.pack;
-        remove <=> root.pack-remove;
-        change-output => {
-            root.pack-change-output();
+    // Escape goes back, as the Back button does; the controls turn it
+    // down, so it reaches this scope from any of them. Nothing goes back
+    // while a pack runs, which pack-back checks again.
+    if root.screen == Screen.pack: FocusScope {
+        // Closing the prompt, or a new phase swapping the buttons, takes
+        // the focused control with it, so the keyboard comes back here,
+        // where Escape and Tab work again.
+        property <bool> asking: root.pack-confirm-shown;
+        property <PackPhase> phase: root.pack.phase;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        changed asking => {
+            if !self.asking {
+                self.focus();
+            }
         }
-        remove-toggled => {
-            root.pack-remove-toggled();
+        changed phase => {
+            if !self.asking {
+                self.focus();
+            }
         }
-        begin => {
-            root.pack-start();
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.pack-back();
+                return accept;
+            }
+            reject
         }
-        pause => {
-            root.pack-pause();
+        init => {
+            self.focus();
         }
-        resume => {
-            root.pack-resume();
-        }
-        put-back => {
-            root.pack-put-back();
-        }
-        open-folder => {
-            root.pack-open-folder();
-        }
-        back => {
-            root.pack-back();
+
+        PackScreen {
+            pack: root.pack;
+            remove <=> root.pack-remove;
+            change-output => {
+                root.pack-change-output();
+            }
+            remove-toggled => {
+                root.pack-remove-toggled();
+            }
+            begin => {
+                root.pack-start();
+            }
+            pause => {
+                root.pack-pause();
+            }
+            resume => {
+                root.pack-resume();
+            }
+            put-back => {
+                root.pack-put-back();
+            }
+            open-folder => {
+                root.pack-open-folder();
+            }
+            back => {
+                root.pack-back();
+            }
         }
     }
 

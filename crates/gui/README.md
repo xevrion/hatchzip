@@ -14,7 +14,7 @@ cargo run -p hatchzip-gui -- --register-shell     # add the right-click menu, pr
 cargo run -p hatchzip-gui -- --unregister-shell   # remove it, exit
 ```
 
-The task forms are what file manager menus call, and installers run the two shell flags, so none of them change. `--keep-archive` goes with `--extract-here` or `--extract-to`. Each task form takes several archives, which one window works through in turn: each is checked just before it starts, and one that fails, pauses or doesn't fit holds the rest until it is resumed and done; "Restore archive" drops the rest. Dolphin, GNOME Files and Nemo hand over the whole selection; Explorer starts one window per file. The shell flags open no window. Inside an AppImage they register `$APPIMAGE`, not the temporary mount the app runs from.
+The task forms are what file manager menus call, and installers run the two shell flags, so none of them change. `--keep-archive` goes with `--extract-here` or `--extract-to`. Each task form takes several archives, which one window works through in turn: each is checked just before it starts, and one that fails, pauses or doesn't fit holds the rest until it is resumed and done; "Restore archive" drops the rest. Dolphin, GNOME Files, Nemo, Caja and PCManFM-Qt hand over the whole selection; Explorer starts one window per file. The shell flags open no window. Inside an AppImage they register `$APPIMAGE`, not the temporary mount the app runs from.
 
 ## Behavior
 

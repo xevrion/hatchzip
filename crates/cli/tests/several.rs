@@ -257,3 +257,34 @@ fn volumes_of_one_split_archive_count_once() {
         assert!(!v.exists());
     }
 }
+
+/// Repeats are told apart by the file, not the absolute path: a folder
+/// reached through a symbolic link names the archive a second time, which
+/// used to be extracted, then read again and not found.
+#[cfg(unix)]
+#[test]
+fn an_archive_named_through_a_linked_folder_is_extracted_once() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+    let x = zip_of(&real, "x.zip", &files);
+    let run = hatchzip(
+        &[
+            "extract",
+            "-y",
+            arg(&x),
+            arg(&tmp.path().join("via/x.zip")),
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    );
+    assert_ok(&run);
+    let out = text(&run);
+    assert!(!out.contains("Archive 1 of"), "{out}");
+    assert_eq!(out.matches("Extraction complete").count(), 1, "{out}");
+    assert_tree(&real.join("x"), &files);
+    assert_consumed(&x);
+}

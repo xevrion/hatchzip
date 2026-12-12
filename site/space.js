@@ -45,7 +45,8 @@
     tooMany: '条目太多，本页无法读完。请使用 hatchzip check。',
     readError: '浏览器无法读取这个文件。',
     encNames: '这个 RAR 的文件名已加密，没有密码就无法读取大小。请输入解压后的大小，或使用 hatchzip check（它会询问密码）。',
-    sevenZ: '本页只读取 7z 的起始头。你可以输入 7-Zip 的“属性”中显示的解压后大小，让估算更准确，但总大小无法反映每个文件实际占用的磁盘空间。',
+    sevenZ: '解压后的大小是 7z 文件头中所有文件大小之和。',
+    sevenZEncoded: '这个 7z 的文件列表经过压缩（7-Zip 默认如此），不解压就无法读取解压后的大小。7-Zip 的“属性”中会显示它。',
     sevenZVerdict: '这些数字仅供估算。请运行 hatchzip check 确认空间是否足够。',
     compressedTar: '这是压缩的 tar（或其他压缩文件）。不解压就无法知道里面有多少数据。',
     ctarXz: '解压后的大小来自文件末尾的 xz 索引，它记录了每个块解压后的大小。这是整个 tar 的大小，包含 tar 的文件头。',
@@ -63,7 +64,6 @@
     format: { zip: 'ZIP', rar5: 'RAR 5', rar4: 'RAR 4', tar: 'tar', '7z': '7z', ctar: '压缩的 tar' },
     summary: (f, n, c, a, parts) => `${f}，${parts > 1 ? `${parts} 个分卷，` : ''}${n === null ? '' : `${n} 个条目，`}解压后 ${c}，压缩包 ${a}。`,
     summaryNoSize: (f, a, parts) => `${f}，${parts > 1 ? `${parts} 个分卷，` : ''}压缩包 ${a}。`,
-    estimated: '（根据文件大小估算）',
     readBytes: (b) => `本页只读取了文件头：共 ${b}。没有上传任何内容。`,
     normal: '普通解压（保留压缩包）',
     temp: '先解压到临时文件夹的工具',
@@ -74,7 +74,7 @@
     peakNormal: (a, c) => `磁盘峰值占用：压缩包 ${a} + 解压出的文件 ${c}。`,
     peakTemp: (a, c) => `磁盘峰值占用约为：压缩包 ${a} + 两倍的解压内容 ${c}。前提是临时文件夹在同一块磁盘上，并且文件是从那里复制出来的。临时文件夹在其他磁盘上时，那块磁盘也需要放得下解压内容。`,
     peakHz: '磁盘峰值占用约为解压内容加上 HatchZip 一次释放的最大部分，因为它从压缩包末尾开始解压，每完成一部分就把它从压缩包上截掉。',
-    hz7z: '本页无法读取固实块的分布，因此按整个压缩包为一个固实块估算。',
+    hz7z: '本页不计算文件在固实块中的分布，因此按整个压缩包为一个固实块估算。',
     hzCtar: '压缩的 tar 取决于压缩数据的分布，只有 hatchzip check 能算出来。',
     hzCtarFat: '在 FAT32 和 exFAT 上，压缩的 tar 需要同时放下压缩包和文件。',
     hzOther: '压缩包和解压目标不在同一块磁盘上时，就地解压无法节省目标磁盘的空间。',
@@ -103,7 +103,8 @@
     tooMany: 'This archive has too many entries for the page to read. Use hatchzip check.',
     readError: 'The browser could not read this file.',
     encNames: 'This RAR has encrypted file names, so the sizes cannot be read without the password. Type the unpacked size below, or use hatchzip check, which asks for the password.',
-    sevenZ: 'The page reads only the 7z start header. Enter the unpacked size from 7-Zip Properties for a better estimate. The total alone cannot show how much disk space each file uses.',
+    sevenZ: 'The unpacked size is the sum of the file sizes in the 7z header.',
+    sevenZEncoded: 'This 7z keeps its file list compressed, which 7-Zip does by default, so the unpacked size cannot be read without decompressing it. 7-Zip shows it under Properties.',
     sevenZVerdict: 'These are estimates. Run hatchzip check to find out whether it fits.',
     compressedTar: 'This is a compressed tar (or another compressed file). How much it holds cannot be known without decompressing it.',
     ctarXz: 'The unpacked size comes from the xz index at the end of the file, which records how much each block unpacks to. It is the size of the whole tar, tar headers included.',
@@ -121,7 +122,6 @@
     format: { zip: 'ZIP', rar5: 'RAR 5', rar4: 'RAR 4', tar: 'tar', '7z': '7z', ctar: 'compressed tar' },
     summary: (f, n, c, a, parts) => `${f}${parts > 1 ? `, ${parts} parts` : ''}${n === null ? '' : `, ${n} ${n === 1 ? 'entry' : 'entries'}`}, contents ${c}, archive ${a}.`,
     summaryNoSize: (f, a, parts) => `${f}${parts > 1 ? `, ${parts} parts` : ''}, archive ${a}.`,
-    estimated: ' (size estimate from file size)',
     readBytes: (b) => `The page read only the headers: ${b} in all. Nothing was uploaded.`,
     normal: 'Normal extraction (keep the archive)',
     temp: 'A tool that extracts to a temp folder first',
@@ -132,7 +132,7 @@
     peakNormal: (a, c) => `At the peak the drive holds the archive (${a}) plus the contents (${c}).`,
     peakTemp: (a, c) => `At the peak the drive holds about the archive (${a}) plus twice the contents (${c}), when the temporary folder is on this drive and the files are copied out of it. When the temporary folder is on another drive, that drive needs room for the contents too.`,
     peakHz: 'At the peak the drive holds about the contents plus the largest part HatchZip frees at once, since it extracts from the end of the archive and cuts each finished part off the archive file.',
-    hz7z: 'The page cannot read how the files are grouped into solid blocks, so it estimates using one block for the whole archive.',
+    hz7z: 'The page does not work out how the files are grouped into solid blocks, so it estimates using one block for the whole archive.',
     hzCtar: 'For a compressed tar this depends on how the compressed data is laid out, which only hatchzip check works out.',
     hzCtarFat: 'On FAT32 and exFAT a compressed tar needs room for the archive and the files at once.',
     hzOther: 'With the archive on another drive, extracting in place saves nothing on the destination drive.',
@@ -746,13 +746,265 @@
     };
   }
 
+  // The 7z header's own numbers: the leading one bits of the first byte say
+  // how many more bytes follow (little endian), and the rest of its bits are
+  // the top of the value.
+  class Bytes7z {
+    constructor(b) {
+      this.b = b;
+      this.o = 0;
+    }
+
+    byte() {
+      if (this.o >= this.b.length) throw bad7z();
+      return this.b[this.o++];
+    }
+
+    skip(n) {
+      if (n > this.b.length - this.o) throw bad7z();
+      this.o += n;
+    }
+
+    num() {
+      const first = this.byte();
+      let mask = 0x80;
+      let v = 0;
+      for (let i = 0; i < 8; i++) {
+        if (!(first & mask)) return check7z(v + (first & (mask - 1)) * 2 ** (8 * i));
+        v += this.byte() * 2 ** (8 * i);
+        mask >>= 1;
+      }
+      return check7z(v);
+    }
+
+    // A count of things that each take at least `each` bytes further on, so
+    // a damaged count can't make the loops below run long.
+    count(each = 1) {
+      const n = this.num();
+      if (n > MAX_ENTRIES) throw new Fail(S.tooMany);
+      if (n * each > this.b.length - this.o) throw bad7z();
+      return n;
+    }
+
+    bits(n) {
+      if (Math.ceil(n / 8) > this.b.length - this.o) throw bad7z();
+      const out = new Array(n);
+      let cur = 0;
+      for (let i = 0; i < n; i++) {
+        if (i % 8 === 0) cur = this.byte();
+        out[i] = !!(cur & (0x80 >> (i % 8)));
+      }
+      return out;
+    }
+
+    // CRCs: an all-defined byte, or a bit per item, then 4 bytes per defined
+    // one. Returns which are defined.
+    digests(n) {
+      const defined = this.byte() ? new Array(n).fill(true) : this.bits(n);
+      this.skip(4 * defined.filter(Boolean).length);
+      return defined;
+    }
+  }
+
+  const bad7z = () => new Fail(S.damaged('7z header'));
+  function check7z(v) {
+    if (v > Number.MAX_SAFE_INTEGER) throw bad7z();
+    return v;
+  }
+
+  let crcTable = null;
+  function crc32(b) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[n] = c >>> 0;
+      }
+    }
+    let c = 0xffffffff;
+    for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  // One folder (a solid block): its coders and how their streams are bound.
+  // Returns how many unpack sizes it lists and which of them is its output,
+  // the one stream no bind pair feeds into another coder.
+  function folder7z(r) {
+    const coders = r.num();
+    if (coders < 1 || coders > 64) throw bad7z();
+    let ins = 0;
+    let outs = 0;
+    for (let i = 0; i < coders; i++) {
+      const flags = r.byte();
+      if (flags & 0xc0) throw bad7z();
+      r.skip(flags & 0x0f);
+      if (flags & 0x10) {
+        ins += r.num();
+        outs += r.num();
+      } else {
+        ins++;
+        outs++;
+      }
+      if (ins > 64 || outs > 64) throw bad7z();
+      if (flags & 0x20) r.skip(r.num());
+    }
+    if (outs < 1) throw bad7z();
+    const bound = new Set();
+    for (let i = 0; i < outs - 1; i++) {
+      r.num();
+      bound.add(r.num());
+    }
+    const packed = ins - (outs - 1);
+    if (packed < 1) throw bad7z();
+    if (packed > 1) for (let i = 0; i < packed; i++) r.num();
+    let main = 0;
+    while (main < outs && bound.has(main)) main++;
+    if (main === outs) throw bad7z();
+    return { outs, main, unpack: 0, crc: false };
+  }
+
+  // MainStreamsInfo. Returns the size of every file that has data, in order.
+  function streams7z(r) {
+    let folders = [];
+    let id = r.num();
+    if (id === 0x06) {
+      r.num();
+      const n = r.count();
+      for (;;) {
+        id = r.num();
+        if (id === 0x00) break;
+        if (id === 0x09) for (let i = 0; i < n; i++) r.num();
+        else if (id === 0x0a) r.digests(n);
+        else throw bad7z();
+      }
+      id = r.num();
+    }
+    if (id === 0x07) {
+      if (r.num() !== 0x0b) throw bad7z();
+      const n = r.count(2);
+      if (r.byte() !== 0) throw bad7z();
+      for (let i = 0; i < n; i++) folders.push(folder7z(r));
+      if (r.num() !== 0x0c) throw bad7z();
+      for (const f of folders) {
+        for (let j = 0; j < f.outs; j++) {
+          const v = r.num();
+          if (j === f.main) f.unpack = v;
+        }
+      }
+      for (;;) {
+        id = r.num();
+        if (id === 0x00) break;
+        if (id !== 0x0a) throw bad7z();
+        r.digests(folders.length).forEach((d, i) => { folders[i].crc = d; });
+      }
+      id = r.num();
+    }
+    let per = folders.map(() => 1);
+    const sizes = [];
+    if (id === 0x08) {
+      id = r.num();
+      if (id === 0x0d) {
+        per = folders.map(() => r.count());
+        id = r.num();
+      }
+      const withSizes = id === 0x09;
+      for (let i = 0; i < folders.length; i++) {
+        if (per[i] === 0) continue;
+        let left = folders[i].unpack;
+        if (per[i] > 1 && !withSizes) throw bad7z();
+        for (let j = 1; j < per[i]; j++) {
+          const v = r.num();
+          left -= v;
+          sizes.push(v);
+        }
+        if (left < 0) throw bad7z();
+        sizes.push(left);
+      }
+      if (withSizes) id = r.num();
+      while (id !== 0x00) {
+        if (id !== 0x0a) throw bad7z();
+        let n = 0;
+        for (let i = 0; i < folders.length; i++) if (per[i] !== 1 || !folders[i].crc) n += per[i];
+        r.digests(n);
+        id = r.num();
+      }
+      id = r.num();
+    } else {
+      for (const f of folders) sizes.push(f.unpack);
+    }
+    if (id !== 0x00) throw bad7z();
+    return sizes;
+  }
+
+  // The end header, when 7-Zip wrote it as is (-mhc=off). Returns the size
+  // of every file and how many entries there are, folders included.
+  function header7z(h) {
+    const r = new Bytes7z(h);
+    if (r.num() !== 0x01) throw bad7z();
+    let id = r.num();
+    if (id === 0x02) {
+      while (r.num() !== 0x00) r.skip(r.num());
+      id = r.num();
+    }
+    // AdditionalStreamsInfo: 7-Zip never writes it.
+    if (id === 0x03) throw bad7z();
+    let sizes = [];
+    if (id === 0x04) {
+      sizes = streams7z(r);
+      id = r.num();
+    }
+    let entries = sizes.length;
+    if (id === 0x05) {
+      entries = r.count();
+      let empty = 0;
+      for (;;) {
+        const type = r.num();
+        if (type === 0x00) break;
+        const len = r.num();
+        if (len > h.length - r.o) throw bad7z();
+        if (type === 0x0e) {
+          const sub = new Bytes7z(h.subarray(r.o, r.o + len));
+          empty = sub.bits(entries).filter(Boolean).length;
+        }
+        r.skip(len);
+      }
+      if (entries - empty !== sizes.length) throw bad7z();
+      id = r.num();
+    }
+    if (id !== 0x00) throw bad7z();
+    return { sizes, entries };
+  }
+
+  // The start header gives where the end header is; 7-Zip compresses that
+  // by default (kEncodedHeader), and decoding LZMA is beyond this page, so
+  // then the size has to come from the person.
   async function read7z(src) {
     const h = await src.raw(0, 32);
+    if (h.length < 32 || crc32(h.subarray(12, 32)) !== u32(h, 8)) throw bad7z();
     const next = u64(h, 12);
     const nextSize = u64(h, 20);
     const want = 32 + next + nextSize;
     if (want > src.size) throw new Fail(S.truncated(size(want), size(src.size)));
-    return { format: '7z', units: null, top: src.size, tailStart: 32 + next, notes: [S.sevenZ] };
+    const a = { format: '7z', units: null, top: src.size, tailStart: 32 + next, unpacked: null, notes: [] };
+    if (nextSize === 0) {
+      Object.assign(a, { unpacked: 0, disk: 0, entries: 0, exact: true });
+      return a;
+    }
+    if (nextSize > MAX_INDEX) throw new Fail(S.tooBig);
+    const end = await src.raw(32 + next, nextSize);
+    if (crc32(end) !== u32(h, 28)) throw bad7z();
+    if (end[0] === 0x17) {
+      a.notes.push(S.sevenZEncoded);
+      return a;
+    }
+    const { sizes, entries } = header7z(end);
+    a.unpacked = sizes.reduce((s, n) => s + n, 0);
+    a.disk = sizes.reduce((s, n) => s + onDisk(n), 0);
+    a.entries = entries;
+    a.exact = true;
+    a.notes.push(S.sevenZ);
+    return a;
   }
 
   // A compressed tar has no file list, but xz, zstd and gzip each record how
@@ -958,21 +1210,19 @@
 
     const known = a.units !== null && a.units !== undefined;
     const is7z = a.format === '7z';
-    sizeRow.hidden = known;
+    // A 7z whose header the page read has an exact total; no box to type in.
+    const exact = known || a.exact === true;
+    sizeRow.hidden = exact;
     let contents;
-    let estimated = false;
     // A compressed tar's total from its own metadata: still an estimate.
     let fromMeta = false;
     if (known) {
       contents = a.units.reduce((s, u) => s + u.size, 0);
-    } else if (typed !== null) {
+    } else if (typed !== null && !exact) {
       contents = typed;
     } else if (a.unpacked !== null && a.unpacked !== undefined) {
       contents = a.unpacked;
-      fromMeta = true;
-    } else if (is7z) {
-      contents = a.top;
-      estimated = true;
+      fromMeta = !a.exact;
     } else {
       contents = null;
     }
@@ -980,7 +1230,7 @@
     const fname = S.format[a.format] || a.format;
     nodes.push(el('p', 'space-summary', contents === null
       ? S.summaryNoSize(fname, size(a.top), a.parts)
-      : S.summary(fname, known ? a.units.length : null, size(contents) + (estimated ? S.estimated : fromMeta ? S.fromMeta : ''), size(a.top), a.parts)));
+      : S.summary(fname, known ? a.units.length : a.entries ?? null, size(contents) + (fromMeta ? S.fromMeta : ''), size(a.top), a.parts)));
 
     if (known && fsIn.value === 'fat32') {
       const big = a.units.filter((u) => u.file && u.size >= FAT32_MAX).length;
@@ -1000,7 +1250,7 @@
       return;
     }
 
-    const normal = known ? a.units.reduce((s, u) => s + onDisk(u.size), 0) : contents;
+    const normal = known ? a.units.reduce((s, u) => s + onDisk(u.size), 0) : a.disk ?? contents;
     const temp = 2 * normal;
     let hz = null;
     const hzNotes = [];
@@ -1019,7 +1269,7 @@
         hzNotes.push(S.hzCtar);
       }
     } else if (is7z) {
-      hz = contents + Math.max(0, a.top - a.tailStart);
+      hz = normal + Math.max(0, a.top - a.tailStart);
       hzNotes.push(S.hz7z);
     } else if (!known) {
       hzNotes.push(S.exact);

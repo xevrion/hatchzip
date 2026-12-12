@@ -7,6 +7,9 @@
 -->
 <resources>
     <string name="app_name" translatable="false">HatchZip</string>
+    <!-- The language of this file, as a BCP 47 tag. Sizes and percentages are
+         formatted for it, so numbers match the language the strings are in. -->
+    <string name="locale_tag">en</string>
 
     <!-- Start -->
     <string name="home_intro">Extract an archive in place: it shrinks as the files come out, so you only need space for the files.</string>
@@ -30,6 +33,12 @@
     <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
     <string name="check_kept_whole">This archive stays whole until the end.</string>
     <string name="check_kept_shared">The app that shared this archive only lets HatchZip read it, so the archive is kept.</string>
+    <string name="check_choose_folder">Choose another folder</string>
+    <string name="check_default_folder">Use Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip can\'t create files in that folder, so the output stays where it was. Choose a folder on this phone or its SD card, such as one inside Download or Documents.</string>
+    <string name="check_kept_other_volume">The output folder is on other storage than the archive, where cutting the archive would free nothing. So the archive is kept, and the space needed is room for every file.</string>
+    <string name="check_output_grant_lost">HatchZip no longer has access to the folder this extraction writes to. Choose that folder again to continue, or go back and restore the archive.</string>
+    <string name="check_choose_that_folder">This extraction writes to %1$s. Choose that folder to continue.</string>
     <string name="action_extract">Extract</string>
     <string name="check_fits">Fits</string>
     <string name="check_needs_more">Needs %1$s more</string>
@@ -79,4 +88,10 @@
     <string name="about_rust">Rust crates</string>
     <string name="about_android_libs">Android and Kotlin libraries</string>
     <string name="about_license_texts">Licence texts</string>
+
+    <!-- After a part of a split set (game.7z.001, game.z01) is picked. %1$s is its file name. -->
+    <string name="split_folder_title">%1$s is one part of an archive</string>
+    <string name="split_folder_text">Choose the folder that holds every part of it. HatchZip opens them all through that folder, extracts them in place and deletes each part once it is emptied. The folder access is given back when the extraction ends.</string>
+    <string name="split_folder_choose">Choose folder</string>
+    <string name="split_folder_cancel">Cancel</string>
 </resources>

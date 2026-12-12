@@ -385,6 +385,9 @@ msgstr "आर्काइव शेष: {}"
 msgid "Waiting for disk"
 msgstr "डिस्क की प्रतीक्षा हो रही है"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "खाली जगह की प्रतीक्षा हो रही है: जारी रखने के लिए {} और जगह खाली करें। प्रगति सहेज ली गई है।"
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} शेष"
 
@@ -654,6 +657,15 @@ msgstr "इस रन में लिखी गई फ़ाइलों मे
 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "एक बार में अधिकतम {} बाहर खींचा जा सकता है। इससे अधिक के लिए चयनित एक्सट्रैक्ट करें… का उपयोग करें।"
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "अस्थायी कॉपी {} वाली ड्राइव पर बनती है। चयनित एक्सट्रैक्ट करें… इसके बिना सीधे गंतव्य में लिखता है।"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "डिफ़ॉल्ट गंतव्य फ़ोल्डर {} उपलब्ध नहीं है। उसकी ड्राइव कनेक्ट करें या कोई दूसरा फ़ोल्डर चुनें।"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "डिफ़ॉल्ट गंतव्य फ़ोल्डर {} उपलब्ध नहीं है। उसकी ड्राइव कनेक्ट करें या सेटिंग्स में कोई दूसरा फ़ोल्डर चुनें।"
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "आर्काइव से बाहर खींची गई प्रविष्टियाँ अभी एक्सट्रैक्ट हो रही हैं। उनके पूरा होने पर फिर से प्रयास करें।"
