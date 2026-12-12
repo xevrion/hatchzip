@@ -161,6 +161,11 @@ struct Header {
 #[derive(Default)]
 struct Parsed {
     headers: Vec<Header>,
+    /// Every other header, where it begins in the joined archive and its
+    /// bytes as read and checked: the main and end headers, which carry the
+    /// volume flags, service headers and, in RAR 4, its `0x7A` and `0x7B`
+    /// blocks. UnRAR reads them on the way to a file's pieces.
+    others: Vec<(u64, Vec<u8>)>,
     /// Some volume says the archive is solid.
     solid: bool,
     /// The last volume read says more volumes follow.
@@ -301,6 +306,9 @@ struct Rar {
     /// Every file header as the archive was opened and checked, compared
     /// with what the volumes hold before a failure is taken for damage.
     headers: Vec<Header>,
+    /// Every other header as the archive was opened ([`Parsed::others`]),
+    /// compared the same way.
+    others: Vec<(u64, Vec<u8>)>,
     /// Which file each volume's name named when the archive was opened,
     /// by file ID and volume: see [`Rar::file_holds`].
     ids: Vec<Option<(u64, u64)>>,
@@ -389,6 +397,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                     solid: false,
                     rar4: false,
                     headers: Vec::new(),
+                    others: Vec::new(),
                     ids: Vec::new(),
                 }),
                 units: Vec::new(),
@@ -488,6 +497,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             solid,
             rar4: parsed.rar4,
             headers: parsed.headers,
+            others: parsed.others,
             ids,
         }),
         units,
@@ -784,6 +794,9 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         // signature, or not at all.
         if pos == 8 {
             out.agree(v, kind == 4)?;
+        }
+        if kind != 2 {
+            out.others.push((vol.start + pos, block.clone()));
         }
         match kind {
             1 => {
@@ -1295,6 +1308,9 @@ fn parse4(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
             .checked_add(data)
             .filter(|&n| n <= vol.len)
             .ok_or_else(|| anyhow!("a header's data runs past the end of the volume"))?;
+        if kind != 0x74 {
+            out.others.push((vol.start + pos, block.clone()));
+        }
         match kind {
             0x73 => {
                 if saw_main {
@@ -1623,8 +1639,10 @@ impl Rar {
     /// volume it spans is still in place with all of its data readable
     /// ([`volumes_hold`]), and the headers UnRAR reads to find the file
     /// and its continuations still parse, to the same pieces of the same
-    /// file. UnRAR goes on past a continuation header it could not find,
-    /// and the file then fails its checksum as damage does.
+    /// file, with every header of those volumes byte for byte as it was
+    /// when the archive was opened. UnRAR goes on past a continuation
+    /// header it could not find, and the file then fails its checksum as
+    /// damage does.
     ///
     /// UnRAR opens the volumes by their names, and the headers are parsed
     /// again through the handles this run holds, so every name must still
@@ -1681,7 +1699,20 @@ impl Rar {
                 .collect()
         };
         let checked = theirs(&self.headers);
+        // And every other header of those volumes, byte for byte, as far as
+        // the archive still goes: a main or end header that says something
+        // else, its volume flags for one, changes how UnRAR reads the set.
+        // A run cuts the archive only at a file's header, so whatever
+        // header is left before the cut is whole.
+        let span = parts[f.first].start..(parts[f.last].start + parts[f.last].len).min(end);
+        let around = |hs: &[(u64, Vec<u8>)]| -> Vec<(u64, Vec<u8>)> {
+            hs.iter()
+                .filter(|(at, _)| span.contains(at))
+                .cloned()
+                .collect()
+        };
         checked.len() == f.pieces.len()
+            && around(&self.others) == around(&parsed.others)
             && checked == theirs(&parsed.headers)
             && checked.iter().all(|&start| {
                 let ours = self.headers.iter().find(|h| h.start == start);
@@ -2297,9 +2328,10 @@ impl Session {
                         false => Err(anyhow!(
                             "{} (UnRAR error {}), and part of the file could not be read from \
                              its volumes: one is no longer where it was, is shorter, failed a \
-                             read, or no longer holds the file's headers. So this says nothing about the file, and nothing was \
-                             saved as damaged. Check that every volume is there and can be \
-                             read, then run the command again",
+                             read, or holds other headers than it did when the archive was \
+                             opened. So this says nothing about the file, and nothing was saved \
+                             as damaged. Check that every volume is there and can be read, then \
+                             run the command again",
                             describe(native::ERAR_BAD_DATA),
                             native::ERAR_BAD_DATA
                         )),
