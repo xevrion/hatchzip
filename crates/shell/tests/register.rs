@@ -117,8 +117,17 @@ fn linux_menus_point_at_the_gui_and_go_away_cleanly() {
     ));
     assert!(thunar.contains("<patterns>*</patterns>\n    <directories/>\n  </action>"));
 
+    // An older version's entries, without the folder one, count as
+    // outdated, so the app registers again when it starts.
+    assert!(!hatchzip_shell::is_outdated(&dirs));
+    std::fs::remove_file(dirs.data.join("kio/servicemenus/hatchzip-pack.desktop")).unwrap();
+    std::fs::remove_file(dirs.config.join("Thunar/uca.xml")).unwrap();
+    assert!(!is_registered(&dirs));
+    assert!(hatchzip_shell::is_outdated(&dirs));
+
     // Running it twice is harmless, and so is unregistering twice.
     register(&dirs, gui).unwrap();
+    assert!(!hatchzip_shell::is_outdated(&dirs));
     let again = std::fs::read_to_string(dirs.config.join("Thunar/uca.xml")).unwrap();
     assert_eq!(again, thunar, "a second register adds nothing");
     unregister(&dirs).unwrap();
@@ -658,9 +667,11 @@ fn explorer_menu_points_at_the_gui_and_goes_away_cleanly() {
         assert_eq!(line, format!("\"{}\" --pack \"{arg}\"", gui.display()));
     }
 
+    assert!(!hatchzip_shell::is_outdated(&dirs));
     unregister(&dirs).unwrap();
     unregister(&dirs).unwrap();
     assert!(!is_registered(&dirs));
+    assert!(!hatchzip_shell::is_outdated(&dirs));
     for ext in hatchzip_shell::EXTENSIONS {
         assert!(
             hkcu.open_subkey(format!(r"{base}\.{ext}\shell\HatchZip"))
@@ -809,6 +820,15 @@ fn finder_quick_actions_point_at_the_app_and_go_away_cleanly() {
         ),
         "{script}"
     );
+
+    // An older version's entries, without the folder one, count as
+    // outdated, so the app registers again when it starts.
+    assert!(!hatchzip_shell::is_outdated(&dirs));
+    std::fs::remove_dir_all(dirs.data.join("hatchzip-pack.workflow")).unwrap();
+    assert!(!is_registered(&dirs));
+    assert!(hatchzip_shell::is_outdated(&dirs));
+    register(&dirs, gui).unwrap();
+    assert!(is_registered(&dirs) && !hatchzip_shell::is_outdated(&dirs));
 
     // A bundle half written by an interrupted run is cleaned up.
     std::fs::create_dir_all(dirs.data.join(".hatchzip-test.tmp/Contents")).unwrap();

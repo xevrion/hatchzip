@@ -720,12 +720,18 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
 }
 
 pub fn is_registered(dirs: &Dirs) -> bool {
-    kde_file(dirs).exists() || thunar_registered(dirs)
+    (kde_file(dirs).exists() && kde_pack_file(dirs).exists())
+        || thunar_text(dirs)
+            .is_some_and(|xml| xml.contains(&format!("{THUNAR_ID_PREFIX}{}<", PACK.id)))
 }
 
-fn thunar_registered(dirs: &Dirs) -> bool {
+pub fn has_archive_entries(dirs: &Dirs) -> bool {
+    kde_file(dirs).exists() || thunar_text(dirs).is_some()
+}
+
+/// The user's Thunar file, when it holds any of HatchZip's actions.
+fn thunar_text(dirs: &Dirs) -> Option<String> {
     fs::read_to_string(thunar_file(dirs))
         .ok()
-        .and_then(|xml| parse_uca(&xml))
-        .is_some_and(|uca| uca.actions.iter().any(|(_, ours)| *ours))
+        .filter(|xml| parse_uca(xml).is_some_and(|uca| uca.actions.iter().any(|(_, ours)| *ours)))
 }

@@ -43,16 +43,20 @@ fn run(launch: Launch) -> Result<()> {
     // Checked before any window opens: the main window opens a file it is
     // given as an archive, and GNOME Files offers the folder entry on files
     // too.
-    let launch = match launch {
-        Launch::Pack(folders) => Launch::Main(Some(first_to_pack(folders)?)),
-        other => other,
+    // With no folder among them, the window asks for one instead.
+    let (launch, pick_pack) = match launch {
+        Launch::Pack(folders) => match first_to_pack(folders)? {
+            Some(first) => (Launch::Main(Some(first)), false),
+            None => (Launch::Main(None), true),
+        },
+        other => (other, false),
     };
     let drops = Rc::new(backend::Drops::default());
     backend::select(drops.clone())?;
     slint::set_xdg_app_id(APP_ID)?;
     locale::follow_system();
     match launch {
-        Launch::Main(archive) => main_window::run(archive, drops),
+        Launch::Main(archive) => main_window::run(archive, pick_pack, drops),
         Launch::Task(task) => task_window::run(task),
         Launch::RegisterShell | Launch::UnregisterShell | Launch::Pack(_) => {
             unreachable!("handled above")
@@ -63,11 +67,11 @@ fn run(launch: Launch) -> Result<()> {
 /// The pack screen packs one folder, so every folder after the first gets
 /// a window of its own, started here as `--pack <folder>`. Paths that are
 /// not folders are left out.
-fn first_to_pack(folders: Vec<PathBuf>) -> Result<PathBuf> {
+fn first_to_pack(folders: Vec<PathBuf>) -> Result<Option<PathBuf>> {
     let mut folders = folders.into_iter().filter(|f| f.is_dir());
-    let first = folders
-        .next()
-        .context("nothing to pack: choose a folder, not a file")?;
+    let Some(first) = folders.next() else {
+        return Ok(None);
+    };
     let me = std::env::current_exe().context("finding hatchzip-gui itself")?;
     for folder in folders {
         Command::new(&me)
@@ -76,5 +80,5 @@ fn first_to_pack(folders: Vec<PathBuf>) -> Result<PathBuf> {
             .spawn()
             .with_context(|| format!("opening a window to pack {}", folder.display()))?;
     }
-    Ok(first)
+    Ok(Some(first))
 }

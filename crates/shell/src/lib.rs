@@ -132,6 +132,15 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
     platform::unregister(dirs)
 }
 
+/// Whether every entry this version writes is there, the folder entry
+/// included.
 pub fn is_registered(dirs: &Dirs) -> bool {
     platform::is_registered(dirs)
+}
+
+/// Whether an older version's entries are there without the ones added
+/// since. Nothing re-registers on macOS and Linux when the app is updated,
+/// so the app checks this when it starts and registers again.
+pub fn is_outdated(dirs: &Dirs) -> bool {
+    platform::has_archive_entries(dirs) && !platform::is_registered(dirs)
 }

@@ -94,7 +94,12 @@ pub fn unregister(_dirs: &Dirs) -> Result<Vec<String>> {
     Ok(Vec::new())
 }
 
-pub fn is_registered(_dirs: &Dirs) -> bool {
+pub fn is_registered(dirs: &Dirs) -> bool {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    has_archive_entries(dirs) && FOLDER_KEYS.iter().all(|(k, _)| hkcu.open_subkey(k).is_ok())
+}
+
+pub fn has_archive_entries(_dirs: &Dirs) -> bool {
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(menu_key(EXTENSIONS[0]))
         .is_ok()

@@ -254,8 +254,14 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
     Ok(Vec::new())
 }
 
+fn has_bundle(dirs: &Dirs, a: &Action) -> bool {
+    bundle(dirs, a.id).join("Contents/document.wflow").exists()
+}
+
 pub fn is_registered(dirs: &Dirs) -> bool {
-    ACTIONS
-        .iter()
-        .all(|a| bundle(dirs, a.id).join("Contents/document.wflow").exists())
+    all_actions().all(|a| has_bundle(dirs, a))
+}
+
+pub fn has_archive_entries(dirs: &Dirs) -> bool {
+    ACTIONS.iter().all(|a| has_bundle(dirs, a))
 }

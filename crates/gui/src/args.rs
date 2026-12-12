@@ -109,10 +109,24 @@ impl Args {
         } else if let Some(a) = self.test {
             task(TaskKind::Test, a)
         } else if let Some(folders) = self.pack {
-            Launch::Pack(folders)
+            Launch::Pack(folders.into_iter().map(drive_root).collect())
         } else {
             Launch::Main(self.archive)
         }
+    }
+}
+
+/// Explorer passes the folder whose background was clicked as `"%V"`, and
+/// for a drive that is `"D:\"`, which Windows' command line rules read as
+/// `D:"`: the backslash escaped the closing quote. A path ending in a quote
+/// that isn't a folder gets its backslash back.
+fn drive_root(path: PathBuf) -> PathBuf {
+    if path.is_dir() {
+        return path;
+    }
+    match path.to_str().and_then(|p| p.strip_suffix('"')) {
+        Some(p) => PathBuf::from(format!("{p}{}", std::path::MAIN_SEPARATOR)),
+        None => path,
     }
 }
 
@@ -207,6 +221,11 @@ mod tests {
         assert_eq!(
             parse(&["--pack", "one", "two"]).unwrap(),
             Launch::Pack(vec!["one".into(), "two".into()])
+        );
+        // A drive's background in Explorer, after Windows' quoting rules.
+        assert_eq!(
+            parse(&["--pack", "D:\""]).unwrap(),
+            Launch::Pack(vec![format!("D:{}", std::path::MAIN_SEPARATOR).into()])
         );
         assert!(parse(&["--pack"]).is_err());
         assert!(parse(&["--keep-archive", "--pack", "one"]).is_err());
