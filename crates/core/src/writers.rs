@@ -30,9 +30,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
 
@@ -103,8 +103,23 @@ impl FromStr for Writers {
     }
 }
 
+/// Bytes handed to a writer. Counted in [`Pool::in_flight`] from when they
+/// are handed over until they are dropped: once written, or with a writer
+/// that failed or went away before writing them.
+struct Chunk {
+    data: Vec<u8>,
+    queued: Arc<AtomicU64>,
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        self.queued
+            .fetch_sub(self.data.len() as u64, Ordering::Relaxed);
+    }
+}
+
 enum Msg {
-    Data(Vec<u8>),
+    Data(Chunk),
     /// Every byte is sent: finish the file and give it its name.
     Done,
     /// The decoder stopped inside the file. The writer writes what it has,
@@ -154,7 +169,7 @@ pub(crate) struct Pool<'a> {
     tasks: SyncSender<Task>,
     failed: &'a Failure,
     /// Bytes handed to writers and not written yet.
-    queued: &'a AtomicU64,
+    queued: &'a Arc<AtomicU64>,
 }
 
 /// The decoder's side of one file being written.
@@ -162,7 +177,7 @@ pub(crate) struct Handle<'a> {
     chunks: SyncSender<Msg>,
     held: Receiver<()>,
     finished: Receiver<()>,
-    queued: &'a AtomicU64,
+    queued: &'a Arc<AtomicU64>,
     failed: &'a Failure,
     path: PathBuf,
     /// The writer stopped and dropped the file.
@@ -182,8 +197,9 @@ impl Finished {
 }
 
 /// Runs `body` with `width` writer threads, then waits for every one of
-/// them to finish what it was given. A writer's failure is returned in place
-/// of whatever `body` returned, since it is what stopped the batch.
+/// them to finish what it was given. A writer's failure is returned when
+/// `body` succeeded, or failed only with the error standing in for that
+/// failure ([`earlier`]); any other error of `body`'s is returned as it is.
 pub(crate) fn run<R>(
     width: usize,
     unflushed: Unflushed,
@@ -193,13 +209,13 @@ pub(crate) fn run<R>(
     let (tasks, queue) = mpsc::sync_channel::<Task>(0);
     let queue = Mutex::new(queue);
     let failed: Failure = Mutex::default();
-    let queued = AtomicU64::new(0);
+    let queued = Arc::new(AtomicU64::new(0));
     let (result, panicked) = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..width)
             .map(|_| {
                 let unflushed = unflushed.clone();
-                let (queue, failed, queued) = (&queue, &failed, &queued);
-                scope.spawn(move || writer(queue, failed, &unflushed, on_bytes, queued))
+                let (queue, failed) = (&queue, &failed);
+                scope.spawn(move || writer(queue, failed, &unflushed, on_bytes))
             })
             .collect();
         let pool = Pool {
@@ -361,8 +377,12 @@ impl Handle<'_> {
     pub(crate) fn send(&mut self, data: Vec<u8>) -> Result<()> {
         let len = data.len() as u64;
         self.queued.fetch_add(len, Ordering::Relaxed);
-        if self.chunks.send(Msg::Data(data)).is_err() {
-            self.queued.fetch_sub(len, Ordering::Relaxed);
+        let chunk = Chunk {
+            data,
+            queued: Arc::clone(self.queued),
+        };
+        // A chunk that does not go is handed back and dropped, uncounted.
+        if self.chunks.send(Msg::Data(chunk)).is_err() {
             self.gone = true;
             return Err(take_failure(self.failed, &self.path));
         }
@@ -429,7 +449,6 @@ fn writer(
     failed: &Failure,
     unflushed: &Unflushed,
     on_bytes: &(dyn Fn(u64) + Sync),
-    queued: &AtomicU64,
 ) {
     loop {
         // One writer waits on the queue at a time; the others wait for it.
@@ -452,7 +471,7 @@ fn writer(
         // writer takes the next. Its channels close with the task, which
         // stops a decoder sending to it.
         let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            write(&task, unflushed, on_bytes, queued)
+            write(&task, unflushed, on_bytes)
         }));
         let ended = written.unwrap_or_else(|_| {
             Ended::Failed(anyhow!(
@@ -465,12 +484,21 @@ fn writer(
             Ended::Held => {
                 let _ = task.held.send(());
             }
-            // Whatever made the decoder go has its own error. The part file
-            // is left: a resume deletes it, or in a stream cuts it back to
-            // the point that claims its start.
-            Ended::Dropped => {}
+            // Whatever made the decoder go has its own error. A stream's
+            // part file is left: a resume cuts it back to the point that
+            // claims its start. Any other is removed, as the decoder's
+            // thread removes its own on a failure.
+            Ended::Dropped => {
+                if !task.keep_part {
+                    let _ = fs::remove_file(&task.part);
+                }
+            }
         }
-        let _ = task.finished.send(());
+        // The task goes first, with any chunks still queued in it, so that
+        // whoever waits for the file finds nothing of it in flight.
+        let finished = task.finished.clone();
+        drop(task);
+        let _ = finished.send(());
     }
 }
 
@@ -478,12 +506,7 @@ fn writer(
 /// decoder's thread: create the part file, write, set the time and mode,
 /// flush where each file is flushed, then name it. Only a part file this
 /// created is removed when it fails.
-fn write(
-    task: &Task,
-    unflushed: &Unflushed,
-    on_bytes: &(dyn Fn(u64) + Sync),
-    queued: &AtomicU64,
-) -> Ended {
+fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
     part_appears_for_test(task);
     let created = task
         .dest
@@ -504,18 +527,20 @@ fn write(
     let mut chunks = 0;
     for msg in task.chunks.iter() {
         match msg {
-            Msg::Data(data) => {
+            Msg::Data(chunk) => {
                 drag_for_test(task);
                 let written = match full_for_test(task, chunks) {
                     Some(e) => Err(e),
-                    None => file.write_all(&data),
+                    None => file.write_all(&chunk.data),
                 };
-                // Written or failed, these bytes no longer wait for a writer.
-                queued.fetch_sub(data.len() as u64, Ordering::Relaxed);
+                let len = chunk.data.len() as u64;
+                // Written or failed, these bytes no longer wait for a writer;
+                // the chunks behind it go with the task.
+                drop(chunk);
                 if let Err(e) = written {
                     return Ended::Failed(lost(e.into()));
                 }
-                on_bytes(data.len() as u64);
+                on_bytes(len);
                 chunks += 1;
             }
             Msg::Hold => {
@@ -639,6 +664,48 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::Kind;
+
+    /// Bytes queued for a writer that failed before taking them are no
+    /// longer counted once it is done with the file, so a room check after
+    /// it does not count them as taken.
+    #[test]
+    fn a_failed_writer_leaves_nothing_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the entry's folder should be: the writer cannot
+        // create its part file, and fails before it takes a chunk.
+        fs::write(dir.path().join("in-the-way"), b"").unwrap();
+        let dest = dir.path().join("in-the-way").join("big.bin");
+        let part = dest.with_extension("bin.hatchzip-part");
+        let item = Item {
+            path: PathBuf::from("in-the-way/big.bin"),
+            size: 3 << 20,
+            kind: Kind::File,
+            mode: None,
+            mtime: None,
+        };
+        let seen = AtomicU64::new(u64::MAX);
+        let ran = run(2, Unflushed::default(), &|_| {}, |pool| {
+            let mut file = pool.start(&item, &dest, &part, dir.path(), false, false, false)?;
+            // A send after the writer failed returns its failure.
+            let mut met = false;
+            for _ in 0..3 {
+                if file.send(vec![0; 1 << 20]).is_err() {
+                    met = true;
+                    break;
+                }
+            }
+            match file.done() {
+                Ok(finished) => finished.wait(),
+                Err(_) => met = true,
+            }
+            seen.store(pool.in_flight(), Ordering::Relaxed);
+            Ok(met)
+        });
+        // Met here, or left for `run` to return.
+        assert!(ran.as_ref().is_ok_and(|met| *met) || ran.is_err());
+        assert_eq!(seen.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn a_stand_in_keeps_the_kind_and_gives_way() {
