@@ -572,11 +572,18 @@ pub(super) fn begin_entry(
 /// Whether the stream can end with the parser in `state`: it takes the
 /// end-of-archive marker, a final entry that GNU tar allows to have no
 /// marker, or the trailer after it. Anything else ends the tar early.
+///
+/// The error says nothing about the archive's state: the scan that meets it
+/// first runs before anything is touched and says so in its context, while
+/// a walk during the run may already have freed the bytes behind it.
 pub(super) fn end_state(state: &State) -> Result<Event<'static>> {
     match state {
         State::Trailer => Ok(Event::End),
         State::Header(held) if held.iter().all(|b| *b == 0) => Ok(Event::End),
-        _ => bail!("the tar archive inside the compressed stream ends early"),
+        _ => bail!(
+            "the tar archive inside the compressed stream ends early, so the archive is \
+             incomplete; download or create it again"
+        ),
     }
 }
 
@@ -885,6 +892,36 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_tar_cut_off_inside_the_gzip_says_it_was_not_changed() {
+        use std::io::{Read, Write};
+        let whole = tar_gz(&[("a.txt", b"hello"), ("b.txt", b"world")]);
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(whole.as_slice())
+            .read_to_end(&mut tar)
+            .unwrap();
+        // A whole gzip stream holding a tar that stops inside the second
+        // entry's header.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar[..1024 + 100]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.tar.gz");
+        std::fs::write(&path, gz.finish().unwrap()).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let Err(error) = open(&storage, None) else {
+            panic!("the cut-off tar was accepted");
+        };
+        let error = format!("{error:#}");
+        assert!(error.contains("(nothing was changed)"), "{error}");
+        assert!(
+            error.contains(
+                "the tar archive inside the compressed stream ends early, so the archive is \
+                 incomplete; download or create it again"
+            ),
+            "{error}"
+        );
     }
 
     fn names(job: &crate::engine::Job) -> Vec<String> {
