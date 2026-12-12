@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-android"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "hatchzip-core",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-core"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "aes",
  "anyhow",
@@ -2068,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-gui"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-shell"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "tempfile",
