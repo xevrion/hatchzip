@@ -14,6 +14,9 @@
     <string name="error_refused_name">Un nombre de este archivo no se puede usar aquí.</string>
     <string name="error_unsupported">Este archivo usa algo que HatchZip no puede extraer.</string>
     <string name="open_failed">No se ha podido abrir el archivo.</string>
+    <string name="open_not_archive">HatchZip no puede abrir %1$s. Extrae archivos zip, 7z y tar, incluidos .tar.gz, .tar.bz2, .tar.xz y .tar.zst.</string>
+    <string name="share_file_path">Esa app entregó una ruta de archivo, que HatchZip no puede abrir sin un permiso de almacenamiento. Usa Elegir un archivo.</string>
+    <string name="share_unreadable">HatchZip no puede abrir lo que entregó esa app.</string>
     <string name="open_read_only">Esta aplicación no puede cambiar ese fichero. Copia primero el archivo a este teléfono.</string>
     <string name="home_restored">%1$s vuelve a ser un archivo normal</string>
     <string name="home_only_progress_dropped">Solo se ha descartado el progreso de %1$s; la carpeta extraída se queda en Download/HatchZip</string>

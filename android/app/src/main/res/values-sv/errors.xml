@@ -14,6 +14,9 @@
     <string name="error_refused_name">Ett namn i det här arkivet kan inte användas här.</string>
     <string name="error_unsupported">Det här arkivet använder något som HatchZip inte kan packa upp.</string>
     <string name="open_failed">Arkivet kunde inte öppnas.</string>
+    <string name="open_not_archive">HatchZip kan inte öppna %1$s. Det packar upp zip-, 7z- och tar-arkiv, även .tar.gz, .tar.bz2, .tar.xz och .tar.zst.</string>
+    <string name="share_file_path">Appen lämnade över en filsökväg, som HatchZip inte kan öppna utan lagringsbehörighet. Använd Välj ett arkiv i stället.</string>
+    <string name="share_unreadable">HatchZip kan inte öppna det som appen lämnade över.</string>
     <string name="open_read_only">Den här appen kan inte ändra den filen. Kopiera först arkivet till den här telefonen.</string>
     <string name="home_restored">%1$s är ett vanligt arkiv igen</string>
     <string name="home_only_progress_dropped">Bara förloppet för %1$s togs bort; den uppackade mappen ligger kvar i Download/HatchZip</string>

@@ -1,9 +1,12 @@
 package dev.hatchzip.app
 
+import androidx.annotation.StringRes
+import dev.hatchzip.app.ui.OpenFailed
+
 /**
  * Archives other apps hand over through "Open with" (ACTION_VIEW) or the
- * share sheet (ACTION_SEND). Kept free of Android types so the routes are
- * tested on the JVM.
+ * share sheet (ACTION_SEND). Kept free of Android types, string resource
+ * ids aside, so the routes are tested on the JVM.
  */
 object Incoming {
     const val VIEW = "android.intent.action.VIEW"
@@ -55,19 +58,15 @@ object Incoming {
      * Why an intent that hands over something can't be taken, for Home to
      * say; null when [uri] takes it or it hands over nothing.
      */
-    fun refusal(action: String?, data: String?, stream: String?): String? {
+    @StringRes
+    fun refusal(action: String?, data: String?, stream: String?): Int? {
         val given = when (action) {
             VIEW -> data
             SEND -> stream
             else -> null
         } ?: return null
         if (uri(action, data, stream) != null) return null
-        return if (given.startsWith("file://")) {
-            "That app handed over a file path, which HatchZip can't open without a storage permission. " +
-                "Use Pick an archive instead."
-        } else {
-            "HatchZip can't open what that app handed over."
-        }
+        return if (given.startsWith("file://")) R.string.share_file_path else R.string.share_unreadable
     }
 
     /** A zip, 7z or tar archive by its name, or by its type when the name says nothing. */
@@ -104,10 +103,7 @@ object Incoming {
         val opened = picked ?: documents.openReadOnly(uri)
         if (!supported(opened.displayName, type)) {
             documents.discard(opened)
-            throw IllegalStateException(
-                "HatchZip can't open ${opened.displayName}. It extracts zip, 7z and tar archives, " +
-                    "including .tar.gz, .tar.bz2, .tar.xz and .tar.zst.",
-            )
+            throw OpenFailed(R.string.open_not_archive, args = listOf(opened.displayName))
         }
         return opened
     }

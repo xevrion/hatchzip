@@ -14,6 +14,9 @@
     <string name="error_refused_name">Bu arşivdeki bir ad burada kullanılamıyor.</string>
     <string name="error_unsupported">Bu arşiv, HatchZip\'in çıkaramadığı bir şey kullanıyor.</string>
     <string name="open_failed">Arşiv açılamadı.</string>
+    <string name="open_not_archive">HatchZip %1$s dosyasını açamıyor. zip, 7z ve tar arşivlerini çıkarır; .tar.gz, .tar.bz2, .tar.xz ve .tar.zst dahil.</string>
+    <string name="share_file_path">Bu uygulama bir dosya yolu verdi; HatchZip bunu depolama izni olmadan açamaz. Bunun yerine Arşiv seç\'i kullanın.</string>
+    <string name="share_unreadable">HatchZip bu uygulamanın verdiğini açamıyor.</string>
     <string name="open_read_only">Bu uygulama o dosyayı değiştiremiyor. Önce arşivi bu telefona kopyalayın.</string>
     <string name="home_restored">%1$s yeniden normal bir arşiv</string>
     <string name="home_only_progress_dropped">Yalnızca %1$s ilerlemesi silindi; çıkarılan klasör Download/HatchZip içinde kalıyor</string>

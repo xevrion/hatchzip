@@ -1,5 +1,6 @@
 package dev.hatchzip.app
 
+import dev.hatchzip.app.ui.OpenFailed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -69,7 +70,8 @@ class IncomingTest {
         assertNull(Incoming.uri(Incoming.VIEW, "file:///sdcard/Download/a.zip", null))
         assertNull(Incoming.uri("android.intent.action.MAIN", chat, chat))
         // A file:// URI is said, not dropped silently; nothing handed over says nothing.
-        assertTrue(Incoming.refusal(Incoming.VIEW, "file:///sdcard/Download/a.zip", null)!!.contains("file path"))
+        assertEquals(R.string.share_file_path, Incoming.refusal(Incoming.VIEW, "file:///sdcard/Download/a.zip", null))
+        assertEquals(R.string.share_unreadable, Incoming.refusal(Incoming.SEND, null, "http://example.com/a.zip"))
         assertNull(Incoming.refusal(Incoming.VIEW, chat, null))
         assertNull(Incoming.refusal("android.intent.action.MAIN", null, null))
         val opener = Opener(writable = true, name = "backup.tar.zst")
@@ -83,8 +85,9 @@ class IncomingTest {
         try {
             Incoming.open(downloads, "application/octet-stream", opener)
             fail("a PDF was taken for an archive")
-        } catch (e: IllegalStateException) {
-            assertTrue(e.message!!, e.message!!.contains("notes.pdf"))
+        } catch (e: OpenFailed) {
+            assertEquals(R.string.open_not_archive, e.text)
+            assertEquals(listOf("notes.pdf"), e.args)
         }
         // The descriptor and the grant the open took are given back.
         assertEquals(1, opener.discarded.size)

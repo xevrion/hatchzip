@@ -14,6 +14,9 @@
     <string name="error_refused_name">इस आर्काइव का एक नाम यहाँ इस्तेमाल नहीं किया जा सकता।</string>
     <string name="error_unsupported">यह आर्काइव ऐसी चीज़ इस्तेमाल करता है जिसे HatchZip एक्सट्रैक्ट नहीं कर सकता।</string>
     <string name="open_failed">आर्काइव खोला नहीं जा सका।</string>
+    <string name="open_not_archive">HatchZip %1$s नहीं खोल सकता। यह zip, 7z और tar आर्काइव एक्सट्रैक्ट करता है, जिनमें .tar.gz, .tar.bz2, .tar.xz और .tar.zst शामिल हैं।</string>
+    <string name="share_file_path">उस ऐप ने एक फ़ाइल पाथ दिया, जिसे HatchZip स्टोरेज अनुमति के बिना नहीं खोल सकता। इसकी जगह आर्काइव चुनें इस्तेमाल करें।</string>
+    <string name="share_unreadable">उस ऐप ने जो दिया, उसे HatchZip नहीं खोल सकता।</string>
     <string name="open_read_only">यह ऐप उस फ़ाइल को नहीं बदल सकता। पहले आर्काइव को इस फ़ोन पर कॉपी करें।</string>
     <string name="home_restored">%1$s फिर से एक सामान्य आर्काइव है</string>
     <string name="home_only_progress_dropped">केवल %1$s की प्रगति हटाई गई; एक्सट्रैक्ट किया गया फ़ोल्डर Download/HatchZip में रहता है</string>

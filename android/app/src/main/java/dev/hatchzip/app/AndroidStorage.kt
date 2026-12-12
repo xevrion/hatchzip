@@ -115,8 +115,8 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         val pfd = try {
             resolver.openFileDescriptor(parsed, "r")
         } catch (e: Exception) {
-            throw IllegalStateException("The archive could not be opened.", e)
-        } ?: throw IllegalStateException("The archive could not be opened.")
+            throw OpenFailed(R.string.open_failed, e)
+        } ?: throw OpenFailed(R.string.open_failed)
         return PickedArchive(pfd.detachFd(), uri, name, grantModesTaken = 0, sharedReadOnly = true)
     }
 

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -29,6 +30,7 @@ import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HatchZipTheme
 import dev.hatchzip.app.ui.HomeScreen
 import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.LicenseTextsScreen
 import dev.hatchzip.app.ui.ProgressScreen
 import dev.hatchzip.app.ui.ProgressViewModel
@@ -44,7 +46,7 @@ private val ARCHIVE_TYPES = arrayOf(
 )
 
 /** A document another app handed over and the type it said it was, or why it can't be taken. */
-private data class Shared(val uri: String?, val type: String?, val refusal: String? = null)
+private data class Shared(val uri: String?, val type: String?, @StringRes val refusal: Int? = null)
 
 class MainActivity : ComponentActivity() {
     private val shared = mutableStateOf<Shared?>(null)
@@ -165,7 +167,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
 
     LaunchedEffect(shared) {
         shared ?: return@LaunchedEffect
-        if (shared.uri != null) homeVm.openShared(shared.uri, shared.type) else shared.refusal?.let(homeVm::showMessage)
+        if (shared.uri != null) homeVm.openShared(shared.uri, shared.type) else shared.refusal?.let { homeVm.showMessage(Message.Text(it)) }
         onSharedTaken()
     }
 
