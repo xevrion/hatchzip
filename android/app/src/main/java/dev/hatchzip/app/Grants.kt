@@ -47,8 +47,20 @@ interface DocumentOpener {
     fun discard(picked: PickedArchive)
 
     /**
-     * Deletes the document at [uri], an archive a run emptied. True when it
-     * is gone, also when it already was.
+     * Deletes the document at [uri], an archive a run emptied, but only while
+     * it is still that file: file number [inode], and empty. A document
+     * replaced at the same URI (deleted and downloaded again) is left alone.
      */
-    fun delete(uri: String): Boolean
+    fun deleteIfEmptied(uri: String, inode: Long): Deletion
+}
+
+/** What [DocumentOpener.deleteIfEmptied] did. */
+sealed interface Deletion {
+    /** Deleted, or gone already. [path] is where it was, for the media scanner, when known. */
+    data class Deleted(val path: String?) : Deletion
+
+    /** The document is another file now, or not empty: left alone. */
+    data object NotTheArchive : Deletion
+
+    data object Failed : Deletion
 }

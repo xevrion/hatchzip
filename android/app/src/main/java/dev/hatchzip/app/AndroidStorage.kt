@@ -62,14 +62,34 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd))
     }
 
-    override fun delete(uri: String): Boolean =
-        try {
-            DocumentsContract.deleteDocument(resolver, Uri.parse(uri))
+    override fun deleteIfEmptied(uri: String, inode: Long): Deletion {
+        val parsed = Uri.parse(uri)
+        val path = try {
+            resolver.openFileDescriptor(parsed, "r")?.use { pfd ->
+                val st = Os.fstat(pfd.fileDescriptor)
+                if (st.st_ino != inode || st.st_size != 0L) return Deletion.NotTheArchive
+                sharedPath(pfd.fd)
+            } ?: return Deletion.Deleted(null)
         } catch (_: FileNotFoundException) {
-            true
+            return Deletion.Deleted(null)
         } catch (_: Exception) {
-            false
+            return Deletion.Failed
         }
+        return try {
+            val deleted = try {
+                DocumentsContract.deleteDocument(resolver, parsed)
+            } catch (_: IllegalArgumentException) {
+                // Not a document URI (a MediaStore one, as the emulator
+                // test hands over): the content resolver deletes those.
+                resolver.delete(parsed, null, null) > 0
+            }
+            if (deleted) Deletion.Deleted(path) else Deletion.Failed
+        } catch (_: FileNotFoundException) {
+            Deletion.Deleted(path)
+        } catch (_: Exception) {
+            Deletion.Failed
+        }
+    }
 
     override fun discard(picked: PickedArchive) {
         ParcelFileDescriptor.adoptFd(picked.fd).close()
@@ -101,6 +121,23 @@ fun onPrimaryStorage(fd: Int): Boolean {
         return false
     }
     return PRIMARY.containsMatchIn(path)
+}
+
+/**
+ * The path other apps know the file behind [fd] by, under /storage/emulated,
+ * for the media scanner; null when it is not on shared storage.
+ */
+fun sharedPath(fd: Int): String? {
+    val path = try {
+        Os.readlink("/proc/self/fd/$fd")
+    } catch (_: ErrnoException) {
+        return null
+    }
+    val m = PRIMARY.find(path) ?: return null
+    val user = Regex("""/emulated/(\d+)/""").find(m.value)?.groupValues?.get(1)
+        ?: Regex("""^/data/media/(\d+)/""").find(m.value)?.groupValues?.get(1)
+        ?: return null
+    return "/storage/emulated/$user/" + path.substring(m.range.last + 1)
 }
 
 private val PRIMARY = Regex("""^(/storage/emulated/\d+/|/mnt/(user|pass_through|installer|androidwritable)/\d+/emulated/\d+/|/data/media/\d+/)""")

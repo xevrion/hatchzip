@@ -116,9 +116,17 @@ pub struct Snapshot {
     pub files_done: u64,
     pub files_total: u64,
     pub bytes_freed: u64,
-    /// The run finished in place: the archive is empty, and the app deletes
-    /// the document before it calls [`Bridge::finish`].
+    /// The run finished in place and the file the app handed over is empty.
+    /// The app deletes the document before it calls [`Bridge::finish`], once
+    /// the document's file is this one: `archive_inode`, and empty.
     pub archive_emptied: bool,
+    /// The file number of the emptied archive, 0 when there is none.
+    pub archive_inode: u64,
+    /// The run finished in place, past its last commit, and the file handed
+    /// over still holds bytes the run did not cut. It is not an archive any
+    /// more, but nothing tells it from another file closely enough to delete
+    /// it, so it stays for the person to delete.
+    pub archive_left: bool,
     pub error: Option<BridgeError>,
 }
 
@@ -133,10 +141,42 @@ pub struct Unfinished {
     /// archive's original length.
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// The run finished, or never began, and the app stopped before it
+    /// forgot it: its record is there and its journal is not. All that is
+    /// left is [`Bridge::finish`].
+    pub finished: bool,
+    /// The run was to cut its archive, so a finished one may have left the
+    /// emptied document behind. After a restart nothing ties a document to
+    /// the run closely enough to delete it, so the app tells the person.
+    pub in_place: bool,
+}
+
+/// How [`Bridge::restore`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Restored {
+    /// The archive is a normal one again, with what is left in it.
+    Rebuilt,
+    /// Only the progress was dropped: the archive could not be handed over
+    /// (gone, or no longer the file the run began on). The files already
+    /// extracted stay; a run that cut its archive gave those bytes up.
+    Forgotten,
+}
+
+/// How a finished run left the archive it held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Ended {
+    /// The run cut its archive, and the file handed over was empty at the
+    /// end: its file number.
+    emptied_inode: Option<u64>,
+    /// The run cut its archive, and the file handed over still held bytes.
+    left: bool,
 }
 
 /// What a run's folder says about it, written before the journal so a run
-/// with a journal always has one.
+/// with a journal always has one. A record without a journal is a run that
+/// finished (the core drops the journal as it finishes, before the app can
+/// forget the run) or never began; either way only [`Bridge::finish`] is
+/// left. Nothing else marks it, so there is no gap where a kill loses it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
     uri: String,
@@ -169,6 +209,24 @@ impl Archive {
             job.storage.vouch_file_numbers();
         }
     }
+
+    /// How a run that ended left this file. Read while the descriptor is
+    /// open, so the file number is still this file's.
+    fn ended(&self, keep: bool) -> Ended {
+        if keep {
+            return Ended::default();
+        }
+        match self.file.metadata() {
+            Ok(m) if m.len() == 0 => Ended {
+                emptied_inode: Some(std::os::unix::fs::MetadataExt::ino(&m)),
+                left: false,
+            },
+            _ => Ended {
+                emptied_inode: None,
+                left: true,
+            },
+        }
+    }
 }
 
 /// A run's numbers, shared with its thread.
@@ -181,12 +239,40 @@ struct Slot {
     keep: bool,
     /// Each unit's size and file count, in the order they are extracted.
     units: Vec<(u64, u64)>,
-    end: Mutex<(RunState, Option<BridgeError>)>,
+    /// The archive the run was started with. Held until the run is
+    /// forgotten, so the file number the app compares the document with
+    /// can't be given to another file meanwhile.
+    held: Arc<Archive>,
+    end: Mutex<(RunState, Option<BridgeError>, Ended)>,
 }
 
 impl Slot {
+    fn new(job: &Job, journal: &Journal, held: Arc<Archive>) -> Self {
+        // Units are extracted from the last to the first.
+        let units = job
+            .units
+            .iter()
+            .rev()
+            .map(|u| {
+                let files = u.items.iter().filter(|i| i.kind == Kind::File).count();
+                (u.size(), files as u64)
+            })
+            .collect();
+        Slot {
+            stop: AtomicBool::new(false),
+            done: AtomicU64::new(journal.total_size.saturating_sub(job.remaining_size())),
+            total: AtomicU64::new(journal.total_size),
+            archive_len: AtomicU64::new(journal.committed_len),
+            original_len: job.storage.original_len(),
+            keep: journal.keep,
+            units,
+            held,
+            end: Mutex::new((RunState::Running, None, Ended::default())),
+        }
+    }
+
     /// A run that is already over: one finished after its last commit.
-    fn finished(journal: &Journal) -> Self {
+    fn finished(journal: &Journal, held: Arc<Archive>, ended: Ended) -> Self {
         Slot {
             stop: AtomicBool::new(false),
             done: AtomicU64::new(journal.total_size),
@@ -195,7 +281,8 @@ impl Slot {
             original_len: journal.parts.first().map_or(0, |p| p.1),
             keep: journal.keep,
             units: Vec::new(),
-            end: Mutex::new((RunState::Finished, None)),
+            held,
+            end: Mutex::new((RunState::Finished, None, ended)),
         }
     }
 
@@ -204,7 +291,7 @@ impl Slot {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let (state, error) = lock(&self.end).clone();
+        let (state, error, ended) = lock(&self.end).clone();
         let done = self.done.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         let files_total = self.units.iter().map(|u| u.1).sum();
@@ -225,18 +312,21 @@ impl Slot {
             self.original_len
                 .saturating_sub(self.archive_len.load(Ordering::Relaxed))
         };
+        let finished = state == RunState::Finished;
         Snapshot {
             state,
             bytes_done: done.min(total),
             bytes_total: total,
-            files_done: if state == RunState::Finished {
-                files_total
-            } else {
-                files_done
-            },
+            files_done: if finished { files_total } else { files_done },
             files_total,
             bytes_freed: freed,
-            archive_emptied: state == RunState::Finished && !self.keep,
+            archive_emptied: finished && ended.emptied_inode.is_some(),
+            archive_inode: if finished {
+                ended.emptied_inode.unwrap_or(0)
+            } else {
+                0
+            },
+            archive_left: finished && ended.left,
             error,
         }
     }
@@ -348,10 +438,14 @@ impl Bridge {
                 // can't see every file other apps made there, so the folder
                 // is checked here as start will check it.
                 let out = core(session::retarget(&job, &out))?;
+                archive.vouch(&job);
                 let keep = !archive.in_place(self.in_place, &job);
                 (job, out, false, keep)
             }
-            State::Resume(job, journal) => (job, journal.output.clone(), true, journal.keep),
+            State::Resume(job, journal) => {
+                archive.vouch(&job);
+                (job, journal.output.clone(), true, journal.keep)
+            }
             // Every entry is out; starting it only finishes the cleanup.
             State::Orphan(journal) => {
                 let free = session::free_space(&journal.output).unwrap_or(0);
@@ -360,7 +454,7 @@ impl Bridge {
                     needed: 0,
                     free,
                     solid_block_bound: false,
-                    archive_kept_whole: false,
+                    archive_kept_whole: journal.keep,
                     refused_names: Vec::new(),
                 });
             }
@@ -417,7 +511,7 @@ impl Bridge {
                     output: out.clone(),
                     keep,
                 };
-                self.write_record(&key, &record)
+                write_record(&self.run_dir(&key), &record)
                     .map_err(|e| BridgeError::from_core(&e))?;
                 let journal = match session::begin(&job, &paths, out, keep, None) {
                     Ok(j) => j,
@@ -441,17 +535,17 @@ impl Bridge {
                 core(session::clear_uncommitted(&job, &journal.output))?;
                 (job, journal)
             }
-            // The run got past its last commit before it was stopped: the
-            // archive is as good as emptied, and nothing of it is cut any
-            // more. Only the cleanup is left, then the app deletes it.
+            // The run got past its last commit before it was stopped: only
+            // the cleanup is left, and the archive is not cut any more.
             State::Orphan(mut journal) => {
                 core(engine::finish_orphaned(&mut journal, &paths))?;
-                let slot = Arc::new(Slot::finished(&journal));
+                let ended = archive.ended(journal.keep);
+                let slot = Arc::new(Slot::finished(&journal, archive.clone(), ended));
                 lock(&self.runs).insert(key.clone(), slot);
                 return Ok(key);
             }
         };
-        let slot = Arc::new(slot_for(&job, &journal));
+        let slot = Arc::new(Slot::new(&job, &journal, archive.clone()));
         lock(&self.runs).insert(key.clone(), slot.clone());
         if let Err(e) = spawn(job, journal, paths, slot) {
             // The journal is written, so the run stays listed as paused.
@@ -475,6 +569,8 @@ impl Bridge {
                 files_total: 0,
                 bytes_freed: 0,
                 archive_emptied: false,
+                archive_inode: 0,
+                archive_left: false,
                 error: Some(BridgeError::new(
                     ErrorKind::Internal,
                     format!("no run {run} is going"),
@@ -492,27 +588,35 @@ impl Bridge {
     }
 
     /// Forgets a finished run: its record and whatever the core left of
-    /// its progress files.
+    /// its progress files. Also one that finished, or never began, before
+    /// the app was killed ([`Unfinished::finished`]).
     pub fn finish(&self, run: &str) -> BridgeResult<()> {
         let _changing = lock(&self.changing);
-        let Some(slot) = self.slot(run) else {
-            return Err(BridgeError::new(
-                ErrorKind::Internal,
-                format!("no run {run} is going"),
-            ));
-        };
-        if slot.state() != RunState::Finished {
-            return Err(BridgeError::new(
-                ErrorKind::Internal,
-                "the run has not finished",
-            ));
+        match self.slot(run) {
+            Some(slot) if slot.state() != RunState::Finished => {
+                return Err(BridgeError::new(
+                    ErrorKind::Internal,
+                    "the run has not finished",
+                ));
+            }
+            Some(_) => {}
+            None => {
+                let ended = read_record(&self.run_dir(run))
+                    .is_ok_and(|r| !self.paths(run, &r.name).journal.exists());
+                if !ended {
+                    return Err(BridgeError::new(
+                        ErrorKind::Internal,
+                        format!("no run {run} has finished"),
+                    ));
+                }
+            }
         }
         lock(&self.runs).remove(run);
         remove_dir(&self.run_dir(run))
     }
 
     /// Runs whose folder holds a journal, which the app offers to continue
-    /// or restore.
+    /// or restore, and runs that finished before the app forgot them.
     pub fn list_runs(&self) -> Vec<Unfinished> {
         let Ok(entries) = fs::read_dir(self.state_dir.join(RUNS)) else {
             return Vec::new();
@@ -521,14 +625,28 @@ impl Bridge {
             .flatten()
             .filter_map(|e| {
                 let key = e.file_name().to_str()?.to_string();
+                // A run this process is watching is settled by the app as
+                // it ends.
                 if self
                     .slot(&key)
-                    .is_some_and(|s| s.state() == RunState::Finished)
+                    .is_some_and(|s| matches!(s.state(), RunState::Finished | RunState::Running))
                 {
                     return None;
                 }
-                let record = self.read_record(&key).ok()?;
+                let record = read_record(&self.run_dir(&key)).ok()?;
                 let paths = self.paths(&key, &record.name);
+                if !paths.journal.exists() {
+                    return Some(Unfinished {
+                        run: key,
+                        display_name: record.name,
+                        document_uri: record.uri,
+                        output_dir: record.output,
+                        bytes_done: 0,
+                        bytes_total: 0,
+                        finished: true,
+                        in_place: !record.keep,
+                    });
+                }
                 let (journal, _) = Journal::load(&paths).ok()?;
                 let total = journal.parts.first().map_or(0, |p| p.1);
                 Some(Unfinished {
@@ -538,6 +656,8 @@ impl Bridge {
                     output_dir: journal.output,
                     bytes_done: total.saturating_sub(journal.committed_len),
                     bytes_total: total,
+                    finished: false,
+                    in_place: !journal.keep,
                 })
             })
             .collect();
@@ -545,13 +665,15 @@ impl Bridge {
         runs
     }
 
-    /// Gives up on a run and turns its archive back into a normal one with
-    /// what is left in it. That needs the archive open ([`Bridge::open`]):
-    /// the core checks it is the file the run began on, clears what a batch
-    /// half wrote, and rebuilds it. A run that kept its archive can also be
-    /// given up without it, when its document is gone; the files it wrote
-    /// stay in the output folder either way.
-    pub fn restore(&self, run: &str) -> BridgeResult<()> {
+    /// Gives up on a run. With the archive open ([`Bridge::open`]) the core
+    /// checks it is the file the run began on, clears what a batch half
+    /// wrote, and rebuilds it with what is left. A run that kept its archive
+    /// never touched it, so without it, or when the document is no longer
+    /// that file, only its progress is dropped. An in-place run is never
+    /// dropped here: without its archive this refuses, and the app asks the
+    /// person before [`Bridge::forget`]. The files already extracted stay in
+    /// the output folder either way.
+    pub fn restore(&self, run: &str) -> BridgeResult<Restored> {
         let _changing = lock(&self.changing);
         if self
             .slot(run)
@@ -562,7 +684,7 @@ impl Bridge {
                 "pause the run before restoring it",
             ));
         }
-        let record = self.read_record(run).map_err(|_| {
+        let record = read_record(&self.run_dir(run)).map_err(|_| {
             BridgeError::new(ErrorKind::Internal, format!("no run {run} is recorded"))
         })?;
         let paths = self.paths(run, &record.name);
@@ -570,34 +692,64 @@ impl Bridge {
             .values()
             .find(|a| a.uri == record.uri)
             .cloned();
-        match open {
+        let restored = match open {
             Some(archive) => match hatchzip_core::restore::restore_held(
                 &archive.file,
                 Path::new(&record.name),
                 &paths,
             ) {
-                Ok(_) => {}
+                Ok(_) => Restored::Rebuilt,
                 // Refused, not failed: the document at that URI is no longer
                 // the file the run began on (replaced or edited), and nothing
                 // will hand that file over again. A run that kept its archive
-                // never touched it, so dropping the progress loses nothing,
-                // where refusing would leave the run listed, holding its
-                // grant, for good.
+                // never touched it, so dropping the progress loses nothing.
+                // An in-place run is never dropped this way: its archive may
+                // still be somewhere, and the refusal says why.
                 Err(e) if record.keep && BridgeError::from_core(&e).kind == ErrorKind::Refused => {
                     core(session::discard_held(&paths))?;
+                    Restored::Forgotten
                 }
                 Err(e) => return Err(BridgeError::from_core(&e)),
             },
             None if record.keep => {
                 core(session::discard_held(&paths))?;
+                Restored::Forgotten
             }
             None => {
                 return Err(BridgeError::new(
-                    ErrorKind::Internal,
-                    "open the archive before restoring it",
+                    ErrorKind::Refused,
+                    format!(
+                        "{} is not open, so it can't be given back what is left of it. Nothing \
+                         was modified",
+                        record.name
+                    ),
                 ));
             }
+        };
+        lock(&self.runs).remove(run);
+        remove_dir(&self.run_dir(run))?;
+        Ok(restored)
+    }
+
+    /// Drops a run's progress without its archive, which the app does only
+    /// for an archive the person confirmed is gone: what was left of an
+    /// archive extracted in place can no longer be given back after this.
+    /// The files already extracted stay in the output folder.
+    pub fn forget(&self, run: &str) -> BridgeResult<()> {
+        let _changing = lock(&self.changing);
+        if self
+            .slot(run)
+            .is_some_and(|s| s.state() == RunState::Running)
+        {
+            return Err(BridgeError::new(
+                ErrorKind::Internal,
+                "pause the run before forgetting it",
+            ));
         }
+        let record = read_record(&self.run_dir(run)).map_err(|_| {
+            BridgeError::new(ErrorKind::Internal, format!("no run {run} is recorded"))
+        })?;
+        core(session::discard_held(&self.paths(run, &record.name)))?;
         lock(&self.runs).remove(run);
         remove_dir(&self.run_dir(run))
     }
@@ -622,31 +774,31 @@ impl Bridge {
     }
 
     /// The folder a recorded run writes to, which it keeps, or `chosen`.
+    /// A run with no journal (finished, or never begun) keeps nothing.
     fn output_for(&self, key: &str, chosen: &Path) -> PathBuf {
-        match self.read_record(key) {
-            Ok(record) => record.output,
-            Err(_) => chosen.to_path_buf(),
+        match read_record(&self.run_dir(key)) {
+            Ok(record) if self.paths(key, &record.name).journal.exists() => record.output,
+            _ => chosen.to_path_buf(),
         }
     }
+}
 
-    fn read_record(&self, key: &str) -> Result<Record> {
-        let path = self.run_dir(key).join(RECORD);
-        let text = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        serde_json::from_slice(&text).with_context(|| format!("reading {}", path.display()))
-    }
+fn read_record(dir: &Path) -> Result<Record> {
+    let path = dir.join(RECORD);
+    let text = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_slice(&text).with_context(|| format!("reading {}", path.display()))
+}
 
-    fn write_record(&self, key: &str, record: &Record) -> Result<()> {
-        let dir = self.run_dir(key);
-        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        let path = dir.join(RECORD);
-        let tmp = dir.join("record.json.new");
-        let mut f = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        serde_json::to_writer(&mut f, record)?;
-        f.sync_all()
-            .with_context(|| format!("flushing {}", tmp.display()))?;
-        fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))?;
-        Ok(())
-    }
+fn write_record(dir: &Path, record: &Record) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(RECORD);
+    let tmp = dir.join("record.json.new");
+    let mut f = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    serde_json::to_writer(&mut f, record)?;
+    f.sync_all()
+        .with_context(|| format!("flushing {}", tmp.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))?;
+    Ok(())
 }
 
 /// A poisoned lock only means a thread panicked while holding it; the maps
@@ -689,29 +841,6 @@ fn run_key(uri: &str) -> String {
     format!("{h:016x}")
 }
 
-fn slot_for(job: &Job, journal: &Journal) -> Slot {
-    // Units are extracted from the last to the first.
-    let units = job
-        .units
-        .iter()
-        .rev()
-        .map(|u| {
-            let files = u.items.iter().filter(|i| i.kind == Kind::File).count();
-            (u.size(), files as u64)
-        })
-        .collect();
-    Slot {
-        stop: AtomicBool::new(false),
-        done: AtomicU64::new(journal.total_size.saturating_sub(job.remaining_size())),
-        total: AtomicU64::new(journal.total_size),
-        archive_len: AtomicU64::new(journal.committed_len),
-        original_len: job.storage.original_len(),
-        keep: journal.keep,
-        units,
-        end: Mutex::new((RunState::Running, None)),
-    }
-}
-
 fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::Result<()> {
     thread::Builder::new()
         .name("hatchzip-run".into())
@@ -740,16 +869,22 @@ fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::
                     slot.done
                         .store(slot.total.load(Ordering::Relaxed), Ordering::Relaxed);
                     slot.archive_len.store(0, Ordering::Relaxed);
-                    (RunState::Finished, None)
+                    let ended = slot.held.ended(slot.keep);
+                    (RunState::Finished, None, ended)
                 }
-                Ok(Ok(Outcome::Paused)) => (RunState::Paused, None),
-                Ok(Err(e)) => (RunState::Failed, Some(BridgeError::from_core(&e))),
+                Ok(Ok(Outcome::Paused)) => (RunState::Paused, None, Ended::default()),
+                Ok(Err(e)) => (
+                    RunState::Failed,
+                    Some(BridgeError::from_core(&e)),
+                    Ended::default(),
+                ),
                 Err(_) => (
                     RunState::Failed,
                     Some(BridgeError::new(
                         ErrorKind::Internal,
                         "the engine stopped on an internal error",
                     )),
+                    Ended::default(),
                 ),
             };
             *lock(&slot.end) = end;

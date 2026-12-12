@@ -30,5 +30,7 @@ internal object Native {
 
     @JvmStatic external fun restore(run: String): String
 
+    @JvmStatic external fun forget(run: String): String
+
     @JvmStatic external fun release(handle: Long): String
 }

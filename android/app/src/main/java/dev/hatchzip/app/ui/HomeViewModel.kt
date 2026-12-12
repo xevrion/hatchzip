@@ -7,6 +7,7 @@ import dev.hatchzip.app.Grants
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.Restored
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.UnfinishedRun
 import kotlinx.coroutines.CoroutineDispatcher
@@ -28,6 +29,12 @@ data class HomeState(
     val opening: Boolean = false,
     /** An opened archive waiting for the Check screen to take it ([HomeViewModel.takeOpened]). */
     val opened: PickedArchive? = null,
+    /**
+     * A run extracted in place whose archive is gone, waiting for the person
+     * to say whether to drop it ([HomeViewModel.forget]): what was left of
+     * the archive can't be given back after that.
+     */
+    val forgetting: UnfinishedRun? = null,
 )
 
 /**
@@ -86,7 +93,7 @@ class HomeViewModel(
     fun refresh() {
         viewModelScope.launch {
             sweep.join()
-            val runs = withContext(io) { engine.listRuns() }
+            val runs = withContext(io) { engine.listRuns().filter { !it.finished || !settleFinished(it) } }
             val going = running()
             _state.update { it.copy(loading = false, runs = runs.filter { r -> r.run != going }) }
         }
@@ -132,38 +139,108 @@ class HomeViewModel(
 
     fun restore(run: UnfinishedRun) {
         viewModelScope.launch {
-            val result = withContext(io) { restoreOpen(run) }
-            when (result) {
-                is EngineResult.Ok -> {
-                    withContext(io) { grants.release(run.documentUri) }
-                    _state.update { it.copy(message = "${run.displayName} is a normal archive again") }
+            when (val attempt = withContext(io) { restoreOpen(run) }) {
+                is RestoreAttempt.Done -> when (val result = attempt.result) {
+                    is EngineResult.Ok -> {
+                        withContext(io) { grants.release(run.documentUri) }
+                        val message = when (result.value) {
+                            Restored.Rebuilt -> "${run.displayName} is a normal archive again"
+                            Restored.Forgotten ->
+                                "Only the progress of ${run.displayName} was dropped; the extracted folder is left in Download/HatchZip"
+                        }
+                        _state.update { it.copy(message = message) }
+                    }
+                    is EngineResult.Err -> _state.update { it.copy(message = result.error.message) }
                 }
-                is EngineResult.Err -> _state.update { it.copy(message = result.error.message) }
+                RestoreAttempt.Gone -> _state.update { it.copy(forgetting = run) }
+                is RestoreAttempt.Failed -> _state.update { it.copy(message = attempt.message) }
             }
             refresh()
         }
     }
 
-    /**
-     * Restores [run] with its archive open, which the engine needs to rebuild
-     * an archive a run cut. A document that can't be opened any more is left
-     * to the engine: a run that kept its archive is given up without it.
-     */
-    private fun restoreOpen(run: UnfinishedRun): EngineResult<Unit> {
-        val picked = try {
-            documents.open(run.documentUri, takeGrant = false, continuing = true)
-        } catch (_: Exception) {
-            null
-        }
-        val handle = picked?.let {
-            (engine.open(it.fd, it.uri, it.displayName, it.onPrimaryStorage) as? EngineResult.Ok)?.value?.handle
-        }
-        try {
-            return engine.restore(run.run)
-        } finally {
-            handle?.let(engine::release)
+    /** The person confirmed [run]'s archive is gone: drop its progress. */
+    fun forget(run: UnfinishedRun) {
+        _state.update { it.copy(forgetting = null) }
+        viewModelScope.launch {
+            val result = withContext(io) { engine.forget(run.run) }
+            val message = when (result) {
+                is EngineResult.Ok -> {
+                    withContext(io) { grants.release(run.documentUri) }
+                    "The progress of ${run.displayName} was dropped; the extracted folder is left in Download/HatchZip"
+                }
+                is EngineResult.Err -> result.error.message
+            }
+            _state.update { it.copy(message = message) }
+            refresh()
         }
     }
+
+    /** The person kept [HomeState.forgetting]: nothing changes. */
+    fun keepRun() = _state.update { it.copy(forgetting = null) }
+
+    /**
+     * Ends a run that finished before the app was stopped, then forgets it.
+     * True when it is gone from the list.
+     *
+     * Its emptied document is not deleted here. Once the engine let go of
+     * the file, its number can be given to another, and a new download that
+     * is still empty would pass every check left. The person is told
+     * instead, which costs at most an empty file in Download.
+     */
+    private fun settleFinished(run: UnfinishedRun): Boolean {
+        if (engine.finish(run.run) is EngineResult.Err) return false
+        grants.release(run.documentUri)
+        if (run.inPlace) {
+            _state.update {
+                it.copy(
+                    message = "${run.displayName} finished before HatchZip was closed. If an empty " +
+                        "${run.displayName} is still in Download, delete it yourself.",
+                )
+            }
+        }
+        return true
+    }
+
+    private sealed interface RestoreAttempt {
+        data class Done(val result: EngineResult<Restored>) : RestoreAttempt
+
+        /** The document is gone and the run cut its archive: ask before dropping it. */
+        data object Gone : RestoreAttempt
+
+        /** The document could not be opened for another reason; the run is kept. */
+        data class Failed(val message: String) : RestoreAttempt
+    }
+
+    /**
+     * Restores [run] with its archive open, which the engine needs to rebuild
+     * an archive a run cut. Only a document confirmed gone counts as no
+     * archive: a lost grant or a moved file can be put right, and moving the
+     * archive back saves it, so those only say what went wrong.
+     */
+    private fun restoreOpen(run: UnfinishedRun): RestoreAttempt {
+        val picked = try {
+            documents.open(run.documentUri, takeGrant = false, continuing = true)
+        } catch (e: Exception) {
+            if (!isGone(e)) return RestoreAttempt.Failed(e.message ?: "The archive could not be opened.")
+            // A kept archive was never touched, so its progress goes
+            // without asking; a cut one is the person's call.
+            return if (run.inPlace) RestoreAttempt.Gone else RestoreAttempt.Done(engine.restore(run.run))
+        }
+        val handle = when (val opened = engine.open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)) {
+            is EngineResult.Ok -> opened.value.handle
+            is EngineResult.Err -> return RestoreAttempt.Failed(opened.error.message)
+        }
+        try {
+            return RestoreAttempt.Done(engine.restore(run.run))
+        } finally {
+            engine.release(handle)
+        }
+    }
+
+    /** Whether opening failed because the document does not exist. */
+    private fun isGone(e: Throwable): Boolean =
+        generateSequence(e) { it.cause }.any { it is java.io.FileNotFoundException }
 
     fun showMessage(message: String) = _state.update { it.copy(message = message) }
 

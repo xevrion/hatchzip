@@ -288,6 +288,8 @@ fn answers_in_the_shape_the_app_reads() {
         files_total: 4,
         bytes_freed: 5,
         archive_emptied: true,
+        archive_inode: 7,
+        archive_left: false,
         error: None,
     })
     .unwrap();
@@ -296,6 +298,12 @@ fn answers_in_the_shape_the_app_reads() {
     assert_eq!(snap["filesTotal"], 4);
     assert_eq!(snap["bytesFreed"], 5);
     assert_eq!(snap["archiveEmptied"], true);
+    assert_eq!(snap["archiveInode"], 7);
+    assert_eq!(snap["archiveLeft"], false);
+    assert_eq!(
+        serde_json::to_value(Restored::Forgotten).unwrap(),
+        "Forgotten"
+    );
 }
 
 /// Starts a run of `name` into `out` and asks it to stop at once.
@@ -408,16 +416,11 @@ fn restoring_an_in_place_run_gives_back_what_is_left() {
     let out = s.parent.join("restored");
     let (opened, run) = start_and_pause(&s, "restored.zip", &out, true);
     s.bridge.release(opened.handle);
-    // Without the archive there is nothing to rebuild.
-    assert_eq!(
-        s.bridge.restore(&run).unwrap_err().kind,
-        ErrorKind::Internal
-    );
     let again = s
         .bridge
         .open(open_rw(&s.archive), URI, "restored.zip", true)
         .unwrap();
-    s.bridge.restore(&run).unwrap();
+    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Rebuilt);
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(again.handle);
@@ -473,9 +476,9 @@ fn in_place_is_off_for_now() {
     assert_extracted(&out, &files);
 }
 
-/// A kept run whose document changed is forgotten, not stuck: the identity
-/// check refuses the file handed over, and since the run never touched its
-/// archive, dropping the progress loses nothing.
+/// Review item 1: a kept run whose document changed is forgotten, not
+/// stuck: the identity check refuses the file handed over, and since the
+/// run never touched its archive, dropping the progress loses nothing.
 #[test]
 fn a_kept_run_whose_document_changed_is_forgotten() {
     let (s, _) = setup(3000);
@@ -490,8 +493,328 @@ fn a_kept_run_whose_document_changed_is_forgotten() {
         .bridge
         .open(open_rw(&s.archive), URI, "changed.zip", false)
         .unwrap();
-    s.bridge.restore(&run).unwrap();
+    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Forgotten);
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(again.handle);
+}
+
+/// Restoring a kept run with no archive open drops its progress.
+#[test]
+fn a_kept_run_without_its_document_is_forgotten() {
+    let (s, _) = setup(3000);
+    let original = fs::read(&s.archive).unwrap();
+    let out = s.parent.join("gone");
+    let (opened, run) = start_and_pause(&s, "gone.zip", &out, false);
+    s.bridge.release(opened.handle);
+    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Forgotten);
+    assert!(s.bridge.list_runs().is_empty());
+    assert_eq!(fs::read(&s.archive).unwrap(), original);
+}
+
+/// Review item 5: an in-place run whose document is gone can be removed.
+#[test]
+fn an_in_place_run_without_its_document_is_forgotten_only_when_asked() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("cut");
+    let (opened, run) = start_and_pause(&s, "cut.zip", &out, true);
+    s.bridge.release(opened.handle);
+    // Restore never drops it: the archive may only be out of reach (a
+    // grant lost, the file moved), and moving it back would save it.
+    let refused = s.bridge.restore(&run).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
+    assert_eq!(s.bridge.list_runs().len(), 1);
+    // The app asks the person, who says it is gone.
+    fs::remove_file(&s.archive).unwrap();
+    s.bridge.forget(&run).unwrap();
+    assert!(s.bridge.list_runs().is_empty());
+    assert!(!s.bridge.run_dir(&run).exists());
+    assert_eq!(s.bridge.forget(&run).unwrap_err().kind, ErrorKind::Internal);
+}
+
+/// Review item 2: on storage whose file numbers the system can't vouch for
+/// (FUSE), the plan must count on extracting in place, as start does. The
+/// knob is read from the environment, so this runs in a child of its own
+/// and no other test sees it.
+#[test]
+fn the_plan_vouches_for_primary_storage_as_start_does() {
+    let child = run_child(
+        "bridge::tests::child_plans_where_file_numbers_are_unknown",
+        &[
+            ("BRIDGE_CHILD_PLAN", "1"),
+            ("HATCHZIP_HELD_FILE_NUMBERS", "unknown"),
+        ],
+    );
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("planned in place"));
+}
+
+/// The child of [`the_plan_vouches_for_primary_storage_as_start_does`].
+#[test]
+fn child_plans_where_file_numbers_are_unknown() {
+    if std::env::var_os("BRIDGE_CHILD_PLAN").is_none() {
+        return;
+    }
+    assert_eq!(
+        std::env::var("HATCHZIP_HELD_FILE_NUMBERS").as_deref(),
+        Ok("unknown")
+    );
+    let (s, _) = setup(40);
+    let kept = {
+        let o = s
+            .bridge
+            .open(open_rw(&s.archive), "content://kept", "kept.zip", false)
+            .unwrap();
+        let p = s.bridge.plan(o.handle, &s.parent.join("kept")).unwrap();
+        s.bridge.release(o.handle);
+        p
+    };
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "fuse.zip", true)
+        .unwrap();
+    let out = s.parent.join("fuse");
+    let plan = s.bridge.plan(opened.handle, &out).unwrap();
+    // Unvouched, the core refuses in place there and the plan is the kept one.
+    assert!(
+        plan.needed < kept.needed,
+        "planned as kept: {plan:?} {kept:?}"
+    );
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(end.archive_emptied);
+    println!("planned in place");
+}
+
+/// Review item 3: the app is told which file was emptied while the bridge
+/// still holds it, so it deletes the document only if it is that file.
+#[test]
+fn an_emptied_archive_is_named_by_its_file_number() {
+    let (s, _) = setup(10);
+    let out = s.parent.join("numbered");
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "numbered.zip", true)
+        .unwrap();
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    s.bridge.release(opened.handle);
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    let meta = fs::metadata(&s.archive).unwrap();
+    assert_eq!(meta.len(), 0);
+    assert!(end.archive_emptied && !end.archive_left);
+    assert_eq!(
+        end.archive_inode,
+        std::os::unix::fs::MetadataExt::ino(&meta)
+    );
+}
+
+/// Review item 4: a run that finished before the app forgot it is listed
+/// after a restart, with the emptied file's number, until it is finished,
+/// and a new run of the same document does not inherit its folder.
+#[test]
+fn a_finished_run_the_app_never_forgot_is_listed_after_a_restart() {
+    let (s, _) = setup(10);
+    let out = s.parent.join("restart");
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "restart.zip", true)
+        .unwrap();
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    assert_eq!(wait(&s.bridge, &run).state, RunState::Finished);
+
+    // The process dies before the app deletes the document. Nothing but the
+    // missing journal marks the run as finished, so there is no window in
+    // which a kill hides it.
+    let restarted = Bridge::new(s.bridge.state_dir.clone());
+    let listed = restarted.list_runs();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].finished);
+    assert!(listed[0].in_place);
+    assert_eq!(listed[0].document_uri, URI);
+    let other = s.parent.join("someplace else");
+    assert_eq!(restarted.output_for(&run, &other), other);
+    restarted.finish(&run).unwrap();
+    assert!(restarted.list_runs().is_empty());
+    assert!(!restarted.run_dir(&run).exists());
+}
+
+#[test]
+fn only_a_finished_run_can_be_finished() {
+    let (s, _) = setup(1);
+    assert_eq!(
+        s.bridge.finish("0000000000000000").unwrap_err().kind,
+        ErrorKind::Internal
+    );
+}
+
+/// Runs this test binary again with `env`, running only `child`, which a
+/// crash point is expected to stop.
+fn run_child(child: &str, env: &[(&str, &str)]) -> std::process::Output {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", child, "--nocapture", "--test-threads=1"]);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().unwrap()
+}
+
+/// The child of [`a_run_past_its_last_commit_is_finished_by_start`]: one
+/// in-place run until a crash point stops it. Does nothing in a normal run.
+#[test]
+fn child_runs_until_it_crashes() {
+    let (Some(archive), Some(state), Some(out)) = (
+        std::env::var_os("BRIDGE_CHILD_ARCHIVE"),
+        std::env::var_os("BRIDGE_CHILD_STATE"),
+        std::env::var_os("BRIDGE_CHILD_OUT"),
+    ) else {
+        return;
+    };
+    let primary = std::env::var_os("BRIDGE_CHILD_KEEP").is_none();
+    let mut bridge = Bridge::new(PathBuf::from(state));
+    bridge.in_place = true;
+    let opened = bridge
+        .open(open_rw(Path::new(&archive)), URI, "orphan.zip", primary)
+        .unwrap();
+    let run = bridge.start(opened.handle, Path::new(&out)).unwrap();
+    let end = wait(&bridge, &run);
+    panic!("the run ended {:?} without crashing", end.state);
+}
+
+/// Runs a child until a run of the archive is stopped right after its last
+/// commit was journaled.
+fn crash_past_the_last_commit(s: &Setup, out: &Path, keep: bool) {
+    let state = s.bridge.state_dir.clone();
+    let journal = state.join(RUNS).join(run_key(URI)).join("journal");
+    let mut env = vec![
+        ("BRIDGE_CHILD_ARCHIVE", s.archive.to_str().unwrap()),
+        ("BRIDGE_CHILD_STATE", state.to_str().unwrap()),
+        ("BRIDGE_CHILD_OUT", out.to_str().unwrap()),
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "after-journal"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+    ];
+    if keep {
+        env.push(("BRIDGE_CHILD_KEEP", "1"));
+    }
+    for _ in 0..50 {
+        let child = run_child("bridge::tests::child_runs_until_it_crashes", &env);
+        assert!(
+            !child.status.success(),
+            "the child finished:\n{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        let j: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        if j["done"] == serde_json::Value::Bool(true) {
+            return;
+        }
+    }
+    panic!("the journal never got to its last commit");
+}
+
+/// The orphan branch of start, and `Slot::finished`: a run killed after its
+/// last commit was journaled is finished without cutting the archive again.
+#[test]
+fn a_run_past_its_last_commit_is_finished_by_start() {
+    let (s, files) = setup(6);
+    let out = s.parent.join("orphan");
+    crash_past_the_last_commit(&s, &out, false);
+
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "orphan.zip", true)
+        .unwrap();
+    let plan = s.bridge.plan(opened.handle, &out).unwrap();
+    assert_eq!(plan.needed, 0);
+    assert_eq!(plan.output_dir, out);
+    assert!(!plan.archive_kept_whole);
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    let end = s.bridge.progress(&run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    let left = fs::metadata(&s.archive).unwrap().len();
+    // Past its last commit the archive is not cut again: what it still holds
+    // stays, and only an empty file is reported as emptied.
+    assert_eq!(end.archive_emptied, left == 0);
+    assert_eq!(end.archive_left, left > 0);
+    assert_extracted(&out, &files);
+    assert!(!s.bridge.paths(&run, "orphan.zip").journal.exists());
+    s.bridge.finish(&run).unwrap();
+    assert!(s.bridge.list_runs().is_empty());
+}
+
+/// Review item 6: a kept run past its last commit plans as kept.
+#[test]
+fn a_kept_run_past_its_last_commit_plans_as_kept() {
+    let (s, files) = setup(6);
+    let original = fs::read(&s.archive).unwrap();
+    let out = s.parent.join("kept orphan");
+    crash_past_the_last_commit(&s, &out, true);
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "orphan.zip", false)
+        .unwrap();
+    let plan = s.bridge.plan(opened.handle, &out).unwrap();
+    assert_eq!(plan.needed, 0);
+    assert!(plan.archive_kept_whole);
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    let end = s.bridge.progress(&run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(!end.archive_emptied && !end.archive_left);
+    assert_eq!(fs::read(&s.archive).unwrap(), original);
+    assert_extracted(&out, &files);
+}
+
+/// An in-place run whose document changed is not dropped behind the
+/// person's back: the refusal comes back, and the run stays listed.
+#[test]
+fn an_in_place_run_whose_document_changed_is_not_forgotten() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("changed in place");
+    let (opened, run) = start_and_pause(&s, "changed.zip", &out, true);
+    s.bridge.release(opened.handle);
+    let mut f = OpenOptions::new().append(true).open(&s.archive).unwrap();
+    f.write_all(b"appended by another app").unwrap();
+    drop(f);
+    let again = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "changed.zip", true)
+        .unwrap();
+    let refused = s.bridge.restore(&run).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
+    assert_eq!(s.bridge.list_runs().len(), 1);
+    s.bridge.release(again.handle);
+}
+
+/// Review item 3: a run whose record was written but whose journal is not
+/// there (killed while starting, or as the core finished, before anything
+/// marked it) is listed as finished, can be finished, and lends nobody its
+/// folder.
+#[test]
+fn a_record_without_a_journal_is_a_finished_run() {
+    let (s, _) = setup(1);
+    let key = run_key(URI);
+    let dir = s.bridge.run_dir(&key);
+    write_record(
+        &dir,
+        &Record {
+            uri: URI.into(),
+            name: "old.zip".into(),
+            output: s.parent.join("old"),
+            keep: false,
+        },
+    )
+    .unwrap();
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].finished && listed[0].in_place);
+    let chosen = s.parent.join("new");
+    assert_eq!(s.bridge.output_for(&key, &chosen), chosen);
+    s.bridge.finish(&key).unwrap();
+    assert!(!dir.exists());
 }

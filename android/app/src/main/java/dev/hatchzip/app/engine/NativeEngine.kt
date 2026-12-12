@@ -30,6 +30,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         fun finish(run: String): String
         fun listRuns(): String
         fun restore(run: String): String
+        fun forget(run: String): String
         fun release(handle: Long): String
 
         /** Closes a descriptor the library never received. */
@@ -47,6 +48,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun finish(run: String) = Native.finish(run)
         override fun listRuns() = Native.listRuns()
         override fun restore(run: String) = Native.restore(run)
+        override fun forget(run: String) = Native.forget(run)
         override fun release(handle: Long) = Native.release(handle)
         override fun closeUnopened(fd: Int) = ParcelFileDescriptor.adoptFd(fd).close()
     }
@@ -104,7 +106,10 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             is EngineResult.Err -> emptyList()
         }
 
-    override fun restore(run: RunId): EngineResult<Unit> = call({ calls.restore(run.id) }) { }
+    override fun restore(run: RunId): EngineResult<Restored> =
+        call({ calls.restore(run.id) }) { ok -> Restored.valueOf(ok as String) }
+
+    override fun forget(run: RunId): EngineResult<Unit> = call({ calls.forget(run.id) }) { }
 
     override fun release(archive: ArchiveHandle) {
         call({ calls.release(archive.id) }) { }
@@ -155,6 +160,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         bytesFreed = o.getLong("bytesFreed"),
         error = if (o.isNull("error")) null else errorOf(o.getJSONObject("error")),
         archiveEmptied = o.optBoolean("archiveEmptied", false),
+        archiveInode = o.optLong("archiveInode", 0),
+        archiveLeft = o.optBoolean("archiveLeft", false),
     )
 
     private fun unfinishedOf(o: JSONObject) = UnfinishedRun(
@@ -164,6 +171,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         outputDir = o.getString("outputDir"),
         bytesDone = o.getLong("bytesDone"),
         bytesTotal = o.getLong("bytesTotal"),
+        finished = o.optBoolean("finished", false),
+        inPlace = o.optBoolean("inPlace", false),
     )
 
     private fun JSONArray.strings() = List(length()) { getString(it) }

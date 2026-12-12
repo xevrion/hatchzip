@@ -146,9 +146,17 @@ class FakeEngine(
             .map { UnfinishedRun(it.id, it.name, it.uri, it.outputDir, doneOf(it), it.total) }
     }
 
-    override fun restore(run: RunId): EngineResult<Unit> = synchronized(lock) {
+    override fun restore(run: RunId): EngineResult<Restored> = synchronized(lock) {
         val r = runs[run.id] ?: return err(ErrorKind.Internal, "No run ${run.id}")
         if (r.state == RunState.Running) return err(ErrorKind.Internal, "Pause the run before restoring it")
+        runs.remove(run.id)
+        save()
+        EngineResult.Ok(Restored.Rebuilt)
+    }
+
+    override fun forget(run: RunId): EngineResult<Unit> = synchronized(lock) {
+        val r = runs[run.id] ?: return err(ErrorKind.Internal, "No run ${run.id}")
+        if (r.state == RunState.Running) return err(ErrorKind.Internal, "Pause the run before forgetting it")
         runs.remove(run.id)
         save()
         EngineResult.Ok(Unit)

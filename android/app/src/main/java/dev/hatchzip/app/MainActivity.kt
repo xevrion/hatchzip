@@ -144,6 +144,8 @@ private fun App(app: HatchZipApp, version: String) {
                 onPick = { picker.launch(ARCHIVE_TYPES) },
                 onContinue = { homeVm.open(it.documentUri, takeGrant = false, continuing = true) },
                 onRestore = homeVm::restore,
+                onForget = homeVm::forget,
+                onKeepRun = homeVm::keepRun,
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
             )
