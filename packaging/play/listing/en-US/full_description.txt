@@ -13,7 +13,7 @@ Formats
 - Password-protected ZIP and 7z archives. HatchZip checks the password before it changes anything, and never saves it: after a restart it asks again.
 
 Not in this version
-- RAR and split archives.
+- RAR archives.
 - Extracting to a folder other than Download/HatchZip, or to an SD card.
 - Opening an archive from another app through Open with or Share.
 - Extracting several archives at once.

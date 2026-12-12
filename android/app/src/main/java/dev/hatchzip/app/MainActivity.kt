@@ -2,8 +2,8 @@ package dev.hatchzip.app
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -141,7 +141,14 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     val nav: Navigation = viewModel { Navigation() }
     val home = nav.stack.first()
     val homeVm: HomeViewModel = viewModel(home) {
-        HomeViewModel(app.engine, app.grants, app.documents, app.orphanGrants, Dispatchers.IO) { app.runs.running }
+        HomeViewModel(
+            app.engine,
+            app.grants,
+            app.documents,
+            app.orphanGrants,
+            Dispatchers.IO,
+            treeRootsRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+        ) { app.runs.running }
     }
     val top = nav.stack.last()
 
@@ -175,6 +182,11 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         if (uri != null) homeVm.open(uri.toString(), takeGrant = true, continuing = false)
     }
 
+    // A split set's volumes are opened through one grant on their folder.
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        homeVm.folderChosen(uri?.toString())
+    }
+
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
 
     when (val screen = top.screen) {
@@ -189,6 +201,8 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
                 onKeepRun = homeVm::keepRun,
+                onChooseFolder = { folderPicker.launch(homeState.askFolder?.uri?.let(Uri::parse)) },
+                onSkipFolder = { homeVm.folderChosen(null) },
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
             )

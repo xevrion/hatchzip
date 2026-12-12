@@ -82,4 +82,10 @@
     <string name="about_rust">Rust crates</string>
     <string name="about_android_libs">Android and Kotlin libraries</string>
     <string name="about_license_texts">Licence texts</string>
+
+    <!-- After a part of a split set (game.7z.001, game.z01) is picked. %1$s is its file name. -->
+    <string name="split_folder_title">%1$s is one part of an archive</string>
+    <string name="split_folder_text">Choose the folder that holds every part of it. HatchZip opens them all through that folder, extracts them in place and deletes each part once it is emptied. The folder access is given back when the extraction ends.</string>
+    <string name="split_folder_choose">Choose folder</string>
+    <string name="split_folder_cancel">Cancel</string>
 </resources>

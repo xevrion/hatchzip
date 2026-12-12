@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import dev.hatchzip.app.ui.OpenFailed
+import dev.hatchzip.app.engine.SetPart
 import java.io.FileNotFoundException
 import java.io.File
 
@@ -60,7 +61,7 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         }
         // Nothing can fail after this, so the descriptor always reaches its owner.
         val fd = pfd.detachFd()
-        return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd))
+        return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd), sharedPath = sharedPath(fd))
     }
 
     /**
@@ -106,7 +107,79 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
 
     override fun discard(picked: PickedArchive) {
         ParcelFileDescriptor.adoptFd(picked.fd).close()
-        if (picked.grantModesTaken != 0) grants.release(picked.uri, picked.grantModesTaken)
+        picked.set?.later?.filter { it.fd >= 0 }?.forEach { ParcelFileDescriptor.adoptFd(it.fd).close() }
+        if (picked.grantModesTaken != 0) grants.release(picked.grantUri, picked.grantModesTaken)
+    }
+
+    override fun listFolder(treeUri: String, takeGrant: Boolean): Folder {
+        val tree = Uri.parse(treeUri)
+        val taken = if (takeGrant) GRANT_READ_WRITE and heldModes(tree).inv() else 0
+        if (takeGrant) {
+            try {
+                resolver.takePersistableUriPermission(tree, GRANT_READ_WRITE)
+            } catch (e: SecurityException) {
+                throw OpenFailed(R.string.open_read_only, e)
+            }
+        }
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val files = mutableMapOf<String, String>()
+        try {
+            resolver.query(
+                children,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    files[c.getString(1)] = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)).toString()
+                }
+            }
+        } catch (e: Exception) {
+            if (taken != 0) grants.release(treeUri, taken)
+            throw OpenFailed(R.string.open_failed, e)
+        }
+        return Folder(files, taken)
+    }
+
+    override fun openSet(
+        treeUri: String,
+        parts: List<Pair<String, String?>>,
+        grantModesTaken: Int,
+        continuing: Boolean,
+    ): PickedArchive {
+        val opened = mutableListOf<Int>()
+        try {
+            val fds = parts.map { (name, uri) ->
+                if (uri == null) return@map -1
+                val pfd = try {
+                    resolver.openFileDescriptor(Uri.parse(uri), "rw")
+                } catch (e: FileNotFoundException) {
+                    null
+                } catch (e: Exception) {
+                    throw OpenFailed(R.string.open_failed, IllegalStateException("$name could not be opened.", e))
+                }
+                pfd?.detachFd()?.also { opened += it } ?: -1
+            }
+            val (firstName, firstUri) = parts.first()
+            if (fds.first() < 0 || firstUri == null) {
+                throw OpenFailed(R.string.open_failed, IllegalStateException("$firstName is missing."))
+            }
+            val later = parts.drop(1).zip(fds.drop(1)) { (name, uri), fd -> SetPart(fd, uri ?: "", name) }
+            return PickedArchive(
+                fds.first(),
+                firstUri,
+                firstName,
+                continuing,
+                grantModesTaken,
+                onPrimaryStorage(fds.first()),
+                set = PickedSet(treeUri, later),
+            )
+        } catch (e: Exception) {
+            opened.forEach { ParcelFileDescriptor.adoptFd(it).close() }
+            if (grantModesTaken != 0) grants.release(treeUri, grantModesTaken)
+            throw e
+        }
     }
 
     override fun openReadOnly(uri: String): PickedArchive {

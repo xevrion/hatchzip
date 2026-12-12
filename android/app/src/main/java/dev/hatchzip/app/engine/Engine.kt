@@ -70,7 +70,29 @@ interface Engine {
 
     /** Closes the archive's descriptor and frees what the engine holds for it. */
     fun release(archive: ArchiveHandle)
+
+    /**
+     * The volumes of the split set [picked] belongs to, first to last, among
+     * [names], the files in its folder; null for a whole archive. A missing
+     * volume is refused with a message naming it.
+     */
+    fun volumeNames(picked: String, names: List<String>): EngineResult<List<String>?> = EngineResult.Ok(null)
+
+    /**
+     * [open] for a split set found through the folder grant [treeUri]: every
+     * volume, first to last, each descriptor owned by the engine from here on.
+     * A volume found gone has fd -1, which only a run that already emptied it
+     * accepts.
+     */
+    fun openSet(parts: List<SetPart>, treeUri: String, onPrimaryStorage: Boolean = false): EngineResult<OpenedArchive> =
+        EngineResult.Err(EngineError(ErrorKind.Internal, "split archives are not supported by this engine"))
 }
+
+/** A volume of a split set: its descriptor (-1 when gone), document and name. */
+data class SetPart(val fd: Int, val uri: String, val name: String)
+
+/** A volume after the first that a run emptied, deleted by the app while it is still that file. */
+data class EmptiedPart(val uri: String, val inode: Long)
 
 @JvmInline
 value class ArchiveHandle(val id: Long)
@@ -169,6 +191,8 @@ data class Progress(
      * tells it from another file closely enough to delete it.
      */
     val archiveLeft: Boolean = false,
+    /** For a split set extracted in place, the volumes after the first the run has emptied so far. */
+    val partsEmptied: List<EmptiedPart> = emptyList(),
 ) {
     val fraction: Float
         get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
@@ -192,7 +216,13 @@ data class UnfinishedRun(
     val started: Boolean = true,
     /** The run was to cut its archive, so it can't be given up without asking, and a finished one may have left an empty document. */
     val inPlace: Boolean = false,
-)
+    /** For a split set, the folder grant its volumes are found through again, and every volume's name. */
+    val treeUri: String? = null,
+    val partNames: List<String> = emptyList(),
+) {
+    /** The persisted grant this run holds: the folder's for a split set. */
+    val grantUri: String get() = treeUri ?: documentUri
+}
 
 /** How [Engine.restore] ended. */
 enum class Restored {

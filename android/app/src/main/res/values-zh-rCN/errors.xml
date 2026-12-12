@@ -32,4 +32,7 @@
     <string name="forget_text">它正在原地解压，因此部分内容已经不在了，而且无法按离开时的状态找到它。忘记此次解压无法撤销：压缩包剩余的部分将无法再找回。已解压的文件保留在 Download/HatchZip 中。如果您移动了压缩包，请将其放回原处，然后再恢复。</string>
     <string name="action_forget">忘记</string>
     <string name="action_keep">保留</string>
+    <string name="run_part_not_deleted">%1$s 的一个分卷现在是空的，但无法删除。请自行删除。</string>
+    <string name="split_bad_zip_name">该文件的名称不像分卷 ZIP 的分卷。分卷 ZIP 的分卷名为 .z01、.z02 等，最后是一个 .zip。请按此方式重命名各分卷，然后重新选择一个。未做任何更改。</string>
+    <string name="split_move_parts">Android 不允许应用打开 %1$s 所在的文件夹。请将压缩包的所有分卷移到 Download 中单独的文件夹，例如 Download/%2$s，然后从那里选择一个分卷。未做任何更改。</string>
 </resources>

@@ -113,7 +113,7 @@ Android keeps at most 512 persisted grants per app and drops the oldest silently
 
 - A grant is released (`releasePersistableUriPermission`) when its run ends: finished, restored, or abandoned by the person.
 - On every start the app compares `persistedUriPermissions` with its run records and releases any grant no record names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
-- Milestone 1 allows one run at a time, so the app holds at most one grant.
+- Milestone 1 allows one run at a time, so the app holds at most one grant: the document's, or for a split set its folder's.
 
 ### Output folder
 
@@ -128,6 +128,20 @@ Files created by path do not show up in other apps right away: on Hatch, Google 
 ### Deleting the emptied archive
 
 The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start finishes the run without touching the archive again and the app deletes the document: past the last commit nothing is left of the archive to tell it from another file closely enough to cut it. No API deletes a document through a descriptor, so the app checks the file number and the empty length on a descriptor it holds open, right before `deleteDocument`; only another file moved onto the archive's exact name between that check and the provider's unlink would be deleted instead.
+
+### Split archives
+
+A split set (`game.7z.001`, `game.7z.002`, ..., `game.zip.001`, ..., or a split ZIP `game.z01`, `game.z02`, ..., `game.zip`) is extracted through one grant on its folder, never one per volume: each volume picked on its own would cost a grant against the cap of 512.
+
+1. The person picks any volume but a split ZIP's `.zip`, which is opened as a whole archive. A name the core counts as a numbered volume or a `.zNN` segment (`isSplitSetPart`) makes the app give back that document's grant and ask for its folder with `ACTION_OPEN_DOCUMENT_TREE`, starting in the picked document's folder. A `.z00` or `.z001`, which no tool writes, is refused by name (`splitNameProblem`).
+   On Android 11 and later the folder picker grants neither the root of a storage volume nor `Download` itself, nor `Android/data` and `Android/obb` ([`ACTION_OPEN_DOCUMENT_TREE` access restrictions](https://developer.android.com/training/data-storage/shared/documents-files#document-tree-access-restrictions)), and most downloads land in the root of `Download`. So before the picker opens, the app reads where the picked document is (`sharedPath`), and for one of those folders (`folderThePickerRefuses`) it asks the person to move every part into a folder of its own inside `Download`, such as `Download/game`, and pick a part from there.
+2. The app takes a persisted grant on the tree and lists its children. The bridge's `volumeNames` (`storage::held_volume_names` in the core) finds the set among those names, first to last, as the desktop finds volumes next to the first one. A volume missing before the last one found, or a split ZIP's `.zip`, is refused with the desktop's words (`game.7z.002 is missing. Put every volume in one folder and try again. Nothing was modified`); a `.7z.001` set that just ends early reads as damaged and says which next part was not found.
+3. Every volume is opened `"rw"` through its tree document URI and handed over with `openSet`. The core's `Storage::open_held_parts` keeps a descriptor per volume and reads, cuts and punches each through it; nothing is opened by a name.
+4. As on the desktop, a volume the run is done with is emptied, through its descriptor here. Each progress snapshot names the volumes the engine emptied so far (`partsEmptied`, from `Storage::emptied_volumes`), only ever ones its identity check accepted, and the app deletes each document while it is still that file (same file number, empty), as it deletes the first volume at the end.
+5. The run's record keeps the tree URI and the volume names. After the app is killed, continuing lists the folder again and hands over every volume still there; one the app deleted once it was emptied is handed over as missing. The held identity records each later volume's file number and first bytes: a volume the run still needs must be there and be that file, and one it emptied already is left alone when it is missing or another file now.
+6. The tree grant is released when the run ends (finished, restored, or dropped), unless another recorded run names the same folder: two sets in one folder share its grant (`releaseUnlessARunHolds`).
+
+A split set extracted in place is not restored: its emptied volumes are gone, and a split ZIP's index would need a new file in the folder. Restore says so and the run can be continued or dropped. A split set extracted while kept is dropped as a single kept archive is.
 
 ## Journal, state and lock
 
@@ -352,6 +366,7 @@ The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/a
 In:
 
 - Pick one archive through the system picker.
+- Split sets (`.7z.001`, `.zip.001`, `.z01` ... `.zip`), through one folder grant.
 - ZIP, 7z and tar, plus the compressed tars the engine already extracts in place.
 - Password-protected ZIP and 7z archives (see [Encrypted archives](#encrypted-archives)).
 - Space check screen.
@@ -366,7 +381,6 @@ In:
 Out:
 
 - RAR.
-- Split archives. Each volume picked on its own would need its own grant, against the 512 grant cap; one `ACTION_OPEN_DOCUMENT_TREE` grant on the folder covers every volume, so a split set costs one grant.
 - "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.

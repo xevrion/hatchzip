@@ -13,6 +13,7 @@ import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
+import dev.hatchzip.app.ui.FolderAsk
 import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.ProgressViewModel
@@ -62,6 +63,7 @@ class ViewModelTest {
     fun tearDown() {
         store.clear()
         Dispatchers.resetMain()
+        GrantsInUse.clear()
     }
 
     private fun picked(fd: Int, name: String, size: Long, continuing: Boolean = false): PickedArchive {
@@ -523,6 +525,80 @@ class ViewModelTest {
 
         assertTrue(home.state.value.runs.isEmpty())
         assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun aPickedPartOfASplitSetAsksForItsFolder() = runTest(dispatcher) {
+        for (name in listOf("game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02")) {
+            assertTrue(name, isSplitSetPart(name))
+        }
+        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.part2.rar", "game.z001", "game.z00")) {
+            assertFalse(name, isSplitSetPart(name))
+        }
+        // Named like a split ZIP part no tool writes: said precisely.
+        assertTrue(isMisnamedSplitZipPart("game.z001"))
+        assertFalse(isMisnamedSplitZipPart("game.z01"))
+        assertFalse(isMisnamedSplitZipPart("game.z100"))
+
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        runCurrent()
+        home.open("content://docs/game.7z.002", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals(FolderAsk("game.7z.002", "content://docs/game.7z.002"), home.state.value.askFolder)
+        assertNull(home.state.value.opened)
+        // The volume's own grant and descriptor go back: one grant on the
+        // folder covers every volume.
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/game.7z.002"), documents.discarded.map { it.uri })
+        home.folderChosen(null)
+        assertNull(home.state.value.askFolder)
+
+        // A whole archive goes straight to the Check screen.
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        runCurrent()
+        assertNull(home.state.value.askFolder)
+        assertNotNull(home.takeOpened())
+    }
+
+    @Test
+    fun aSplitSetInTheRootOfDownloadIsMovedIntoAFolderFirst() = runTest(dispatcher) {
+        assertEquals("Download", folderThePickerRefuses("/storage/emulated/0/Download/game.7z.001"))
+        assertEquals("the phone's storage", folderThePickerRefuses("/storage/emulated/0/game.z01"))
+        assertEquals("Android/data/x", folderThePickerRefuses("/storage/emulated/0/Android/data/x/game.7z.001"))
+        assertNull(folderThePickerRefuses("/storage/emulated/0/Download/game/game.7z.001"))
+        assertNull(folderThePickerRefuses(null))
+
+        val grants = TestGrants()
+        val inner = TestDocumentOpener(grants, descriptors)
+        var at = "/storage/emulated/0/Download"
+        val documents = object : DocumentOpener by inner {
+            override fun open(uri: String, takeGrant: Boolean, continuing: Boolean) =
+                inner.open(uri, takeGrant, continuing).let { it.copy(sharedPath = "$at/${it.displayName}") }
+        }
+        val home = store.create {
+            HomeViewModel(engine, grants, documents, OrphanGrants(engine, grants), dispatcher, treeRootsRefused = true)
+        }
+        runCurrent()
+        home.open("content://docs/game.7z.001", takeGrant = true, continuing = false)
+        runCurrent()
+        // The picker would refuse Download itself: no dead end, the person
+        // is told where to move the parts, and nothing is held.
+        assertNull(home.state.value.askFolder)
+        assertEquals(
+            Message.Text(R.string.split_move_parts, listOf("game.7z.001", "game")),
+            home.state.value.message,
+        )
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/game.7z.001"), inner.discarded.map { it.uri })
+
+        // From a folder inside Download, the folder is asked for.
+        home.messageShown()
+        at = "/storage/emulated/0/Download/game"
+        home.open("content://docs/game.7z.001", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals("game.7z.001", home.state.value.askFolder?.name)
     }
 
     @Test
