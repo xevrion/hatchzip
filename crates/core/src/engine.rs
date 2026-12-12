@@ -695,8 +695,9 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
     Ok(CaseClashes::of(&names))
 }
 
-/// The replay behind [`Job::space_needed`], over `units` highest offset
-/// first, in an archive that ends at `top` with a saved tail of `tail`
+/// The replay behind [`Job::space_needed`], one unit at a time, as the run
+/// extracts them when space is short ([`batch_room`]), over `units` highest
+/// offset first, in an archive that ends at `top` with a saved tail of `tail`
 /// bytes. `streamed` gives `(rise, net)` for a unit that frees its own bytes
 /// while it is extracted, from its index and span; every other unit holds
 /// all of its files until it commits.
@@ -3260,9 +3261,12 @@ impl Run<'_> {
             let batch = &self.job.units[next..end];
             let what = describe(batch);
 
+            // In a shared folder only the part files are known to be the
+            // run's, so a batch there is never taken back: it stops as any
+            // full disk does.
+            let retry = end - next > 1 && !self.job.shared;
             let extracted = match self.extract_batch(batch, &out) {
-                Err(e) if end - next > 1 && is_disk_full(&e) => {
-                    self.drop_batch(next, end, &out);
+                Err(e) if retry && is_disk_full(&e) && self.drop_batch(next, end, &out) => {
                     one_at_a_time = true;
                     continue;
                 }
@@ -3276,8 +3280,7 @@ impl Run<'_> {
                 Ok(false) => return Ok(Outcome::Paused),
                 // Nothing of the batch is claimed and the archive is whole:
                 // its files go, to make room for the journal.
-                Err(e) if end - next > 1 && journal_full(&e) => {
-                    self.drop_batch(next, end, &out);
+                Err(e) if retry && journal_full(&e) && self.drop_batch(next, end, &out) => {
                     one_at_a_time = true;
                     continue;
                 }
@@ -3540,13 +3543,20 @@ impl Run<'_> {
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
         self.job.resume = None;
-        self.note_held()?;
         // Lets the test suite fill the disk before the journal of a batch
-        // of more units than `HATCHZIP_JOURNAL_FULL_ABOVE` is saved.
+        // of more units than `HATCHZIP_JOURNAL_FULL_ABOVE` is saved, while
+        // the temporary file is created with `HATCHZIP_JOURNAL_FULL_AT`
+        // set to `create`, otherwise at the rename.
         if test_knob("HATCHZIP_JOURNAL_FULL_ABOVE").is_some_and(|n| end - start > n as usize) {
-            fsutil::fail_next_replace_for_test();
+            let create = std::env::var("HATCHZIP_JOURNAL_FULL_AT").is_ok_and(|v| v == "create");
+            fsutil::fail_next_replace_for_test(create);
         }
-        if let Err(e) = self.journal.save(&self.paths) {
+        // The record of an archive handed over open is written the same
+        // way, on the same disk, so it is undone with the journal.
+        let saved = self
+            .note_held()
+            .and_then(|()| self.journal.save(&self.paths));
+        if let Err(e) = saved {
             if !journal_full(&e) {
                 return Err(e);
             }
@@ -3561,6 +3571,7 @@ impl Run<'_> {
             self.job.resume = before.job_resume;
             let what = describe(batch);
             let more = more.next_multiple_of(4096);
+            crash_point("journal-not-saved");
             return Err(e.context(NoRoom {
                 message: format!(
                     "not enough disk space to continue: {what} was written, but the disk has no \
@@ -4546,7 +4557,9 @@ impl Run<'_> {
             }
             .into());
         }
-        let budget = avail.min(BATCH_MAX_BYTES.max(first));
+        // Units after the first only fill what the disk is sure to give.
+        let room = batch_room(avail, fsutil::total_space(out));
+        let budget = room.max(first).min(BATCH_MAX_BYTES.max(first));
         let max_units = test_knob("HATCHZIP_BATCH_ENTRIES").map_or(BATCH_MAX_UNITS, |n| n as usize);
         let mut used = 0u64;
         let mut end = start;
@@ -4570,27 +4583,38 @@ impl Run<'_> {
 
     /// Removes what the batch `units[start..end]` wrote, which nothing
     /// claims: the archive still holds all of it. The same files a resume
-    /// removes before its space check ([`Job::uncommitted`]): nothing was at
-    /// their paths when the run began, except in a shared folder, where
-    /// only the part files are the run's.
-    fn drop_batch(&self, start: usize, end: usize, out: &Path) {
+    /// removes before its space check ([`Job::uncommitted`]), which is
+    /// never in a shared folder: nothing was at their paths when the run
+    /// began. Returns whether they are all gone; a file left would be in
+    /// the way of the unit's next try.
+    fn drop_batch(&self, start: usize, end: usize, out: &Path) -> bool {
+        debug_assert!(!self.job.shared);
         self.job
             .unflushed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        let mut gone = true;
         for unit in &self.job.units[start..end] {
             self.job.forget_damaged(unit, out);
             for item in unit.items.iter().filter(|i| i.kind == Kind::File) {
                 let dest = out.join(&item.path);
-                let named = (!self.job.shared).then(|| dest.clone());
-                for p in [part_path(&dest)].into_iter().chain(named) {
-                    if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-                        let _ = fs::remove_file(&p);
+                // What a batch saved of a damaged entry goes with it; the
+                // commit took the batch's damage before its journal failed.
+                let damaged = self.job.skipped.then(|| damaged_path(&dest));
+                for p in [part_path(&dest), dest.clone()].into_iter().chain(damaged) {
+                    if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                        continue;
+                    }
+                    if let Err(e) = fs::remove_file(&p) {
+                        eprintln!("hatchzip: could not remove {}: {e}", p.display());
+                        gone = false;
                     }
                 }
             }
         }
+        crash_point("batch-dropped");
+        gone
     }
 
     /// Returns `None` if a stop request interrupted the batch. Nothing in the
@@ -6767,6 +6791,20 @@ fn is_disk_full(e: &anyhow::Error) -> bool {
                 io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
             )
         })
+}
+
+/// What a batch may fill of the `avail` bytes free past `--keep-free` on a
+/// disk of `total` bytes once its first unit is taken. The space check
+/// ([`replay`]) counts one unit at a time, which is what a run needs at
+/// least; a run takes more units at once only within this, so it never
+/// needs more than the check reports. Disks give writes less room than
+/// they report free: APFS images of 20 MB, 50 MB, 100 MB, 200 MB, 1 GB and
+/// 4 GB, filled with `dd`, stopped 1124, 1540, 2504, 4584, 21444 and
+/// 32844 KiB short of what `statfs` reported. A sixteenth of the disk,
+/// from 1 MiB to 64 MiB, is left over all of them; a disk that holds back
+/// more is met by taking the batch back and going one unit at a time.
+pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
+    avail.saturating_sub((total / 16).clamp(1 << 20, 64 << 20))
 }
 
 /// A journal save that failed for want of space before the new journal

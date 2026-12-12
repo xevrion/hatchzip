@@ -31,6 +31,18 @@ pub fn available_space(path: &Path) -> Result<u64> {
         .with_context(|| format!("reading free space of {}", probe.display()))
 }
 
+/// The size of the disk holding `path`. With the test suite's free space
+/// set, that figure, so a test's disk is as small as its free space.
+pub fn total_space(path: &Path) -> u64 {
+    if cfg!(debug_assertions)
+        && (std::env::var_os("HATCHZIP_FREE").is_some()
+            || std::env::var_os("HATCHZIP_FREE_FILE").is_some())
+    {
+        return available_space(path).unwrap_or(0);
+    }
+    fs4::total_space(existing_ancestor(path)).unwrap_or(0)
+}
+
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     platform::same_filesystem(&existing_ancestor(a), &existing_ancestor(b))
 }
@@ -127,31 +139,40 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         return Err(e).with_context(|| format!("removing {}", tmp.display()));
     }
-    let mut f = platform::create_new_no_follow(&tmp)
-        .with_context(|| format!("creating {}", tmp.display()))?;
-    // The data is flushed before the rename publishes it. On Windows the
-    // rename flushes the new name, since the file may be the output choice
+    // Until the rename, the old file is the one in force whatever fails:
+    // the temporary file goes, since a full disk fails here and a leftover
+    // would hold space the next save needs.
+    let not_replaced = |e: anyhow::Error| {
+        if fs::symlink_metadata(&tmp).is_ok()
+            && let Err(r) = fs::remove_file(&tmp)
+        {
+            eprintln!("hatchzip: could not remove {}: {r}", tmp.display());
+        }
+        e.context(NotReplaced(path.to_path_buf()))
+    };
+    let written = full_for_test(true)
+        .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
+        .with_context(|| format!("creating {}", tmp.display()))
+        .and_then(|mut f| {
+            f.write_all(bytes)
+                .and_then(|()| f.sync_all())
+                .with_context(|| format!("writing {}", tmp.display()))
+        });
+    written.map_err(not_replaced)?;
+    // The data is flushed above; the rename publishes it. On Windows it
+    // flushes the new name, since the file may be the output choice
     // recorded in the profile folder, on another volume from the archive
     // that is about to be cut.
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .with_context(|| format!("writing {}", tmp.display()));
-    drop(f);
-    let replaced = written.and_then(|()| {
-        full_for_test()
-            .map_or_else(|| platform::rename_flushed(&tmp, path, true), Err)
-            .with_context(|| format!("replacing {}", path.display()))
-    });
-    if let Err(e) = replaced {
-        // Still at its temporary name, so the old file is the one in force.
-        // A full disk fails here, and a leftover would hold space the next
-        // save needs.
-        if fs::symlink_metadata(&tmp).is_ok() {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.context(NotReplaced(path.to_path_buf())));
-        }
-        return Err(e);
+    let renamed = full_for_test(false)
+        .map_or_else(|| platform::rename_flushed(&tmp, path, true), Err)
+        .with_context(|| format!("replacing {}", path.display()));
+    if let Err(e) = renamed {
+        // Still at its temporary name, so the rename did not happen. Gone
+        // from it, the rename may have, and only the flush after it failed.
+        return Err(match fs::symlink_metadata(&tmp) {
+            Ok(_) => not_replaced(e),
+            Err(_) => e,
+        });
     }
     sync_dir(path.parent().unwrap_or(Path::new(".")))
 }
@@ -170,21 +191,26 @@ impl std::fmt::Display for NotReplaced {
 impl std::error::Error for NotReplaced {}
 
 thread_local! {
-    static FAIL_NEXT_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `Some(true)` fails the next creation of a temporary file,
+    /// `Some(false)` the next rename.
+    static FAIL_NEXT_REPLACE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Lets the test suite make the next [`write_atomic`] on this thread fail
-/// its rename as a full disk would. Release builds ignore it.
-pub(crate) fn fail_next_replace_for_test() {
+/// as a full disk would: creating its temporary file if `create`, else
+/// renaming it. Release builds ignore it.
+pub(crate) fn fail_next_replace_for_test(create: bool) {
     if cfg!(debug_assertions) {
-        FAIL_NEXT_REPLACE.set(true);
+        FAIL_NEXT_REPLACE.set(Some(create));
     }
 }
 
-fn full_for_test() -> Option<std::io::Error> {
-    FAIL_NEXT_REPLACE
-        .replace(false)
-        .then(|| std::io::ErrorKind::StorageFull.into())
+fn full_for_test(create: bool) -> Option<std::io::Error> {
+    let due = FAIL_NEXT_REPLACE.get() == Some(create);
+    if due {
+        FAIL_NEXT_REPLACE.set(None);
+    }
+    due.then(|| std::io::ErrorKind::StorageFull.into())
 }
 
 pub fn sync_dir(dir: &Path) -> Result<()> {
@@ -465,11 +491,19 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let journal = dir.join("game.zip.hatchzip");
         fs::write(&journal, b"old").unwrap();
-        fail_next_replace_for_test();
-        let e = write_atomic(&journal, b"new").unwrap_err();
-        assert!(e.downcast_ref::<NotReplaced>().is_some(), "{e:#}");
-        assert_eq!(fs::read(&journal).unwrap(), b"old");
-        assert!(!dir.join("game.zip.hatchzip.tmp").exists());
+        for create in [true, false] {
+            fail_next_replace_for_test(create);
+            let e = write_atomic(&journal, b"new").unwrap_err();
+            assert!(e.downcast_ref::<NotReplaced>().is_some(), "{e:#}");
+            let full = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>());
+            assert!(
+                full.into_iter()
+                    .any(|io| io.kind() == std::io::ErrorKind::StorageFull),
+                "{e:#}"
+            );
+            assert_eq!(fs::read(&journal).unwrap(), b"old");
+            assert!(!dir.join("game.zip.hatchzip.tmp").exists());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

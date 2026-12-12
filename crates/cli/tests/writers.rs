@@ -401,6 +401,42 @@ fn a_writer_that_fails_stops_the_batch_with_nothing_cut() {
     assert_consumed(&archive);
 }
 
+/// A writer cut off partway into a file, as a full disk would, in a batch
+/// of both blocks: the batch is taken back, no part file is left, nothing
+/// of the block taken back stays, and the run goes on one block at a time
+/// until the same file fails there too (#424).
+#[test]
+fn a_writer_cut_off_mid_file_takes_its_batch_back() {
+    let tmp = scratch();
+    let (archive, files) = two_blocks(tmp.path());
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let failed = run(
+        &archive,
+        &out,
+        &["--writers", "4"],
+        &[
+            ("HATCHZIP_WRITER_FULL", "large2.bin"),
+            ("HATCHZIP_WRITER_FULL_AFTER", "1"),
+        ],
+    );
+    let said = text(&failed);
+    assert_eq!(failed.status.code(), Some(1), "{said}");
+    assert!(said.contains("not enough disk space to continue"), "{said}");
+    assert!(parts_left(&out).is_empty(), "{said}");
+    // Block b is extracted first, alone after the batch was taken back,
+    // and stops at its own large2.bin. Nothing of block a is left.
+    assert!(
+        !out.join("game/a").exists() || fs::read_dir(out.join("game/a")).unwrap().next().is_none(),
+        "{said}"
+    );
+    let now = fs::read(&archive).unwrap();
+    assert!(before.starts_with(&now) && now.len() >= packed_end(&before));
+    assert_ok(&run(&archive, &out, &["--writers", "4"], &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
 /// One solid block of 6 large files with a byte flipped in its middle. The
 /// file it lands in decodes to its end and fails its checksum there, while
 /// other writers are still writing the files around it.
