@@ -18,6 +18,7 @@
     <string name="home_restored">%1$s vuelve a ser un archivo normal</string>
     <string name="home_only_progress_dropped">Solo se ha descartado el progreso de %1$s; la carpeta extraída se queda en Download/HatchZip</string>
     <string name="home_progress_dropped">Se ha descartado el progreso de %1$s; la carpeta extraída se queda en Download/HatchZip</string>
+    <string name="home_unreadable_dropped">HatchZip ya no puede leer %1$s, así que se ha descartado su progreso; la carpeta extraída se queda en Download/HatchZip</string>
     <string name="home_closed_before_start">HatchZip se cerró antes de que empezara la extracción de %1$s. No se ha cambiado nada.</string>
     <string name="home_finished_while_closed">%1$s terminó antes de que HatchZip se cerrara. Si todavía hay un %1$s vacío en Download, bórralo tú.</string>
     <string name="home_try_again_kept">Vuelve a intentarlo; la extracción se conserva.</string>

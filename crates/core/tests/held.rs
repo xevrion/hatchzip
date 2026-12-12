@@ -1183,12 +1183,13 @@ fn a_held_archive_opened_read_only_is_only_kept() {
         panic!("a read-only handle was not taken for a kept run");
     };
     let why = job.in_place_refusal().expect("offered in place read only");
-    assert!(why.contains("read only"), "unexpected reason: {why}");
+    assert!(why.contains("so it is kept"), "unexpected reason: {why}");
     let refused = session::begin(&job, &paths, out, false, None)
         .err()
         .expect("began in place through a read-only handle");
     assert!(
-        format!("{refused:#}").contains("read only"),
+        // begin's own refusal, not something later that also mentions it.
+        format!("{refused:#}").contains("can't be cut through a handle that only reads"),
         "unexpected refusal: {refused:#}"
     );
     assert_eq!(fs::read(&l.name).unwrap(), before);

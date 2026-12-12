@@ -68,6 +68,10 @@ class IncomingTest {
         assertNull(Incoming.uri(Incoming.SEND, chat, null))
         assertNull(Incoming.uri(Incoming.VIEW, "file:///sdcard/Download/a.zip", null))
         assertNull(Incoming.uri("android.intent.action.MAIN", chat, chat))
+        // A file:// URI is said, not dropped silently; nothing handed over says nothing.
+        assertTrue(Incoming.refusal(Incoming.VIEW, "file:///sdcard/Download/a.zip", null)!!.contains("file path"))
+        assertNull(Incoming.refusal(Incoming.VIEW, chat, null))
+        assertNull(Incoming.refusal("android.intent.action.MAIN", null, null))
         val opener = Opener(writable = true, name = "backup.tar.zst")
         val picked = Incoming.open(Incoming.uri(Incoming.SEND, null, chat)!!, "application/zstd", opener)
         assertEquals(Incoming.KEPT_REASON, picked.keptReason)

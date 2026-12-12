@@ -1,5 +1,6 @@
 package dev.hatchzip.app.ui
 
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.DocumentOpener
@@ -94,12 +95,14 @@ class HomeViewModel(
      * any grant. The running run is not offered: the service is extracting it.
      */
     fun refresh() {
-        viewModelScope.launch {
-            sweep.join()
-            val runs = withContext(io) { engine.listRuns().filter { !it.finished || !settleFinished(it) } }
-            val going = running()
-            _state.update { it.copy(loading = false, runs = runs.filter { r -> r.run != going }) }
-        }
+        viewModelScope.launch { refreshNow() }
+    }
+
+    private suspend fun refreshNow() {
+        sweep.join()
+        val runs = withContext(io) { engine.listRuns().filter { !it.finished || !settleFinished(it) } }
+        val going = running()
+        _state.update { it.copy(loading = false, runs = runs.filter { r -> r.run != going }) }
     }
 
     /** Opens [uri] for the Check screen; [state]'s `opened` says when it is ready. */
@@ -109,7 +112,22 @@ class HomeViewModel(
     /** Opens [uri], which another app handed over ([Incoming.open]), for the Check screen. */
     fun openShared(uri: String, type: String?) = openWith { Incoming.open(uri, type, documents) }
 
-    private fun openWith(opener: () -> PickedArchive) {
+    /**
+     * Opens [run]'s document to continue it. A run that keeps its archive
+     * never writes to it, so it is opened read only: a document another app
+     * shared only gave read. If that fails (the one-time grant of a shared
+     * document is gone once the app was stopped), nothing could ever open
+     * it again, and since the archive was never touched, the progress is
+     * dropped with a message instead of leaving the run stuck.
+     */
+    fun continueRun(run: UnfinishedRun) {
+        if (run.inPlace) return open(run.documentUri, takeGrant = false, continuing = true)
+        openWith(onFail = { dropProgress(run, R.string.home_unreadable_dropped) }) {
+            documents.openReadOnly(run.documentUri).copy(continuing = true, keptReason = null)
+        }
+    }
+
+    private fun openWith(onFail: (suspend (Exception) -> Unit)? = null, opener: () -> PickedArchive) {
         synchronized(lock) {
             if (_state.value.opening || pending != null) return
             _state.update { it.copy(opening = true) }
@@ -124,6 +142,10 @@ class HomeViewModel(
                     opener()
                 } catch (e: Exception) {
                     _state.update { it.copy(opening = false, message = openFailed(e)) }
+                    if (onFail != null) {
+                        onFail(e)
+                        refreshNow()
+                    }
                     return@withContext
                 }
                 synchronized(lock) {
@@ -185,12 +207,17 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun dropProgress(run: UnfinishedRun) {
+    /** Drops [run]'s progress; [why], when given, is the message to say it with. */
+    private suspend fun dropProgress(run: UnfinishedRun, @StringRes why: Int? = null) {
         val result = withContext(io) { engine.forget(run.run) }
         val message = when (result) {
             is EngineResult.Ok -> {
                 withContext(io) { grants.release(run.documentUri) }
-                Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
+                if (why == null) {
+                    Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
+                } else {
+                    Message.Text(why, listOf(run.displayName))
+                }
             }
             is EngineResult.Err -> Message.Failed(result.error)
         }
@@ -244,6 +271,10 @@ class HomeViewModel(
      * archive back saves it, so those only say what went wrong.
      */
     private fun restoreOpen(run: UnfinishedRun): RestoreAttempt {
+        // A kept archive was never touched, so there is nothing to rebuild
+        // and nothing to open: opening it "rw" would fail for a document
+        // another app shared read only, and leave the run stuck.
+        if (!run.inPlace) return RestoreAttempt.Done(engine.restore(run.run))
         val picked = try {
             documents.open(run.documentUri, takeGrant = false, continuing = true)
         } catch (e: Exception) {

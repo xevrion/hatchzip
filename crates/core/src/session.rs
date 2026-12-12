@@ -2068,8 +2068,8 @@ fn begin_with(
     }
     if job.storage.held_read_only() && !keep_archive {
         bail!(
-            "{} was handed over to be read only, so it can only be extracted with the archive \
-             kept. Nothing was modified",
+            "{} can't be cut through a handle that only reads; extract it with the archive kept. \
+             Nothing was modified",
             job.storage.primary().display()
         );
     }

@@ -54,6 +54,25 @@ object Incoming {
         return uri?.takeIf { it.startsWith("content://") }
     }
 
+    /**
+     * Why an intent that hands over something can't be taken, for Home to
+     * say; null when [uri] takes it or it hands over nothing.
+     */
+    fun refusal(action: String?, data: String?, stream: String?): String? {
+        val given = when (action) {
+            VIEW -> data
+            SEND -> stream
+            else -> null
+        } ?: return null
+        if (uri(action, data, stream) != null) return null
+        return if (given.startsWith("file://")) {
+            "That app handed over a file path, which HatchZip can't open without a storage permission. " +
+                "Use Pick an archive instead."
+        } else {
+            "HatchZip can't open what that app handed over."
+        }
+    }
+
     /** A zip, 7z or tar archive by its name, or by its type when the name says nothing. */
     fun supported(name: String, type: String?): Boolean {
         val lower = name.lowercase()

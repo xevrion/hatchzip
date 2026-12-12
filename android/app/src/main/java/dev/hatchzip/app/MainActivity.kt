@@ -43,8 +43,8 @@ private val ARCHIVE_TYPES = arrayOf(
     "application/octet-stream",
 )
 
-/** A document another app handed over, and the type it said it was. */
-private data class Shared(val uri: String, val type: String?)
+/** A document another app handed over and the type it said it was, or why it can't be taken. */
+private data class Shared(val uri: String?, val type: String?, val refusal: String? = null)
 
 class MainActivity : ComponentActivity() {
     private val shared = mutableStateOf<Shared?>(null)
@@ -79,7 +79,8 @@ private fun sharedArchive(intent: Intent?): Shared? {
         @Suppress("DEPRECATION")
         intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
     }
-    val uri = Incoming.uri(intent.action, intent.dataString, stream?.toString()) ?: return null
+    val uri = Incoming.uri(intent.action, intent.dataString, stream?.toString())
+        ?: return Incoming.refusal(intent.action, intent.dataString, stream?.toString())?.let { Shared(null, null, it) }
     return Shared(uri, intent.type)
 }
 
@@ -164,7 +165,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
 
     LaunchedEffect(shared) {
         shared ?: return@LaunchedEffect
-        homeVm.openShared(shared.uri, shared.type)
+        if (shared.uri != null) homeVm.openShared(shared.uri, shared.type) else shared.refusal?.let(homeVm::showMessage)
         onSharedTaken()
     }
 
@@ -182,7 +183,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             HomeScreen(
                 state = homeState,
                 onPick = { picker.launch(ARCHIVE_TYPES) },
-                onContinue = { homeVm.open(it.documentUri, takeGrant = false, continuing = true) },
+                onContinue = homeVm::continueRun,
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
                 onKeepRun = homeVm::keepRun,
