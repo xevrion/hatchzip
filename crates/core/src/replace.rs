@@ -12,6 +12,7 @@
 //! resume deletes nothing at those paths and finishes the moves first.
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -469,21 +470,67 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
     flush(out, &done)
 }
 
-/// `report (2).pdf`, or the first such name not taken, beside `path`.
+/// `report (2).pdf`, or the first such name not taken, beside `path`. The
+/// number goes before the whole extension of a compressed tar or a numbered
+/// part, `backup (2).tar.gz` and `game (2).7z.001`, since `backup.tar (2).gz`
+/// would be read as a plain gzip file.
 fn free_name(path: &Path) -> PathBuf {
-    let stem = path.file_stem().unwrap_or_default();
-    (2u32..)
-        .map(|n| {
-            let mut name = stem.to_os_string();
-            name.push(format!(" ({n})"));
-            if let Some(ext) = path.extension() {
-                name.push(".");
-                name.push(ext);
-            }
-            path.with_file_name(name)
-        })
-        .find(|p| fs::symlink_metadata(p).is_err())
-        .unwrap_or_else(|| path.to_path_buf())
+    let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
+    let mut n = 2u64;
+    loop {
+        let mut name = stem.to_os_string();
+        name.push(format!(" ({n})"));
+        name.push(&ext);
+        let candidate = path.with_file_name(name);
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// `name` split before its extension, which keeps `.tar.gz` and the like, and
+/// a part number with the extension before it (`.7z.001`), whole. The
+/// extension comes back with its leading dot, or empty.
+fn split_extension(name: &OsStr) -> (&OsStr, OsString) {
+    const COMPRESSED: [&str; 5] = ["gz", "bz2", "xz", "zst", "lz4"];
+    let mut parts = Vec::new();
+    let Some((mut rest, mut last)) = peel(name) else {
+        return (name, OsString::new());
+    };
+    if last
+        .to_str()
+        .is_some_and(|e| e.bytes().all(|b| b.is_ascii_digit()))
+        && let Some((inner, format)) = peel(rest)
+    {
+        parts.push(last);
+        (rest, last) = (inner, format);
+    }
+    parts.push(last);
+    let mut stem = rest;
+    let compressed = last
+        .to_str()
+        .is_some_and(|e| COMPRESSED.iter().any(|c| e.eq_ignore_ascii_case(c)));
+    if compressed
+        && let Some((inner, tar)) = peel(stem)
+        && tar.eq_ignore_ascii_case("tar")
+    {
+        parts.push(tar);
+        stem = inner;
+    }
+    let mut ext = OsString::new();
+    for part in parts.iter().rev() {
+        ext.push(".");
+        ext.push(part);
+    }
+    (stem, ext)
+}
+
+/// `name`'s stem and last extension. Like [`Path::extension`], a dotfile's
+/// leading dot is part of the stem, not an extension.
+fn peel(name: &OsStr) -> Option<(&OsStr, &OsStr)> {
+    let p = Path::new(name);
+    Some((p.file_stem()?, p.extension()?))
 }
 
 /// Whether the file at `rel` is still in the folder, waiting to go back.
@@ -606,6 +653,41 @@ mod tests {
         assert_eq!(
             free_name(&dir.path().join("sub").join("a.b.c")),
             dir.path().join("sub").join("a.b (2).c")
+        );
+    }
+
+    #[test]
+    fn free_name_keeps_compound_extensions_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, free) in [
+            ("backup.tar.gz", "backup (2).tar.gz"),
+            ("backup.tar.xz", "backup (2).tar.xz"),
+            ("backup.tar.zst", "backup (2).tar.zst"),
+            ("backup.tar.bz2", "backup (2).tar.bz2"),
+            ("backup.tar.lz4", "backup (2).tar.lz4"),
+            ("Backup.TAR.GZ", "Backup (2).TAR.GZ"),
+            ("game.7z.001", "game (2).7z.001"),
+            ("game.zip.001", "game (2).zip.001"),
+            ("game.tar.gz.001", "game (2).tar.gz.001"),
+            ("v1.2.tar.gz", "v1.2 (2).tar.gz"),
+            ("notes.gz", "notes (2).gz"),
+            ("plain.tar", "plain (2).tar"),
+            ("photo.001", "photo (2).001"),
+            ("data.old.xz", "data.old (2).xz"),
+            (".config.tar.gz", ".config (2).tar.gz"),
+            (".tar.gz", ".tar (2).gz"),
+            ("noext", "noext (2)"),
+        ] {
+            assert_eq!(
+                free_name(&dir.path().join(name)),
+                dir.path().join(free),
+                "{name}"
+            );
+        }
+        fs::write(dir.path().join("backup (2).tar.gz"), b"").unwrap();
+        assert_eq!(
+            free_name(&dir.path().join("backup.tar.gz")),
+            dir.path().join("backup (3).tar.gz")
         );
     }
 
