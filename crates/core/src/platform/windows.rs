@@ -1008,6 +1008,12 @@ pub fn parallel_writers(_out: &Path) -> Option<usize> {
     None
 }
 
+/// Not needed here: each file and folder is flushed on its own, whatever
+/// file system it is on.
+pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    Ok(Vec::new())
+}
+
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
 /// it is finished, and [`rename_flushed`] flushes the new name of every
 /// other rename.

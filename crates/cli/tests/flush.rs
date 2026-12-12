@@ -278,12 +278,11 @@ fn the_drive_cache_flush_after_a_batch_runs_before_the_cut() {
 }
 
 /// On Linux one `syncfs` of the output flushes a batch, which does not
-/// reach a file system mounted below the output. Each other file system a
+/// reach a file system mounted below the output. Each such file system a
 /// batch or a resume point wrote into is flushed on its own, before the
-/// journal claims anything there. Made to fail, with every folder taken
-/// for one on another file system, that flush must stop the run before
-/// anything is cut. Other systems flush each file instead and have no
-/// such step.
+/// journal claims anything there. Made to fail, with `game/data` taken for
+/// a mount point, that flush must stop the run before anything is cut.
+/// Other systems flush each file instead and have no such step.
 #[test]
 fn a_file_system_mounted_below_the_output_is_flushed_before_the_cut() {
     let files = sample_files();
@@ -295,8 +294,9 @@ fn a_file_system_mounted_below_the_output_is_flushed_before_the_cut() {
         let archive = build(tmp.path(), &files);
         let original = fs::read(&archive).unwrap();
         let out = tmp.path().join("out");
-        let mut failing = knobs.to_vec();
-        failing.push(("HATCHZIP_FILES_ON_OTHER_FS", "1"));
+        let mut resumed = knobs.to_vec();
+        resumed.push(("HATCHZIP_MOUNT_BELOW", "game/data"));
+        let mut failing = resumed.clone();
         failing.push(("HATCHZIP_FAIL_OTHER_FS_SYNC", "1"));
         let run = extract(&archive, &out, &failing);
         if std::env::consts::OS != "linux" {
@@ -307,7 +307,7 @@ fn a_file_system_mounted_below_the_output_is_flushed_before_the_cut() {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(!run.status.success(), "{name}: {stderr}");
         assert!(
-            stderr.contains("simulated flush failure"),
+            stderr.contains("simulated flush failure of") && stderr.contains("game/data"),
             "{name}: {stderr}"
         );
         assert!(
@@ -315,16 +315,55 @@ fn a_file_system_mounted_below_the_output_is_flushed_before_the_cut() {
             "{name}: the archive was cut"
         );
 
-        let mut resumed = knobs.to_vec();
-        resumed.push(("HATCHZIP_FILES_ON_OTHER_FS", "1"));
         assert_ok(&extract(&archive, &out, &resumed));
         assert_tree(&out, &files);
         assert_consumed(&archive);
     }
 }
 
-/// With everything on the output's file system, a batch is still one
-/// `syncfs`: the flush of other file systems, made to fail, never runs.
+/// Only the file system a batch wrote into is flushed again, and only by
+/// the batches that wrote into it: with `game/data` taken for a mount
+/// point, one-entry batches flush it once for each of its two files and
+/// never for the folders beside it.
+#[test]
+fn only_the_mounts_a_batch_wrote_into_are_flushed() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = zip(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let run = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_MOUNT_BELOW", "game/data"),
+        ],
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let flushed: Vec<&str> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("flushing the file system at "))
+        .collect();
+    if std::env::consts::OS != "linux" {
+        assert!(flushed.is_empty(), "{stderr}");
+        return;
+    }
+    let data = out.join("game/data");
+    assert!(flushed.iter().all(|f| Path::new(f) == data), "{stderr}");
+    let data_entries = files.keys().filter(|k| k.starts_with("game/data/")).count();
+    // A folder entry for `game/data` in the archive flushes it too.
+    assert!(
+        (data_entries..=data_entries + 1).contains(&flushed.len()),
+        "{} flushes: {stderr}",
+        flushed.len()
+    );
+}
+
+/// With nothing mounted below the output, a batch is still one `syncfs`:
+/// the flush of other file systems, made to fail, never runs.
 #[test]
 fn one_file_system_takes_no_extra_flush() {
     let files = sample_files();

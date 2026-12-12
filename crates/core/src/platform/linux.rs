@@ -302,6 +302,56 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The mount points strictly below `out`, named under `out` as given, from
+/// `/proc/self/mountinfo`. [`sync_batch`] of `out` does not reach the file
+/// systems mounted there. Read once per batch, so a mount made during the
+/// run is seen, at the cost of one small read instead of a `stat` of every
+/// folder the batch wrote to.
+pub fn mounts_below(out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    let real = std::fs::canonicalize(out)?;
+    let table = std::fs::read("/proc/self/mountinfo")?;
+    Ok(mount_points(&table)
+        .into_iter()
+        .filter_map(|at| {
+            let rel = at.strip_prefix(&real).ok()?;
+            (!rel.as_os_str().is_empty()).then(|| out.join(rel))
+        })
+        .collect())
+}
+
+/// The mount point of each line of a `mountinfo` table: the fifth field,
+/// with the octal escapes the kernel writes for space, tab, newline and
+/// backslash undone.
+fn mount_points(table: &[u8]) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    table
+        .split(|&b| b == b'\n')
+        .filter_map(|line| line.split(|&b| b == b' ').nth(4))
+        .map(|field| {
+            let mut name = Vec::with_capacity(field.len());
+            let mut i = 0;
+            while i < field.len() {
+                let octal = field
+                    .get(i + 1..i + 4)
+                    .filter(|d| field[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
+                match octal {
+                    Some(d) => {
+                        let byte = d.iter().fold(0u32, |n, c| n * 8 + u32::from(c - b'0'));
+                        name.push(byte as u8);
+                        i += 4;
+                    }
+                    None => {
+                        name.push(field[i]);
+                        i += 1;
+                    }
+                }
+            }
+            std::ffi::OsString::from_vec(name).into()
+        })
+        .collect()
+}
+
 /// The `fsync` of the output folder that empties the drive's write cache
 /// on FAT and exFAT; see [`syncfs_leaves_drive_cache`].
 #[cfg(target_os = "linux")]
@@ -1563,6 +1613,28 @@ mod tests {
         // And the call itself, on whatever the temporary folder is.
         let dir = tempfile::tempdir().unwrap();
         super::sync_batch(dir.path()).unwrap();
+    }
+
+    /// Mount points come from the fifth field, escapes undone.
+    #[test]
+    fn mount_points_are_read_from_the_fifth_field() {
+        let table = b"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+            40 22 0:35 / /home/a\\040b/out/c\\134d rw - tmpfs tmpfs rw\n\
+            41 22 8:1 /x /mnt/bind\\011x rw - ext4 /dev/sda1 rw\n";
+        use std::path::Path;
+
+        let got = super::mount_points(table);
+        assert_eq!(
+            got,
+            [
+                Path::new("/"),
+                Path::new("/home/a b/out/c\\d"),
+                Path::new("/mnt/bind\tx")
+            ]
+        );
+        // The temporary folder has nothing mounted below it.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::mounts_below(dir.path()).unwrap().is_empty());
     }
 
     /// Which answers to the `O_TMPFILE` check keep a run on files with no

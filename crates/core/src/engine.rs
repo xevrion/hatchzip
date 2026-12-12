@@ -3444,7 +3444,11 @@ impl Run<'_> {
         streamed: bool,
         out: &Path,
     ) -> Result<bool> {
-        let Extracted { links, written } = extracted;
+        let Extracted {
+            links,
+            written,
+            folders,
+        } = extracted;
         let batch = &self.job.units[start..end];
         let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
@@ -3482,15 +3486,27 @@ impl Run<'_> {
         }
         // Last: where files and folders are only staged as they are
         // finished, this is what makes them durable.
-        let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
-        let folders: BTreeSet<PathBuf> = batch
-            .iter()
-            .flat_map(|u| &u.items)
-            .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
-            .filter(|it| !lost(it))
-            .filter_map(|it| out.join(&it.path).parent().map(Path::to_path_buf))
-            .filter(|dir| dir.starts_with(out))
-            .collect();
+        // A stream's resume points flushed what came before the last one.
+        // A folder entry counts as well as its parent: one that is a mount
+        // point gets its attributes on the mounted file system.
+        let folders: Vec<PathBuf> = folders.unwrap_or_else(|| {
+            let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
+            let all: BTreeSet<PathBuf> = batch
+                .iter()
+                .flat_map(|u| &u.items)
+                .filter(|it| !lost(it))
+                .filter_map(|it| {
+                    let at = out.join(&it.path);
+                    match it.kind {
+                        Kind::File => Some(at.parent()?.to_path_buf()),
+                        Kind::Dir => Some(at),
+                        _ => None,
+                    }
+                })
+                .filter(|dir| dir.starts_with(out))
+                .collect();
+            all.into_iter().collect()
+        });
         sync_written(out, folders.iter().map(PathBuf::as_path))?;
         crash_point("after-extract");
 
@@ -3787,6 +3803,8 @@ impl Run<'_> {
         Ok(Some(Extracted {
             links: Vec::new(),
             written: written.into_iter().collect(),
+
+            folders: None,
         }))
     }
 
@@ -3992,6 +4010,8 @@ impl Run<'_> {
         Ok(Some(Extracted {
             links: Vec::new(),
             written: written.into_iter().collect(),
+
+            folders: None,
         }))
     }
 
@@ -4431,7 +4451,11 @@ impl Run<'_> {
             pending.drain(..).for_each(writers::Finished::wait);
             pool.check()?;
         }
-        Ok(Some(Extracted { links, written }))
+        Ok(Some(Extracted {
+            links,
+            written,
+            folders: Some(dirs.into_iter().collect()),
+        }))
     }
 
     /// Makes `point` the one a crash resumes from, then frees the archive
@@ -4736,6 +4760,8 @@ impl Run<'_> {
             return Ok(Some(Extracted {
                 links: sink.links,
                 written: sink.written.unwrap_or_default(),
+
+                folders: None,
             }));
         }
         let threads = self.threads(batch.len());
@@ -4770,6 +4796,7 @@ impl Run<'_> {
                             .as_mut()
                             .map(std::mem::take)
                             .unwrap_or_default(),
+                        folders: None,
                     })
                 },
             )
@@ -5306,6 +5333,9 @@ struct Extracted {
     /// What the run wrote and has not read back yet. Empty when it doesn't
     /// read back; see [`Run::reads_back`].
     written: Vec<Written>,
+    /// For a stream, the folders it wrote into after its last resume point,
+    /// which flushed the ones before. `None`: every folder of the batch.
+    folders: Option<Vec<PathBuf>>,
 }
 
 /// A file as a run wrote it, or the stretch of a streamed one since its last
@@ -5963,28 +5993,59 @@ fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
 
 /// Makes what a batch or resume point wrote durable: `platform::sync_batch`
 /// on the output, and where that is one `syncfs` for the output's whole
-/// file system, once more for each other file system one of `dirs`, the
-/// folders the files went into, is on. A bind mount or another file system
-/// mounted below the output is not reached by the first. Where each file
-/// and folder is flushed on its own, the first call is all there is.
+/// file system, once more for each file system mounted below the output
+/// that one of `dirs`, the folders the files went into, is on. A bind mount
+/// or another file system mounted there is not reached by the first. Where
+/// each file and folder is flushed on its own, the first call is all there
+/// is. With nothing mounted below the output, the folders are not looked at.
 fn sync_written<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Result<()> {
     platform::sync_batch(out).context("flushing extracted files to disk")?;
     if platform::SYNC_EACH_FILE {
         return Ok(());
     }
-    let pretend = test_knob("HATCHZIP_FILES_ON_OTHER_FS").is_some();
-    let mut flushed: Vec<&Path> = Vec::new();
+    let mut mounts = match platform::mounts_below(out) {
+        Ok(mounts) => mounts,
+        // Without the mount table, compare each folder's file system.
+        Err(_) => return sync_other_devices(out, dirs),
+    };
+    mounts.extend(test_mount_below().map(|at| out.join(at)));
+    if mounts.is_empty() {
+        return Ok(());
+    }
+    // The innermost mount a folder is in is the file system it is on.
+    mounts.sort_by_key(|m| std::cmp::Reverse(m.components().count()));
+    let mut hit: BTreeSet<&Path> = BTreeSet::new();
     for dir in dirs {
-        if !pretend && fsutil::same_filesystem(dir, out) {
-            continue;
+        if let Some(m) = mounts.iter().find(|m| dir.starts_with(m)) {
+            hit.insert(m);
         }
-        if flushed.iter().any(|d| fsutil::same_filesystem(dir, d)) {
-            continue;
-        }
-        sync_other_filesystem(dir)?;
-        flushed.push(dir);
+    }
+    for m in hit {
+        sync_other_filesystem(m)?;
     }
     Ok(())
+}
+
+/// [`sync_written`]'s way when the mount table can't be read: a `syncfs`
+/// for each folder on a file system no folder before it was on.
+fn sync_other_devices<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+    let mut flushed: Vec<&Path> = vec![out];
+    for dir in dirs {
+        if !flushed.iter().any(|d| fsutil::same_filesystem(dir, d)) {
+            sync_other_filesystem(dir)?;
+            flushed.push(dir);
+        }
+    }
+    Ok(())
+}
+
+/// A folder, relative to the output, that a debug build takes for the
+/// mount point of another file system, so the tests see which flushes run.
+fn test_mount_below() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var_os("HATCHZIP_MOUNT_BELOW").map(PathBuf::from)
 }
 
 /// The `syncfs` of a file system below the output that the batch wrote to.
@@ -5992,6 +6053,9 @@ fn sync_written<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Res
 fn sync_other_filesystem(dir: &Path) -> Result<()> {
     if test_knob("HATCHZIP_FAIL_OTHER_FS_SYNC").is_some() {
         bail!("simulated flush failure of {}", dir.display());
+    }
+    if test_mount_below().is_some() {
+        eprintln!("flushing the file system at {}", dir.display());
     }
     platform::sync_batch(dir)
         .with_context(|| format!("flushing extracted files in {}", dir.display()))
