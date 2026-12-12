@@ -3303,7 +3303,17 @@ fn names_guards_flow() {
     let answer = picked.clone();
     main_window::answer_folder_picker(move || Some(answer.clone()));
 
+    let (opened, preview) = std::sync::mpsc::channel();
+    main_window::watch_opened_entry(move |file| {
+        opened.send(file.to_path_buf())?;
+        Ok(())
+    });
     start_reading(&ui, 1);
+    ui.invoke_open_entry(0);
+    assert!(
+        !ui.get_open_entry_preparing(),
+        "no preview of the old names"
+    );
     // One reading at a time: a second pick meanwhile is not taken, and the
     // list goes back to the one being read.
     start_reading(&ui, 2);
@@ -3333,6 +3343,21 @@ fn names_guards_flow() {
     assert_eq!(ui.get_task().phase, Phase::Idle, "nothing ran meanwhile");
     assert_eq!(std::fs::read(&one).unwrap(), before);
 
+    // Preview uses the same name as the tree. A second pick cannot
+    // change that reading while the temporary copy is being prepared.
+    click_control(&ui, "Open from archive…");
+    assert!(ui.get_open_entry_preparing());
+    start_reading(&ui, 0);
+    assert_eq!(ui.get_names_index(), 1);
+    let w = ui.as_weak();
+    wait_until("the preview to finish", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let copy = preview.try_recv().unwrap();
+    assert_eq!(copy.file_name().unwrap(), "あ.txt");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"\x82\xa0.txt");
+    assert_eq!(std::fs::read(&one).unwrap(), before);
+
     // The folder comes back after the names were read again under the
     // rows it was asked for: nothing is extracted.
     choose_row(&ui, "あ.txt");
@@ -3350,6 +3375,8 @@ fn names_guards_flow() {
     ui.invoke_extract_selected();
     assert_eq!(ui.get_task().phase, Phase::Idle);
     assert!(!picked.exists());
+
+    assert!(copy.is_file(), "changing encoding keeps the open copy");
 
     // Read as Japanese again, Extract selected writes the Japanese name.
     let answer = picked.clone();

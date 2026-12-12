@@ -16,6 +16,7 @@ export struct EntryRow {
     size: string,
     dir: bool,
     link: bool,
+    can-open: bool,
     expanded: bool,
     depth: int,
     // Part of the selection that "Extract selected…" extracts.
@@ -83,6 +84,9 @@ component EntryList inherits VerticalLayout {
     property <int> click-mode: 0;
     // Rows can be dragged out to a folder in the file manager.
     in property <bool> drag-out;
+    in property <bool> open-enabled;
+    out property <bool> cursor-can-open: root.open-enabled && root.selected >= 0 && root.selected < root.entries.length && root.entries[root.selected].can-open;
+    out property <int> cursor-row: root.selected;
     // The row being dragged out, or -1; with `drag-chosen`, every chosen
     // row goes with it. Dimmed until the drop.
     in property <int> drag-row: -1;
@@ -96,6 +100,7 @@ component EntryList inherits VerticalLayout {
     callback choose(int, int);
     // The press on this row moved far enough to start dragging it out.
     callback drag(int);
+    callback open-entry(int);
     function show-selection() {
         let y = list.content-y + root.selected * root.row-height;
         if y < 0px { list.content-y -= y; }
@@ -228,6 +233,11 @@ component EntryList inherits VerticalLayout {
                         if row.dir && root.click-mode == 0 { root.toggle(index, 0); }
                     }
                 }
+                double-clicked => {
+                    if root.open-enabled && row.can-open && root.click-mode == 0 && !root.dragged {
+                        root.open-entry(index);
+                    }
+                }
             }
         }
     }
@@ -270,6 +280,10 @@ component EntryList inherits VerticalLayout {
                 }
                 return accept;
             }
+            if event.text == Key.Return && root.cursor-can-open {
+                root.open-entry(root.selected);
+                return accept;
+            }
             // Escape empties the selection.
             if event.text == Key.Escape {
                 root.choose(root.selected, 3);
@@ -305,6 +319,7 @@ export component MainWindow inherits Window {
     in property <int> selection-count;
     // This system can take rows dragged out of the tree.
     in property <bool> drag-out-available;
+    in property <bool> open-entry-preparing;
     // The row being dragged out, or -1, and whether the chosen rows go too.
     in property <int> drag-row: -1;
     in property <bool> drag-chosen;
@@ -383,6 +398,7 @@ export component MainWindow inherits Window {
     // The press on this row became a drag out of the window.
     callback drag-entries(int);
     callback extract-selected();
+    callback open-entry(int);
     callback names-chosen(int);
     callback password-ok(string);
     callback password-cancel();
@@ -689,7 +705,7 @@ export component MainWindow inherits Window {
                         accessible-label: @tr("File name encoding");
                         model: root.name-encodings;
                         current-index <=> root.names-index;
-                        enabled: !root.names-locked && root.task.phase == Phase.idle;
+                        enabled: !root.names-locked && root.task.phase == Phase.idle && !root.open-entry-preparing;
                         selected => {
                             root.names-chosen(self.current-index);
                         }
@@ -727,7 +743,7 @@ export component MainWindow inherits Window {
             changed height => {
                 root.footer-top = self.y + self.height;
             }
-            EntryList {
+            entry-list := EntryList {
                 horizontal-stretch: 1;
                 entries: root.entries;
                 empty-text: root.mode == Mode.orphan ? @tr("All entries have been extracted.") : @tr("This archive is empty.");
@@ -736,10 +752,12 @@ export component MainWindow inherits Window {
                 choose(row, mode) => { root.choose-entry(row, mode); }
                 // Like "Extract selected…": only before anything was
                 // extracted, while nothing runs.
-                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-parts && root.task.phase == Phase.idle;
+                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                 drag-row: root.drag-row;
                 drag-chosen: root.drag-chosen;
                 drag(row) => { root.drag-entries(row); }
+                open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                open-entry(row) => { root.open-entry(row); }
             }
             VLine { }
             // The plan can outgrow a small window; its content must not
@@ -881,12 +899,16 @@ export component MainWindow inherits Window {
                 // vowel signs.
                 spacing: 12px;
                 Text {
-                    text: root.mode == Mode.fresh && root.selection-count > 0 ? root.selection-text : "";
+                    text: root.open-entry-preparing ? Messages.open-entry-preparing() : (root.mode == Mode.fresh && root.selection-count > 0 ? root.selection-text : "");
                     color: Theme.muted;
                     font-size: Theme.small-size;
                     wrap: word-wrap;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                }
+                if entry-list.cursor-can-open: Button {
+                    text: @tr("Open from archive…");
+                    clicked => { root.open-entry(entry-list.cursor-row); }
                 }
                 // Only what is chosen, into a folder picked now, and the
                 // archive is kept whatever the Remove setting says.
@@ -894,13 +916,14 @@ export component MainWindow inherits Window {
                     text: @tr("Extract selected…");
                     // Not while the names are read again, which withholds
                     // the plan until the tree shows the new reading.
-                    enabled: root.keep-free-valid && root.plan.ready;
+                    enabled: root.keep-free-valid && root.plan.ready && !root.open-entry-preparing;
                     clicked => {
                         root.extract-selected();
                     }
                 }
                 if root.mode == Mode.fresh: Button {
                     text: @tr("Test");
+                    enabled: !root.open-entry-preparing;
                     clicked => {
                         root.test();
                     }
@@ -916,7 +939,7 @@ export component MainWindow inherits Window {
                     // With rows chosen, say that this one still takes everything.
                     text: root.mode == Mode.fresh ? (root.selection-count > 0 ? @tr("Extract all") : @tr("Extract")) : (root.mode == Mode.resume ? @tr("Resume extraction") : @tr("Finish"));
                     primary: true;
-                    enabled: root.mode == Mode.orphan || (root.plan.ready && root.plan.fits && root.keep-free-valid);
+                    enabled: !root.open-entry-preparing && (root.mode == Mode.orphan || (root.plan.ready && root.plan.fits && root.keep-free-valid));
                     clicked => {
                         root.extract();
                     }

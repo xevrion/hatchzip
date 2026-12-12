@@ -2,8 +2,10 @@
 //! then extract or test it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,7 @@ use slint::{CloseRequestResponse, ComponentHandle, LogicalPosition, ModelRc, Tim
 use crate::backend::Drops;
 use crate::drag::{self, Drag, Dragged};
 use crate::entries::{self, Entries, EntriesModel};
+use crate::open_entry;
 use crate::runner::Runner;
 use crate::settings::{self, AfterExtracting, Appearance, Destination, Settings};
 use crate::settings_window as sw;
@@ -287,6 +290,11 @@ struct Summary {
 struct App {
     ui: slint::Weak<MainWindow>,
     entries: RefCell<Option<Rc<EntriesModel>>>,
+    /// The copies that can be reused while the current archive is open.
+    open_copies: RefCell<HashMap<open_entry::Plan, Arc<open_entry::Staged>>>,
+    /// Copies no longer in the cache can still be in use by a viewer.
+    retained_copies: RefCell<Vec<Arc<open_entry::Staged>>>,
+    stop_preview: Arc<AtomicBool>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
     name: RefCell<String>,
@@ -388,6 +396,7 @@ type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
 type PartAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
+type TestOpener = Box<dyn FnOnce(&Path) -> Result<()> + Send>;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -397,6 +406,7 @@ thread_local! {
     static PICKED_PART: RefCell<Option<PartAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
+    static TEST_OPENER: RefCell<Option<TestOpener>> = const { RefCell::new(None) };
 }
 
 /// Makes "Extract selected…" take its folder from `answer` instead of
@@ -414,6 +424,12 @@ pub fn answer_part_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
 /// drop anywhere.
 pub fn watch_drags(watch: impl Fn(Vec<String>) + 'static) {
     DRAGGED.with(|d| *d.borrow_mut() = Some(Box::new(watch)));
+}
+
+/// Substitutes the system launcher for the next preview in a window test.
+#[doc(hidden)]
+pub fn watch_opened_entry(open: impl FnOnce(&Path) -> Result<()> + Send + 'static) {
+    TEST_OPENER.with(|test| *test.borrow_mut() = Some(Box::new(open)));
 }
 
 /// The system's drag of entries out of the tree is over. It kept the
@@ -472,7 +488,9 @@ pub fn run(archive: Option<PathBuf>, pick_pack: bool, drops: Rc<Drops>) -> Resul
     crate::backend::when_drawn(ui.window(), || {});
     std::thread::spawn(drag::clean_stale);
     let ran = ui.run();
-    APP.with(|a| a.borrow_mut().take());
+    if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
+        app.close_previews();
+    }
     // The file manager copies dropped entries from there; it is done by now.
     drag::cleanup();
     ran?;
@@ -522,6 +540,9 @@ pub fn build(
     let app = Rc::new(App {
         ui: ui.as_weak(),
         entries: RefCell::new(None),
+        open_copies: RefCell::new(HashMap::new()),
+        retained_copies: RefCell::default(),
+        stop_preview: Arc::new(AtomicBool::new(false)),
         runner,
         archive: RefCell::new(None),
         name: RefCell::new(String::new()),
@@ -688,6 +709,8 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_extract_selected(move || a.extract_selected());
     let a = app.clone();
+    ui.on_open_entry(move |row| a.open_entry(row));
+    let a = app.clone();
     ui.on_names_chosen(move |index| a.choose_names(index));
     let a = app.clone();
     ui.on_open_archive(move || a.pick_archive());
@@ -765,12 +788,14 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_quit(move || {
         if a.runner.may_close() && a.pack_may_close() {
+            a.close_previews();
             let _ = slint::quit_event_loop();
         }
     });
     let a = app.clone();
     ui.window().on_close_requested(move || {
         if a.runner.may_close() && a.pack_may_close() {
+            a.close_previews();
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         } else {
@@ -802,7 +827,7 @@ impl App {
     /// or as detected when `None`. A pick is a second look at the archive
     /// already open, so the folder chosen for it stays.
     fn open_with(&self, path: PathBuf, names: Option<NameEncoding>) {
-        if self.runner.running() || self.packing.running() {
+        if self.runner.running() || self.packing.running() || self.ui().get_open_entry_preparing() {
             return;
         }
         // Whatever opens next, a folder to pack or another look at an
@@ -813,6 +838,7 @@ impl App {
             self.open_pack(path);
             return;
         }
+        self.invalidate_preview_cache();
         self.runner.clear_queue();
         self.runner.forget_request();
         let ui = self.ui();
@@ -1129,6 +1155,7 @@ impl App {
             || self.runner.task.borrow().is_some()
             || self.packing.running()
             || ui.get_screen() != Screen::Opened
+            || ui.get_open_entry_preparing()
         {
             // The list moved before this was asked; it goes back to what
             // the tree shows.
@@ -1174,6 +1201,8 @@ impl App {
         self.reading_names.set(false);
         let error = match result {
             Ok(loaded) => {
+                // A path can now refer to a different member of the ZIP.
+                self.invalidate_preview_cache();
                 self.loaded(generation, Ok(loaded));
                 return;
             }
@@ -1712,6 +1741,9 @@ impl App {
     /// Shows `folder` on the pack screen and works out its plan. The folder
     /// is kept unless the person asks otherwise, every time.
     fn open_pack(&self, folder: PathBuf) {
+        if self.ui().get_open_entry_preparing() {
+            return;
+        }
         let ui = self.ui();
         self.runner.clear_queue();
         self.runner.forget_request();
@@ -2220,6 +2252,7 @@ impl App {
     }
 
     fn start_extraction(&self, task: Task, request: Request) {
+        self.invalidate_preview_cache();
         self.runner.clear_queue();
         // A new run may open the folder once more.
         self.folder_opened.set(false);
@@ -2323,9 +2356,110 @@ impl App {
         self.start_extraction(task, request);
     }
 
+    fn can_open_entry(&self) -> bool {
+        let ui = self.ui();
+        ui.get_screen() == Screen::Opened
+            && self.mode.get() == Mode::Fresh
+            && ui.get_task().phase == Phase::Idle
+            && !ui.get_relocated_parts()
+            && !self.rereading()
+            && !ui.get_open_entry_preparing()
+            && !self.runner.running()
+            && !self.packing.running()
+    }
+
+    fn open_entry(&self, row: i32) {
+        if !self.can_open_entry() || self.wait_for_drop() {
+            return;
+        }
+        let Some(plan) = usize::try_from(row)
+            .ok()
+            .and_then(|row| self.entries.borrow().as_ref()?.open_plan(row))
+        else {
+            return;
+        };
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        let source = drag::Source {
+            archive,
+            password: self.password.borrow().clone(),
+            keep_free: self.keep_free.get(),
+            names: self.shown_names.get(),
+        };
+        let cached = self.open_copies.borrow().get(&plan).cloned();
+        let stop = self.stop_preview.clone();
+        let launcher = TEST_OPENER.with(|test| test.borrow_mut().take());
+        self.ui().set_open_entry_preparing(true);
+        std::thread::spawn(move || {
+            let staged: Result<Arc<open_entry::Staged>> = (|| {
+                let staged = match cached {
+                    Some(copy) if copy.can_reuse() => copy,
+                    _ => Arc::new(open_entry::stage(&source, &plan, &stop)?),
+                };
+                if stop.load(Ordering::Acquire) {
+                    anyhow::bail!("the temporary extraction stopped");
+                }
+                match launcher {
+                    Some(open) => open(staged.path())?,
+                    None => platform::open_preview(staged.path())?,
+                }
+                Ok(staged)
+            })();
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            post(move |app| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                let ui = app.ui();
+                ui.set_open_entry_preparing(false);
+                match staged {
+                    Ok(staged) => {
+                        if let Some(previous) =
+                            app.open_copies.borrow_mut().insert(plan, staged.clone())
+                            && !Arc::ptr_eq(&previous, &staged)
+                        {
+                            app.retained_copies.borrow_mut().push(previous);
+                        }
+                    }
+                    Err(error)
+                        if error.is::<hatchzip_core::archive::PasswordNeeded>()
+                            || error.is::<hatchzip_core::archive::WrongPassword>() => {}
+                    Err(error) => {
+                        let text = ui.global::<Messages>().invoke_open_entry_failed();
+                        eprintln!("could not open an archive entry: {error:#}");
+                        app.notify(&text, true);
+                    }
+                }
+            });
+        });
+    }
+
+    fn invalidate_preview_cache(&self) {
+        self.retained_copies
+            .borrow_mut()
+            .extend(self.open_copies.borrow_mut().drain().map(|(_, copy)| copy));
+    }
+
+    fn close_previews(&self) {
+        self.stop_preview.store(true, Ordering::Release);
+        if self.ui().get_password_shown() {
+            self.ui().invoke_password_cancel();
+        }
+        self.open_copies.borrow_mut().clear();
+        self.retained_copies.borrow_mut().clear();
+    }
+
     /// Entries dragged out are still being extracted from the archive, which
     /// a run must not change or journal under them: says so and returns true.
     fn wait_for_drop(&self) -> bool {
+        if self.ui().get_open_entry_preparing() {
+            let text = self.ui().global::<Messages>().invoke_open_entry_preparing();
+            self.notify(&text, false);
+            return true;
+        }
         if !drag::busy() {
             return false;
         }
@@ -2347,6 +2481,7 @@ impl App {
             || self.mode.get() != Mode::Fresh
             || self.ui().get_relocated_parts()
             || self.rereading()
+            || self.ui().get_open_entry_preparing()
         {
             return;
         }
@@ -2488,7 +2623,7 @@ impl App {
     fn test(&self) {
         // Nor while the names are being read again: a test reads them as
         // the tree shows them, and the tree doesn't show the pick yet.
-        if self.packing.running() || self.rereading() {
+        if self.packing.running() || self.rereading() || self.ui().get_open_entry_preparing() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {

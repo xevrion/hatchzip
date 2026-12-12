@@ -20,6 +20,7 @@ png = "0.18.1"
 rfd = "0.18.0"
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # The system's preferred languages, in order, to pick a translation from
 # (src/locale.rs). Already in the tree through Slint.
 sys-locale = "0.3.2"
@@ -84,6 +85,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
@@ -111,5 +113,4 @@ sevenz-rust2.workspace = true
 # A ZIP whose names are written in a code page, without the UTF-8 flag.
 crc32fast = "1.5.3"
 encoding_rs = "0.8.42"
-tempfile.workspace = true
 zip.workspace = true

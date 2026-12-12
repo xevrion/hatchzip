@@ -833,3 +833,12 @@ msgstr "大型解压后请求支持"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "解压释放 5 GB 或更多空间后，在结果下方显示一行，每 30 天最多一次。只有点击时才会打开赞助页面。"
+
+msgid "Open from archive…"
+msgstr "从压缩包打开…"
+
+msgid "Preparing a temporary copy…"
+msgstr "正在准备临时副本…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "无法打开临时副本。原压缩包未更改。"

@@ -865,3 +865,12 @@ msgstr "Просить о поддержке после большого изв�
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "Одна строка под результатом, когда извлечение освобождает 5 GB или больше, не чаще раза в 30 дней. Страница поддержки открывается только по щелчку."
+
+msgid "Open from archive…"
+msgstr "Открыть из архива…"
+
+msgid "Preparing a temporary copy…"
+msgstr "Подготовка временной копии…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "Не удалось открыть временную копию. Архив не изменён."

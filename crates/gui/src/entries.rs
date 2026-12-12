@@ -4,10 +4,12 @@
 //! chosen for "Extract selected…", which extracts only those.
 
 use crate::EntryRow;
+use crate::open_entry::{self, Plan};
 use hatchzip_core::{archive::Kind, engine::Job, human};
 use slint::{Model, ModelNotify, ModelTracker};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 
 pub struct Entry {
     path: Box<str>,
@@ -39,6 +41,12 @@ struct Node {
     /// Chosen for "Extract selected…". A folder brings everything inside.
     selected: bool,
     children: Vec<usize>,
+}
+
+impl Node {
+    fn can_open(&self) -> bool {
+        !self.dir && !self.link && open_entry::is_supported(Path::new(&self.name))
+    }
 }
 
 /// What a drag out of the tree takes: each path with whether it is a
@@ -324,6 +332,7 @@ impl Entries {
                     },
                     dir: n.dir,
                     link: n.link,
+                    can_open: n.can_open(),
                     expanded: n.expanded,
                     depth,
                     selected: n.selected,
@@ -388,6 +397,15 @@ impl EntriesModel {
         self.tree.borrow().dragged(row)
     }
 
+    pub(crate) fn open_plan(&self, row: usize) -> Option<Plan> {
+        let tree = self.tree.borrow();
+        let &(node, _) = tree.visible.get(row)?;
+        if !tree.nodes[node].can_open() {
+            return None;
+        }
+        Plan::for_entry(tree.path(node).into())
+    }
+
     pub fn toggle(&self, row: usize, expand: Option<bool>) {
         let change = self.tree.borrow_mut().toggle(row, expand);
         if let Some((added, count)) = change {
@@ -424,6 +442,7 @@ impl Model for EntriesModel {
             },
             dir: n.dir,
             link: n.link,
+            can_open: n.can_open(),
             expanded: n.expanded,
             depth,
             selected: n.selected,
@@ -444,6 +463,25 @@ mod tests {
             path: path.into(),
             size,
             kind: Kind::File,
+        }
+    }
+
+    #[test]
+    fn open_only_offers_regular_files_of_supported_types() {
+        let model = EntriesModel::new(Entries::new(vec![
+            file("a.pdf", 1),
+            file("b.exe", 1),
+            file("c.msi", 1),
+            file("d.cmd", 1),
+            Entry {
+                path: "e.pdf".into(),
+                size: 1,
+                kind: Kind::Symlink,
+            },
+        ]));
+        assert!(model.open_plan(0).is_some());
+        for row in 1..=5 {
+            assert!(model.open_plan(row).is_none());
         }
     }
 

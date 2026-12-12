@@ -21,8 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use hatchzip_core::archive::names::NameEncoding;
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::{Kind, names::NameEncoding, storage::Reads};
 use hatchzip_core::engine::{Outcome, Progress, Run};
 use hatchzip_core::journal::Paths;
 use hatchzip_core::session::{self, Output, State};
@@ -63,7 +62,7 @@ pub struct NoSpace;
 
 impl std::fmt::Display for NoSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("there is not enough free space for the dragged entries")
+        f.write_str("there is not enough free space for the temporary extraction")
     }
 }
 
@@ -142,14 +141,36 @@ pub fn extracted(work: &Path, entry: &Path) -> PathBuf {
 /// among them, into [`output`] of `work`, keeping the archive. The run's
 /// journal goes in `work` too and is gone once it is done.
 pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<PathBuf> {
+    extract_temporary(source, entries, work, false, &AtomicBool::new(false))
+}
+
+/// Preview one regular file, without folder selection or link targets.
+pub(crate) fn extract_one(
+    source: &Source,
+    entry: &Path,
+    work: &Path,
+    stop: &AtomicBool,
+) -> Result<PathBuf> {
+    extract_temporary(source, &[entry.to_path_buf()], work, true, stop)
+}
+
+fn extract_temporary(
+    source: &Source,
+    entries: &[PathBuf],
+    work: &Path,
+    one_file: bool,
+    stop: &AtomicBool,
+) -> Result<PathBuf> {
+    if stop.load(Ordering::Acquire) {
+        bail!("the temporary extraction stopped");
+    }
     let _busy = Busy::start();
     let (primary, beside) = session::locate(&source.archive)?;
     // That run may be shortening the archive, and its journal is what it
     // trusts; a drag must not read the one or touch the other.
     if beside.any_exist() {
         bail!(
-            "this archive is partially extracted. Resume or restore it first, then drag the \
-             entries again. Nothing was modified"
+            "this archive is partially extracted. Resume or restore it first. Nothing was modified"
         );
     }
     fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))?;
@@ -167,8 +188,8 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     // out, so it vouches for no journal; with this run's journal kept in
     // `work`, away from the archive, none is recorded as chosen either, and
     // one left in `work` by a crash is refused rather than resumed.
-    // A missing or wrong password is never asked for here: the window
-    // already opened the archive with the one given.
+    // Only a preview can ask for a password. A drag uses the one the
+    // window already has, without opening a dialog during a drop.
     let (state, _) = session::open_encrypted_noting(
         &primary,
         &paths,
@@ -179,7 +200,13 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
         source.names,
         session::Volumes::default(),
         &reads,
-        |_| None,
+        |wrong| {
+            if !one_file || stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let archive_name = primary.file_name().unwrap_or_default().to_string_lossy();
+            crate::password::ask(&archive_name, wrong)
+        },
         |_, _| {},
     )?;
     let State::Fresh(job, out) = state else {
@@ -187,17 +214,29 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
             "this archive is partially extracted. Resume or restore it first. Nothing was modified"
         );
     };
+    if one_file {
+        let mut selected = job.units.iter().flat_map(|unit| &unit.items);
+        if !selected
+            .next()
+            .is_some_and(|item| item.path == entries[0] && matches!(item.kind, Kind::File))
+            || selected.next().is_some()
+        {
+            bail!("the selection does not identify exactly one regular file");
+        }
+    }
     let plan = session::plan(&job, &out, false, source.keep_free, true)?;
     if !plan.fits {
         return Err(NoSpace.into());
     }
+    if stop.load(Ordering::Acquire) {
+        bail!("the temporary extraction stopped");
+    }
     let journal = session::begin(&job, &paths, out.clone(), true, None)?;
-    let stop = AtomicBool::new(false);
     let run = Run {
         job,
         journal,
         paths,
-        stop: &stop,
+        stop,
         progress: Progress {
             on_bytes: Box::new(|_| {}),
             on_commit: Box::new(|_| {}),
@@ -206,7 +245,7 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
     };
     match run.execute()? {
         Outcome::Finished(_) => Ok(out),
-        Outcome::Paused => bail!("the extraction of the dragged entries stopped"),
+        Outcome::Paused => bail!("the temporary extraction stopped"),
     }
 }
 
@@ -271,8 +310,7 @@ pub fn cleanup() {
     let _ = fs::remove_dir_all(root());
 }
 
-/// Removes the folders of dragged entries an earlier run of the app could
-/// not, after a crash. A day old is long past any copy from them.
+/// Removes old temporary drag and preview folders left by an interrupted run.
 pub fn clean_stale() {
     clean_stale_in(&std::env::temp_dir(), Duration::from_secs(24 * 60 * 60));
 }
@@ -282,16 +320,21 @@ fn clean_stale_in(dir: &Path, age: Duration) {
     let ours = root();
     for entry in read.flatten() {
         let path = entry.path();
-        let named = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(PREFIX));
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let preview = name.starts_with(crate::open_entry::PREVIEW_PREFIX);
+        let named = name.starts_with(PREFIX) || preview;
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
             .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() >= age);
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-        if named && old && is_dir && path != ours {
+        if named
+            && old
+            && is_dir
+            && path != ours
+            && (!preview || crate::open_entry::preview_is_unlocked(&path))
+        {
             let _ = fs::remove_dir_all(&path);
         }
     }
@@ -558,15 +601,36 @@ mod tests {
     fn stale_folders_go_and_recent_ones_stay() {
         let dir = tempfile::tempdir().unwrap();
         let stale = dir.path().join(format!("{PREFIX}1"));
+        let preview = dir
+            .path()
+            .join(format!("{}1", crate::open_entry::PREVIEW_PREFIX));
+        let active = dir
+            .path()
+            .join(format!("{}2", crate::open_entry::PREVIEW_PREFIX));
         let other = dir.path().join("unrelated");
         fs::create_dir(&stale).unwrap();
+        fs::create_dir(&preview).unwrap();
+        fs::create_dir(&active).unwrap();
+        let active_lock = crate::open_entry::lock_preview(&active).unwrap();
+        let readonly = preview.join("copy.txt");
+        fs::write(&readonly, "temporary preview").unwrap();
+        crate::platform::mark_preview_readonly(&readonly).unwrap();
         fs::create_dir(&other).unwrap();
         clean_stale_in(dir.path(), Duration::from_secs(3600));
         assert!(stale.exists(), "recent");
+        assert!(preview.exists(), "recent preview");
         assert!(other.exists());
         clean_stale_in(dir.path(), Duration::ZERO);
         assert!(!stale.exists());
+        assert!(
+            !preview.exists(),
+            "stale preview, including its read-only copy"
+        );
         assert!(other.exists(), "only the app's folders go");
+        assert!(active.exists(), "an older preview can still be open");
+        drop(active_lock);
+        clean_stale_in(dir.path(), Duration::ZERO);
+        assert!(!active.exists(), "a preview left after exit is removable");
     }
 
     #[test]

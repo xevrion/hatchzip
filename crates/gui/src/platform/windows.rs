@@ -1,4 +1,7 @@
 use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read};
 use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -20,11 +23,115 @@ use windows::Win32::System::Ole::{
     IDropSource_Impl, OleInitialize, OleUninitialize,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Shell::{DROPFILES, SHCreateDataObject};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
-use windows_core::{BOOL, HRESULT, implement};
+use windows::Win32::UI::Shell::{
+    DROPFILES, SEE_MASK_NOASYNC, SHCreateDataObject, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SW_SHOWNORMAL, SetTimer};
+use windows_core::{BOOL, HRESULT, PCWSTR, implement};
 
 use crate::drag::Drag;
+
+pub(crate) fn new_preview_dir() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(crate::open_entry::PREVIEW_PREFIX)
+        .tempdir()
+}
+
+pub(crate) fn mark_preview_readonly(path: &Path) -> io::Result<()> {
+    let mut permissions = path.metadata()?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions)
+}
+
+pub(crate) fn remove_preview_file(path: &Path) {
+    if let Ok(meta) = path.metadata() {
+        let readonly = meta.permissions();
+        let mut writable = readonly.clone();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "on Windows this only clears FILE_ATTRIBUTE_READONLY for deletion"
+        )]
+        writable.set_readonly(false);
+        if fs::set_permissions(path, writable).is_ok() && fs::remove_file(path).is_err() {
+            let _ = fs::set_permissions(path, readonly);
+        }
+    }
+}
+
+/// Hand the staged document to its registered Windows viewer.
+pub(crate) fn open_preview(entry: &Path) -> Result<()> {
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
+    let file = wide(entry.as_os_str());
+    let verb = wide(OsStr::new("open"));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: the strings outlive ShellExecuteExW, and this worker
+    // balances a successful COM initialization.
+    unsafe { OleInitialize(None) }.context("starting the Windows shell")?;
+    let started = unsafe { ShellExecuteExW(&mut info) };
+    unsafe { OleUninitialize() };
+    started.context("opening the preview in its default app")
+}
+
+/// Extraction makes a new file. Copy the archive's download mark so the
+/// shell still knows where the document came from.
+pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
+    fn mark_of_web(path: &Path) -> PathBuf {
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        stream.into()
+    }
+    copy_download_mark_to(fs::File::open(mark_of_web(archive)), |bytes| {
+        fs::write(mark_of_web(entry), bytes)
+    })
+}
+
+fn copy_download_mark_to(
+    mark: io::Result<impl Read>,
+    write_mark: impl FnOnce(Vec<u8>) -> io::Result<()>,
+) -> Result<()> {
+    let mark = match mark {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound || streams_unsupported(&err) => {
+            return Ok(());
+        }
+        Err(err) => return Err(err).context("reading the archive's download mark"),
+    };
+    let mut bytes = Vec::new();
+    mark.take(16_385)
+        .read_to_end(&mut bytes)
+        .context("reading the archive's download mark")?;
+    if bytes.len() > 16_384 {
+        bail!("the archive's download mark is too large to copy");
+    }
+    // Once we have a mark, opening the preview without it would discard its provenance.
+    write_mark(bytes).context("preserving the archive's download mark")
+}
+
+fn streams_unsupported(error: &io::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_NOT_SUPPORTED,
+    };
+
+    error.raw_os_error().is_some_and(|code| {
+        [
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_NAME,
+            ERROR_NOT_SUPPORTED,
+        ]
+        .iter()
+        .any(|error| error.0 == code as u32)
+    })
+}
 
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Explorer;
@@ -355,6 +462,38 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_marked_preview_requires_a_writable_download_mark() {
+        use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let code = ERROR_NOT_SUPPORTED.0 as i32;
+        let error = copy_download_mark_to(Ok(mark.as_slice()), |bytes| {
+            assert_eq!(bytes.as_slice(), mark);
+            Err(io::Error::from_raw_os_error(code))
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+            Some(code)
+        );
+    }
+
+    #[test]
+    fn an_unmarked_archive_needs_no_destination_stream() {
+        use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED.0 as i32),
+        ] {
+            copy_download_mark_to(Err::<&[u8], _>(error), |_| {
+                panic!("an unmarked archive should not write a download mark")
+            })
+            .unwrap();
+        }
+    }
 
     fn local_appdata(root: &Path) -> PathBuf {
         root.join("AppData").join("Local")

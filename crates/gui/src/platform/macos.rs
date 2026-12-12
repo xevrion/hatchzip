@@ -20,6 +20,36 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 
 use crate::drag::{Drag, Source};
 
+/// The preview directory belongs to this user and the file is read-only.
+pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .prefix(crate::open_entry::PREVIEW_PREFIX)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+pub(crate) fn mark_preview_readonly(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
+}
+
+pub(crate) fn remove_preview_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    open::that_detached(path).context("opening the preview in its default app")
+}
+
+pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Finder;
 

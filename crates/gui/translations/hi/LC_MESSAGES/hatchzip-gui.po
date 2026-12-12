@@ -849,3 +849,12 @@ msgstr "बड़े एक्सट्रैक्शन के बाद स�
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "जब कोई एक्सट्रैक्शन 5 GB या उससे ज़्यादा जगह खाली करता है, तो परिणाम के नीचे एक पंक्ति, 30 दिनों में ज़्यादा से ज़्यादा एक बार। क्लिक करने पर ही यह प्रायोजन पेज खोलती है।"
+
+msgid "Open from archive…"
+msgstr "आर्काइव से खोलें…"
+
+msgid "Preparing a temporary copy…"
+msgstr "अस्थायी प्रति तैयार हो रही है…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "अस्थायी प्रति नहीं खोली जा सकी। आर्काइव में कोई बदलाव नहीं हुआ।"

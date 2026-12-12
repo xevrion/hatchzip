@@ -43,6 +43,8 @@ export global Messages {
     public function pack-both(number: string, n: int) -> string { return @tr("{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name." | "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names." % n, number); }
     public function names-unreadable() -> string { return @tr("The file names can't be read in that encoding, so they are still shown as before."); }
     public function drag-busy() -> string { return @tr("Entries dragged out of the archive are still being extracted. Try again when they are done."); }
+    public function open-entry-failed() -> string { return @tr("Could not open a temporary copy. The archive was not changed."); }
+    public pure function open-entry-preparing() -> string { return @tr("Preparing a temporary copy…"); }
 
     public function reading-archive(percent: int) -> string { return @tr("Reading archive… {}%", percent); }
     public function archive-kind(name: string) -> string { return @tr("{} archive", name); }
