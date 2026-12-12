@@ -192,10 +192,6 @@ fn a_pattern_that_picks_nothing_is_refused_before_anything() {
             (&[("--only", "*.mkv")][..], "'*.mkv' matches no entry in"),
             // `*` stays within one name: every .txt is inside game/.
             (&[("--only", "*.txt")], "'*.txt' matches no entry in"),
-            (
-                &[("--only", "**/*.txt"), ("--exclude", "**/*.mkv")],
-                "'**/*.mkv' matches no entry in",
-            ),
             (&[("--exclude", "game")], "every entry of"),
             (
                 &[("--only", "game/many/*"), ("--exclude", "**/*.txt")],
@@ -215,6 +211,58 @@ fn a_pattern_that_picks_nothing_is_refused_before_anything() {
             assert_unchanged(&before);
             assert_no_side_files(&archive);
         }
+        // Where `\` can be part of a name, a pattern written with it
+        // matches nothing, and the refusal says paths use `/`. On Windows
+        // it separates folders, so the pattern works there.
+        if std::path::MAIN_SEPARATOR == '/' {
+            let ran = run(&archive, &out, &[("--only", "game\\*.txt")], &[]);
+            assert_eq!(ran.status.code(), Some(1), "{name}");
+            let err = stderr(&ran);
+            assert!(
+                err.contains("matches no entry") && err.contains("Paths use / between folders"),
+                "{name}: {err}"
+            );
+            assert!(!out.exists(), "{name}");
+            assert_unchanged(&before);
+        }
+    }
+}
+
+/// An --exclude that matches nothing, as `**/Thumbs.db` on an archive that
+/// has none, is noted and the run goes on.
+#[test]
+fn an_exclude_that_matches_nothing_is_noted() {
+    let files = sample_files();
+    for (name, build) in cases() {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let before = snapshot(&archive);
+        let out = tmp.path().join("out");
+        let ran = run(
+            &archive,
+            &out,
+            &[
+                ("--only", "**/*.txt"),
+                ("--exclude", "**/Thumbs.db"),
+                ("--exclude", "game/many/file0?.txt"),
+            ],
+            &[],
+        );
+        assert_ok(&ran);
+        let said = stdout(&ran);
+        assert!(
+            said.contains("'**/Thumbs.db' excludes nothing in")
+                && !said.contains("'game/many/file0?.txt' excludes nothing"),
+            "{name}: {said}"
+        );
+        assert_picked(
+            &out,
+            &files,
+            |n| n.ends_with(".txt") && !n.starts_with("game/many/file0"),
+            name,
+        );
+        assert_unchanged(&before);
+        assert_no_side_files(&archive);
     }
 }
 

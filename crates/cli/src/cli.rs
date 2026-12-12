@@ -287,10 +287,12 @@ pub enum Command {
             With --only, only the entries given, and everything inside the folders among \
             them, are extracted, with paths as list shows them. A path may hold wildcards: * \
             and ? match within one name, and ** matches any number of folders, so '*.txt' is \
-            the .txt files at the top and '**/*.txt' those in every folder. --exclude leaves \
-            out what its paths match, from everything or from what --only picks. Quote \
-            patterns so the shell does not expand them. A pattern that matches nothing is \
-            refused before anything is written. The archive is kept, as with --keep-archive, \
+            the .txt files at the top and '**/*.txt' those in every folder. Folders are \
+            separated by /, matching is case-sensitive, [ and ] are plain characters, and * \
+            and ? cannot be escaped. --exclude leaves out what its paths match, from \
+            everything or from what --only picks. Quote patterns so the shell does not expand \
+            them. An --only pattern that matches nothing is refused before anything is \
+            written; an --exclude that matches nothing is noted. The archive is kept, as with --keep-archive, \
             which --only and --exclude imply: the entries left out remain in it. A hard link \
             given brings its target along. An interrupted extraction resumes with the same \
             entries.\n\n\

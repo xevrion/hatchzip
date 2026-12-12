@@ -96,27 +96,42 @@ fn split(path: &Path) -> Vec<String> {
 /// `exclude` pattern picks. A folder whose entries are all picked is given
 /// as the folder, so a wide pattern over a large archive records a few
 /// folders in the journal, not one path per entry.
+///
+/// An `exclude` pattern that matches nothing is not an error: scripts pass
+/// `--exclude '**/Thumbs.db'` to archives that may well have none. Its
+/// value comes back in the second list, for a note.
 pub fn expand(
     job: &Job,
     name: &str,
     only: &[Pattern],
     exclude: &[Pattern],
-) -> Result<Vec<PathBuf>> {
+) -> Result<(Vec<PathBuf>, Vec<String>)> {
     let all: Vec<(&Path, Vec<String>)> = job
         .units
         .iter()
         .flat_map(|u| &u.items)
         .map(|i| (i.path.as_path(), split(&i.path)))
         .collect();
-    for p in only.iter().chain(exclude) {
+    for p in only {
         if !all.iter().any(|(_, s)| p.picks(s)) {
+            // `docs\*.txt` typed on a system where `\` is part of a name.
+            let slashes = if p.given.contains('\\') && !p.given.contains('/') {
+                " Paths use / between folders, as `hatchzip list` shows them."
+            } else {
+                ""
+            };
             bail!(
-                "'{}' matches no entry in {name}. Run `hatchzip list` on it to see its paths. \
-                 Nothing was modified",
+                "'{}' matches no entry in {name}.{slashes} Run `hatchzip list` on it to see its \
+                 paths. Nothing was modified",
                 p.given
             );
         }
     }
+    let unused = exclude
+        .iter()
+        .filter(|p| !all.iter().any(|(_, s)| p.picks(s)))
+        .map(|p| p.given.clone())
+        .collect();
     let picked: Vec<bool> = all
         .iter()
         .map(|(_, s)| {
@@ -158,7 +173,7 @@ pub fn expand(
             "every entry of {name} is excluded, so there is nothing to extract. Nothing was modified"
         );
     }
-    Ok(chosen.into_iter().collect())
+    Ok((chosen.into_iter().collect(), unused))
 }
 
 /// A resume goes on with the selection its journal recorded. Patterns given

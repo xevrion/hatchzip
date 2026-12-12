@@ -439,7 +439,9 @@ hatchzip extract game.zip --exclude 'docs/**' --exclude '*.log'
 hatchzip extract game.zip --only 'data/level?/**' --exclude '**/*.tmp'
 ```
 
-A pattern that matches no entry is refused before anything is written ("'*.mkv' matches no entry in game.zip"), and so is a selection that excludes everything. A folder whose entries are all picked is recorded as the folder, so a wide pattern over a large archive keeps the progress file small.
+Matching is case-sensitive, so `*.TXT` does not match `readme.txt`. `[` and `]` are plain characters, and `*` and `?` cannot be escaped: a name holding one is matched by the wildcard too.
+
+An `--only` pattern that matches no entry is refused before anything is written ("'*.mkv' matches no entry in game.zip"), and so is a selection that excludes everything. An `--exclude` pattern that matches nothing, such as `'**/Thumbs.db'` on an archive without one, is noted ("'**/Thumbs.db' excludes nothing") and the run goes on. A folder whose entries are all picked is recorded as the folder, so a wide pattern over a large archive keeps the progress file small.
 
 A hard link brings its target along, since the link is made from the extracted target. A symbolic link is extracted as it is, even when what it points to is left out. An interrupted run resumes with the same entries, with or without `--only`, since the progress file records the entries picked, not the patterns. Running the same command again resumes; resuming with entries that are not part of the selection, or with `--exclude` matching an entry still to extract, is refused. It takes one archive at a time.
 

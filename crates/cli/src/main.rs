@@ -2801,7 +2801,11 @@ fn chosen(
     {
         State::Fresh(job, _) => {
             let name = session::display_name(&job);
-            Ok(Some(select::expand(&job, &name, &only, &exclude)?))
+            let (paths, unused) = select::expand(&job, &name, &only, &exclude)?;
+            for given in unused {
+                say!("'{given}' excludes nothing in {name}.");
+            }
+            Ok(Some(paths))
         }
         State::Resume(job, journal) => {
             select::check_resume(&job, &journal, &only, &exclude)?;
