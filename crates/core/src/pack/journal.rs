@@ -2,12 +2,24 @@
 //!
 //! It lists every entry the archive holds up to `committed_len`, which is
 //! all a resume needs: the central directory is written from it at the end,
-//! and whatever a crash left past `committed_len` is cut off. It is replaced
-//! atomically, as the extraction journal is, and it is a different file
-//! under a different name, so no build takes one for the other.
+//! and whatever a crash left past `committed_len` is cut off. It is a
+//! different file under a different name from the extraction journal, so no
+//! build takes one for the other.
+//!
+//! Since version 2 the file is a JSON snapshot on its first line, replaced
+//! atomically as the extraction journal is, followed by a log of records
+//! appended as batches commit, each one framed by its length and a CRC-32
+//! of its bytes. Rewriting the whole journal at every commit wrote bytes
+//! that grew with the square of the number of files. A record that does not
+//! check out was torn by a crash in the middle of its append, and it and
+//! everything after it are ignored: nothing an append adds is acted on
+//! until the append is flushed whole. Version 1 is the snapshot alone and is
+//! still read.
 
+use std::cell::Cell;
 use std::collections::HashSet;
-use std::io::Read;
+use std::io;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -16,11 +28,15 @@ use serde::{Deserialize, Serialize};
 
 use super::Method;
 use super::writer::LOCAL_FIXED;
+use crate::engine::crash_due;
 use crate::platform::Identity;
 use crate::{fsutil, platform};
 
 const KIND: &str = "hatchzip-pack";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// A record's length and its CRC-32, each 4 bytes, little endian.
+const FRAME: usize = 8;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -103,6 +119,19 @@ impl FolderId {
     }
 }
 
+/// What a commit appends to the journal after its snapshot.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Record {
+    /// One more entry is committed, and the archive is committed up to
+    /// `committed_len`.
+    Commit {
+        committed_len: u64,
+        entry: Entry,
+    },
+    Kept(Kept),
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Journal {
     kind: String,
@@ -160,6 +189,18 @@ pub(super) struct Journal {
     /// left.
     #[serde(default, skip_serializing_if = "is_false")]
     pub extracted: bool,
+    /// How long the file on disk is, snapshot and whole records, when this
+    /// process last read or wrote it as version 2. Unknown after a write
+    /// that failed, and for a version 1 file, which is never appended to:
+    /// the next write replaces the file whole.
+    #[serde(skip)]
+    log_end: Cell<Option<u64>>,
+    /// The load applied records from the log, which may not have reached
+    /// the disk: a run killed before an append's flush returned, or one
+    /// whose flush failed, leaves records a read finds and a power cut
+    /// loses. See [`Journal::make_durable`].
+    #[serde(skip)]
+    replayed: Cell<bool>,
 }
 
 pub(super) fn secs(t: Option<SystemTime>) -> Option<i64> {
@@ -168,6 +209,16 @@ pub(super) fn secs(t: Option<SystemTime>) -> Option<i64> {
 
 pub(super) fn time(secs: Option<i64>) -> Option<SystemTime> {
     secs.and_then(fsutil::from_epoch_secs)
+}
+
+/// Adds `record` to `out`, framed by its length and its CRC-32.
+fn frame(out: &mut Vec<u8>, record: &Record) -> Result<()> {
+    let body = serde_json::to_vec(record)?;
+    let len = u32::try_from(body.len()).context("a journal record too large")?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
+    out.extend_from_slice(&body);
+    Ok(())
 }
 
 /// Lets the test suite have a save fail once the new journal is in place,
@@ -246,6 +297,8 @@ impl Journal {
             restoring: false,
             adopted: false,
             extracted: false,
+            log_end: Cell::new(None),
+            replayed: Cell::new(false),
         }
     }
 
@@ -257,9 +310,76 @@ impl Journal {
         }
     }
 
+    /// Replaces the journal whole with a snapshot of this one, which drops
+    /// the records appended to the old one.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let bytes = serde_json::to_vec(self)?;
+        self.log_end.set(None);
+        self.replayed.set(false);
+        let mut bytes = serde_json::to_vec(self)?;
+        bytes.push(b'\n');
         fsutil::write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))?;
+        self.log_end.set(Some(bytes.len() as u64));
+        fail_after_save(path)
+    }
+
+    /// Saves the journal whole if its load took anything from the log, so
+    /// that what it commits is on the disk before anything is removed on
+    /// its word. A record found by a read was not necessarily flushed.
+    pub fn make_durable(&self, path: &Path) -> Result<()> {
+        if self.replayed.get() {
+            self.save(path)?;
+        }
+        Ok(())
+    }
+
+    /// Writes to the journal on disk what this one holds past what it held
+    /// when it was last read or written: the entries from `entries[from.0]`
+    /// on and the kept sources from `kept[from.1]` on. Every other change is
+    /// a [`Journal::save`]. Returns once the records are flushed, and
+    /// replaces the file whole instead when it does not know where the
+    /// file's records end.
+    pub fn append(&self, path: &Path, from: (usize, usize)) -> Result<()> {
+        let Some(end) = self.log_end.take() else {
+            return self.save(path);
+        };
+        let mut bytes = Vec::new();
+        let new = &self.entries[from.0..];
+        for (i, e) in new.iter().enumerate() {
+            // Each record commits the archive up to where the next entry
+            // begins, so a resume that finds only the first records of a
+            // batch cuts the archive after the last one it found.
+            let committed_len = new
+                .get(i + 1)
+                .map_or(self.committed_len, |next| next.offset);
+            frame(
+                &mut bytes,
+                &Record::Commit {
+                    committed_len,
+                    entry: e.clone(),
+                },
+            )?;
+        }
+        for k in &self.kept[from.1..] {
+            frame(&mut bytes, &Record::Kept(k.clone()))?;
+        }
+        let write = || -> io::Result<()> {
+            let mut f = platform::open_existing_no_follow(path)?;
+            // A record torn by an earlier crash, which no load acted on,
+            // is not left between the records that are and these.
+            f.set_len(end)?;
+            f.seek(SeekFrom::Start(end))?;
+            if crash_due("pack-torn-record") {
+                // Half of the append reaches the disk, as at a power cut
+                // in the middle of it.
+                f.write_all(&bytes[..bytes.len() / 2])?;
+                f.sync_all()?;
+                std::process::abort();
+            }
+            f.write_all(&bytes)?;
+            f.sync_all()
+        };
+        write().with_context(|| format!("saving {}", path.display()))?;
+        self.log_end.set(Some(end + bytes.len() as u64));
         fail_after_save(path)
     }
 
@@ -277,18 +397,42 @@ impl Journal {
                 path.display()
             )
         };
-        let head: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        // The snapshot ends at the first newline, which JSON written whole
+        // never holds. Version 1 has no newline and nothing after it.
+        let line = bytes.iter().position(|&b| b == b'\n');
+        let snapshot = &bytes[..line.unwrap_or(bytes.len())];
+        let head: serde_json::Value = serde_json::from_slice(snapshot).map_err(|_| unreadable())?;
         if head["kind"] != KIND {
             return Err(unreadable());
         }
-        if head["version"].as_u64().is_none_or(|v| v > VERSION.into()) {
+        let version = head["version"].as_u64();
+        if version.is_none_or(|v| v > VERSION.into()) {
             bail!(
                 "{} was written by a newer version of HatchZip. Update HatchZip to go on with \
                  this pack. Nothing was modified",
                 path.display()
             );
         }
-        let journal: Self = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        let mut journal: Self = serde_json::from_slice(snapshot).map_err(|_| unreadable())?;
+        let unlike = |why: String| {
+            anyhow!(
+                "{} does not describe an archive pack wrote ({why}). Nothing was modified",
+                path.display()
+            )
+        };
+        match (version, line) {
+            (Some(1), Some(at)) if bytes[at..].iter().any(|b| !b.is_ascii_whitespace()) => {
+                return Err(unreadable());
+            }
+            (Some(1), _) => {}
+            (_, None) => {}
+            (_, Some(at)) => {
+                let end = journal.replay(&bytes, at + 1).map_err(unlike)?;
+                journal.log_end.set(Some(end as u64));
+                journal.replayed.set(end > at + 1);
+            }
+        }
+        journal.version = VERSION;
         journal.check().map_err(|why| {
             anyhow!(
                 "{} does not describe an archive pack wrote ({why}). Nothing was modified",
@@ -296,6 +440,38 @@ impl Journal {
             )
         })?;
         Ok(journal)
+    }
+
+    /// Applies the records from `at` on, up to the first that is torn.
+    /// Returns where the whole records end.
+    fn replay(&mut self, bytes: &[u8], mut at: usize) -> Result<usize, String> {
+        while let Some(head) = bytes.get(at..at + FRAME) {
+            let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+            let crc = u32::from_le_bytes(head[4..].try_into().unwrap());
+            let Some(body) = bytes.get(at + FRAME..at + FRAME + len) else {
+                break;
+            };
+            // A torn append can leave zeros, which a length of 0 and the
+            // CRC-32 of nothing would take for a record.
+            if len == 0 || crc32fast::hash(body) != crc {
+                break;
+            }
+            match serde_json::from_slice(body).map_err(|_| "a record it cannot read")? {
+                Record::Commit {
+                    committed_len,
+                    entry,
+                } => {
+                    if committed_len < self.committed_len {
+                        return Err("a commit that goes back".into());
+                    }
+                    self.committed_len = committed_len;
+                    self.entries.push(entry);
+                }
+                Record::Kept(k) => self.kept.push(k),
+            }
+            at += FRAME + len;
+        }
+        Ok(at)
     }
 
     fn check(&self) -> Result<(), String> {
@@ -328,6 +504,10 @@ impl Journal {
         }
         if let Some(k) = self.kept.iter().find(|k| !names.contains(k.name.as_str())) {
             return Err(format!("'{}' kept but not packed", k.name));
+        }
+        let mut kept = HashSet::new();
+        if let Some(k) = self.kept.iter().find(|k| !kept.insert(k.name.as_str())) {
+            return Err(format!("'{}' kept twice", k.name));
         }
         for f in &self.folders {
             if !inside(&f.name) {
@@ -462,6 +642,18 @@ mod tests {
                     })
                 }),
             ),
+            (
+                "kept twice",
+                Box::new(|j| {
+                    for _ in 0..2 {
+                        j.kept.push(Kept {
+                            name: "a.txt".into(),
+                            why: String::new(),
+                            same: false,
+                        })
+                    }
+                }),
+            ),
             ("final length", Box::new(|j| j.done = true)),
             ("unknown method", Box::new(|j| j.level = 12)),
         ];
@@ -484,9 +676,181 @@ mod tests {
         assert!(format!("{e:#}").contains("not a journal of a pack"));
 
         let mut newer = serde_json::to_value(journal()).unwrap();
-        newer["version"] = 2.into();
+        newer["version"] = 3.into();
         std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
         let e = Journal::load(&path).err().unwrap();
         assert!(format!("{e:#}").contains("newer version"));
+    }
+
+    /// A journal saved with two entries, then a batch of two more appended.
+    fn appended(path: &Path) -> Journal {
+        let mut j = journal();
+        j.save(path).unwrap();
+        j.entries.push(entry("c.txt", 200, 30));
+        j.entries.push(entry("d.txt", 300, 40));
+        j.committed_len = 400;
+        j.append(path, (2, 0)).unwrap();
+        j
+    }
+
+    fn names(j: &Journal) -> Vec<&str> {
+        j.entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn appended_records_are_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        let mut j = appended(&path);
+        let saved = std::fs::read(&path).unwrap().len();
+        // Kept sources are appended too, and a load knows where the
+        // records end, so what it appends goes on from there.
+        j.kept.push(Kept {
+            name: "c.txt".into(),
+            why: "it has another hard link".into(),
+            same: true,
+        });
+        j.append(&path, (4, 0)).unwrap();
+        let back = Journal::load(&path).unwrap();
+        assert_eq!(names(&back), ["a.txt", "docs/b.txt", "c.txt", "d.txt"]);
+        assert_eq!(back.committed_len, 400);
+        assert_eq!(back.kept.len(), 1);
+        assert!(std::fs::read(&path).unwrap().len() > saved);
+        assert_eq!(
+            back.log_end.get(),
+            Some(std::fs::read(&path).unwrap().len() as u64)
+        );
+        // A save replaces the records with a snapshot that holds them.
+        back.save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 1);
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert_eq!(names(&Journal::load(&path).unwrap()).len(), 4);
+    }
+
+    /// A record cut short, or one whose bytes do not match its checksum, was
+    /// torn by a crash: it and every record after it are ignored, and the
+    /// archive is committed up to the last whole one.
+    #[test]
+    fn a_torn_record_and_what_follows_it_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        appended(&path);
+        let whole = std::fs::read(&path).unwrap();
+        let snapshot = whole.iter().position(|&b| b == b'\n').unwrap() + 1;
+        let first = snapshot
+            + FRAME
+            + u32::from_le_bytes(whole[snapshot..snapshot + 4].try_into().unwrap()) as usize;
+
+        type Tear = Box<dyn Fn(&mut Vec<u8>)>;
+        let tears: Vec<(&str, Tear, usize)> = vec![
+            ("cut in its body", Box::new(|b| b.truncate(b.len() - 3)), 3),
+            (
+                "cut in its frame",
+                Box::new(move |b| b.truncate(first + 5)),
+                3,
+            ),
+            (
+                "a byte changed",
+                Box::new(|b| {
+                    let last = b.len() - 2;
+                    b[last] ^= 1
+                }),
+                3,
+            ),
+            (
+                "zeros after it",
+                Box::new(|b| b.extend_from_slice(&[0; 64])),
+                4,
+            ),
+            (
+                "the first of two torn",
+                Box::new(move |b| b[first - 2] ^= 1),
+                2,
+            ),
+        ];
+        for (how, tear, left) in tears {
+            let mut bytes = whole.clone();
+            tear(&mut bytes);
+            std::fs::write(&path, &bytes).unwrap();
+            let j = Journal::load(&path).unwrap_or_else(|e| panic!("{how}: {e:#}"));
+            assert_eq!(j.entries.len(), left, "{how}");
+            // The snapshot commits 200, and each record up to where the
+            // next entry begins.
+            let want = [200, 300, 400][left - 2];
+            assert_eq!(j.committed_len, want, "{how}");
+            // The next append goes where the whole records end, not after
+            // the torn bytes.
+            let mut j = j;
+            j.entries.push(entry("e.txt", 500, 50));
+            j.committed_len = 600;
+            j.append(&path, (left, 0)).unwrap();
+            let back = Journal::load(&path).unwrap();
+            assert_eq!(back.entries.len(), left + 1, "{how}");
+            assert_eq!(back.entries[left].name, "e.txt", "{how}");
+            assert_eq!(back.committed_len, 600, "{how}");
+        }
+    }
+
+    /// A whole record that names a commit before the one it follows, or
+    /// cannot be read, is not a torn one, and the journal is refused.
+    #[test]
+    fn whole_records_that_make_no_sense_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        let j = journal();
+        j.save(&path).unwrap();
+        let mut back = Vec::new();
+        frame(
+            &mut back,
+            &Record::Commit {
+                committed_len: 150,
+                entry: entry("c.txt", 120, 10),
+            },
+        )
+        .unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&back);
+        std::fs::write(&path, &bytes).unwrap();
+        let e = Journal::load(&path).err().unwrap();
+        assert!(format!("{e:#}").contains("goes back"), "{e:#}");
+
+        let body = b"{\"nonsense\":1}";
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len() - back.len());
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(body).to_le_bytes());
+        bytes.extend_from_slice(body);
+        std::fs::write(&path, &bytes).unwrap();
+        let e = Journal::load(&path).err().unwrap();
+        assert!(format!("{e:#}").contains("cannot read"), "{e:#}");
+    }
+
+    /// A journal from before the log, version 1, loads as it is. The first
+    /// write replaces it whole as version 2, never appends to it.
+    #[test]
+    fn a_version_1_journal_is_read_and_replaced_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        let mut old = serde_json::to_value(journal()).unwrap();
+        old["version"] = 1.into();
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut j = Journal::load(&path).unwrap();
+        assert_eq!(names(&j), ["a.txt", "docs/b.txt"]);
+        assert_eq!(j.log_end.get(), None);
+        j.entries.push(entry("c.txt", 200, 30));
+        j.committed_len = 300;
+        j.append(&path, (2, 0)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let head: serde_json::Value = serde_json::from_slice(&bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(head["version"], 2);
+        assert_eq!(names(&Journal::load(&path).unwrap()).len(), 3);
+
+        // Anything after a version 1 journal is not something it wrote.
+        let mut bytes = serde_json::to_vec(&old).unwrap();
+        bytes.extend_from_slice(b"\nxyz");
+        std::fs::write(&path, &bytes).unwrap();
+        let e = Journal::load(&path).err().unwrap();
+        assert!(format!("{e:#}").contains("not a journal of a pack"));
     }
 }

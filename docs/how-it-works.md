@@ -542,7 +542,7 @@ This mirrors extraction's rule with removing a source in the place of truncating
 | File | Holds |
 |---|---|
 | `<archive>.hatchzip-packing` | The archive while it is packed. Created only where nothing exists, never through a link, and locked with `File::try_lock` for the run. It gets the archive's name once it is complete. |
-| `<archive>.hatchzip-pack` | The journal, JSON, replaced atomically as the extraction journal is (`.tmp`, flush, rename, flush the folder). |
+| `<archive>.hatchzip-pack` | The journal: a JSON snapshot on its first line, replaced atomically as the extraction journal is (`.tmp`, flush, rename, flush the folder), followed by records appended as batches commit. |
 | A record in the person's profile | The archive, the folder and the pack's id, in `packs/` next to the extraction records (`crates/core/src/chosen.rs`). |
 
 The archive is not written under its own name: without its index it is not a ZIP yet, and a reader that searches from the end could take a ZIP stored inside it for the whole archive. It is not written under `.hatchzip-pack-part` either, the name a pack that keeps its sources uses, since the next such run removes a leftover there. `session::locate` refuses a path ending in `.hatchzip-packing`, so `extract`, `check`, `list` and `test` never open one, and a pack that keeps its sources refuses an archive with a journal or an unfinished file next to it.
@@ -555,7 +555,7 @@ The record is in the profile of whoever started the pack, on the computer it was
 
 | Field | Meaning |
 |---|---|
-| `kind`, `version` | `hatchzip-pack` and 1. A journal of another kind or a later version is refused |
+| `kind`, `version` | `hatchzip-pack` and 2. A journal of another kind or a later version is refused |
 | `id` | 128 random bits, hex, which the profile record holds too |
 | `source`, `archive` | The folder, canonical, and the archive's name once it is complete |
 | `own` | The mode and modified time of the folder itself, which no entry can hold: entries are named from inside it. A restore gives them back |
@@ -569,7 +569,9 @@ The record is in the profile of whoever started the pack, on the computer it was
 
 When it is loaded, every name must be a path below the folder, the entries must not overlap, and none may reach past `committed_len`.
 
-The journal is rewritten whole at every commit, and holds one record per entry, so the bytes written for it grow with the square of the number of files. That is the cost of the simple format; an entry log that is only appended to is not built.
+The snapshot is written whole when the run begins, when a resume has compared what was committed, when the index is written (`done`) and at every step of a restore. A commit does not rewrite it: it appends one record per committed entry, then one per source kept, and flushes them before any source of the batch is removed. Rewriting the whole journal at every commit wrote bytes that grew with the square of the number of files. Each record is its length and the CRC-32 of its bytes, 4 bytes each, little endian, then its JSON: `{"commit":{"committed_len":...,"entry":{...}}}` or `{"kept":{...}}`. A commit record says the archive is committed up to where the next entry of its batch begins, or to the batch's end for the last one, so a crash that leaves the first records of a batch on disk commits exactly those entries, none of whose sources was removed. A record cut short, of length 0 or whose bytes do not match its CRC-32 was torn by a crash during its append: it and everything after it are ignored, and the next append starts where the last whole record ends. A whole record that cannot be read, or a commit below the one before it, makes the journal refused. A record a read finds may never have been flushed: a run killed before the flush returned, or one whose flush failed, leaves it in memory, and a power cut then loses it. So a resume or a restore that read any record saves the journal whole, which flushes it, before it removes a single file on its word. That snapshot takes the records in, so the log never outlives a run.
+
+Version 1 is the snapshot alone, as every build before the log wrote it. It is still read, and its first write replaces it whole as version 2. Builds from before the log refuse a version 2 journal, as newer or, once records follow its snapshot, as one they cannot read, and change nothing.
 
 #### One batch
 
@@ -579,10 +581,10 @@ The journal is rewritten whole at every commit, and holds one record per entry, 
 4. **Check the source did not change**: the open file and the name must both still have the identity recorded at step 2. A file that changed, or that could not be read, is dropped: the archive is wound back to where its entry began, the file is left alone, and the run reports it at the end.
 5. **Flush the archive**: `fsync` on Linux, `F_FULLFSYNC` on macOS, `FlushFileBuffers` on Windows.
 6. **Compare.** For every entry of the batch, the local header is read back from the archive and must say what was written; the data is decoded and its length and CRC-32 checked; and the decoded bytes are compared one by one with the source, opened and read again. If the archive does not read back, the batch is dropped and nothing of it is removed. If the source differs, its entry stays and the source is kept and listed.
-7. **Commit.** The journal is saved with the batch's entries and the new `committed_len`.
+7. **Commit.** A record per entry of the batch is appended to the journal and flushed.
 8. **Remove the sources**, each only if the name still has the identity the comparison saw, and every folder from the source folder down to it is a folder and not a link (`platform::remove_same`). On Windows the file is opened once more, its identity is read from that handle, and the removal goes through the same handle, so nothing put at the path in between is removed in its place; a file another program holds open without sharing its deletion fails to open and stays. On Linux and macOS every folder on the way is opened in turn with `O_NOFOLLOW`, and the check (`fstatat`) and the removal (`unlinkat`) both go through the last one's descriptor, so a link put in a folder's place leads nowhere else. Between those two calls nothing holds the name: a file put there in that instant would be removed. Files are unlinked, not moved to the trash, which would free nothing. Then the folders are flushed: one `syncfs` on Linux, each folder elsewhere.
 
-A save of the journal can fail after the new journal is already in place, when the flush of its folder fails after the rename. The run then cannot know which journal is on disk, so it does not cut the archive back: cut to the old length under a journal that commits the new one, it would be shorter than the journal says, and no later run would accept it. It stops, and the next run goes by the journal it finds.
+A save of the journal can fail after the new journal is already in place, when the flush of its folder fails after the rename, and an append can fail after its records reached the file, when the flush fails. The run then cannot know which journal is on disk, so it does not cut the archive back: cut to the old length under a journal that commits the new one, it would be shorter than the journal says, and no later run would accept it. It stops, and the next run goes by the journal it finds.
 
 When every file is packed:
 
@@ -612,7 +614,7 @@ Running the same command again resumes.
 |---|---|---|
 | Choosing, opening, compressing | Bytes past `committed_len`; sources untouched | Cuts the archive back, packs the batch again |
 | Flushing, comparing | Same | Same |
-| Committing | The atomic rename happened or not | The row above or the row below |
+| Committing | Some of the batch's records, the last one maybe torn | The torn record and what follows are ignored; the entries of the whole records are committed and compared as in the row below, the rest packed again |
 | Removing sources | Some committed files removed, some still in the folder | Compares each one still there with the archive, removes it if equal, goes on |
 | Writing the index | `done` not set; bytes past `committed_len` | Cuts them off, writes the index again |
 | Renaming, removing folders | `done` set | Renames if that is still to do, removes the folders that are empty, finishes. The folder that was packed may already be gone, and the run is then found by its journal alone |
