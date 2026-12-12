@@ -553,3 +553,117 @@ fn salvage_takes_no_flag_that_would_change_or_select_entries() {
         assert_eq!(o.status.code(), Some(2), "{other:?}\n{}", text(&o));
     }
 }
+
+/// Salvages the split set whose first volume is `first` and checks that
+/// no volume changed.
+fn run_set(first: &Path, out: &Path) -> Output {
+    let before = snapshot(first);
+    let o = salvage(first, out);
+    assert_unchanged(&before);
+    assert!(
+        text(&o).contains("The archive was not modified."),
+        "{}",
+        text(&o)
+    );
+    o
+}
+
+#[test]
+fn a_numbered_split_set_is_read_through_every_volume() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (_, cd) = layout(&full);
+    // The index is cut, so only salvage reads the set; every entry is
+    // before the cut, spread over all three volumes.
+    let cut = &full[..cd as usize + 30];
+    let first = split(cut, &tmp.path().join("set.zip"), 3).remove(0);
+    let out = tmp.path().join("out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+    assert_eq!(files_in(&out), expected(&entries, &names), "{}", text(&o));
+    assert!(out.join("dir").is_dir());
+
+    // Cut before the index, the end the message names is the set's.
+    let cut = &full[..cd as usize];
+    let first = split(cut, &tmp.path().join("short.zip"), 3).remove(0);
+    let out = tmp.path().join("short-out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &names),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        text(&o).contains(&format!("ends at byte {cd} without its index")),
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
+fn a_later_volume_is_not_where_salvage_starts() {
+    let tmp = TempDir::new().unwrap();
+    let full = zip_bytes(&sample(), false);
+    let parts = split(&full, &tmp.path().join("set.zip"), 3);
+    let out = tmp.path().join("out");
+    let o = salvage(&parts[1], &out);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("set.zip.001"), "{}", text(&o));
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_native_split_zip_is_read_through_every_segment() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (spans, _) = layout(&full);
+    let s = Split {
+        size: 80_000,
+        ..Split::default()
+    };
+    let segments = split_zip_segments(&full, &s);
+    assert!(segments.len() >= 4, "{}", segments.len());
+    let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+
+    let whole = tmp.path().join("whole");
+    fs::create_dir(&whole).unwrap();
+    let first = write_split_zip(&whole, "game", &segments, false);
+    let out = tmp.path().join("whole-out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(files_in(&out), expected(&entries, &names), "{}", text(&o));
+
+    // The `.zip`, with the index, never arrived: what the `.zNN` parts
+    // hold whole is salvaged.
+    let cut = tmp.path().join("cut");
+    fs::create_dir(&cut).unwrap();
+    let first = write_split_zip(&cut, "game", &segments, false);
+    fs::remove_file(cut.join("game.zip")).unwrap();
+    let there: usize = segments[..segments.len() - 1].iter().map(Vec::len).sum();
+    let marker = s.marker.len() as u64;
+    let whole_ones: Vec<&str> = spans
+        .iter()
+        .filter(|sp| sp.2 + marker <= there as u64)
+        .map(|sp| sp.0.as_str())
+        .collect();
+    assert!(whole_ones.len() >= 2, "{whole_ones:?}");
+    let out = tmp.path().join("cut-out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &whole_ones),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        text(&o).contains(&format!("ends at byte {there} without its index")),
+        "{}",
+        text(&o)
+    );
+}
