@@ -61,13 +61,18 @@ export struct PackView {
     both-text: string,
 }
 
-component Row inherits HorizontalLayout {
+// A grid, as in parts.slint, so a right-to-left language can swap the
+// columns around the wrapped label.
+component Row inherits GridLayout {
     in property <string> label;
     in property <string> value;
     in property <bool> strong;
     in property <bool> bad;
-    spacing: 12px;
+    spacing-horizontal: 12px;
     Text {
+        row: 0;
+        col: Theme.rtl ? 1 : 0;
+        horizontal-alignment: Theme.text-lead;
         text: root.label;
         color: Theme.muted;
         horizontal-stretch: 1;
@@ -75,8 +80,10 @@ component Row inherits HorizontalLayout {
         height: self.preferred-height;
     }
     Text {
+        row: 0;
+        col: Theme.rtl ? 0 : 1;
         text: root.value;
-        horizontal-alignment: right;
+        horizontal-alignment: Theme.text-trail;
         font-weight: root.strong ? 600 : 400;
         color: root.bad ? Theme.danger : Palette.foreground;
     }
@@ -93,12 +100,15 @@ component PackSpace inherits VerticalLayout {
     alignment: start;
 
     Text {
+        horizontal-alignment: Theme.text-lead;
         text: @tr("Disk space");
         color: Theme.muted;
         font-size: Theme.small-size;
         font-weight: 600;
     }
-    if root.pack.phase == PackPhase.planning: HorizontalLayout {
+    if root.pack.phase == PackPhase.planning: FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
         alignment: start;
         spacing: 8px;
         Spinner {
@@ -107,6 +117,7 @@ component PackSpace inherits VerticalLayout {
             height: 16px;
         }
         Text {
+            horizontal-alignment: Theme.text-lead;
             text: @tr("Calculating…");
             color: Theme.muted;
             vertical-alignment: center;
@@ -142,6 +153,7 @@ component PackSpace inherits VerticalLayout {
             bad: !root.chosen.fits;
         }
         if !root.remove && !root.chosen.fits && root.pack.remove-plan.fits: Text {
+            horizontal-alignment: Theme.text-lead;
             text: @tr("Removing files as they are packed requires only {}.", root.pack.remove-need);
             wrap: word-wrap;
             height: self.preferred-height;
@@ -168,13 +180,15 @@ export component PackScreen inherits VerticalLayout {
     property <PlanView> chosen: root.remove ? root.pack.remove-plan : root.pack.keep-plan;
 
     if Theme.menu-edge: Line { }
-    HorizontalLayout {
-        padding-left: Theme.gutter;
-        padding-right: 12px;
+    GridLayout {
+        padding-left: Theme.rtl ? 12px : Theme.gutter;
+        padding-right: Theme.rtl ? Theme.gutter : 12px;
         padding-top: 14px;
         padding-bottom: 12px;
         spacing: 10px;
         VerticalLayout {
+            row: 0;
+            col: Theme.rtl ? 1 : 0;
             alignment: center;
             FolderIcon {
                 width: 22px;
@@ -182,15 +196,19 @@ export component PackScreen inherits VerticalLayout {
             }
         }
         VerticalLayout {
+            row: 0;
+            col: Theme.rtl ? 0 : 1;
             horizontal-stretch: 1;
             spacing: 4px;
             Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.pack.folder-name;
                 font-size: Theme.title-size;
                 font-weight: 600;
                 overflow: elide;
             }
             Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.pack.phase == PackPhase.planning ? @tr("Calculating…") : root.pack.files-text;
                 color: Theme.muted;
                 overflow: elide;
@@ -199,23 +217,30 @@ export component PackScreen inherits VerticalLayout {
     }
     Line { }
 
-    HorizontalLayout {
+    GridLayout {
         vertical-stretch: 1;
         VerticalLayout {
+            row: 0;
+            col: Theme.rtl ? 2 : 0;
             horizontal-stretch: 1;
             padding: Theme.gutter;
             spacing: 10px;
             alignment: start;
 
             if root.pack.error != "": Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.pack.error;
                 wrap: word-wrap;
                 color: Theme.danger;
             }
 
-            if root.pack.error == "" && root.pack.phase != PackPhase.planning: HorizontalLayout {
+            if root.pack.error == "" && root.pack.phase != PackPhase.planning: FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                alignment: stretch;
                 spacing: 8px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Save as");
                     vertical-alignment: center;
                     width: 112px;
@@ -235,16 +260,23 @@ export component PackScreen inherits VerticalLayout {
 
             if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
                 spacing: 6px;
-                CheckBox {
-                    text: @tr("Remove files from the folder as they are packed");
-                    checked <=> root.remove;
-                    toggled => {
-                        root.remove-toggled();
+                // Its own width, so a right-to-left window can put it on the
+                // right: the box itself always draws from its left edge.
+                HorizontalLayout {
+                    alignment: Theme.lead;
+                    CheckBox {
+                        text: @tr("Remove files from the folder as they are packed");
+                        checked <=> root.remove;
+                        toggled => {
+                            root.remove-toggled();
+                        }
                     }
                 }
                 HorizontalLayout {
-                    padding-left: 28px;
+                    padding-left: Theme.rtl ? 0 : 28px;
+                    padding-right: Theme.rtl ? 28px : 0;
                     Text {
+                        horizontal-alignment: Theme.text-lead;
                         text: root.remove ? @tr("Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy.") : @tr("The folder is left exactly as it is.");
                         color: root.remove ? Theme.danger : Theme.muted;
                         font-size: Theme.small-size;
@@ -254,12 +286,14 @@ export component PackScreen inherits VerticalLayout {
             }
 
             if root.idle && root.pack.resuming: Text {
+                horizontal-alignment: Theme.text-lead;
                 text: @tr("Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder.", root.pack.archive-name);
                 wrap: word-wrap;
                 font-weight: 600;
             }
 
             if root.idle && root.pack.restoring: Text {
+                horizontal-alignment: Theme.text-lead;
                 text: @tr("Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again.", root.pack.archive-name);
                 wrap: word-wrap;
                 font-weight: 600;
@@ -269,6 +303,7 @@ export component PackScreen inherits VerticalLayout {
             if !root.idle && root.pack.phase != PackPhase.planning: VerticalLayout {
                 spacing: 10px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: root.pack.phase == PackPhase.done ? @tr("Packing complete")
                         : root.pack.phase == PackPhase.paused ? @tr("Packing paused")
                         : root.pack.phase == PackPhase.failed ? @tr("Packing failed")
@@ -289,11 +324,12 @@ export component PackScreen inherits VerticalLayout {
                         accessible-value-maximum: 100;
                     }
                     Text {
+                        horizontal-alignment: Theme.text-lead;
                         text: root.pack.amounts;
                     }
                 }
                 if root.pack.phase == PackPhase.restoring: HorizontalLayout {
-                    alignment: start;
+                    alignment: Theme.lead;
                     Spinner {
                         indeterminate: true;
                         width: 16px;
@@ -301,6 +337,7 @@ export component PackScreen inherits VerticalLayout {
                     }
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: root.pack.phase == PackPhase.pausing ? @tr("Pausing after the current batch…")
                         : root.pack.phase == PackPhase.paused ? @tr("Progress is saved: the files packed so far are in the archive. Packing can be continued now or later.")
                         : root.pack.phase == PackPhase.stopped ? @tr("Nothing was kept, and the folder was not changed.")
@@ -313,19 +350,26 @@ export component PackScreen inherits VerticalLayout {
                     color: root.pack.phase == PackPhase.failed ? Theme.danger : Palette.foreground;
                 }
                 if root.pack.phase == PackPhase.done && root.pack.left > 0: Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: root.pack.left-text;
                     wrap: word-wrap;
                     color: Theme.muted;
                 }
                 if root.pack.phase == PackPhase.restored && root.pack.both > 0: Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: root.pack.both-text;
                     wrap: word-wrap;
                     color: Theme.muted;
                 }
             }
         }
-        VLine { }
+        VLine {
+            row: 0;
+            col: 1;
+        }
         PackSpace {
+            row: 0;
+            col: Theme.rtl ? 0 : 2;
             width: 260px;
             pack: root.pack;
             remove: root.remove || root.pack.resuming;
@@ -333,7 +377,9 @@ export component PackScreen inherits VerticalLayout {
     }
     Line { }
 
-    HorizontalLayout {
+    FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
         padding: Theme.gutter;
         padding-top: 12px;
         spacing: 8px;
@@ -457,21 +503,25 @@ export component PackConfirm inherits Rectangle {
                 padding: Theme.gutter;
                 spacing: 10px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("This is not a backup");
                     font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy.", root.pack.folder-name, root.pack.archive-name);
                     wrap: word-wrap;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Packing can be paused and continued later, and the files can be put back from the archive.");
                     wrap: word-wrap;
                     color: Theme.muted;
                     font-size: Theme.small-size;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("To go ahead, type the folder's name: {}", root.pack.folder-name);
                     wrap: word-wrap;
                 }
@@ -483,7 +533,9 @@ export component PackConfirm inherits Rectangle {
                         }
                     }
                 }
-                HorizontalLayout {
+                FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
                     alignment: end;
                     spacing: 8px;
                     cancel-button := Button {
