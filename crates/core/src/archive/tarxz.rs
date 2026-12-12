@@ -265,22 +265,6 @@ impl Solid {
     }
 }
 
-/// Whether the xz stream opens with a tar header, reading only as far as the
-/// first one. Used to tell a nested `.tar.xz` from a compressed file that is
-/// not an archive, before either is offered.
-pub(crate) fn holds_tar(storage: &Arc<Storage>) -> bool {
-    let Ok(solid) = Solid::new(storage.clone(), None) else {
-        return false;
-    };
-    let Ok(mut walk) = solid.walk(None) else {
-        return false;
-    };
-    matches!(
-        walk.next(usize::MAX),
-        Ok(crate::archive::targz::Event::Entry { .. })
-    )
-}
-
 /// Up to `max` bytes from the start of the decoded stream, each block's
 /// check verified as it completes. What tells a tar from one compressed
 /// file; see `super::sniff`.

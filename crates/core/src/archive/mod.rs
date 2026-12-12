@@ -1084,15 +1084,17 @@ const HEAD: usize = 64 * 1024 + 1;
 /// 32 KiB of them). A stream that can't be read this far goes the tar way,
 /// as every xz and zstd stream did before, and its open says what is wrong.
 fn compressed_tar(head: Result<Vec<u8>>) -> bool {
-    let Ok(head) = head else {
-        return true;
-    };
+    head.map_or(true, |head| looks_like_tar(&head))
+}
+
+/// [`compressed_tar`]'s answer for a head that was read whole.
+fn looks_like_tar(head: &[u8]) -> bool {
     let ustar = head.len() >= 263 && &head[257..262] == b"ustar";
     let empty = head.len() >= 1024
         && head.len() < HEAD
-        && head.len() % 512 == 0
+        && head.len().is_multiple_of(512)
         && head.iter().all(|b| *b == 0);
-    ustar || tar_header_adds_up(&head) || empty
+    ustar || tar_header_adds_up(head) || empty
 }
 
 /// The format `name` promises when the signatures already looked for are not
@@ -1433,9 +1435,16 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     if head.len() >= 263 && &head[257..262] == b"ustar" {
         return Some("tar");
     }
+    // The same decision `sniff` makes, except that a stream that can't be
+    // read is no archive to offer.
     if starts(b"\xFD7zXZ\x00") {
         let storage = Arc::new(Storage::open(path, false).ok()?);
-        return tarxz::holds_tar(&storage).then_some(tarxz::NAME);
+        let head = tarxz::head(&storage, HEAD).ok()?;
+        return Some(if looks_like_tar(&head) {
+            tarxz::NAME
+        } else {
+            tarxz::RAW
+        });
     }
     if starts(b"Rar!\x1A\x07") {
         return cfg!(feature = "rar").then_some(RAR);
@@ -1454,7 +1463,12 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     };
     if zstd {
         let storage = Arc::new(Storage::open(path, false).ok()?);
-        return tarzst::holds_tar(&storage).ok()?.then_some(tarzst::NAME);
+        let head = tarzst::head(&storage, HEAD).ok()?;
+        return Some(if looks_like_tar(&head) {
+            tarzst::NAME
+        } else {
+            tarzst::RAW
+        });
     }
     if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
         return zip_has_an_index(path).then_some("zip");
@@ -1519,7 +1533,14 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
     }
     let expected = named_format(path)?;
-    (detect(path)? == expected).then_some(expected)
+    let found = detect(path)?;
+    // A bare `.xz` or `.zst` is opened as whatever its stream holds, a tar
+    // or one file, as `extract` opens it. A name that says tar must hold one.
+    let either = |raw: &str, tar: &str| expected == raw && found == tar;
+    if found == expected || either(tarxz::RAW, tarxz::NAME) || either(tarzst::RAW, tarzst::NAME) {
+        return Some(found);
+    }
+    None
 }
 
 /// The archive format the name of `path` claims, the first part of a
@@ -1553,6 +1574,10 @@ pub fn named_format(path: &Path) -> Option<&'static str> {
         tarbz2::NAME
     } else if name.ends_with(".rar") {
         RAR
+    } else if name.ends_with(".xz") {
+        tarxz::RAW
+    } else if [".zst", ".zstd"].iter().any(|e| name.ends_with(e)) {
+        tarzst::RAW
     } else {
         return None;
     };
