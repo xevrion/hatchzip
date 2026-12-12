@@ -48,6 +48,14 @@
     sevenZ: '本页只读取 7z 的起始头。你可以输入 7-Zip 的“属性”中显示的解压后大小，让估算更准确，但总大小无法反映每个文件实际占用的磁盘空间。',
     sevenZVerdict: '这些数字仅供估算。请运行 hatchzip check 确认空间是否足够。',
     compressedTar: '这是压缩的 tar（或其他压缩文件）。不解压就无法知道里面有多少数据。',
+    ctarXz: '解压后的大小来自文件末尾的 xz 索引，它记录了每个块解压后的大小。这是整个 tar 的大小，包含 tar 的文件头。',
+    ctarZst: '解压后的大小是 zstd 每一帧的帧头中记录的大小之和。这是整个 tar 的大小，包含 tar 的文件头。',
+    ctarZstUnknown: '这个 zstd 文件至少有一帧的帧头没有记录解压后的大小（从管道压缩时 zstd 会这样做），所以不解压就无法知道里面有多少数据。',
+    ctarGz: '解压后的大小来自 gzip 文件的最后 4 个字节，它只记录解压后大小除以 4 GiB 的余数。超过 4 GiB 时这个数字会回绕，不再正确；由多个 gzip 成员组成的文件只记录最后一个成员，所以这只是下限。这是整个 tar 的大小，包含 tar 的文件头。',
+    ctarGzBig: '这个 gzip 文件有 4 GiB 或更大，最后 4 个字节中的解压后大小已经回绕，没有参考价值。不解压就无法知道里面有多少数据。',
+    ctarBlocks: '没有文件列表，本页无法得知每个文件按块取整后实际占用多少磁盘空间，所以实际占用会略多一些。',
+    ctarVerdict: '这些数字仅供估算。请运行 hatchzip check 确认空间是否足够。',
+    fromMeta: '（根据压缩包的元数据估算）',
     solidRar: '这是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，所以它需要的空间与普通解压相同。',
     linksRar: '这个 RAR 包含链接。HatchZip 会在改动任何内容之前拒绝它。',
     encrypted: '有加密的条目。HatchZip 会询问密码；这不影响所需空间。',
@@ -98,6 +106,14 @@
     sevenZ: 'The page reads only the 7z start header. Enter the unpacked size from 7-Zip Properties for a better estimate. The total alone cannot show how much disk space each file uses.',
     sevenZVerdict: 'These are estimates. Run hatchzip check to find out whether it fits.',
     compressedTar: 'This is a compressed tar (or another compressed file). How much it holds cannot be known without decompressing it.',
+    ctarXz: 'The unpacked size comes from the xz index at the end of the file, which records how much each block unpacks to. It is the size of the whole tar, tar headers included.',
+    ctarZst: 'The unpacked size is the sum of the sizes in the zstd frame headers. It is the size of the whole tar, tar headers included.',
+    ctarZstUnknown: 'At least one frame of this zstd file leaves the unpacked size out of its header (zstd does this when it compresses from a pipe), so how much it holds cannot be known without decompressing it.',
+    ctarGz: 'The unpacked size comes from the last 4 bytes of the gzip file, which hold it modulo 4 GiB. Above 4 GiB it wraps around and is wrong, and for a file made of several gzip members it counts only the last one, so it is a lower bound. It is the size of the whole tar, tar headers included.',
+    ctarGzBig: 'This gzip file is 4 GiB or larger, so the unpacked size in its last 4 bytes has wrapped around and says nothing useful. How much it holds cannot be known without decompressing it.',
+    ctarBlocks: 'Without the file list the page cannot round each file up to whole blocks, so the space the files take on disk is somewhat more than this.',
+    ctarVerdict: 'These are estimates. Run hatchzip check to find out whether it fits.',
+    fromMeta: ' (estimate from the archive\'s metadata)',
     solidRar: 'This is a solid RAR. HatchZip extracts it only while keeping the archive, so it needs as much space as a normal extraction.',
     linksRar: 'This RAR holds links. HatchZip refuses it before changing anything.',
     encrypted: 'Some entries are encrypted. HatchZip asks for the password; the space needed is the same.',
@@ -333,8 +349,10 @@
     if (starts(h, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) return '7z';
     if (starts(h, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00])) return 'rar5';
     if (starts(h, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00])) return 'rar4';
-    if (starts(h, [0x1f, 0x8b]) || starts(h, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])
-      || starts(h, [0x28, 0xb5, 0x2f, 0xfd]) || starts(h, [0x42, 0x5a, 0x68])) return 'ctar';
+    if (starts(h, [0x1f, 0x8b])) return 'gz';
+    if (starts(h, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])) return 'xz';
+    if (starts(h, [0x28, 0xb5, 0x2f, 0xfd])) return 'zst';
+    if (starts(h, [0x42, 0x5a, 0x68])) return 'bz2';
     if (h.length === 512 && tarHeaderOk(h)) return 'tar';
     // ZIP, including self-extracting files, is found by its end record.
     return 'zip';
@@ -737,6 +755,138 @@
     return { format: '7z', units: null, top: src.size, tailStart: 32 + next, notes: [S.sevenZ] };
   }
 
+  // A compressed tar has no file list, but xz, zstd and gzip each record how
+  // much they unpack to. `unpacked` is that total, or null when it isn't
+  // known; it counts the whole tar stream, headers and padding included.
+  async function readCompressed(src, kind, progress) {
+    const a = { format: 'ctar', units: null, top: src.size, tailStart: src.size, unpacked: null, notes: [] };
+    if (kind === 'xz') {
+      a.unpacked = await xzSize(src);
+      a.notes.push(S.ctarXz);
+    } else if (kind === 'zst') {
+      a.unpacked = await zstSize(src, progress);
+      a.notes.push(a.unpacked === null ? S.ctarZstUnknown : S.ctarZst);
+    } else if (kind === 'gz') {
+      // ISIZE: the last member's size modulo 2^32. A file this large unpacks
+      // to more than 4 GiB, so the field has wrapped.
+      if (src.size >= 4 * GiB) {
+        a.notes.push(S.ctarGzBig);
+      } else {
+        if (src.size < 18) throw new Fail(S.damaged('gzip'));
+        a.unpacked = u32(await src.raw(src.size - 4, 4), 0);
+        a.notes.push(S.ctarGz);
+      }
+    } else {
+      a.notes.push(S.compressedTar);
+    }
+    if (a.unpacked !== null) a.notes.push(S.ctarBlocks);
+    return a;
+  }
+
+  // xz's variable-length integers: 7 bits a byte, low bits first.
+  function vli(b, o) {
+    let v = 0;
+    let mul = 1;
+    for (let i = 0; i < 9 && o + i < b.length; i++) {
+      const x = b[o + i];
+      v += (x & 0x7f) * mul;
+      mul *= 128;
+      if (!(x & 0x80)) return [v, o + i + 1];
+    }
+    throw new Fail(S.damaged('xz index'));
+  }
+
+  // Walks the streams from the end: each one ends in a 12-byte footer giving
+  // the size of its index, which lists every block's unpadded and unpacked
+  // size. Streams may be followed by zero padding in steps of 4 bytes.
+  async function xzSize(src) {
+    const bad = () => new Fail(S.damaged('xz index'));
+    let pos = src.size;
+    let total = 0;
+    while (pos > 0) {
+      let pad = 0;
+      while (pos >= 4 && u32(await src.raw(pos - 4, 4), 0) === 0) {
+        pos -= 4;
+        if ((pad += 4) > MiB) throw bad();
+      }
+      if (pos < 24) throw bad();
+      const foot = await src.raw(pos - 12, 12);
+      if (foot[10] !== 0x59 || foot[11] !== 0x5a) throw bad();
+      const indexSize = (u32(foot, 4) + 1) * 4;
+      if (indexSize > MAX_INDEX) throw new Fail(S.tooBig);
+      const indexAt = pos - 12 - indexSize;
+      if (indexAt < 12) throw bad();
+      const idx = await src.raw(indexAt, indexSize);
+      if (idx[0] !== 0) throw bad();
+      let [n, o] = vli(idx, 1);
+      if (n > MAX_ENTRIES) throw new Fail(S.tooMany);
+      let blocks = 0;
+      for (let i = 0; i < n; i++) {
+        let unpadded;
+        let unpacked;
+        [unpadded, o] = vli(idx, o);
+        [unpacked, o] = vli(idx, o);
+        blocks += Math.ceil(unpadded / 4) * 4;
+        total += unpacked;
+      }
+      const start = indexAt - blocks - 12;
+      if (start < 0) throw bad();
+      if (!starts(await src.raw(start, 6), [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])) throw bad();
+      pos = start;
+    }
+    return total;
+  }
+
+  // Walks the frames from the start, adding up Frame_Content_Size. Reaching
+  // the next frame means stepping over each block by its 3-byte header, so
+  // only those few bytes are read. Returns null at the first frame without a
+  // size.
+  async function zstSize(src, progress) {
+    const bad = () => new Fail(S.damaged('zstd frame'));
+    let pos = 0;
+    let total = 0;
+    let steps = 0;
+    while (pos < src.size) {
+      if (pos + 8 > src.size) throw bad();
+      const h = await src.raw(pos, 18);
+      const magic = u32(h, 0);
+      if (magic >>> 4 === 0x184d2a5) {
+        // A skippable frame: 4-byte size, then that many bytes.
+        pos += 8 + u32(h, 4);
+        continue;
+      }
+      if (magic !== 0xfd2fb528) throw bad();
+      const fhd = h[4];
+      const single = (fhd >> 5) & 1;
+      const fcsFlag = fhd >> 6;
+      const fcsLen = [single, 2, 4, 8][fcsFlag];
+      if (fcsLen === 0) return null;
+      let o = 5 + (single ? 0 : 1) + [0, 1, 2, 4][fhd & 3];
+      if (o + fcsLen > h.length) throw bad();
+      let fcs;
+      if (fcsLen === 1) fcs = h[o];
+      else if (fcsLen === 2) fcs = u16(h, o) + 256;
+      else if (fcsLen === 4) fcs = u32(h, o);
+      else fcs = u64(h, o);
+      total += fcs;
+      pos += o + fcsLen;
+      for (;;) {
+        if (pos + 3 > src.size) throw bad();
+        const b = await src.raw(pos, 3);
+        const bh = b[0] | (b[1] << 8) | (b[2] << 16);
+        const type = (bh >> 1) & 3;
+        if (type === 3) throw bad();
+        pos += 3 + (type === 1 ? 1 : bh >>> 3);
+        if (++steps % 5000 === 0) progress(steps);
+        if (steps > MAX_ENTRIES) throw new Fail(S.tooMany);
+        if (bh & 1) break;
+      }
+      if (fhd & 4) pos += 4;
+    }
+    if (pos !== src.size) throw bad();
+    return total;
+  }
+
   // ---- The three figures ------------------------------------------------------
 
   const onDisk = (n) => Math.ceil(n / 4096) * 4096;
@@ -811,10 +961,15 @@
     sizeRow.hidden = known;
     let contents;
     let estimated = false;
+    // A compressed tar's total from its own metadata: still an estimate.
+    let fromMeta = false;
     if (known) {
       contents = a.units.reduce((s, u) => s + u.size, 0);
     } else if (typed !== null) {
       contents = typed;
+    } else if (a.unpacked !== null && a.unpacked !== undefined) {
+      contents = a.unpacked;
+      fromMeta = true;
     } else if (is7z) {
       contents = a.top;
       estimated = true;
@@ -825,14 +980,13 @@
     const fname = S.format[a.format] || a.format;
     nodes.push(el('p', 'space-summary', contents === null
       ? S.summaryNoSize(fname, size(a.top), a.parts)
-      : S.summary(fname, known ? a.units.length : null, size(contents) + (estimated ? S.estimated : ''), size(a.top), a.parts)));
+      : S.summary(fname, known ? a.units.length : null, size(contents) + (estimated ? S.estimated : fromMeta ? S.fromMeta : ''), size(a.top), a.parts)));
 
     if (known && fsIn.value === 'fat32') {
       const big = a.units.filter((u) => u.file && u.size >= FAT32_MAX).length;
       if (big) notes.push(S.fat32(big));
     }
     if (a.encNames) notes.push(S.encNames);
-    if (a.format === 'ctar') notes.push(S.compressedTar);
     if (notes.length) {
       const ul = el('ul', 'space-notes');
       for (const n of notes) ul.append(el('li', '', n));
@@ -883,21 +1037,24 @@
     hzNotes.push(S.reserve);
 
     const scale = Math.max(normal, temp, hz || 0, free || 0, 1);
-    // Even an exact 7z total leaves per-file allocation and solid blocks unknown.
-    const showVerdict = !is7z;
-    const normalBar = bar(S.normal, normal, is7z ? S.about : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', showVerdict);
+    // Even an exact 7z total leaves per-file allocation and solid blocks
+    // unknown, and so does a compressed tar's total from its metadata.
+    const rough = is7z || fromMeta;
+    const showVerdict = !rough;
+    const normalBar = bar(S.normal, normal, rough ? S.about : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', showVerdict);
     const tempBar = bar(S.temp, temp, S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp', showVerdict);
     const hzBar = bar(S.hz, hz, S.about, hzNotes, free, scale, true, 'hz', showVerdict);
     const bars = el('div', 'space-bars');
     bars.append(normalBar, tempBar, hzBar);
     nodes.push(bars);
     if (showVerdict && free === null) nodes.push(el('p', '', S.noFree));
-    nodes.push(el('p', '', is7z ? S.sevenZVerdict : S.exact));
+    const verdict = is7z ? S.sevenZVerdict : fromMeta ? S.ctarVerdict : null;
+    nodes.push(el('p', '', verdict || S.exact));
     nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
     // The live region gets one short line: the summary and HatchZip's figure.
     const hzLine = hzBar.querySelector('.space-need');
     const summary = `${nodes[0].textContent} ${S.hz}${zh ? '：' : ': '}${hzLine ? hzLine.textContent : hzNotes[0]}`;
-    show(nodes, is7z ? `${summary}${zh ? '。' : '. '}${S.sevenZVerdict}` : summary);
+    show(nodes, verdict ? `${summary}${zh ? '。' : '. '}${verdict}` : summary);
   }
 
   function bar(label, need, phrase, notes, free, scale, isHz, cls, showVerdict) {
@@ -958,7 +1115,7 @@
       else if (kind === 'rar5') a = await readRar5(src, set, progress);
       else if (kind === 'rar4') a = await readRar4(src, set, progress);
       else if (kind === '7z') a = await read7z(src);
-      else a = { format: 'ctar', units: null, top: src.size, tailStart: src.size, notes: [] };
+      else a = await readCompressed(src, kind, progress);
       if (mine !== token) return;
       a.notes = [...set.notes, ...a.notes];
       a.parts = set.parts.length;
