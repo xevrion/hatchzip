@@ -252,6 +252,12 @@ fn stopped(e: anyhow::Error, done: &Streamed) -> anyhow::Error {
     if e.is::<Damaged>() {
         return Damaged(anyhow!("{e:#}. {note}")).into();
     }
+    if let Some(large) = e.downcast_ref::<HeaderTooLarge>() {
+        return HeaderTooLarge {
+            after: format!("{}. {note}", large.after),
+        }
+        .into();
+    }
     // What stopped the run reads first, then what it left.
     anyhow!("{e:#}. {note}")
 }
@@ -307,14 +313,21 @@ fn read_entries(
                 .next()
                 .ok_or_else(|| Damaged(anyhow!("reading the tar headers: an entry is incomplete")))?
                 .map_err(|err| {
-                    if first {
+                    if first && !valid_header(&headers) {
                         not_a_tar(err)
                     } else {
                         Damaged(anyhow!("reading the tar headers: {err}")).into()
                     }
                 })?;
-            if e.header().entry_type().is_pax_global_extensions() && e.size() > MAX_HEADER {
-                bail!("reading the tar headers: a global pax record exceeds 1 MiB");
+            // A pax record whose lengths don't add up is a broken tar; left to
+            // `describe`, it would read as some other failure.
+            if let Some(records) = e
+                .pax_extensions()
+                .map_err(|err| Damaged(anyhow!("reading the tar headers: {err}")))?
+            {
+                for r in records {
+                    r.map_err(|err| Damaged(anyhow!("reading the tar headers: {err}")))?;
+                }
             }
             first = false;
             let mut at = Run {
@@ -346,23 +359,31 @@ fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
 /// long-name, long-link and pax records with their data, then the entry's
 /// own header. [`group`] refuses records over [`MAX_HEADER`] before their
 /// data is read, so a stream can't make the run hold an unbounded name in
-/// memory. `false` at the tar's end marker, or where the stream ends.
+/// memory. A global pax record, whose data the tar crate reads from the
+/// stream, counts toward the same limit. `false` at the tar's end marker,
+/// or where the stream ends.
 fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Result<bool> {
     headers.clear();
     loop {
-        // Too many records is refused as such; any other record that does
-        // not add up is a stream that is damaged or cut off.
-        let grouped = group(headers).map_err(|e| {
-            if e.is::<HeaderTooLarge>() {
-                e
-            } else if first && !valid_header(headers) {
-                not_a_tar(format!("{e:#}"))
-            } else {
-                Damaged(e).into()
+        match group(headers).map_err(|e| header_error(e, headers, first))? {
+            Group::Complete => {
+                let last = &headers[headers.len() - 512..];
+                if last[156] == b'g' {
+                    let size = ::tar::Header::from_byte_slice(last)
+                        .entry_size()
+                        .map_err(|e| header_error(e.into(), headers, first))?;
+                    let end =
+                        (headers.len() as u64).saturating_add(size.saturating_add(511) & !511);
+                    if end > MAX_HEADER {
+                        return Err(header_error(
+                            HeaderTooLarge::default().into(),
+                            headers,
+                            first,
+                        ));
+                    }
+                }
+                return Ok(true);
             }
-        })?;
-        match grouped {
-            Group::Complete => return Ok(true),
             Group::End => return Ok(false),
             Group::Need(needed) => {
                 let got = input
@@ -385,6 +406,27 @@ fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Res
             }
         }
     }
+}
+
+/// What a record group that can't be taken is. Input whose first block is
+/// no tar header is not a tar at all. Past that, too many records is
+/// refused as such, but only when the block claiming them is a header, since
+/// a size read from a broken block means nothing; anything else that does
+/// not add up is a stream that is damaged or cut off.
+fn header_error(e: anyhow::Error, headers: &[u8], first: bool) -> anyhow::Error {
+    if first && !valid_header(headers) {
+        return not_a_tar(format!("{e:#}"));
+    }
+    if !e.is::<HeaderTooLarge>() {
+        return Damaged(e).into();
+    }
+    if !valid_header(&headers[headers.len().saturating_sub(512)..]) {
+        return Damaged(anyhow!(
+            "reading the tar headers: a header's checksum does not add up"
+        ))
+        .into();
+    }
+    e
 }
 
 /// Whether `held` starts with a tar header block whose checksum adds up,

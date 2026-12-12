@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import random
+import select
 import shutil
 import subprocess
 import sys
@@ -984,29 +985,47 @@ def oversized_record_stream(kind: bytes, size: int):
 
 def feed_measured(r: Run, argv: list, chunks) -> dict:
     """Runs `argv` with `chunks` on its standard input and returns its exit,
-    output, the bytes it took before closing the pipe, and its peak RSS from
-    wait4, which counts only this process."""
+    output, the bytes it read from the pipe, and its peak RSS from wait4,
+    which counts only this process.
+
+    Bytes written into a pipe are not bytes read: up to the pipe's buffer
+    can sit unread when the process exits. So this keeps its own copy of the
+    read end and, once the process is gone, counts what it left there."""
     env = dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))
     started = time.time()
     errfile = r.dir / "measured-stderr.txt"
+    rfd, wfd = os.pipe()
     with open(errfile, "wb") as err:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=r.work)
-        fed = 0
-        try:
-            for c in chunks:
-                proc.stdin.write(c)
-                fed += len(c)
-        except BrokenPipeError:
-            pass
-        try:
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        _, status, usage = os.wait4(proc.pid, 0)
-        proc.returncode = os.waitstatus_to_exitcode(status)
+        proc = subprocess.Popen(argv, stdin=rfd, stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=r.work)
+    # With a read end still open here a write never fails once the process
+    # exits, so writes don't block and the loop asks whether it has ended.
+    os.set_blocking(wfd, False)
+    fed, ended = 0, None
+    for c in chunks:
+        view = memoryview(c)
+        while view and ended is None:
+            try:
+                n = os.write(wfd, view)
+                fed += n
+                view = view[n:]
+            except BlockingIOError:
+                pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+                if pid:
+                    ended = (status, usage)
+                else:
+                    select.select([], [wfd], [], 0.05)
+        if ended is not None:
+            break
+    os.close(wfd)
+    status, usage = ended if ended is not None else os.wait4(proc.pid, 0)[1:]
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    left = 0
+    while chunk := os.read(rfd, 1 << 16):
+        left += len(chunk)
+    os.close(rfd)
     # ru_maxrss is in bytes on macOS and in KiB on Linux.
     rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
-    return {"exit": proc.returncode, "stderr": errfile.read_text(errors="replace"), "fed": fed, "peak_rss": rss, "seconds": round(time.time() - started, 2)}
+    return {"exit": proc.returncode, "stderr": errfile.read_text(errors="replace"), "fed": fed, "consumed": fed - left, "peak_rss": rss, "seconds": round(time.time() - started, 2)}
 
 
 def drive_tar_stdin(r: Run) -> dict:
@@ -1112,7 +1131,7 @@ def drive_tar_stdin(r: Run) -> dict:
     # before its data is read, so the run's memory stays small.
     oversized = {}
     claimed = 1 << 30
-    for kind, label in [(tarfile.GNUTYPE_LONGNAME, "long-name"), (tarfile.GNUTYPE_LONGLINK, "long-link"), (tarfile.XHDTYPE, "pax")]:
+    for kind, label in [(tarfile.GNUTYPE_LONGNAME, "long-name"), (tarfile.GNUTYPE_LONGLINK, "long-link"), (tarfile.XHDTYPE, "pax"), (tarfile.XGLTYPE, "global-pax")]:
         oout = r.dir / f"out-oversized-{label}"
         argv = [hz, "extract", "-", "-o", str(oout), "--keep-free", "1MB"]
         m = feed_measured(r, argv, oversized_record_stream(kind, claimed))
@@ -1121,7 +1140,7 @@ def drive_tar_stdin(r: Run) -> dict:
                 "step": f"a {label} record claiming {claimed} bytes | hatchzip extract - (refused)",
                 "argv": argv,
                 "env": {},
-                "stdin": f"generated: a {label} record of {claimed} bytes, then f.txt; {m['fed']} bytes written before the pipe closed",
+                "stdin": f"generated: a {label} record of {claimed} bytes, then f.txt; {m['fed']} bytes written into the pipe, {m['consumed']} read from it",
                 "exit": m["exit"],
                 "expected_exit": [1],
                 "seconds": m["seconds"],
@@ -1132,9 +1151,9 @@ def drive_tar_stdin(r: Run) -> dict:
         )
         r.check(f"{label}: refused with exit 1 and a message naming the 1 MiB limit", m["exit"] == 1 and "exceed 1 MiB" in m["stderr"], m["stderr"].strip())
         r.check(f"{label}: peak RSS under 64 MiB", m["peak_rss"] < 64 << 20, m["peak_rss"])
-        r.check(f"{label}: stopped reading within the first 16 MiB of the record", m["fed"] < 16 << 20, m["fed"])
+        r.check(f"{label}: read under 64 KiB of the stream, so not the record's data", m["consumed"] < 64 << 10, m["consumed"])
         r.check(f"{label}: nothing written", not (oout / "f.txt").exists() and pipe_parts(oout) == [])
-        oversized[label] = {"peak_rss_bytes": m["peak_rss"], "fed_bytes": m["fed"]}
+        oversized[label] = {"peak_rss_bytes": m["peak_rss"], "fed_bytes": m["fed"], "consumed_bytes": m["consumed"]}
     return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}, "oversized_records": oversized}
 
 
