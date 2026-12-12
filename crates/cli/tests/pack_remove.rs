@@ -404,6 +404,42 @@ fn an_uninterrupted_pack_removes_the_folder_and_round_trips() {
     }
 }
 
+/// The summary counts files, folders and links the same way whether the
+/// sources are removed or kept.
+#[test]
+fn the_summary_counts_as_a_pack_that_keeps_its_sources_does() {
+    let t = tree();
+    let copy = t.tmp.path().join("copy.zip");
+    let kept = hatchzip(
+        &[
+            "pack",
+            "--keep-source",
+            s(&t.src),
+            "-o",
+            s(&copy),
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    );
+    assert_ok(&kept);
+    let removed = pack(&t, &[], &[]);
+    assert_ok(&removed);
+    let counts = |out: &Output| {
+        let all = text(&out.stdout);
+        let line = all
+            .lines()
+            .find(|l| l.contains("Packed"))
+            .unwrap()
+            .to_string();
+        let from = line.find("Packed").unwrap() + "Packed ".len();
+        line[from..line.find(" into ").unwrap()].to_string()
+    };
+    let (kept, removed) = (counts(&kept), counts(&removed));
+    assert!(kept.contains("folder"), "{kept}");
+    assert_eq!(removed, kept);
+}
+
 /// Batches of one, of three and of everything write the same archive.
 #[test]
 fn the_batch_size_does_not_change_the_archive() {
