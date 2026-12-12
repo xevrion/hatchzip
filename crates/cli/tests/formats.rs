@@ -374,6 +374,10 @@ fn refuses_pax_sparse_entries_in_tar_and_targz() {
         assert!(!out.status.success(), "{path:?} should be refused");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("sparse"), "{stderr}");
+        assert!(
+            stderr.contains("The archive was not modified; GNU tar can extract it"),
+            "{stderr}"
+        );
         assert_eq!(&fs::read(path).unwrap(), orig);
     }
 }
