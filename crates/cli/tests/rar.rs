@@ -3170,9 +3170,9 @@ fn a_rar_entry_inside_a_link_is_refused_untouched() {
         let out = extract(&archive, &tmp.path().join("out"), &[]);
         assert!(!out.status.success(), "{set}");
         assert!(
-            stderr(&out).contains("'a' is a symbolic link, but 'a/b' requires a folder"),
+            text(&out).contains("'a' is a symbolic link, but 'a/b' requires a folder"),
             "{set}: {}",
-            stderr(&out)
+            text(&out)
         );
         assert_unchanged(&before);
         refused_untouched(tmp.path(), &out);
