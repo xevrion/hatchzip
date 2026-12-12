@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="error_not_in_place">HatchZip kan inte ändra den här filen där den ligger. Kopiera först arkivet till den här telefonen.</string>
-    <string name="error_refused">HatchZip kan inte packa upp det här arkivet.</string>
+    <string name="error_refused">HatchZip kan inte göra det här med det här arkivet.</string>
     <string name="error_no_space">Det finns inte tillräckligt med ledigt utrymme.</string>
     <string name="error_no_space_more">Det finns inte tillräckligt med ledigt utrymme: %1$s till behövs.</string>
     <string name="error_mismatch">Den här filen är inte längre arkivet som uppackningen började med.</string>

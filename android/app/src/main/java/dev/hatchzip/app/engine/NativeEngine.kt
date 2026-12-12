@@ -147,14 +147,18 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
     private fun kindOf(name: String) = ErrorKind.entries.firstOrNull { it.name == name } ?: ErrorKind.Internal
 
     private fun errorOf(o: JSONObject) =
-        EngineError(kindOf(o.getString("kind")), o.getString("message"), o.optJSONObject("detail")?.let(::detailOf))
+        o.getString("kind").let { kind ->
+            val known = ErrorKind.entries.any { it.name == kind }
+            val detail = if (known) o.optJSONObject("detail")?.let(::detailOf) else ErrorDetail.UnknownKind
+            EngineError(kindOf(kind), o.getString("message"), detail)
+        }
 
     /** A code this app doesn't know gives no detail: the English message is shown alone. */
     private fun detailOf(o: JSONObject): ErrorDetail? = when (o.optString("code")) {
         "noSpace" -> ErrorDetail.NoSpace(if (o.isNull("more")) null else o.getLong("more"))
         "passwordNeeded" -> ErrorDetail.PasswordNeeded
         "wrongPassword" -> ErrorDetail.WrongPassword
-        "missingPart" -> ErrorDetail.MissingPart(o.getString("name"))
+        "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
         "damaged" -> ErrorDetail.Damaged
         "refusedName" -> ErrorDetail.RefusedName
         "unsupported" -> ErrorDetail.Unsupported

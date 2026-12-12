@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="error_not_in_place">HatchZip не может изменить этот файл там, где он находится. Сначала скопируйте архив на этот телефон.</string>
-    <string name="error_refused">HatchZip не может извлечь этот архив.</string>
+    <string name="error_refused">HatchZip не может сделать это с этим архивом.</string>
     <string name="error_no_space">Недостаточно свободного места.</string>
     <string name="error_no_space_more">Недостаточно свободного места: нужно ещё %1$s.</string>
     <string name="error_mismatch">Этот файл больше не тот архив, с которого началось извлечение.</string>

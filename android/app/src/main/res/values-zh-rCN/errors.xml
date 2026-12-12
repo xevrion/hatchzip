@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="error_not_in_place">HatchZip 无法在原位置更改此文件。请先将压缩包复制到此手机。</string>
-    <string name="error_refused">HatchZip 无法解压此压缩包。</string>
+    <string name="error_refused">HatchZip 无法对此压缩包执行此操作。</string>
     <string name="error_no_space">可用空间不足。</string>
     <string name="error_no_space_more">可用空间不足：还需要 %1$s。</string>
     <string name="error_mismatch">此文件已不是解压开始时的那个压缩包。</string>

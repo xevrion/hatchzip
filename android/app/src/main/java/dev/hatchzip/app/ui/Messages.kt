@@ -52,6 +52,7 @@ internal fun localized(error: EngineError, kinds: Map<ErrorKind, Int> = kindText
         ErrorDetail.Damaged -> Message.Text(R.string.error_damaged)
         ErrorDetail.RefusedName -> Message.Text(R.string.error_refused_name)
         ErrorDetail.Unsupported -> Message.Text(R.string.error_unsupported)
+        ErrorDetail.UnknownKind -> return null
         null -> null
     } ?: kinds[error.kind]?.let { Message.Text(it) }
 
@@ -65,10 +66,13 @@ fun Message.Text.resolve(res: Resources): String =
  * The whole message as one string, for a snackbar, a notification or a
  * screen: the translated text, then the English on its own line.
  */
-fun Message.text(res: Resources): String = when (this) {
-    is Message.Text -> listOfNotNull(resolve(res), detail)
-    is Message.Failed -> listOfNotNull(localized(error)?.resolve(res), then?.let { res.getString(it) }, error.message)
-}.joinToString("\n")
+fun Message.text(res: Resources): String = lines({ resolve(res) }, { res.getString(it) }).joinToString("\n")
+
+/** The lines of a message, top to bottom; [text] and [string] look up the resources. */
+internal fun Message.lines(text: (Message.Text) -> String, string: (Int) -> String): List<String> = when (this) {
+    is Message.Text -> listOfNotNull(text(this), detail)
+    is Message.Failed -> listOfNotNull(localized(error)?.let(text), then?.let(string), error.message)
+}
 
 @Composable
 fun Message.text(): String = text(LocalContext.current.resources)

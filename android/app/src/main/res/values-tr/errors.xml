@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="error_not_in_place">HatchZip bu dosyayı bulunduğu yerde değiştiremiyor. Önce arşivi bu telefona kopyalayın.</string>
-    <string name="error_refused">HatchZip bu arşivi çıkaramıyor.</string>
+    <string name="error_refused">HatchZip bu arşivle bunu yapamıyor.</string>
     <string name="error_no_space">Yeterli boş alan yok.</string>
     <string name="error_no_space_more">Yeterli boş alan yok: %1$s daha gerekiyor.</string>
     <string name="error_mismatch">Bu dosya artık çıkarmanın başladığı arşiv değil.</string>

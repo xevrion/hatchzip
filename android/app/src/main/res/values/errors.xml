@@ -6,7 +6,7 @@
 -->
 <resources>
     <string name="error_not_in_place">HatchZip can\'t change this file where it is. Copy the archive to this phone first.</string>
-    <string name="error_refused">HatchZip can\'t extract this archive.</string>
+    <string name="error_refused">HatchZip can\'t do this with this archive.</string>
     <string name="error_no_space">There isn\'t enough free space.</string>
     <string name="error_no_space_more">There isn\'t enough free space: %1$s more is needed.</string>
     <string name="error_mismatch">This file is no longer the archive the extraction started on.</string>

@@ -10,6 +10,7 @@ import dev.hatchzip.app.ui.Bytes
 import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.OpenFailed
 import dev.hatchzip.app.ui.kindTexts
+import dev.hatchzip.app.ui.lines
 import dev.hatchzip.app.ui.localized
 import dev.hatchzip.app.ui.openFailed
 import java.lang.reflect.Proxy
@@ -60,6 +61,19 @@ class MessagesTest {
     }
 
     @Test
+    fun theTranslatedLinesComeFirstAndTheEnglishLast() {
+        val text = { t: Message.Text -> "T${t.id}" }
+        val string = { id: Int -> "S$id" }
+        val io = EngineError(ErrorKind.Io, "English")
+        assertEquals(
+            listOf("T${R.string.error_io}", "S${R.string.home_try_again_kept}", "English"),
+            Message.Failed(io, then = R.string.home_try_again_kept).lines(text, string),
+        )
+        assertEquals(listOf("English"), Message.Failed(io.copy(detail = ErrorDetail.UnknownKind)).lines(text, string))
+        assertEquals(listOf("T${R.string.open_failed}", "busy"), Message.Text(R.string.open_failed, detail = "busy").lines(text, string))
+    }
+
+    @Test
     fun nativeEngineReadsTheDetailCodes() {
         fun finishing(answer: String): EngineResult<Unit> {
             val calls = Proxy.newProxyInstance(
@@ -75,6 +89,11 @@ class MessagesTest {
         assertEquals(
             EngineResult.Err(EngineError(ErrorKind.Refused, "gone", ErrorDetail.MissingPart("a.z01"))),
             finishing("""{"err":{"kind":"Refused","message":"gone","detail":{"code":"missingPart","name":"a.z01"}}}"""),
+        )
+        // A kind from a newer bridge is shown in its English alone.
+        assertEquals(
+            EngineResult.Err(EngineError(ErrorKind.Internal, "m", ErrorDetail.UnknownKind)),
+            finishing("""{"err":{"kind":"SomethingNew","message":"m"}}"""),
         )
         // A code from a newer bridge gives no detail: the kind and the English stay.
         assertEquals(

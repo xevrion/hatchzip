@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="error_not_in_place">HatchZip इस फ़ाइल को उसकी जगह पर नहीं बदल सकता। पहले आर्काइव को इस फ़ोन पर कॉपी करें।</string>
-    <string name="error_refused">HatchZip इस आर्काइव को एक्सट्रैक्ट नहीं कर सकता।</string>
+    <string name="error_refused">HatchZip इस आर्काइव के साथ यह नहीं कर सकता।</string>
     <string name="error_no_space">पर्याप्त खाली जगह नहीं है।</string>
     <string name="error_no_space_more">पर्याप्त खाली जगह नहीं है: %1$s और चाहिए।</string>
     <string name="error_mismatch">यह फ़ाइल अब वह आर्काइव नहीं है जिससे एक्सट्रैक्शन शुरू हुआ था।</string>

@@ -95,6 +95,8 @@ sealed interface ErrorDetail {
     data object Damaged : ErrorDetail
     data object RefusedName : ErrorDetail
     data object Unsupported : ErrorDetail
+    /** The bridge sent a kind this app doesn't know: its English is shown alone. */
+    data object UnknownKind : ErrorDetail
 }
 
 enum class ErrorKind {

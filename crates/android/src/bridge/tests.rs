@@ -281,7 +281,7 @@ fn typed_core_errors_carry_a_detail_code() {
         b.message,
         "opening photos.zip: this archive is password protected"
     );
-    let e = anyhow::Error::new(NameRefused(anyhow::anyhow!("a:b")));
+    let e = anyhow::Error::new(NameRefused(anyhow::anyhow!("a:b"), None));
     assert_eq!(BridgeError::from_core(&e).detail, Some(Detail::RefusedName));
     assert_eq!(
         BridgeError::from_core(&anyhow::anyhow!("other")).detail,

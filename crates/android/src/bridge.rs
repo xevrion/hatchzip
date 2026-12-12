@@ -77,31 +77,37 @@ pub enum Detail {
     Unsupported,
 }
 
+/// `T` as a context layer or anywhere in the error's source chain.
+fn find<T: std::error::Error + Send + Sync + 'static>(e: &anyhow::Error) -> Option<&T> {
+    e.downcast_ref::<T>()
+        .or_else(|| e.chain().find_map(|c| c.downcast_ref::<T>()))
+}
+
 impl Detail {
     fn of(e: &anyhow::Error) -> Option<Self> {
         use hatchzip_core::archive;
-        if let Some(more) = hatchzip_core::engine::no_room(e) {
-            return Some(Self::NoSpace { more });
+        if let Some(n) = find::<hatchzip_core::engine::NoRoom>(e) {
+            return Some(Self::NoSpace { more: n.more });
         }
-        if e.downcast_ref::<archive::PasswordNeeded>().is_some() {
+        if find::<archive::PasswordNeeded>(e).is_some() {
             return Some(Self::PasswordNeeded);
         }
-        if e.downcast_ref::<archive::WrongPassword>().is_some() {
+        if find::<archive::WrongPassword>(e).is_some() {
             return Some(Self::WrongPassword);
         }
-        if let Some(m) = e.downcast_ref::<archive::MissingVolume>() {
+        if let Some(m) = find::<archive::MissingVolume>(e) {
             let name = m.expected.file_name().unwrap_or(m.expected.as_os_str());
             return Some(Self::MissingPart {
                 name: name.to_string_lossy().into_owned(),
             });
         }
-        if e.downcast_ref::<archive::NameRefused>().is_some() {
+        if find::<archive::NameRefused>(e).is_some() {
             return Some(Self::RefusedName);
         }
-        if e.downcast_ref::<archive::Unsupported>().is_some() {
+        if find::<archive::Unsupported>(e).is_some() {
             return Some(Self::Unsupported);
         }
-        if e.downcast_ref::<archive::Damaged>().is_some() {
+        if find::<archive::Damaged>(e).is_some() {
             return Some(Self::Damaged);
         }
         None
