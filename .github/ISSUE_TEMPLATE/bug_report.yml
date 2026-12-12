@@ -22,6 +22,18 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app
+      options:
+        - Command line
+        - Desktop app
+        - Android app
+        - Right-click menu
+    validations:
+      required: true
+
   - type: input
     id: version
     attributes:
@@ -73,7 +85,8 @@ body:
   - type: input
     id: command
     attributes:
-      label: The exact command
+      label: The exact command or steps
+      description: The command you ran, or the steps you clicked in the app or menu.
       placeholder: hatchzip extract backup.zip -o /mnt/data/backup
     validations:
       required: true
