@@ -1179,36 +1179,74 @@ mod tests {
     /// One pass drops a stride ahead of its first read, not the pages around
     /// every read: pages far past the first read are gone after it, and a
     /// later read inside the stride leaves the pages cached since alone,
-    /// since they came from the disk in this pass. A new pass drops again.
+    /// since they came from the disk in this pass. A read that starts before
+    /// the stride, or runs past its end, is outside it and drops again, as
+    /// does a new pass. Each check looks at a page far from the read, which
+    /// the read and its readahead do not bring back.
     #[test]
     fn an_uncached_pass_drops_a_stride_once() {
         let dir = disk_dir();
         let path = dir.path().join("archive");
-        let bytes: Vec<u8> = (0..8u32 << 20)
+        let stride = UNCACHED_STRIDE as usize;
+        let bytes: Vec<u8> = (0..(stride + (8 << 20)) as u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
         fs::write(&path, &bytes).unwrap();
         let file = File::open(&path).unwrap();
         file.sync_all().unwrap();
-        let last = |file: &File| *cached_pages(file, bytes.len()).last().unwrap();
-
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert!(last(&file), "the test file was not cached");
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let cached = |at: usize| cached_pages(&file, bytes.len())[at / page];
+        let recache = || {
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(cached(bytes.len() - 1), "the test file was not cached");
+        };
         let mut pass = Uncached::default();
-        let mut buf = vec![0; 4096];
-        let from = 1 << 20;
-        assert_eq!(pass.read_at(&file, &mut buf, from).unwrap(), (4096, true));
-        assert_eq!(buf, bytes[from as usize..][..4096]);
-        assert!(!last(&file), "the stride ahead of the read was kept");
+        let read = |pass: &mut Uncached, at: usize, len: usize| {
+            let mut buf = vec![0; len];
+            assert_eq!(
+                pass.read_at(&file, &mut buf, at as u64).unwrap(),
+                (len, true)
+            );
+            assert_eq!(buf, bytes[at..at + len]);
+        };
 
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        let at = from + (4 << 20);
-        assert_eq!(pass.read_at(&file, &mut buf, at).unwrap(), (4096, true));
-        assert_eq!(buf, bytes[at as usize..][..4096]);
-        assert!(last(&file), "a read inside the stride dropped it again");
+        // The first read drops the stride ahead of it: [from, to).
+        let (from, to) = (4 << 20, (4 << 20) + stride);
+        let middle = from + stride / 2;
+        recache();
+        read(&mut pass, from, 4096);
+        assert!(!cached(middle), "the stride ahead of the read was kept");
 
-        let mut next = Uncached::default();
-        assert_eq!(next.read_at(&file, &mut buf, at).unwrap(), (4096, true));
-        assert!(!last(&file), "a new pass did not drop the stride");
+        // Inside it, nothing is dropped.
+        recache();
+        read(&mut pass, from + 4096, 4096);
+        assert!(cached(middle), "a read inside the stride dropped it again");
+
+        // A read that starts before it drops a new stride from there.
+        recache();
+        read(&mut pass, from - 4096, 4096);
+        assert!(
+            !cached(middle),
+            "a read before the stride was taken as inside it"
+        );
+        let to = to - 4096;
+
+        // So does one that runs past its end, from where it starts.
+        recache();
+        read(&mut pass, to - 100, 200);
+        let ahead = to + (4 << 20);
+        assert!(
+            !cached(ahead),
+            "a read past the stride's end was taken as inside it"
+        );
+        assert!(
+            cached(middle),
+            "the read past the end dropped before itself"
+        );
+
+        // A new pass drops again.
+        recache();
+        read(&mut Uncached::default(), to - 100, 200);
+        assert!(!cached(ahead), "a new pass did not drop the stride");
     }
 }
