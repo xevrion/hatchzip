@@ -257,13 +257,24 @@ pub enum Command {
             already cut the archive, so its hash can no longer match: the check is skipped \
             with a note.\n\n\
             Without --sha256, a checksum file next to the archive is used the same way when \
-            it lists the archive by name: ARCHIVE.sha256, SHA256SUMS or sha256sums.txt, the \
-            first of them that does, with lines as sha256sum writes them (`HEX  NAME` or \
-            `HEX *NAME`; ARCHIVE.sha256 may hold the hash alone). For a split set, a line \
-            for a volume is that volume's hash, and a line for the name without the volume \
-            number (game.7z for game.7z.001) is the hash of all volumes joined. Volumes the \
-            file does not list are not checked. The file can only stop a run: nothing else \
-            is skipped because it matched. --no-checksum-file turns this off.\n\n\
+            it lists the archive by name. These are looked for in order, and the first that \
+            lists the archive is used: ARCHIVE.sha256, ARCHIVE.sha512, then SHA256SUMS, \
+            sha256sums.txt, SHA256SUMS.txt and sha256sums, then SHA512SUMS, sha512sums.txt, \
+            SHA512SUMS.txt and sha512sums. Lines are as sha256sum or sha512sum writes them \
+            (`HEX  NAME` or `HEX *NAME`; ARCHIVE.sha256 and ARCHIVE.sha512 may hold the hash \
+            alone), and each hash is read as SHA-256 or SHA-512 by its length. For a split \
+            set, a line for a volume is that volume's hash, and a line for the name without \
+            the volume number (game.7z for game.7z.001) is the hash of all volumes joined, \
+            which game.7z.sha256 or game.7z.sha512 may also hold, each looked for right after \
+            the first volume's file of the same kind. Volumes the file does not list are not \
+            checked. The file can only stop a run: nothing else is skipped because it \
+            matched. --no-checksum-file turns this off.\n\n\
+            Whatever the options, a new extraction also checks an .sfv file next to the \
+            archive, named after it (ARCHIVE.sfv, or its name with the last one or two \
+            extensions replaced by .sfv, as game.sfv for game.part1.rar) and listing one of \
+            its volumes. The run stops with nothing modified if a volume of the set it lists \
+            is missing, if one of the archive's volumes is not in it, or if a volume's CRC-32 \
+            differs.\n\n\
             With --only, only the entries given, and everything inside the folders among \
             them, are extracted, with paths as list shows them. The archive is kept, as with \
             --keep-archive, which --only implies: the entries left out remain in it. A hard \
@@ -343,9 +354,10 @@ pub enum Command {
         /// order. Skipped when resuming. Takes one archive
         #[arg(long, value_name = "HEX")]
         sha256: Option<Sha256Sum>,
-        /// Do not look for SHA256SUMS, sha256sums.txt or ARCHIVE.sha256 next to
-        /// the archive, which is otherwise checked like --sha256 when it lists
-        /// the archive
+        /// Do not look for ARCHIVE.sha256, ARCHIVE.sha512, SHA256SUMS,
+        /// sha256sums.txt, SHA512SUMS, sha512sums.txt and the like next to the
+        /// archive, which is otherwise checked like --sha256 when it lists the
+        /// archive. An .sfv file is still checked
         #[arg(long)]
         no_checksum_file: bool,
         #[command(flatten)]
@@ -755,7 +767,7 @@ pub struct Space {
 }
 
 /// Sizes like `500MB`, `2GB` or `1.5TB`, in powers of 1000 to match what
-/// HatchZip prints.
+/// HatchZip prints, or `500MiB` and `2GiB` in powers of 1024.
 pub fn parse_size(s: &str) -> Result<u64, String> {
     let s = s.trim();
     let split = s
@@ -771,7 +783,15 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
         "M" | "MB" => 1e6,
         "G" | "GB" => 1e9,
         "T" | "TB" => 1e12,
-        _ => return Err(format!("unknown unit in '{s}'. Use B, KB, MB, GB or TB")),
+        "KIB" => 1024.0,
+        "MIB" => 1024.0 * 1024.0,
+        "GIB" => 1024.0 * 1024.0 * 1024.0,
+        "TIB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => {
+            return Err(format!(
+                "unknown unit in '{s}'. Use B, KB, MB, GB, TB, KiB, MiB, GiB or TiB"
+            ));
+        }
     };
     let bytes = num * mult;
     // Saturating to u64::MAX would overflow every space check that adds
@@ -831,6 +851,12 @@ mod tests {
         assert_eq!(parse_size("500MB"), Ok(500_000_000));
         assert_eq!(parse_size("2gb"), Ok(2_000_000_000));
         assert_eq!(parse_size("1.5 TB"), Ok(1_500_000_000_000));
+        assert_eq!(parse_size("1KiB"), Ok(1024));
+        assert_eq!(parse_size("500MiB"), Ok(500 << 20));
+        assert_eq!(parse_size("2GiB"), Ok(2 << 30));
+        assert_eq!(parse_size("2gib"), Ok(2 << 30));
+        assert_eq!(parse_size("1.5 TiB"), Ok(3 << 39));
+        assert!(parse_size("2GI").is_err());
         assert!(parse_size("ten").is_err());
         assert!(parse_size("5PB").is_err());
         // A value that saturates would overflow every space check that
