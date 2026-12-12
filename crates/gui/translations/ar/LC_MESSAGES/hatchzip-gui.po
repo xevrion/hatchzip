@@ -876,7 +876,7 @@ msgid "One line under the result after an extraction frees 5 GB or more, at most
 msgstr "سطر واحد أسفل النتيجة بعد أن يحرر الاستخراج 5 GB أو أكثر، مرة واحدة كل 30 يومًا على الأكثر. لا يفتح صفحة الرعاية إلا عند النقر عليه."
 
 msgid "Open from archive…"
-msgstr "افتح من الأرشيف…"
+msgstr "فتح من الأرشيف…"
 
 msgid "Preparing a temporary copy…"
 msgstr "جارٍ إعداد نسخة مؤقتة…"

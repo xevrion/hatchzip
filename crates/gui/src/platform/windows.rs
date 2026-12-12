@@ -31,6 +31,29 @@ use windows_core::{BOOL, HRESULT, PCWSTR, implement};
 
 use crate::drag::Drag;
 
+pub(crate) fn new_preview_dir() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(crate::open_entry::PREVIEW_PREFIX)
+        .tempdir()
+}
+
+pub(crate) fn mark_preview_readonly(path: &Path) -> io::Result<()> {
+    let mut permissions = path.metadata()?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions)
+}
+
+pub(crate) fn remove_preview_file(path: &Path) {
+    if let Ok(meta) = path.metadata() {
+        let readonly = meta.permissions();
+        let mut writable = readonly.clone();
+        writable.set_readonly(false);
+        if fs::set_permissions(path, writable).is_ok() && fs::remove_file(path).is_err() {
+            let _ = fs::set_permissions(path, readonly);
+        }
+    }
+}
+
 /// Hand the staged document to its registered Windows viewer.
 pub(crate) fn open_preview(entry: &Path) -> Result<()> {
     fn wide(text: &OsStr) -> Vec<u16> {
@@ -65,7 +88,9 @@ pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
     }
     let mark = match fs::File::open(mark_of_web(archive)) {
         Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound || streams_unsupported(&err) => {
+            return Ok(());
+        }
         Err(err) => return Err(err).context("reading the archive's download mark"),
     };
     let mut bytes = Vec::new();
@@ -75,7 +100,26 @@ pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
     if bytes.len() > 16_384 {
         bail!("the archive's download mark is too large to copy");
     }
-    fs::write(mark_of_web(entry), bytes).context("preserving the archive's download mark")
+    match fs::write(mark_of_web(entry), bytes) {
+        Err(err) if streams_unsupported(&err) => Ok(()),
+        result => result.context("preserving the archive's download mark"),
+    }
+}
+
+fn streams_unsupported(error: &io::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_NOT_SUPPORTED,
+    };
+
+    error.raw_os_error().is_some_and(|code| {
+        [
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_NAME,
+            ERROR_NOT_SUPPORTED,
+        ]
+        .iter()
+        .any(|error| error.0 == code as u32)
+    })
 }
 
 /// The settings switch, named after this system's file manager.

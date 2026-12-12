@@ -20,6 +20,7 @@ png = "0.18.1"
 rfd = "0.18.0"
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # The system's preferred languages, in order, to pick a translation from
 # (src/locale.rs). Already in the tree through Slint.
 sys-locale = "0.3.2"
@@ -106,5 +107,4 @@ winresource = { version = "0.1.34", default-features = false }
 # Drives the real windows headlessly, drawn by the software renderer. Must
 # match the version `slint` pins its internals to.
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
-tempfile.workspace = true
 zip.workspace = true

@@ -2,8 +2,10 @@
 //! then extract or test it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -203,7 +205,8 @@ struct Summary {
 struct App {
     ui: slint::Weak<MainWindow>,
     entries: RefCell<Option<Rc<EntriesModel>>>,
-    open_copies: RefCell<Vec<open_entry::Staged>>,
+    open_copies: RefCell<HashMap<open_entry::Plan, Arc<open_entry::Staged>>>,
+    stop_preview: Arc<AtomicBool>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
     name: RefCell<String>,
@@ -435,7 +438,8 @@ pub fn build(
     let app = Rc::new(App {
         ui: ui.as_weak(),
         entries: RefCell::new(None),
-        open_copies: RefCell::new(Vec::new()),
+        open_copies: RefCell::new(HashMap::new()),
+        stop_preview: Arc::new(AtomicBool::new(false)),
         runner,
         archive: RefCell::new(None),
         name: RefCell::new(String::new()),
@@ -670,13 +674,15 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_pack_back(move || a.pack_back());
     let a = app.clone();
     ui.on_quit(move || {
-        if a.runner.may_close() && a.pack_may_close() && a.previews_may_close() {
+        if a.runner.may_close() && a.pack_may_close() {
+            a.close_previews();
             let _ = slint::quit_event_loop();
         }
     });
     let a = app.clone();
     ui.window().on_close_requested(move || {
-        if a.runner.may_close() && a.pack_may_close() && a.previews_may_close() {
+        if a.runner.may_close() && a.pack_may_close() {
+            a.close_previews();
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         } else {
@@ -709,6 +715,7 @@ impl App {
             self.open_pack(path);
             return;
         }
+        self.open_copies.borrow_mut().clear();
         self.runner.clear_queue();
         self.runner.forget_request();
         let ui = self.ui();
@@ -1959,6 +1966,7 @@ impl App {
     }
 
     fn start_extraction(&self, task: Task, request: Request) {
+        self.open_copies.borrow_mut().clear();
         self.runner.clear_queue();
         // A new run may open the folder once more.
         self.folder_opened.set(false);
@@ -2079,21 +2087,38 @@ impl App {
             password: self.password.borrow().clone(),
             keep_free: self.keep_free.get(),
         };
+        let cached = self.open_copies.borrow().get(&plan).cloned();
+        let stop = self.stop_preview.clone();
         let launcher = TEST_OPENER.with(|test| test.borrow_mut().take());
         self.ui().set_open_entry_preparing(true);
         std::thread::spawn(move || {
-            let staged = open_entry::stage(&source, &plan).and_then(|staged| {
+            let staged: Result<Arc<open_entry::Staged>> = (|| {
+                let staged = match cached {
+                    Some(copy) if copy.can_reuse() => copy,
+                    _ => Arc::new(open_entry::stage(&source, &plan, &stop)?),
+                };
+                if stop.load(Ordering::Acquire) {
+                    anyhow::bail!("the temporary extraction stopped");
+                }
                 match launcher {
                     Some(open) => open(staged.path())?,
                     None => platform::open_preview(staged.path())?,
                 }
                 Ok(staged)
-            });
+            })();
             post(move |app| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
                 let ui = app.ui();
                 ui.set_open_entry_preparing(false);
                 match staged {
-                    Ok(staged) => app.open_copies.borrow_mut().push(staged),
+                    Ok(staged) => {
+                        app.open_copies.borrow_mut().insert(plan, staged);
+                    }
+                    Err(error)
+                        if error.is::<hatchzip_core::archive::PasswordNeeded>()
+                            || error.is::<hatchzip_core::archive::WrongPassword>() => {}
                     Err(error) => {
                         let text = ui.global::<Messages>().invoke_open_entry_failed();
                         eprintln!("could not open an archive entry: {error:#}");
@@ -2104,12 +2129,12 @@ impl App {
         });
     }
 
-    fn previews_may_close(&self) -> bool {
-        if self.ui().get_open_entry_preparing() {
-            return false;
+    fn close_previews(&self) {
+        self.stop_preview.store(true, Ordering::Release);
+        if self.ui().get_password_shown() {
+            self.ui().invoke_password_cancel();
         }
         self.open_copies.borrow_mut().clear();
-        true
     }
 
     /// Entries dragged out are still being extracted from the archive, which

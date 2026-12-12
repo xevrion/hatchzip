@@ -138,12 +138,17 @@ pub fn extracted(work: &Path, entry: &Path) -> PathBuf {
 /// among them, into [`output`] of `work`, keeping the archive. The run's
 /// journal goes in `work` too and is gone once it is done.
 pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<PathBuf> {
-    extract_temporary(source, entries, work, false)
+    extract_temporary(source, entries, work, false, &AtomicBool::new(false))
 }
 
 /// Preview one regular file, without folder selection or link targets.
-pub(crate) fn extract_one(source: &Source, entry: &Path, work: &Path) -> Result<PathBuf> {
-    extract_temporary(source, &[entry.to_path_buf()], work, true)
+pub(crate) fn extract_one(
+    source: &Source,
+    entry: &Path,
+    work: &Path,
+    stop: &AtomicBool,
+) -> Result<PathBuf> {
+    extract_temporary(source, &[entry.to_path_buf()], work, true, stop)
 }
 
 fn extract_temporary(
@@ -151,7 +156,11 @@ fn extract_temporary(
     entries: &[PathBuf],
     work: &Path,
     one_file: bool,
+    stop: &AtomicBool,
 ) -> Result<PathBuf> {
+    if stop.load(Ordering::Acquire) {
+        bail!("the temporary extraction stopped");
+    }
     let _busy = Busy::start();
     let (primary, beside) = session::locate(&source.archive)?;
     // That run may be shortening the archive, and its journal is what it
@@ -175,15 +184,36 @@ fn extract_temporary(
     // out, so it vouches for no journal; with this run's journal kept in
     // `work`, away from the archive, none is recorded as chosen either, and
     // one left in `work` by a crash is refused rather than resumed.
-    let state = session::open(
-        &primary,
-        &paths,
-        Output::Computed(output(work)),
-        Some(entries),
-        false,
-        source.password.as_deref(),
-        &reads,
-    )?;
+    let output = Output::Computed(output(work));
+    let state = if one_file {
+        let archive_name = primary.file_name().unwrap_or_default().to_string_lossy();
+        session::open_encrypted(
+            &primary,
+            &paths,
+            output,
+            Some(entries),
+            false,
+            source.password.clone(),
+            &reads,
+            |wrong| {
+                if stop.load(Ordering::Acquire) {
+                    return None;
+                }
+                crate::password::ask(&archive_name, wrong)
+            },
+        )?
+        .0
+    } else {
+        session::open(
+            &primary,
+            &paths,
+            output,
+            Some(entries),
+            false,
+            source.password.as_deref(),
+            &reads,
+        )?
+    };
     let State::Fresh(job, out) = state else {
         bail!(
             "this archive is partially extracted. Resume or restore it first. Nothing was modified"
@@ -198,19 +228,22 @@ fn extract_temporary(
         {
             bail!("the selection does not identify exactly one regular file");
         }
+    } else {
+        job.check_password()?;
     }
-    job.check_password()?;
     let plan = session::plan(&job, &out, false, source.keep_free, true)?;
     if !plan.fits {
         return Err(NoSpace.into());
     }
+    if stop.load(Ordering::Acquire) {
+        bail!("the temporary extraction stopped");
+    }
     let journal = session::begin(&job, &paths, out.clone(), true, None)?;
-    let stop = AtomicBool::new(false);
     let run = Run {
         job,
         journal,
         paths,
-        stop: &stop,
+        stop,
         progress: Progress {
             on_bytes: Box::new(|_| {}),
             on_commit: Box::new(|_| {}),
@@ -284,8 +317,7 @@ pub fn cleanup() {
     let _ = fs::remove_dir_all(root());
 }
 
-/// Removes the folders of dragged entries an earlier run of the app could
-/// not, after a crash. A day old is long past any copy from them.
+/// Removes old temporary drag and preview folders left by an interrupted run.
 pub fn clean_stale() {
     clean_stale_in(&std::env::temp_dir(), Duration::from_secs(24 * 60 * 60));
 }
@@ -295,10 +327,9 @@ fn clean_stale_in(dir: &Path, age: Duration) {
     let ours = root();
     for entry in read.flatten() {
         let path = entry.path();
-        let named = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(PREFIX));
+        let named = entry.file_name().to_str().is_some_and(|n| {
+            n.starts_with(PREFIX) || n.starts_with(crate::open_entry::PREVIEW_PREFIX)
+        });
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
@@ -505,14 +536,26 @@ mod tests {
     fn stale_folders_go_and_recent_ones_stay() {
         let dir = tempfile::tempdir().unwrap();
         let stale = dir.path().join(format!("{PREFIX}1"));
+        let preview = dir
+            .path()
+            .join(format!("{}1", crate::open_entry::PREVIEW_PREFIX));
         let other = dir.path().join("unrelated");
         fs::create_dir(&stale).unwrap();
+        fs::create_dir(&preview).unwrap();
+        let readonly = preview.join("copy.txt");
+        fs::write(&readonly, "temporary preview").unwrap();
+        crate::platform::mark_preview_readonly(&readonly).unwrap();
         fs::create_dir(&other).unwrap();
         clean_stale_in(dir.path(), Duration::from_secs(3600));
         assert!(stale.exists(), "recent");
+        assert!(preview.exists(), "recent preview");
         assert!(other.exists());
         clean_stale_in(dir.path(), Duration::ZERO);
         assert!(!stale.exists());
+        assert!(
+            !preview.exists(),
+            "stale preview, including its read-only copy"
+        );
         assert!(other.exists(), "only the app's folders go");
     }
 

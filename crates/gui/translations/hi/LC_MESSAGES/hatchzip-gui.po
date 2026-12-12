@@ -818,4 +818,4 @@ msgid "Preparing a temporary copy…"
 msgstr "अस्थायी प्रति तैयार हो रही है…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
-msgstr "अस्थायी प्रति नहीं खोली जा सकी। संग्रह में कोई बदलाव नहीं हुआ।"
+msgstr "अस्थायी प्रति नहीं खोली जा सकी। आर्काइव में कोई बदलाव नहीं हुआ।"

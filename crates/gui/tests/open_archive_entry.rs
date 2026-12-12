@@ -88,9 +88,10 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     zip.finish().unwrap();
     let original = fs::read(&archive).unwrap();
 
+    let drops = Drops::default();
     let ui = main_window::build(
         Some(archive.clone()),
-        &Drops::default(),
+        &drops,
         Settings {
             keep_free: 0,
             ..Settings::default()
@@ -147,6 +148,17 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     }
     let opened = paths.lock().unwrap().clone();
     assert!(opened.iter().all(|path| path.is_file()));
+    assert_eq!(opened[0], opened[1], "reopening reuses the same copy");
+
+    let next = dir.path().join("next.zip");
+    fs::copy(&archive, &next).unwrap();
+    (drops.on_drop.borrow().as_ref().unwrap())(next);
+    assert!(opened.iter().all(|path| !path.exists()));
+    let w = ui.as_weak();
+    wait_until("the next archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_archive_name().as_str() == "next.zip"
+    });
 
     let failure_path = Arc::new(Mutex::new(None));
     let failed = failure_path.clone();
@@ -162,8 +174,20 @@ fn three_open_actions_stage_only_a_readonly_copy_and_leave_the_zip_unchanged() {
     });
     assert!(!failure_path.lock().unwrap().as_ref().unwrap().exists());
 
+    let last_path = Arc::new(Mutex::new(None));
+    let observed = last_path.clone();
+    main_window::watch_opened_entry(move |file| {
+        *observed.lock().unwrap() = Some(file.to_path_buf());
+        Ok(())
+    });
+    ui.invoke_open_entry(0);
+    let w = ui.as_weak();
+    let observed = last_path.clone();
+    wait_until("the new copy to open", move || {
+        !w.unwrap().get_open_entry_preparing() && observed.lock().unwrap().is_some()
+    });
     ui.invoke_quit();
-    assert!(opened.iter().all(|path| !path.exists()));
+    assert!(!last_path.lock().unwrap().as_ref().unwrap().exists());
     assert_eq!(fs::read(&archive).unwrap(), original);
     ui.hide().unwrap();
 }

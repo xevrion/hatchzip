@@ -1,12 +1,16 @@
 //! Stage a single regular document or media file without changing the archive.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use tempfile::TempDir;
 
 use crate::{drag, platform};
 
+pub(crate) const PREVIEW_PREFIX: &str = "hatchzip-preview-";
+
+#[derive(Eq, Hash, PartialEq)]
 pub(crate) struct Plan(PathBuf);
 
 pub(crate) fn is_supported(path: &Path) -> bool {
@@ -21,11 +25,8 @@ pub(crate) fn is_supported(path: &Path) -> bool {
                     | "csv"
                     | "pdf"
                     | "rtf"
-                    | "doc"
                     | "docx"
-                    | "xls"
                     | "xlsx"
-                    | "ppt"
                     | "pptx"
                     | "odt"
                     | "ods"
@@ -72,17 +73,19 @@ impl Plan {
     }
 }
 
-// A default-app launcher may just forward the file to an existing window.
-// Keep the copy until HatchZip closes, not until the launcher returns.
+/// Keep the copy while its archive is open so an existing viewer can use it.
 pub(crate) struct Staged {
     work: TempDir,
     entry: PathBuf,
 }
 
-pub(crate) fn stage(source: &drag::Source, plan: &Plan) -> Result<Staged> {
+pub(crate) fn stage(source: &drag::Source, plan: &Plan, stop: &AtomicBool) -> Result<Staged> {
     let work =
         platform::new_preview_dir().context("creating a temporary folder for the preview")?;
-    let output = drag::extract_one(source, &plan.0, work.path())?;
+    let output = drag::extract_one(source, &plan.0, work.path(), stop)?;
+    if stop.load(Ordering::Acquire) {
+        bail!("the temporary extraction stopped");
+    }
     let entry = output.join(&plan.0);
     let meta = entry
         .symlink_metadata()
@@ -104,6 +107,13 @@ fn inside(file: &Path, root: &Path) -> bool {
 impl Staged {
     pub(crate) fn path(&self) -> &Path {
         &self.entry
+    }
+
+    pub(crate) fn can_reuse(&self) -> bool {
+        self.entry
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly())
+            && inside(&self.entry, self.work.path())
     }
 }
 
@@ -137,8 +147,18 @@ mod tests {
             "shortcut.lnk",
             "script.sh",
             "item.html",
+            "macro.doc",
+            "macro.xls",
+            "macro.ppt",
         ] {
             assert!(Plan::for_entry(path.into()).is_none());
+        }
+    }
+
+    #[test]
+    fn refuses_paths_that_can_leave_the_preview_folder() {
+        for path in ["../a.txt", "/a.txt", "C:a.txt"] {
+            assert!(Plan::for_entry(path.into()).is_none(), "{path}");
         }
     }
 }
