@@ -513,15 +513,18 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 }
 
 /// The Unix rule plus what Android's shared storage refuses on top: the
-/// characters `: ? * " | \` fail with `EPERM`, and a name ending in a dot is
-/// created and then can be neither listed nor deleted. Trailing spaces, `<`
-/// and `>` are not probed on a device yet, so they pass.
+/// characters `: ? * " | \ < >` and control characters fail with `EPERM`,
+/// and a name ending in a dot is created and then can be neither listed nor
+/// deleted. Trailing spaces are taken.
 pub fn android_name_problem(name: &str) -> Option<&'static str> {
     if name.len() > 255 - ".hatchzip-part".len() {
         return Some("the name is longer than this file system allows");
     }
-    if name.contains([':', '?', '*', '"', '|', '\\']) {
-        return Some("Android's shared storage does not allow : ? * \" | or \\ in a name");
+    if name.contains([':', '?', '*', '"', '|', '\\', '<', '>']) {
+        return Some("Android's shared storage does not allow : ? * \" | \\ < or > in a name");
+    }
+    if name.chars().any(|c| c.is_ascii_control()) {
+        return Some("Android's shared storage does not allow control characters in a name");
     }
     if name.ends_with('.') {
         return Some("Android's shared storage cannot hold a name that ends in a dot");
@@ -553,6 +556,11 @@ pub fn android_safe_name(name: &str, n: u32) -> String {
             '"' => '\u{ff02}',
             '|' => '\u{ff5c}',
             '\\' => '\u{ff3c}',
+            '<' => '\u{ff1c}',
+            '>' => '\u{ff1e}',
+            // Control characters become their Control Pictures, `\t` as `␉`.
+            '\u{7f}' => '\u{2421}',
+            c if c.is_ascii_control() => char::from_u32(0x2400 + c as u32).unwrap_or('_'),
             c => c,
         })
         .collect();
@@ -932,10 +940,22 @@ mod tests {
 
     #[test]
     fn android_refuses_what_its_storage_cannot_create() {
-        for name in ["a:b", "a?", "*", "say \"hi\"", "a|b", "a\\b", "dots."] {
+        for name in [
+            "a:b",
+            "a?",
+            "*",
+            "say \"hi\"",
+            "a|b",
+            "a\\b",
+            "dots.",
+            "a<b",
+            "a>b",
+            "tab\there",
+            "del\u{7f}",
+        ] {
             assert!(android_name_problem(name).is_some(), "{name} accepted");
         }
-        for name in ["a.txt", ".hidden", "a b", "a<b>", "caf\u{e9}"] {
+        for name in ["a.txt", ".hidden", "a b", "trailing ", "caf\u{e9}"] {
             assert!(android_name_problem(name).is_none(), "{name} refused");
         }
         assert!(android_name_problem(&"a".repeat(300)).is_some());
@@ -952,6 +972,8 @@ mod tests {
             ("a:b.txt", 1, "a\u{ff1a}b.txt"),
             ("what?.txt", 1, "what\u{ff1f}.txt"),
             ("q\"*|\\", 1, "q\u{ff02}\u{ff0a}\u{ff5c}\u{ff3c}"),
+            ("<a>.txt", 1, "\u{ff1c}a\u{ff1e}.txt"),
+            ("tab\there\u{7f}", 1, "tab\u{2409}here\u{2421}"),
             ("end...", 1, "end"),
             ("...", 1, "_"),
             ("a:b.txt", 2, "a\u{ff1a}b (2).txt"),
