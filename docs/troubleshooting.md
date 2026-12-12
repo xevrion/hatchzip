@@ -1,0 +1,140 @@
+# Troubleshooting
+
+This page lists the errors HatchZip prints most often, quoted as the command line prints them, with what each one means and what to do next. Names, sizes and paths in the quotes vary from run to run.
+
+Two rules hold for every error below:
+
+- An extraction that stopped is resumed by running the same command again. HatchZip reads its progress from the journal files next to the archive (`ARCHIVE.hatchzip`, `ARCHIVE.hatchzip-tail` and `ARCHIVE.hatchzip-folders`) and goes on from the last saved point.
+- `hatchzip restore ARCHIVE` stops an extraction for good where that is still possible: the entries not yet extracted become a normal archive again.
+
+## Not enough space
+
+Before anything is extracted, HatchZip prints a space plan. When the plan does not fit, it stops with:
+
+> Insufficient disk space: 1.2 GB more is required. Free up space or lower --keep-free.
+
+Nothing was modified. Free up space on the destination drive, or lower `--keep-free`, and run the command again.
+
+`--keep-free SIZE` is the space HatchZip leaves free on the destination so the disk never fills completely. The default is `2GB`. Lowering it, for example `--keep-free 500MB`, lets a run use more of the disk; `--keep-free 0` uses all of it.
+
+If the disk fills while a run is going, for example because another program wrote to it, the run stops at its last saved point with a message that starts:
+
+> not enough disk space to continue:
+
+and ends with:
+
+> Progress is saved; free up space and resume the extraction
+
+Free up space, then run the same command again.
+
+`--wait-for-space` waits instead of exiting. The run prints:
+
+> Waiting for more free space on the destination
+
+checks the free space every few seconds, and resumes by itself once there is enough, printing "Enough space is free again. Resuming." The default limit is one hour of waiting; give another as `--wait-for-space=30m`, `--wait-for-space=2h` or a number of seconds. The limit applies to each wait, not to the whole run. When it runs out, the run prints "Gave up waiting for space. Progress is saved. Run the same command to resume." Ctrl+C stops a wait, and the run stays resumable.
+
+## A journal file does not match
+
+> ARCHIVE.hatchzip-tail does not match its journal
+
+The progress files next to the archive no longer belong together: one of them was edited, replaced by another copy, or restored from a backup taken at a different moment. HatchZip refuses to go on, since resuming from mismatched files could cut the wrong part of the archive. The same check applies to `ARCHIVE.hatchzip-folders`.
+
+Put back the original files if they were moved or copied over. Do not delete them: without them the partly extracted archive can be neither resumed nor restored.
+
+## Something is a link
+
+> ARCHIVE is a link. HatchZip changes the archive file itself, so open the file the link points to instead. Nothing was modified
+
+HatchZip shrinks the archive file as it extracts, so it refuses to work through a symbolic link, which could point at any file. Run the command on the file the link points to.
+
+During a run, folders and files in the output folder must not be replaced by links. A resume that finds one stops with a message such as:
+
+> 'game/data' is a link, and this one would be created through it
+
+or, while it sets folder times and permissions at the end, `PATH is a link`. Remove the link, put the real folder back if it was moved, and run the same command again.
+
+## A damaged entry
+
+When an entry's data does not decode, the run stops and prints:
+
+> The data of this entry did not decode. Progress is saved.
+
+followed by the ways on. A single failure can be a read error rather than damage, so run the same command again first. If it stops at the same entry again, the entry is damaged in the archive.
+
+To go on without it, run the command again with `--skip-damaged`. What decodes of each damaged entry is saved under its name plus `.damaged`, never under its own name, and the run continues. At the end HatchZip lists every such entry, for example:
+
+> 'a.txt' is damaged in the archive and was not extracted whole: what decoded of it is saved as 'a.txt.damaged'
+
+leaves the list in the output folder as `hatchzip-damaged-entries.txt`, prints "Extraction complete except for the damaged entries", and exits with status 6.
+
+`--skip-damaged` cannot be undone unless the archive is kept: the data of a damaged entry is removed from the archive like every other entry's, and `restore` cannot bring it back. In a solid 7z block, the files after a point where the decoder itself fails are lost with nothing saved. To stop instead, run `hatchzip restore ARCHIVE`. With `--keep-archive` nothing is removed from the archive.
+
+`--verify-first` checks every entry before anything is extracted. Damage found then stops the run with "the archive is damaged; no files were extracted" before it extracts anything. With `--skip-damaged` as well, the check prints "Damage found before extracting:" with the list of entries that do not verify, and the extraction then goes past them as described above.
+
+A damaged 7z header is refused before anything is extracted:
+
+> this 7z archive's header is inconsistent, so the archive is damaged. Copy or download it again; 7-Zip may still extract the entries it can read
+
+A damaged `.tar.zst` stops with a message that names the problem and ends with what to do: copy or download the archive again, and from a copy HatchZip has not extracted from, `zstd -dc ARCHIVE | tar -x` recovers the files before the damage.
+
+## Unsupported methods and features
+
+Archive features HatchZip cannot extract are refused before the archive is touched. Each message says which feature it is, and most say which tool extracts it instead:
+
+- A 7z archive compressed with a method this build does not decode: "this 7z archive uses the ... compression method, which this build does not decode. Nothing was modified".
+- A 7z archive with deletion records: "this 7z archive contains deletion records (anti-items), which HatchZip cannot extract. The archive was not modified; 7-Zip can extract it".
+- A sparse file in a tar archive: "'NAME' is a sparse file, which HatchZip cannot extract. The archive was not modified; GNU tar can extract it". In a `.tar.gz`, the message reads "'NAME' is a sparse file, which is not supported".
+- A `.tar.xz` with several xz streams one after another, a SHA-256 check or an unknown filter: the message names the feature and says it "is not supported".
+- A RAR archive with links: "RAR archives with links are not supported yet". A RAR file compressed with an old RAR version or encrypted with a method this build does not know: "this build of HatchZip cannot decode".
+
+Extract these archives with the tool the message names, or with the tool that created them.
+
+## A wrong password
+
+An encrypted archive with no password given stops with:
+
+> this archive is password protected
+
+In a terminal, HatchZip asks for the password. A wrong one prints "Incorrect password." and asks again, up to three times. Outside a terminal it prints:
+
+> Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD when not running in a terminal.
+
+A wrong password given on the command line stops with "incorrect password" and exit status 5. Nothing was modified. When several archives are extracted in one command, the password typed for one is tried on the next; if it does not fit, HatchZip prints "The password typed for an earlier archive does not open this one." and asks again.
+
+## A part is missing from a split archive
+
+> game.part3.rar is missing. Put every volume in one folder and try again. Nothing was modified
+
+Every part of a split archive (`.7z.001`, `.z01`, `.part1.rar` and the like) must be present before extraction starts. Download the missing part and put it next to the others.
+
+Parts kept in different folders or on different drives can be given together with `--parts`, in any order. If one is still not found, the message is:
+
+> game.part3.rar is missing: no part of that name is among the parts given, next to the first part or next to a part given. Give its path too. Nothing was modified
+
+## A file disappeared or was blocked while it was extracted
+
+Before HatchZip cuts any archive data, it reads each extracted file back from disk. If the file is gone or cannot be read, nothing more is cut from the archive, and the run stops. The usual cause is antivirus software, which can remove, quarantine or lock files as they are written.
+
+> 'setup.exe' disappeared while it was extracted.
+
+> 'setup.exe' was blocked by antivirus software after it was extracted, so it could not be read back.
+
+If the archive is trusted, allow the file or exclude the output folder in the antivirus software, then run the same command again. If it is not trusted, `hatchzip restore` makes what is left a normal archive again. When part of the file's archive data was already released, the message says so and asks for the file to be put back, for example from the quarantine, before running again.
+
+> 'setup.exe' could not be read back after it was extracted, because another program has the file open.
+
+Close the program that has the file open, then run the same command again.
+
+## Ctrl+C and resuming
+
+Ctrl+C does not stop a run mid-write. HatchZip prints:
+
+> Pausing after the current batch. Partly written files are redone on resume. Press Ctrl+C again to exit immediately.
+
+and then "Extraction paused. Run the same command to resume." A second Ctrl+C exits at once; the progress saved up to the last batch is kept, and the same command resumes from there. A crash or a power cut behaves the same way. To give up on the extraction instead, run `hatchzip restore ARCHIVE`.
+
+## A file of yours is already there
+
+> a file of yours is already there. Move it away, then run again
+
+The output folder holds a file at a path where the archive has a link, and the file is not one this extraction created. HatchZip never overwrites a file it did not write. Move the file out of the output folder, then run the same command again.

@@ -130,16 +130,15 @@ impl BridgeError {
     /// The core refuses with an error that says what to do and that nothing
     /// was modified; anything the system failed at carries an I/O error.
     fn from_core(e: &anyhow::Error) -> Self {
-        if e.chain().any(|c| c.is::<archive::PasswordNeeded>()) {
-            return Self::new(ErrorKind::PasswordNeeded, format!("{e:#}"));
-        }
-        if e.chain().any(|c| c.is::<archive::WrongPassword>()) {
-            return Self::new(ErrorKind::WrongPassword, format!("{e:#}"));
-        }
         let io = e
             .chain()
             .any(|c| c.downcast_ref::<std::io::Error>().is_some());
-        let kind = if io {
+        // Every kind carries its detail code, the password ones included.
+        let kind = if e.chain().any(|c| c.is::<archive::PasswordNeeded>()) {
+            ErrorKind::PasswordNeeded
+        } else if e.chain().any(|c| c.is::<archive::WrongPassword>()) {
+            ErrorKind::WrongPassword
+        } else if io {
             ErrorKind::Io
         } else {
             ErrorKind::Refused

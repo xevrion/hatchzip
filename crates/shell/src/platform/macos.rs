@@ -81,8 +81,17 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn sh_quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+/// The script goes into an XML plist, which holds only Unicode text, so a
+/// path that isn't UTF-8 is refused instead of quoted with its bytes replaced,
+/// which would point the entry at a file that doesn't exist.
+fn sh_quote(path: &Path) -> Result<String> {
+    let s = path.to_str().ok_or_else(|| {
+        anyhow!(
+            "{} is not valid UTF-8; move it to a folder whose path is",
+            path.display()
+        )
+    })?;
+    Ok(format!("'{}'", s.replace('\'', "'\\''")))
 }
 
 /// HatchZip.app's `CFBundleIdentifier`, from `packaging/macos/Info.plist`.
@@ -101,7 +110,7 @@ fn app_bundle(gui: &Path) -> Option<&Path> {
 
 /// The script a Quick Action runs, with the selected files as its
 /// arguments.
-fn script(gui: &Path, action: &Action) -> String {
+fn script(gui: &Path, action: &Action) -> Result<String> {
     let run = match app_bundle(gui) {
         // Launched through Launch Services, the app runs on its own instead
         // of as a child the Quick Action waits for. By bundle id, so the
@@ -113,9 +122,11 @@ fn script(gui: &Path, action: &Action) -> String {
             action.flag
         ),
         // A build run from outside an app bundle.
-        None => format!("exec {} {}", sh_quote(gui), action.flag),
+        None => format!("exec {} {}", sh_quote(gui)?, action.flag),
     };
-    format!("# {MARK}\n[ \"$#\" -gt 0 ] || exit 0\n{run} \"$@\"\n")
+    Ok(format!(
+        "# {MARK}\n[ \"$#\" -gt 0 ] || exit 0\n{run} \"$@\"\n"
+    ))
 }
 
 fn info_plist(action: &Action) -> String {
@@ -186,7 +197,7 @@ fn write_bundle(dirs: &Dirs, gui: &Path, action: &Action) -> Result<()> {
     remove_dir(&tmp)?;
     let contents = tmp.join("Contents");
     fs::create_dir_all(&contents).with_context(|| format!("creating {}", contents.display()))?;
-    let workflow = WORKFLOW.replace("@COMMAND@", &xml_escape(&script(gui, action)));
+    let workflow = WORKFLOW.replace("@COMMAND@", &xml_escape(&script(gui, action)?));
     for (name, text) in [
         ("Info.plist", info_plist(action)),
         ("document.wflow", workflow),
@@ -264,4 +275,273 @@ pub fn is_registered(dirs: &Dirs) -> bool {
 
 pub fn has_archive_entries(dirs: &Dirs) -> bool {
     ACTIONS.iter().all(|a| has_bundle(dirs, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    use super::*;
+
+    const IN_APP: &str = "/Applications/HatchZip.app/Contents/MacOS/hatchzip-gui";
+
+    /// Runs `printf %s <quoted>` in `/bin/sh`, the shell the Quick Action
+    /// uses, and returns what the shell made of the quoted word.
+    fn sh_word(quoted: &str) -> Vec<u8> {
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf %s {quoted}"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{quoted}");
+        out.stdout
+    }
+
+    /// `plutil -lint` on `text`, and the value at `key` as plutil reads it.
+    fn plist(text: &str, key: &str) -> String {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("Info.plist");
+        fs::write(&file, text).unwrap();
+        let lint = Command::new("/usr/bin/plutil")
+            .arg("-lint")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(lint.status.success(), "{lint:?}\n{text}");
+        let out = Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{key}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+
+    fn send_types(text: &str) -> Vec<String> {
+        let n: usize = plist(text, "NSServices.0.NSSendFileTypes").parse().unwrap();
+        (0..n)
+            .map(|i| plist(text, &format!("NSServices.0.NSSendFileTypes.{i}")))
+            .collect()
+    }
+
+    #[test]
+    fn xml_escape_leaves_text_a_plist_reads_back() {
+        assert_eq!(xml_escape("a & b"), "a &amp; b");
+        assert_eq!(xml_escape("<x>"), "&lt;x&gt;");
+        // Quotes need no escaping in element text, which is the only place
+        // this is used.
+        assert_eq!(xml_escape(r#"say "hi" it's"#), r#"say "hi" it's"#);
+        assert_eq!(xml_escape("Extract files… 解压 ü"), "Extract files… 解压 ü");
+        // Already escaped text is escaped again, not passed through.
+        assert_eq!(xml_escape("&amp;"), "&amp;amp;");
+
+        let raw = "& < > \" ' … 解压 &amp; ]]>";
+        let doc = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\
+             <dict><key>k</key><string>{}</string></dict></plist>\n",
+            xml_escape(raw)
+        );
+        assert_eq!(plist(&doc, "k"), raw);
+    }
+
+    #[test]
+    fn sh_quote_survives_the_shell() {
+        for p in [
+            "/plain/hatchzip-gui",
+            "/with space/hatchzip-gui",
+            "/it's/a'b''c/'",
+            "/$HOME/$(echo no)/${x}",
+            "/`echo no`/x",
+            "/new\nline/x",
+            "/tab\tand \\ backslash/x",
+            "/glob/*?[a]/x",
+            "/semi;colon|pipe&amp>gt<lt/x",
+            "/-dash/x",
+            "/ünïcödé/解压/x",
+        ] {
+            let q = sh_quote(Path::new(p)).unwrap();
+            assert_eq!(sh_word(&q), p.as_bytes(), "{p} quoted as {q}");
+        }
+    }
+
+    #[test]
+    fn sh_quote_refuses_a_path_that_is_not_utf8() {
+        // 0xff never appears in UTF-8. Quoting it lossily would point the
+        // entry at a path with U+FFFD in it, which doesn't exist.
+        let p = Path::new(OsStr::from_bytes(b"/odd\xff/hatchzip-gui"));
+        let e = sh_quote(p).unwrap_err();
+        assert!(format!("{e:#}").contains("not valid UTF-8"), "{e:#}");
+        assert!(script(p, &ACTIONS[0]).is_err());
+        // Inside an app bundle the path isn't in the script at all.
+        let p = Path::new(OsStr::from_bytes(
+            b"/odd\xff/HatchZip.app/Contents/MacOS/hatchzip-gui",
+        ));
+        assert!(script(p, &ACTIONS[0]).is_ok());
+    }
+
+    #[test]
+    fn app_bundle_only_for_an_executable_in_contents_macos() {
+        assert_eq!(
+            app_bundle(Path::new(IN_APP)),
+            Some(Path::new("/Applications/HatchZip.app"))
+        );
+        assert_eq!(
+            app_bundle(Path::new(
+                "/Users/me/Apps/Renamed Copy.app/Contents/MacOS/x"
+            )),
+            Some(Path::new("/Users/me/Apps/Renamed Copy.app"))
+        );
+        assert_eq!(
+            app_bundle(Path::new("HatchZip.app/Contents/MacOS/hatchzip-gui")),
+            Some(Path::new("HatchZip.app"))
+        );
+        for p in [
+            "/usr/local/bin/hatchzip-gui",
+            "/repo/target/debug/hatchzip-gui",
+            "hatchzip-gui",
+            "/",
+            "",
+            "/Applications/HatchZip/Contents/MacOS/hatchzip-gui",
+            "/Applications/HatchZip.app/Contents/Resources/hatchzip-gui",
+            "/Applications/HatchZip.app/Other/MacOS/hatchzip-gui",
+            "/Applications/HatchZip.app/Contents/MacOS",
+            "/Applications/HatchZip.app/hatchzip-gui",
+            "Contents/MacOS/hatchzip-gui",
+            "/x.app.bak/Contents/MacOS/hatchzip-gui",
+        ] {
+            assert_eq!(app_bundle(Path::new(p)), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn script_opens_the_app_by_bundle_id() {
+        for a in all_actions() {
+            let s = script(Path::new(IN_APP), a).unwrap();
+            assert_eq!(
+                s,
+                format!(
+                    "# {MARK}\n[ \"$#\" -gt 0 ] || exit 0\n\
+                     exec /usr/bin/open -n -b {BUNDLE_ID} --args {} \"$@\"\n",
+                    a.flag
+                )
+            );
+            assert!(!s.contains("/Applications"), "{s}");
+        }
+    }
+
+    /// Outside an app bundle the script runs the GUI itself. Run for real,
+    /// with a stand-in that prints its arguments, it gets the flags and
+    /// every selected path intact, and does nothing with none selected.
+    #[test]
+    fn script_outside_an_app_runs_the_gui_with_every_path() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("it's a $dir `x`");
+        fs::create_dir(&dir).unwrap();
+        let gui = dir.join("hatchzip gui");
+        fs::write(&gui, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        let mut perm = fs::metadata(&gui).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        fs::set_permissions(&gui, perm).unwrap();
+
+        for a in all_actions() {
+            let s = script(&gui, a).unwrap();
+            assert!(s.starts_with(&format!("# {MARK}\n")), "{s}");
+            let files = ["/a b.zip", "/c'd.7z", "/$e.tar"];
+            let out = Command::new("/bin/sh")
+                .args(["-c", &s, "sh"])
+                .args(files)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let mut want: Vec<&str> = a.flag.split(' ').collect();
+            want.extend(files);
+            let got = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(got.lines().collect::<Vec<_>>(), want, "{}", a.id);
+
+            let none = Command::new("/bin/sh")
+                .args(["-c", &s, "sh"])
+                .output()
+                .unwrap();
+            assert!(none.status.success() && none.stdout.is_empty(), "{none:?}");
+
+            // The same script survives the XML it is stored in.
+            let wflow = WORKFLOW.replace("@COMMAND@", &xml_escape(&s));
+            assert_eq!(
+                plist(&wflow, "actions.0.action.ActionParameters.COMMAND_STRING"),
+                s.trim_end()
+            );
+        }
+    }
+
+    #[test]
+    fn archive_entries_take_archives_only() {
+        for a in ACTIONS {
+            let text = info_plist(a);
+            assert!(text.contains(&format!("<!-- {MARK} -->")));
+            assert_eq!(
+                plist(&text, "NSServices.0.NSMenuItem.default"),
+                format!("HatchZip: {}", a.label)
+            );
+            assert_eq!(
+                plist(&text, "NSServices.0.NSMessage"),
+                "runWorkflowAsService"
+            );
+            assert_eq!(
+                plist(
+                    &text,
+                    "NSServices.0.NSRequiredContext.NSApplicationIdentifier"
+                ),
+                "com.apple.finder"
+            );
+            let want: Vec<&str> = FILE_TYPES.iter().chain(RAR_TYPES).copied().collect();
+            assert_eq!(send_types(&text), want, "{}", a.id);
+            for t in [
+                "public.folder",
+                "public.directory",
+                "public.item",
+                "public.data",
+            ] {
+                assert!(!want.contains(&t), "{t}");
+            }
+        }
+        assert_eq!(RAR_TYPES.is_empty(), !cfg!(feature = "rar"));
+    }
+
+    #[test]
+    fn pack_entry_takes_folders_only() {
+        let text = info_plist(&PACK);
+        assert_eq!(
+            plist(&text, "NSServices.0.NSMenuItem.default"),
+            "Pack with HatchZip"
+        );
+        assert_eq!(
+            plist(&text, "NSServices.0.NSMessage"),
+            "runWorkflowAsService"
+        );
+        assert_eq!(
+            plist(
+                &text,
+                "NSServices.0.NSRequiredContext.NSApplicationIdentifier"
+            ),
+            "com.apple.finder"
+        );
+        assert_eq!(send_types(&text), ["public.folder"]);
+        assert!(!text.contains("archive"), "{text}");
+    }
+
+    /// A label with characters XML treats specially still reads back as is.
+    #[test]
+    fn info_plist_escapes_the_title() {
+        let a = Action {
+            id: "x",
+            label: "Tom & Jerry <\"'>",
+            flag: "--x",
+        };
+        assert_eq!(
+            plist(&info_plist(&a), "NSServices.0.NSMenuItem.default"),
+            "HatchZip: Tom & Jerry <\"'>"
+        );
+    }
 }

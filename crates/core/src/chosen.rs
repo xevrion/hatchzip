@@ -599,4 +599,123 @@ mod tests {
             assert!(!chose(&archive, &output));
         }
     }
+
+    #[test]
+    fn forget_removes_a_chosen_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("photos.zip");
+        let output = tmp.path().join("photos");
+        remember(&archive, &output, None, None, Vec::new()).unwrap();
+        let record = file(&archive).unwrap();
+        assert!(chose(&archive, &output));
+        assert!(record.exists());
+
+        forget(&archive);
+        assert!(!chose(&archive, &output));
+        assert!(!record.exists());
+        // Forgetting again, with nothing left, is harmless.
+        forget(&archive);
+        assert!(!chose(&archive, &output));
+    }
+
+    #[test]
+    fn forget_drops_the_volume_bindings_with_the_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("set.part1.rar");
+        let second = tmp.path().join("set.part2.rar");
+        let output = tmp.path().join("set");
+        let parts = vec![(archive.clone(), 5), (second.clone(), 5)];
+        for (part, _) in &parts {
+            fs::write(part, b"input").unwrap();
+        }
+        let bindings: Vec<_> = parts
+            .iter()
+            .map(|(path, _)| VolumeBinding::capture(&fs::File::open(path).unwrap()).unwrap())
+            .collect();
+        remember(
+            &archive,
+            &output,
+            Some(parts.clone()),
+            Some(&bindings),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(volume_bindings(&archive, &output, &parts) == Some(bindings));
+        assert_eq!(
+            volume_replacements(&archive, &output, &parts),
+            Some(Vec::new())
+        );
+        // A record of selected volumes never vouches for a plain run.
+        assert!(!chose(&archive, &output));
+
+        forget(&archive);
+        assert!(volume_bindings(&archive, &output, &parts).is_none());
+        assert!(volume_replacements(&archive, &output, &parts).is_none());
+        assert!(!chose_volume_parts(&archive, &output, &parts));
+        assert!(!file(&archive).unwrap().exists());
+    }
+
+    #[test]
+    fn forget_pack_clears_the_pack_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("backup.zip");
+        let source = tmp.path().join("backup");
+        remember_pack(&archive, &source, "id-1").unwrap();
+        assert_eq!(pack_id(&archive, &source).as_deref(), Some("id-1"));
+        assert_eq!(pack_record(&archive), Some((source.clone(), "id-1".into())));
+
+        forget_pack(&archive);
+        assert!(pack_id(&archive, &source).is_none());
+        assert!(!packing(&archive, &source, "id-1"));
+        assert!(pack_record(&archive).is_none());
+        assert!(packing_into(&source).is_empty());
+        assert!(!pack_file(&archive).unwrap().exists());
+        // Forgetting again, with nothing left, is harmless.
+        forget_pack(&archive);
+    }
+
+    #[test]
+    fn forget_pack_leaves_other_archives_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a.zip"), tmp.path().join("b.zip"));
+        let source = tmp.path().join("src");
+        remember_pack(&a, &source, "a").unwrap();
+        remember_pack(&b, &source, "b").unwrap();
+        // Nor does an extraction record of the same archive touch it.
+        remember(&a, &source, None, None, Vec::new()).unwrap();
+        forget(&a);
+        assert!(packing(&a, &source, "a"));
+
+        forget_pack(&a);
+        assert!(!packing(&a, &source, "a"));
+        assert!(packing(&b, &source, "b"));
+        assert_eq!(packing_into(&source), std::slice::from_ref(&b));
+        forget_pack(&b);
+    }
+
+    #[test]
+    fn packing_into_lists_only_that_sources_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (photos, music) = (tmp.path().join("photos"), tmp.path().join("music"));
+        let one = tmp.path().join("photos-1.zip");
+        let two = tmp.path().join("photos-2.7z");
+        let tunes = tmp.path().join("music.zip");
+        remember_pack(&one, &photos, "1").unwrap();
+        remember_pack(&two, &photos, "2").unwrap();
+        remember_pack(&tunes, &music, "3").unwrap();
+
+        // Records of other tests share the folder, but name other sources.
+        let mut found = packing_into(&photos);
+        found.sort();
+        let mut want = vec![one.clone(), two.clone()];
+        want.sort();
+        assert_eq!(found, want);
+        assert_eq!(packing_into(&music), std::slice::from_ref(&tunes));
+        assert!(packing_into(&tmp.path().join("nothing")).is_empty());
+
+        for archive in [&one, &two, &tunes] {
+            forget_pack(archive);
+        }
+        assert!(packing_into(&photos).is_empty());
+    }
 }
