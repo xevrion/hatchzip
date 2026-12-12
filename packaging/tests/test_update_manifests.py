@@ -140,6 +140,15 @@ class UpdateManifestsTest(unittest.TestCase):
         self.assertEqual(x64["hash"], self.new_hashes["hatchzip-x86_64-windows.zip"])
         self.assertTrue(x64["url"].endswith(f"/download/v{NEW}/hatchzip-x86_64-windows.zip"))
 
+    def test_scoop_keeps_the_license(self):
+        before = json.loads(self.read("scoop/hatchzip.json"))
+        self.run_script()
+        after = json.loads(self.read("scoop/hatchzip.json"))
+        self.assertEqual(after["license"], before["license"])
+        self.assertEqual(after["notes"], before["notes"])
+        self.assertIn("Freeware", after["license"]["identifier"])
+        self.assertTrue(any("LICENSE-UNRAR" in line for line in after["notes"]))
+
     def test_homebrew_formula(self):
         self.run_script()
         formula = self.read("homebrew/Formula/hatchzip.rb")
