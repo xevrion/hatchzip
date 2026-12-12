@@ -21,10 +21,10 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="HatchZip：解压超大压缩包，无需双倍磁盘空间。">
 <meta property="article:published_time" content="2026-10-25">
-<meta property="article:modified_time" content="2026-12-08">
+<meta property="article:modified_time" content="2026-12-12">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决办法","description":"为什么解压时磁盘要同时容纳压缩包和解压出的文件，以及真正有效的解决办法，附在几乎已满的磁盘上的实测结果。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-08","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-not-enough-space-to-extract.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"磁盘空间不足，无法解压","item":"https://hatchzip.dev/zh-not-enough-space-to-extract.html"}]}]}
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决办法","description":"为什么解压时磁盘要同时容纳压缩包和解压出的文件，以及真正有效的解决办法，附在几乎已满的磁盘上的实测结果。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-12","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-not-enough-space-to-extract.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"磁盘空间不足，无法解压","item":"https://hatchzip.dev/zh-not-enough-space-to-extract.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=10">
@@ -165,7 +165,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <p>以下情况它帮不上忙：</p>
 <ul>
 <li>磁盘连解压出的文件本身都放不下。这时只能换一块磁盘或更大的磁盘。</li>
-<li>压缩包是用 7-Zip 默认设置创建的 7z。这种压缩包可能是单个固实块，HatchZip 只有在整个固实块解压完后才能释放它，所以所需空间与普通解压差不多。<code>hatchzip check</code> 会事先告诉你，就像上面的测试那样。</li>
+<li>压缩包是用 7-Zip 默认设置创建的 7z。内容不到 512 MiB 的小型 7z 是单个固实块，HatchZip 要等整个固实块解压完才能一次性释放它，所以所需空间约等于其内容大小，与普通解压一样。用 4 个或更多线程创建的大型 7z（7-Zip 在大多数电脑上的默认设置）在支持的磁盘上会边解压边释放空间。<code>hatchzip check</code> 会事先告诉你属于哪种情况，就像上面的测试那样。</li>
 <li>压缩包是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，因此需要完整的空间。</li>
 <li>问题出在 WinRAR 或 7-Zip 的临时文件夹，或者 FAT32 磁盘拒绝写入 4 GiB 或更大的文件。这些并不是磁盘空间不足；请参阅 <a href="zh-winrar-not-enough-space.html">WinRAR</a> 和 <a href="zh-7zip-not-enough-space.html">7-Zip</a> 的指南。</li>
 <li>你希望解压后保留压缩包。</li>
@@ -180,6 +180,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <li><a href="zh-winrar-not-enough-space.html">WinRAR 提示磁盘空间不足，但空间明明够用：原因分析</a></li>
 <li><a href="zh-7zip-not-enough-space.html">7-Zip 提示磁盘空间不足：原因分析</a></li>
 <li><a href="unzip-disk-full.html" hreflang="en">unzip 提示“write error (disk full?)”：原因和解决方法（英文）</a></li>
+<li><a href="extract-damaged-archive.html" hreflang="en">如何解压损坏或未下载完整的压缩包（英文）</a></li>
 <li><a href="zh.html#download">下载 HatchZip</a>，支持 Windows、macOS 和 Linux</li>
 </ul>
 </section>

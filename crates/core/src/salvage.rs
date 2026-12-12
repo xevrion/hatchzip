@@ -289,7 +289,7 @@ fn salvage_one(
     let sized = !h.descriptor() || h.csize != 0;
     let after = |src: &mut Source, end: u64| -> Result<u64> {
         Ok(if h.descriptor() {
-            end + skip_descriptor(src, end)?
+            end.saturating_add(skip_descriptor(src, end)?)
         } else {
             end
         })
@@ -298,14 +298,14 @@ fn salvage_one(
     if h.flags & 1 != 0 || h.method == 99 {
         lose(done, Loss::Encrypted);
         return Ok(match sized {
-            true => Next::At(after(src, h.data_start + h.csize)?),
+            true => Next::At(after(src, h.data_end())?),
             false => Next::Search,
         });
     }
     if h.method != 0 && h.method != 8 {
         lose(done, Loss::Method(h.method));
         return Ok(match sized {
-            true => Next::At(after(src, h.data_start + h.csize)?),
+            true => Next::At(after(src, h.data_end())?),
             false => Next::Search,
         });
     }
@@ -504,7 +504,7 @@ fn decode(
     // descriptor is skipped by its layout alone.
     let past = |src: &mut Source, end: u64| -> Result<u64> {
         Ok(match h.descriptor() {
-            true => end + skip_descriptor(src, end)?,
+            true => end.saturating_add(skip_descriptor(src, end)?),
             false => end,
         })
     };
@@ -521,7 +521,10 @@ fn decode(
     // A deflate stream that ends before the size its header gives leaves
     // bytes that belong to no entry. Its CRC-32 may still match, but the
     // header and data disagree, which is damage.
-    let end = h.data_start + if sized { h.csize } else { got.csize };
+    let end = match sized {
+        true => h.data_end(),
+        false => h.data_start + got.csize,
+    };
     if sized && got.csize != h.csize {
         return Ok(Err(Fail {
             why: Loss::Decode,
@@ -686,7 +689,7 @@ fn deflated(
             Err(_) => {
                 return Ok(Err(Fail {
                     why: Loss::Decode,
-                    end: limit.map(|l| start + l),
+                    end: limit.map(|l| start.saturating_add(l)),
                 }));
             }
         };
@@ -708,7 +711,7 @@ fn deflated(
             let cut = eof && limit.is_none_or(|l| read < l);
             return Ok(Err(Fail {
                 why: if cut { Loss::Cut } else { Loss::Decode },
-                end: limit.map(|l| start + l),
+                end: limit.map(|l| start.saturating_add(l)),
             }));
         }
     }
@@ -781,6 +784,13 @@ struct Header {
 impl Header {
     fn descriptor(&self) -> bool {
         self.flags & 8 != 0
+    }
+
+    /// Where the data ends by the header's size. A ZIP64 size near 2^64
+    /// would wrap past it and send the scan back to an earlier offset, so
+    /// it stops at the largest offset instead, which reads as past the end.
+    fn data_end(&self) -> u64 {
+        self.data_start.saturating_add(self.csize)
     }
 }
 
@@ -996,5 +1006,241 @@ impl Source {
             }
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn got(crc: u32, csize: u64, usize: u64) -> Got {
+        Got { crc, csize, usize }
+    }
+
+    fn short(crc: u32, csize: u32, usize: u32) -> Vec<u8> {
+        [crc, csize, usize]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()
+    }
+
+    fn long(crc: u32, csize: u64, usize: u64) -> Vec<u8> {
+        let mut b = crc.to_le_bytes().to_vec();
+        b.extend(csize.to_le_bytes());
+        b.extend(usize.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn descriptor_fields_reads_the_32_bit_layout() {
+        let b = short(0xDEAD_BEEF, 10, 20);
+        let g = got(0xDEAD_BEEF, 10, 20);
+        assert_eq!(descriptor_fields(&b, &g, false), Some(12));
+        // An entry marked ZIP64 whose writer still used the short layout.
+        assert_eq!(descriptor_fields(&b, &g, true), Some(12));
+        assert_eq!(
+            descriptor_fields(&b, &got(0xDEAD_BEEE, 10, 20), false),
+            None
+        );
+        assert_eq!(
+            descriptor_fields(&b, &got(0xDEAD_BEEF, 11, 20), false),
+            None
+        );
+        assert_eq!(
+            descriptor_fields(&b, &got(0xDEAD_BEEF, 10, 21), false),
+            None
+        );
+        assert_eq!(descriptor_fields(&b[..11], &g, false), None);
+    }
+
+    #[test]
+    fn descriptor_fields_reads_the_zip64_layout() {
+        let big = 5u64 << 32;
+        let b = long(7, big, big + 1);
+        let g = got(7, big, big + 1);
+        assert_eq!(descriptor_fields(&b, &g, true), Some(20));
+        // Sizes past 4 GiB fit only the long layout, whatever the header said.
+        assert_eq!(descriptor_fields(&b, &g, false), Some(20));
+        assert_eq!(descriptor_fields(&b, &got(7, big, big), true), None);
+        assert_eq!(descriptor_fields(&b[..19], &g, true), None);
+    }
+
+    #[test]
+    fn descriptor_fields_prefers_the_layout_the_header_names() {
+        // crc, csize 5, usize 0, then zeros: both layouts read the same values.
+        let mut b = short(9, 5, 0);
+        b.extend([0; 8]);
+        let g = got(9, 5, 0);
+        assert_eq!(descriptor_fields(&b, &g, false), Some(12));
+        assert_eq!(descriptor_fields(&b, &g, true), Some(20));
+    }
+
+    fn header(version: u16, method: u16, name_len: u16) -> [u8; 30] {
+        let mut h = [0; 30];
+        h[..4].copy_from_slice(&LOCAL);
+        h[4..6].copy_from_slice(&version.to_le_bytes());
+        h[8..10].copy_from_slice(&method.to_le_bytes());
+        h[26..28].copy_from_slice(&name_len.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn plausible_takes_headers_writers_make() {
+        assert!(plausible(&header(20, 8, 5)));
+        assert!(plausible(&header(45, 0, 1)));
+        assert!(plausible(&header(63, 20, 1)));
+        assert!(plausible(&header(63, 99, 1)));
+        assert!(plausible(&header(63, 93, 1)));
+        // The high byte is the host system, which any value may name.
+        assert!(plausible(&header(0x0314, 8, 1)));
+    }
+
+    #[test]
+    fn plausible_refuses_what_is_not_a_header() {
+        assert!(!plausible(&header(64, 8, 5)));
+        assert!(!plausible(&header(20, 21, 5)));
+        assert!(!plausible(&header(20, 92, 5)));
+        assert!(!plausible(&header(20, 100, 5)));
+        assert!(!plausible(&header(20, 8, 0)));
+        assert!(!plausible(&header(20, 8, 5)[..29]));
+        let mut central = header(20, 8, 5);
+        central[..4].copy_from_slice(&CENTRAL);
+        assert!(!plausible(&central));
+    }
+
+    #[test]
+    fn decode_name_follows_the_utf8_flag() {
+        assert_eq!(decode_name("café/ü.txt".as_bytes(), 0x800), "café/ü.txt");
+        // Flagged but not UTF-8: replaced, never read as CP437.
+        assert_eq!(decode_name(&[b'a', 0x80], 0x800), "a\u{FFFD}");
+    }
+
+    #[test]
+    fn decode_name_reads_cp437_without_the_flag() {
+        assert_eq!(decode_name(b"plain.txt", 0), "plain.txt");
+        // Valid UTF-8 without the flag stays UTF-8, as the zip crate reads it.
+        assert_eq!(decode_name("é".as_bytes(), 0), "é");
+        assert_eq!(
+            decode_name(&[0x80, 0x81, b'-', 0xE1, 0xFF], 0),
+            "Çü-ß\u{a0}"
+        );
+        assert_eq!(decode_name(&[0x7F], 0), "\u{7f}");
+    }
+
+    #[test]
+    fn integers_at_the_edge_of_the_buffer() {
+        let b: Vec<u8> = (1..=8).collect();
+        assert_eq!(u32_at(&b, 0), Some(0x0403_0201));
+        assert_eq!(u32_at(&b, 4), Some(0x0807_0605));
+        assert_eq!(u32_at(&b, 5), None);
+        assert_eq!(u32_at(&b, 8), None);
+        assert_eq!(u32_at(&b, 100), None);
+        assert_eq!(u64_at(&b, 0), Some(0x0807_0605_0403_0201));
+        assert_eq!(u64_at(&b, 1), None);
+        assert_eq!(u64_at(&b, 8), None);
+        assert_eq!(u32_at(&[], 0), None);
+        assert_eq!(u64_at(&[], 0), None);
+    }
+
+    fn source(bytes: &[u8]) -> (tempfile::TempDir, Source) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        fs::write(&path, bytes).unwrap();
+        let file = File::open(&path).unwrap();
+        let len = bytes.len() as u64;
+        (dir, Source { file, len })
+    }
+
+    fn with_header_at(len: usize, at: usize) -> Vec<u8> {
+        let mut b = vec![0; len];
+        b[at..at + 30].copy_from_slice(&header(20, 8, 3));
+        b
+    }
+
+    #[test]
+    fn find_sees_a_header_across_the_chunk_edge() {
+        for at in [
+            CHUNK - 1,
+            CHUNK - 2,
+            CHUNK - 4,
+            CHUNK - 29,
+            CHUNK,
+            CHUNK + 1,
+        ] {
+            let (_dir, mut src) = source(&with_header_at(CHUNK + 100, at));
+            assert_eq!(next_entry(&mut src, 0).unwrap(), Some(at as u64), "at {at}");
+            assert_eq!(next_entry(&mut src, at as u64 + 1).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn find_judges_a_straddling_header_by_all_of_its_bytes() {
+        // A header whose name length, the last field checked, is past the
+        // chunk edge and zero: rejected, so the real one after it is found.
+        let mut b = with_header_at(CHUNK + 200, CHUNK + 100);
+        b[CHUNK - 10..CHUNK + 20].copy_from_slice(&header(20, 8, 0));
+        let (_dir, mut src) = source(&b);
+        assert_eq!(next_entry(&mut src, 0).unwrap(), Some(CHUNK as u64 + 100));
+    }
+
+    #[test]
+    fn find_reaches_the_last_bytes_of_the_file() {
+        let mut b = vec![0; 50];
+        b.extend(END);
+        let (_dir, mut src) = source(&b);
+        assert_eq!(find_index(&mut src, 0).unwrap(), Some(50));
+        assert_eq!(find_index(&mut src, 51).unwrap(), None);
+
+        let (_dir, mut src) = source(&b[..53]);
+        assert_eq!(find_index(&mut src, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn find_takes_a_header_the_file_ends_inside() {
+        let b = with_header_at(100, 70)[..90].to_vec();
+        let (_dir, mut src) = source(&b);
+        assert_eq!(next_entry(&mut src, 0).unwrap(), Some(70));
+    }
+
+    /// A local header whose ZIP64 field gives a compressed size of 2^64 - 1,
+    /// followed by `data`.
+    fn huge_entry(flags: u16, method: u16, data: &[u8]) -> Vec<u8> {
+        let mut z = LOCAL.to_vec();
+        for v in [45u16, flags, method, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes());
+        z.extend([0xFF; 8]);
+        z.extend(1u16.to_le_bytes());
+        z.extend(20u16.to_le_bytes());
+        z.push(b'x');
+        z.extend(1u16.to_le_bytes());
+        z.extend(16u16.to_le_bytes());
+        z.extend(5u64.to_le_bytes());
+        z.extend(u64::MAX.to_le_bytes());
+        z.extend(data);
+        z
+    }
+
+    /// Found by the `salvage` fuzz target: the end of such an entry's data
+    /// overflowed, a panic in a debug build and a jump back to an earlier
+    /// offset in a release one.
+    #[test]
+    fn a_zip64_size_near_the_limit_is_lost_without_overflowing() {
+        let cases = [
+            ("encrypted", huge_entry(1, 0, b"junkjunk")),
+            ("unknown method", huge_entry(0, 12, b"junkjunk")),
+            ("bad deflate", huge_entry(0, 8, &[0xFF; 4])),
+            ("short deflate", huge_entry(0, 8, &[3, 0])),
+        ];
+        for (what, bytes) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let archive = tmp.path().join("a.zip");
+            fs::write(&archive, bytes).unwrap();
+            let done = salvage_zip(&archive, Some(&tmp.path().join("out")), 0).unwrap();
+            assert_eq!(done.files, 0, "{what}");
+            assert_eq!(done.lost.len(), 1, "{what}: {:?}", done.lost);
+            assert_eq!(done.lost[0].name, "x", "{what}");
+        }
     }
 }

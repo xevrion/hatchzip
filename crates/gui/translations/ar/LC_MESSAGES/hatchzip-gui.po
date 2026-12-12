@@ -397,6 +397,9 @@ msgstr "المتبقي من الأرشيف: {}"
 msgid "Waiting for disk"
 msgstr "في انتظار القرص"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "في انتظار مساحة حرة: حرّر {} إضافية للمتابعة. تم حفظ التقدم."
+
 msgid "{}/s, {} remaining"
 msgstr "{0}/s، المتبقي {1}"
 
@@ -702,6 +705,15 @@ msgstr "لم يُبحث عن أرشيفات إلا في الملفات التي 
 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "الحد الأقصى للسحب في المرة الواحدة: {}. استخدم «استخراج المحدد…» لأكثر من ذلك."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "تُنشأ النسخة المؤقتة على محرك الأقراص الذي يضم {}. أما «استخراج المحدد…» فيكتب مباشرة في الوجهة دون نسخة مؤقتة."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "مجلد الوجهة الافتراضي {} غير متاح. صِل محرك الأقراص الخاص به أو اختر مجلدًا آخر."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "مجلد الوجهة الافتراضي {} غير متاح. صِل محرك الأقراص الخاص به أو اختر مجلدًا آخر في الإعدادات."
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "لا يزال استخراج العناصر المسحوبة من الأرشيف جاريًا. حاول مرة أخرى بعد انتهائه."

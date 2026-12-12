@@ -14,7 +14,7 @@ both read on 2026-12-11.
 | Feature graphic, 1024 x 500 | Yes | `feature-graphic.png` from `feature-graphic.svg` | Made; check in the console preview |
 | Phone screenshots, 2 to 8 | Yes | `screenshots.sh`, run by the play screenshots workflow | Captured as an artifact, not committed |
 | Tablet / Chromebook screenshots | No | None | Skip for milestone 1 |
-| Launcher icon inside the app (adaptive) | For the app, not the listing | The SVG | App work in milestone 1 |
+| Launcher icon inside the app (adaptive) | For the app, not the listing | `android/app/src/main/res/mipmap-anydpi-v26/` | Made |
 
 ## App icon
 
@@ -132,10 +132,22 @@ tablet layout.
 
 ## Launcher icon inside the app
 
-Not a listing asset, but the same drawing: the app's own icon is an
-Android adaptive icon (a foreground and a background layer, plus a
-monochrome layer for themed icons on Android 13 and later). It is made in
-`android/app/src/main/res/` from `assets/icon/hatchzip.svg` as a vector
-drawable when the app skeleton is built. Check its safe zone against
-Android's adaptive icon guide then; the desktop icon's edge-to-edge drawing
-needs the same inset as the Play icon.
+Not a listing asset, but the same drawing, and the same `#fafafa`
+background the Play icon above and the feature graphic use, so the three
+match. The app's icon is an Android adaptive icon,
+`android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` (and
+`ic_launcher_round.xml`, the same layers), made of vector drawables in
+`res/drawable/`:
+
+- `ic_launcher_background.xml`: `#fafafa`.
+- `ic_launcher_foreground.xml`: `assets/icon/hatchzip.svg` at 2.75 dp a grid
+  unit, 44 dp square, centred on the 108 dp canvas. That is 11 px a unit at
+  xxxhdpi, so the edges stay on whole pixels there, and the drawing's corners
+  are 31 dp from the centre, inside the 66 dp circle every launcher mask
+  keeps.
+- `ic_launcher_monochrome.xml`: the same shape in one colour with the letters
+  cut out, for themed icons on Android 13 and later.
+
+minSdk is 30, so `anydpi-v26` covers every device and there are no PNG
+mipmaps. The notification icon, `res/drawable/ic_stat_hatchzip.xml`, is
+`assets/icon/hatchzip-24.svg` in white with the letters cut out.

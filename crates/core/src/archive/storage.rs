@@ -58,6 +58,16 @@ pub struct Storage {
     held: bool,
     /// For an archive handed over open for writing: see [`HeldClaim`].
     _claim: Option<HeldClaim>,
+    /// For a split set handed over open ([`Self::open_held_parts`]), a
+    /// descriptor of each volume after the first, `None` for one already
+    /// emptied and deleted. Empty for an archive opened by path, whose
+    /// other volumes are opened by their paths.
+    later: Arc<[Option<File>]>,
+    /// The claims on those volumes, as `_claim` is on the first.
+    _later_claims: Vec<HeldClaim>,
+    /// The volumes after the first this storage has emptied: see
+    /// [`EmptiedVolumes`].
+    emptied: Arc<EmptiedVolumes>,
     /// The front end says the archive handed over open is on storage whose
     /// file numbers last, where the file system can't tell: see
     /// [`Self::vouch_file_numbers`].
@@ -65,6 +75,42 @@ pub struct Storage {
     /// For a fresh run on an archive handed over open, the lock on its
     /// progress folder (`Paths::lock_run`), held for as long as the run.
     run_lock: Mutex<Option<platform::Exclusive>>,
+    /// Handed over open for a run through a descriptor that only reads, as
+    /// another app shares a document. Such a run only ever keeps the
+    /// archive: [`Self::release_held`] leaves it protected.
+    read_only: bool,
+}
+
+/// The volumes after the first of a split set handed over open that a run
+/// emptied through descriptors the journal's identity check accepted, by
+/// index in the set and file number. Only these are the run's to delete:
+/// a descriptor the check turned away is never emptied or listed. Shared,
+/// so a front end can read it while the run owns the storage.
+#[derive(Debug, Default)]
+pub struct EmptiedVolumes(Mutex<Vec<(usize, u64)>>);
+
+impl From<Vec<(usize, u64)>> for EmptiedVolumes {
+    fn from(list: Vec<(usize, u64)>) -> Self {
+        Self(Mutex::new(list))
+    }
+}
+
+impl EmptiedVolumes {
+    fn note(&self, index: usize, file: u64) {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list.contains(&(index, file)) {
+            list.push((index, file));
+        }
+    }
+
+    /// Each emptied volume's index in the set (1 for the second volume)
+    /// and file number, in the order they were emptied.
+    pub fn list(&self) -> Vec<(usize, u64)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// The files this process holds open for writing as handed-over archives,
@@ -228,20 +274,106 @@ impl Storage {
     /// run by path takes; split sets are only opened by path.
     pub fn open_held(file: &File, name: &Path, writable: bool) -> Result<Self> {
         held_len(file, name)?;
-        Self::held(file, name, writable, None)
+        Self::held(file, &[name.to_path_buf()], Vec::new(), writable, None)
+    }
+
+    /// [`Self::open_held`] for a split set: `first` is its first volume and
+    /// `later` the others in order, each called by its entry in `names`.
+    /// The caller worked out the order from the names ([`held_volume_names`]);
+    /// nothing is opened by them.
+    pub fn open_held_parts(
+        first: &File,
+        names: &[PathBuf],
+        later: Vec<File>,
+        writable: bool,
+    ) -> Result<Self> {
+        if names.len() != later.len() + 1 {
+            bail!("each volume handed over needs a name. Nothing was modified");
+        }
+        held_len(first, &names[0])?;
+        for (file, name) in later.iter().zip(&names[1..]) {
+            held_len(file, name)?;
+        }
+        Self::held(
+            first,
+            names,
+            later.into_iter().map(Some).collect(),
+            writable,
+            None,
+        )
     }
 
     /// [`Self::open_held`] for an extraction that already began on `file`,
     /// whose length was `original` then. The caller has checked that it is
     /// the same file ([`crate::journal::HeldIdentity`]).
+    /// For a split set, `later` holds the volumes after the first as
+    /// [`Self::open_held_parts`] does, `None` for one emptied and deleted
+    /// already; `recorded` is every volume's name and original length.
     pub(crate) fn reopen_held(
         file: &File,
-        name: &Path,
+        recorded: &[(PathBuf, u64)],
+        later: Vec<Option<File>>,
         writable: bool,
-        original: u64,
     ) -> Result<Self> {
-        held_len(file, name)?;
-        Self::held(file, name, writable, Some(original))
+        held_len(file, &recorded[0].0)?;
+        let names: Vec<PathBuf> = recorded.iter().map(|(n, _)| n.clone()).collect();
+        let lens = recorded.iter().map(|(_, l)| *l).collect();
+        Self::held(file, &names, later, writable, Some(lens))
+    }
+
+    /// The file number and a binding of the first bytes of each volume
+    /// after the first, as [`Self::held_identity`] gives the first's.
+    pub(crate) fn held_later_identities(&self) -> Result<Vec<(platform::Identity, VolumeBinding)>> {
+        self.later
+            .iter()
+            .zip(self.parts.iter().skip(1))
+            .map(|(file, part)| {
+                let file = file.as_ref().context("a volume is missing")?;
+                platform::file_identity(file)
+                    .and_then(|id| Ok((id, VolumeBinding::capture(file)?)))
+                    .with_context(|| format!("identifying {}", part.path.display()))
+            })
+            .collect()
+    }
+
+    /// The file and volume numbers of every volume handed over open, which
+    /// no entry may be extracted onto.
+    pub(crate) fn held_identities(&self) -> Vec<platform::Identity> {
+        let first = platform::file_identity(&self.first()).ok();
+        first
+            .into_iter()
+            .chain(
+                self.later
+                    .iter()
+                    .flatten()
+                    .filter_map(|f| platform::file_identity(f).ok()),
+            )
+            .collect()
+    }
+
+    /// Copies of the descriptors of the volumes after the first, for a
+    /// split set handed over open.
+    pub(crate) fn held_later(&self) -> io::Result<Vec<Option<File>>> {
+        self.later
+            .iter()
+            .map(|f| f.as_ref().map(File::try_clone).transpose())
+            .collect()
+    }
+
+    /// The volumes after the first this storage empties, for a front end
+    /// that deletes them ([`EmptiedVolumes`]).
+    pub fn emptied_volumes(&self) -> Arc<EmptiedVolumes> {
+        self.emptied.clone()
+    }
+
+    /// The descriptor of volume `i`, for a split set handed over open.
+    /// `None` when volumes are opened by path, or for the first volume.
+    fn later_file(&self, i: usize) -> Option<io::Result<File>> {
+        let file = self.later.get(i.checked_sub(1)?)?;
+        Some(match file {
+            Some(f) => f.try_clone(),
+            None => Err(io::ErrorKind::NotFound.into()),
+        })
     }
 
     /// What tells this file from another later: its file and volume
@@ -319,29 +451,44 @@ impl Storage {
         // `HATCHZIP_HELD_CUT_FAILS`.
         let refused =
             cfg!(debug_assertions) && std::env::var_os("HATCHZIP_HELD_CUT_FAILS").is_some();
-        first
-            .metadata()
-            .and_then(|m| match refused {
-                true => Err(io::ErrorKind::PermissionDenied.into()),
-                false => platform::set_len_now(&first, m.len()),
-            })
-            .with_context(|| {
-                format!(
-                    "{} cannot be shortened through the file it was handed over as. Extract it \
-                     while keeping it. Nothing was modified",
-                    self.primary().display()
-                )
-            })
+        let cut = |file: &File, name: &Path| {
+            file.metadata()
+                .and_then(|m| match refused {
+                    true => Err(io::ErrorKind::PermissionDenied.into()),
+                    false => platform::set_len_now(file, m.len()),
+                })
+                .with_context(|| {
+                    format!(
+                        "{} cannot be shortened through the file it was handed over as. Extract \
+                         it while keeping it. Nothing was modified",
+                        name.display()
+                    )
+                })
+        };
+        cut(&first, self.primary())?;
+        for (file, part) in self.later.iter().zip(self.parts.iter().skip(1)) {
+            if let Some(file) = file {
+                cut(file, &part.path)?;
+            }
+        }
+        Ok(())
     }
 
-    fn held(file: &File, name: &Path, writable: bool, original: Option<u64>) -> Result<Self> {
+    fn held(
+        file: &File,
+        names: &[PathBuf],
+        later: Vec<Option<File>>,
+        writable: bool,
+        original: Option<Vec<u64>>,
+    ) -> Result<Self> {
+        let name = &names[0];
         // The run gets its own descriptor of the same open file, so the
         // caller's stays theirs to close, and a lock taken on one is held
         // by both.
         let own = file
             .try_clone()
             .with_context(|| format!("opening {}", name.display()))?;
-        let (first, claim) = if writable {
+        let (first, claim, read_only) = if writable {
             // Another descriptor of one open file shares its `flock`, so two
             // runs handed the same file in this process are told apart here.
             let claim = HeldClaim::take(&own).map_err(|e| in_use(e, name))?;
@@ -352,26 +499,52 @@ impl Storage {
             // program still downloading it wrote meanwhile.
             let rw = platform::opened_for_writing(&first)
                 .with_context(|| format!("reading how {} was opened", name.display()))?;
-            if !rw {
-                bail!(
-                    "{} was not opened for reading and writing. Nothing was modified",
-                    name.display()
-                );
-            }
-            (first, Some(claim))
+            (first, Some(claim), !rw)
         } else {
-            (own.into(), None)
+            (own.into(), None, false)
         };
+        let mut later_claims = Vec::new();
+        if writable {
+            for (file, name) in later.iter().zip(&names[1..]) {
+                let Some(file) = file else { continue };
+                later_claims.push(HeldClaim::take(file).map_err(|e| in_use(e, name))?);
+                let rw = platform::opened_for_writing(file)
+                    .with_context(|| format!("reading how {} was opened", name.display()))?;
+                if !rw {
+                    bail!(
+                        "{} was not opened for reading and writing. Nothing was modified",
+                        name.display()
+                    );
+                }
+            }
+        }
         // Read once locked: until then another run may have been cutting it.
         let now = held_len(&first, name)?;
-        let len = original.unwrap_or(now);
-        let parts = vec![Part {
-            path: name.to_path_buf(),
-            start: 0,
-            len,
-        }];
+        let mut lens = Vec::with_capacity(names.len());
+        lens.push(now);
+        for (file, name) in later.iter().zip(&names[1..]) {
+            lens.push(match file {
+                Some(f) => held_len(f, name)?,
+                None => 0,
+            });
+        }
+        let lens = original.unwrap_or(lens);
+        let mut parts = Vec::with_capacity(names.len());
+        let mut start = 0u64;
+        for (name, len) in names.iter().zip(lens) {
+            let next = start.checked_add(len).with_context(|| too_large(name))?;
+            parts.push(Part {
+                path: name.clone(),
+                start,
+                len,
+            });
+            start = next;
+        }
         let mut storage = Self::assemble(parts, first, true);
         storage._claim = claim;
+        storage.read_only = read_only;
+        storage.later = later.into();
+        storage._later_claims = later_claims;
         // Kept whole until a run can tell this file from another one later:
         // see [`Self::release_held`].
         storage.protect();
@@ -383,7 +556,7 @@ impl Storage {
     /// same file: after `session::begin` recorded its identity, or after
     /// [`crate::journal::HeldIdentity::check`] accepted it for a resume.
     pub(crate) fn release_held(&self) {
-        if self.held_for_a_run() {
+        if self.held_for_a_run() && !self.read_only {
             self.whole.store(false, Ordering::Relaxed);
         }
     }
@@ -722,9 +895,19 @@ impl Storage {
             identity,
             held,
             _claim: None,
+            later: Arc::new([]),
+            _later_claims: Vec::new(),
+            emptied: Arc::default(),
             numbers_vouched: AtomicBool::new(false),
             run_lock: Mutex::new(None),
+            read_only: false,
         }
+    }
+
+    /// Whether an archive handed over open for a run may only be read, and
+    /// so is only ever kept.
+    pub fn held_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Whether the archive was handed over open ([`Self::open_held`]).
@@ -853,9 +1036,11 @@ impl Storage {
             .iter()
             .enumerate()
             .find(|(i, p)| {
-                let count = match i {
-                    0 => platform::file_link_count(&self.first()),
-                    _ => platform::link_count(&p.path),
+                let count = match (i, self.later_file(*i)) {
+                    (0, _) => platform::file_link_count(&self.first()),
+                    (_, Some(Ok(f))) => platform::file_link_count(&f),
+                    (_, Some(Err(_))) => return false,
+                    (_, None) => platform::link_count(&p.path),
                 };
                 count.is_ok_and(|n| n > 1)
             })
@@ -895,7 +1080,11 @@ impl Storage {
                     .with_context(|| format!("reading {}", p.path.display()))?
                     .len()
             } else {
-                match fs::metadata(&p.path) {
+                let meta = match self.later_file(i) {
+                    Some(f) => f.and_then(|f| f.metadata()),
+                    None => fs::metadata(&p.path),
+                };
+                match meta {
                     Ok(m) => m.len(),
                     Err(e) if e.kind() == io::ErrorKind::NotFound && i > 0 => 0,
                     Err(e) => {
@@ -976,9 +1165,8 @@ impl Storage {
             let punched = if i == 0 {
                 platform::punch_hole(&self.first_alone(), offset, len)
             } else {
-                OpenOptions::new()
-                    .write(true)
-                    .open(&p.path)
+                self.later_file(i)
+                    .unwrap_or_else(|| OpenOptions::new().write(true).open(&p.path))
                     .and_then(|f| platform::punch_hole(&f, offset, len))
             };
             if !punched.with_context(|| format!("freeing space in {}", p.path.display()))? {
@@ -1083,6 +1271,9 @@ impl Storage {
     }
 
     fn open_part_for_write(&self, i: usize, stable: u64) -> io::Result<File> {
+        if let Some(file) = self.later_file(i) {
+            return file;
+        }
         let path = &self.parts[i].path;
         if let Some(ids) = self.volume_bindings() {
             let file = platform::open_existing_no_follow(path)?;
@@ -1095,6 +1286,24 @@ impl Storage {
 
     fn remove_part(&self, i: usize) -> Result<()> {
         let part = &self.parts[i];
+        // A volume handed over open is emptied through its handle, never
+        // deleted by a name, which may now be another file's. Whoever handed
+        // it over deletes the document (see `docs/android.md`).
+        if let Some(file) = self.later_file(i) {
+            return match file {
+                Ok(f) => {
+                    platform::set_len_now(&f, 0)
+                        .and_then(|()| f.sync_all())
+                        .with_context(|| format!("emptying {}", part.path.display()))?;
+                    let id = platform::file_identity(&f)
+                        .with_context(|| format!("identifying {}", part.path.display()))?;
+                    self.emptied.note(i, id.file);
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e).with_context(|| format!("emptying {}", part.path.display())),
+            };
+        }
         remove_part(
             &part.path,
             self.volume_bindings().map(|ids| (&ids[i], part.len)),
@@ -1125,6 +1334,10 @@ impl Storage {
                      was left as it is. Delete it yourself if you no longer need it",
                     other.display()
                 );
+            }
+            // As in a batch, the first volume last.
+            for i in (1..self.parts.len()).rev() {
+                self.remove_part(i)?;
             }
             let first = self.first_alone();
             platform::set_len_now(&first, 0)
@@ -1159,7 +1372,9 @@ impl Storage {
                 offset: 0,
             })
         } else {
-            File::open(&self.parts[index].path).map(VolumeReader::Later)
+            self.later_file(index)
+                .unwrap_or_else(|| File::open(&self.parts[index].path))
+                .map(VolumeReader::Later)
         }
     }
 
@@ -1173,6 +1388,7 @@ impl Storage {
             .map_or(self.original_len(), |t| t.start + t.bytes.len() as u64);
         Reader {
             parts: self.parts.clone(),
+            later: self.later.clone(),
             first: Arc::downgrade(&self.first),
             open: None,
             tail,
@@ -1449,6 +1665,74 @@ pub fn names_a_volume(path: &Path) -> bool {
         || rar_spelling(path).is_some_and(|r| !(matches!(r.style, RarStyle::Old) && r.index == 0))
 }
 
+/// The parts of the split set `picked` belongs to, first to last, found by
+/// name among `names`, the names of every file in its folder. For a set
+/// handed over open ([`Storage::open_held_parts`]), whose files have no
+/// paths to look for: nothing on disk is looked at.
+///
+/// `Ok(None)` when `picked` is a whole archive: not a numbered volume
+/// (`.7z.001`, `.zip.001`) or a split ZIP segment. A `.zip` counts only when
+/// its `.z01` is among `names`. RAR volumes are not looked for. A part
+/// missing before the last one found, or a split ZIP's `.zip`, is refused
+/// with the desktop's wording.
+pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<String>>> {
+    let has = |n: &Path| names.iter().any(|x| Path::new(x) == n);
+    let named = |p: &Path| p.to_string_lossy().into_owned();
+    let picked = Path::new(picked);
+    if let Some(zip) = zip_naming(picked) {
+        let first = zip.segment(0);
+        if zip.disk.is_none() && !has(&first) {
+            return Ok(None);
+        }
+        if !has(&first) {
+            return Err(super::MissingVolume::new(first).into());
+        }
+        let mut parts = vec![first];
+        while has(&zip.segment(parts.len())) {
+            parts.push(zip.segment(parts.len()));
+        }
+        let beyond = names.iter().any(|n| {
+            zip_naming(Path::new(n))
+                .is_some_and(|z| z.stem == zip.stem && z.disk.is_some_and(|d| d > parts.len()))
+        });
+        if beyond {
+            let expected = zip.segment(parts.len());
+            return Err(super::MissingVolume::new(expected).into());
+        }
+        let last = zip.last();
+        if !has(&last) {
+            bail!(
+                "{} is missing. It is the last part of this split ZIP and holds its index, so put \
+                 it next to {} and try again. Nothing was modified",
+                last.display(),
+                parts[0].display()
+            );
+        }
+        parts.push(last);
+        return Ok(Some(parts.iter().map(|p| named(p)).collect()));
+    }
+    let Some((base, width, _)) = split_suffix(picked) else {
+        return Ok(None);
+    };
+    let first = numbered(&base, width, 1);
+    if !has(&first) {
+        return Err(super::MissingVolume::new(first).into());
+    }
+    let mut parts = vec![first];
+    while has(&numbered(&base, width, parts.len() as u64 + 1)) {
+        parts.push(numbered(&base, width, parts.len() as u64 + 1));
+    }
+    let beyond = names.iter().any(|n| {
+        split_suffix(Path::new(n))
+            .is_some_and(|(b, w, i)| b == base && w == width && i > parts.len() as u64)
+    });
+    if beyond {
+        let expected = numbered(&base, width, parts.len() as u64 + 1);
+        return Err(super::MissingVolume::new(expected).into());
+    }
+    Ok(Some(parts.iter().map(|p| named(p)).collect()))
+}
+
 /// Whether `primary` is the first segment of a native split ZIP by its name,
 /// `<stem>.z01`.
 pub fn is_split_zip(primary: &Path) -> bool {
@@ -1576,6 +1860,9 @@ pub struct Reader {
     /// Weak, so a reader left over never keeps the archive open or locked
     /// after its storage is gone.
     first: Weak<RwLock<platform::Exclusive>>,
+    /// The other volumes of a split set handed over open: see
+    /// [`Storage::later`].
+    later: Arc<[Option<File>]>,
     /// The other volumes are still opened by path, one at a time, so a set
     /// of hundreds of volumes doesn't need hundreds of handles.
     open: Option<(usize, File)>,
@@ -1695,7 +1982,11 @@ impl Reader {
             read_at(&first, &mut buf[..room], at)?
         } else {
             if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
-                self.open = File::open(&part.path).ok().map(|f| (i, f));
+                let file = match self.later.get(i - 1) {
+                    Some(held) => held.as_ref().and_then(|f| f.try_clone().ok()),
+                    None => File::open(&part.path).ok(),
+                };
+                self.open = file.map(|f| (i, f));
             }
             match &self.open {
                 Some((_, f)) => read_at(f, &mut buf[..room], at)?,

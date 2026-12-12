@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The app asks for no storage permission and has no network permission: the
-  archive arrives through the system picker (SAF) and the output goes to a
-  folder in Download, which needs none. The first four are for the
-  foreground service that owns a run (docs/android.md); RECEIVE_BOOT_COMPLETED
-  is for the notification after a restart. CI fails the build if the merged
-  manifest asks for anything else.
+  archive arrives through the system picker (SAF), "Open with" or the share
+  sheet, and the output goes to a folder in Download, which needs none. The
+  first four are for the foreground service that owns a run
+  (docs/android.md); RECEIVE_BOOT_COMPLETED is for the notification after a
+  restart. CI fails the build if the merged manifest asks for anything else.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -18,7 +18,9 @@
     <application
         android:name=".HatchZipApp"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.HatchZip">
 
@@ -29,6 +31,118 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!--
+              "Open with" and the share sheet (Incoming.kt). A file:// URI is
+              ignored: it would need a storage permission. Plain gzip, bzip2, xz
+              and zstd types are listed because Android names a .tar.gz by
+              them; the name is checked before anything is opened for a run.
+              IncomingTest fails if these types or the names below differ
+              from Incoming's.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/x-tar" />
+                <data android:mimeType="application/x-gtar" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
+                <data android:mimeType="application/x-compressed-tar" />
+                <data android:mimeType="application/x-bzip2" />
+                <data android:mimeType="application/x-bzip" />
+                <data android:mimeType="application/x-bzip-compressed-tar" />
+                <data android:mimeType="application/x-xz" />
+                <data android:mimeType="application/x-xz-compressed-tar" />
+                <data android:mimeType="application/zstd" />
+                <data android:mimeType="application/x-zstd" />
+                <data android:mimeType="application/x-zstd-compressed-tar" />
+            </intent-filter>
+            <!-- Providers that call every archive octet-stream: by name. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\..*\\.zip" />
+                <data android:pathPattern=".*\\..*\\..*\\.zip" />
+                <data android:pathPattern=".*\\.7z" />
+                <data android:pathPattern=".*\\..*\\.7z" />
+                <data android:pathPattern=".*\\..*\\..*\\.7z" />
+                <data android:pathPattern=".*\\.tar" />
+                <data android:pathPattern=".*\\..*\\.tar" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar" />
+                <data android:pathPattern=".*\\.tar\\.gz" />
+                <data android:pathPattern=".*\\..*\\.tar\\.gz" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.gz" />
+                <data android:pathPattern=".*\\.tgz" />
+                <data android:pathPattern=".*\\..*\\.tgz" />
+                <data android:pathPattern=".*\\..*\\..*\\.tgz" />
+                <data android:pathPattern=".*\\.tar\\.bz2" />
+                <data android:pathPattern=".*\\..*\\.tar\\.bz2" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.bz2" />
+                <data android:pathPattern=".*\\.tbz2" />
+                <data android:pathPattern=".*\\..*\\.tbz2" />
+                <data android:pathPattern=".*\\..*\\..*\\.tbz2" />
+                <data android:pathPattern=".*\\.tbz" />
+                <data android:pathPattern=".*\\..*\\.tbz" />
+                <data android:pathPattern=".*\\..*\\..*\\.tbz" />
+                <data android:pathPattern=".*\\.tar\\.xz" />
+                <data android:pathPattern=".*\\..*\\.tar\\.xz" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.xz" />
+                <data android:pathPattern=".*\\.txz" />
+                <data android:pathPattern=".*\\..*\\.txz" />
+                <data android:pathPattern=".*\\..*\\..*\\.txz" />
+                <data android:pathPattern=".*\\.tar\\.zst" />
+                <data android:pathPattern=".*\\..*\\.tar\\.zst" />
+                <data android:pathPattern=".*\\..*\\..*\\.tar\\.zst" />
+                <data android:pathPattern=".*\\.tzst" />
+                <data android:pathPattern=".*\\..*\\.tzst" />
+                <data android:pathPattern=".*\\..*\\..*\\.tzst" />
+                <!-- PatternMatcher is case-sensitive: the same names in upper case, as
+                     files from Windows often are. Mixed case (.Zip) would need its own lines. -->
+                <data android:pathPattern=".*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\.7Z" />
+                <data android:pathPattern=".*\\..*\\.7Z" />
+                <data android:pathPattern=".*\\..*\\..*\\.7Z" />
+                <data android:pathPattern=".*\\.TAR" />
+                <data android:pathPattern=".*\\..*\\.TAR" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR" />
+                <data android:pathPattern=".*\\.TAR\\.GZ" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.GZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.GZ" />
+                <data android:pathPattern=".*\\.TGZ" />
+                <data android:pathPattern=".*\\..*\\.TGZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TGZ" />
+                <data android:pathPattern=".*\\.TAR\\.BZ2" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.BZ2" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.BZ2" />
+                <data android:pathPattern=".*\\.TBZ2" />
+                <data android:pathPattern=".*\\..*\\.TBZ2" />
+                <data android:pathPattern=".*\\..*\\..*\\.TBZ2" />
+                <data android:pathPattern=".*\\.TBZ" />
+                <data android:pathPattern=".*\\..*\\.TBZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TBZ" />
+                <data android:pathPattern=".*\\.TAR\\.XZ" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.XZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.XZ" />
+                <data android:pathPattern=".*\\.TXZ" />
+                <data android:pathPattern=".*\\..*\\.TXZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TXZ" />
+                <data android:pathPattern=".*\\.TAR\\.ZST" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.ZST" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.ZST" />
+                <data android:pathPattern=".*\\.TZST" />
+                <data android:pathPattern=".*\\..*\\.TZST" />
+                <data android:pathPattern=".*\\..*\\..*\\.TZST" />
             </intent-filter>
         </activity>
 

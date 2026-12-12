@@ -82,7 +82,18 @@ fun HomeScreen(
     onMessageShown: () -> Unit,
     onForget: (UnfinishedRun) -> Unit = {},
     onKeepRun: () -> Unit = {},
+    onChooseFolder: () -> Unit = {},
+    onSkipFolder: () -> Unit = {},
 ) {
+    state.askFolder?.let { (name) ->
+        AlertDialog(
+            onDismissRequest = onSkipFolder,
+            title = { Text(stringResource(R.string.split_folder_title, name)) },
+            text = { Text(stringResource(R.string.split_folder_text)) },
+            confirmButton = { TextButton(onClick = onChooseFolder) { Text(stringResource(R.string.split_folder_choose)) } },
+            dismissButton = { TextButton(onClick = onSkipFolder) { Text(stringResource(R.string.split_folder_cancel)) } },
+        )
+    }
     state.forgetting?.let { run ->
         AlertDialog(
             onDismissRequest = onKeepRun,
@@ -138,7 +149,7 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
             Text(run.displayName, style = MaterialTheme.typography.titleMedium)
             val fraction = if (run.bytesTotal > 0) run.bytesDone.toFloat() / run.bytesTotal else 0f
             Text(
-                stringResource(R.string.run_out, formatBytes(run.bytesDone), formatBytes(run.bytesTotal), formatPercent(fraction)),
+                stringResource(R.string.run_out, formatBytes(run.bytesDone, appLocale()), formatBytes(run.bytesTotal, appLocale()), formatPercent(fraction, appLocale())),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -150,7 +161,14 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
 }
 
 @Composable
-fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, onPassword: (String) -> Unit = {}) {
+fun CheckScreen(
+    state: CheckState,
+    onExtract: () -> Unit,
+    onBack: () -> Unit,
+    onPassword: (String) -> Unit = {},
+    onChooseFolder: () -> Unit = {},
+    onDefaultFolder: () -> Unit = {},
+) {
     Page(stringResource(R.string.check_title)) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
@@ -170,10 +188,32 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, on
                 is CheckState.Ready -> {
                     val plan = state.plan
                     Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
-                    Fact(stringResource(R.string.check_size), formatBytes(state.archive.sizeBytes))
+                    Fact(stringResource(R.string.check_size), formatBytes(state.archive.sizeBytes, appLocale()))
                     Fact(stringResource(R.string.check_output), plan.outputDir)
-                    Fact(stringResource(R.string.check_needed), formatBytes(plan.neededBytes))
-                    Fact(stringResource(R.string.check_free), formatBytes(plan.freeBytes))
+                    if (state.canChooseFolder) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onChooseFolder, enabled = !state.choosingFolder && !state.starting) {
+                                Text(stringResource(R.string.check_choose_folder))
+                            }
+                            if (state.folderChosen) {
+                                OutlinedButton(onClick = onDefaultFolder, enabled = !state.choosingFolder && !state.starting) {
+                                    Text(stringResource(R.string.check_default_folder))
+                                }
+                            }
+                        }
+                    }
+                    if (state.outputGrantLost) {
+                        Text(stringResource(R.string.check_output_grant_lost), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (state.folderUnwritable) {
+                        Text(stringResource(R.string.check_folder_unwritable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.folderNeeded?.let {
+                        Text(stringResource(R.string.check_choose_that_folder, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.folderError?.let { Text(it.text(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+                    Fact(stringResource(R.string.check_needed), formatBytes(plan.neededBytes, appLocale()))
+                    Fact(stringResource(R.string.check_free), formatBytes(plan.freeBytes, appLocale()))
                     Verdict(plan.fits, plan.shortBy)
                     if (plan.refusedNames.isNotEmpty()) {
                         Text(stringResource(R.string.check_refused_names), style = MaterialTheme.typography.bodyMedium)
@@ -185,13 +225,19 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, on
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
+                    if (state.sharedReadOnly) {
+                        Text(stringResource(R.string.check_kept_shared), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (plan.keptForOtherVolume) {
+                        Text(stringResource(R.string.check_kept_other_volume), style = MaterialTheme.typography.bodyMedium)
+                    }
                     if (plan.archiveKeptWhole) {
                         Text(stringResource(R.string.check_kept_whole), style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onExtract,
-                        enabled = plan.fits && !state.starting,
+                        enabled = plan.fits && !state.starting && !state.choosingFolder && !state.outputGrantLost,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.action_extract)) }
                     OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_back)) }
@@ -251,7 +297,7 @@ private fun Verdict(fits: Boolean, shortBy: Long) {
     val (text, color) = if (fits) {
         stringResource(R.string.check_fits) to MaterialTheme.colorScheme.primary
     } else if (shortBy > 0) {
-        stringResource(R.string.check_needs_more, formatBytes(shortBy)) to MaterialTheme.colorScheme.error
+        stringResource(R.string.check_needs_more, formatBytes(shortBy, appLocale())) to MaterialTheme.colorScheme.error
     } else {
         stringResource(R.string.check_cannot) to MaterialTheme.colorScheme.error
     }
@@ -269,11 +315,11 @@ fun ProgressScreen(state: ProgressState, onPause: () -> Unit, onDone: () -> Unit
             Text(state.displayName, style = MaterialTheme.typography.titleLarge)
             LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth())
             Text(
-                stringResource(R.string.progress_bytes, formatPercent(p.fraction), formatBytes(p.bytesDone), formatBytes(p.bytesTotal)),
+                stringResource(R.string.progress_bytes, formatPercent(p.fraction, appLocale()), formatBytes(p.bytesDone, appLocale()), formatBytes(p.bytesTotal, appLocale())),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(pluralStringResource(R.plurals.progress_files, p.filesTotal.toPluralCount(), p.filesDone, p.filesTotal), style = MaterialTheme.typography.bodyMedium)
-            Text(stringResource(R.string.progress_freed, formatBytes(p.bytesFreed)), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.progress_freed, formatBytes(p.bytesFreed, appLocale())), style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(R.string.progress_into, state.outputDir), style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             when (p.state) {

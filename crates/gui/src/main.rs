@@ -11,13 +11,15 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 use hatchzip_gui::args::{Args, Launch};
-use hatchzip_gui::{APP_ID, backend, locale, main_window, shell, task_window};
+use hatchzip_gui::{APP_ID, backend, locale, main_window, report, shell, task_window};
 
 fn main() -> ExitCode {
-    match run(Args::parse().launch()) {
+    let launch = Args::parse().launch();
+    let installer = matches!(launch, Launch::RegisterShell | Launch::UnregisterShell);
+    match run(launch) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("hatchzip-gui: {e:#}");
+            report::report(&e, installer);
             ExitCode::FAILURE
         }
     }

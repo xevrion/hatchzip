@@ -172,7 +172,9 @@ pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
 }
 
 /// Whether `file` was opened for reading and writing, asked of the handle's
-/// own access rights without writing anything.
+/// own access rights without writing anything. A handle opened for
+/// appending is refused, as `fcntl` refuses one on Unix: it can write only
+/// at the end, and must not pass for one that only reads.
 pub fn opened_for_writing(file: &File) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
@@ -182,6 +184,7 @@ pub fn opened_for_writing(file: &File) -> io::Result<bool> {
     const FILE_ACCESS_INFORMATION: i32 = 8;
     const FILE_READ_DATA: u32 = 0x1;
     const FILE_WRITE_DATA: u32 = 0x2;
+    const FILE_APPEND_DATA: u32 = 0x4;
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn NtQueryInformationFile(
@@ -209,6 +212,12 @@ pub fn opened_for_writing(file: &File) -> io::Result<bool> {
         return Err(io::Error::other(format!(
             "could not read the handle's access rights (status {result:#x})"
         )));
+    }
+    if access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it was opened for appending; open it for reading and writing",
+        ));
     }
     Ok(access & (FILE_READ_DATA | FILE_WRITE_DATA) == FILE_READ_DATA | FILE_WRITE_DATA)
 }
@@ -999,6 +1008,12 @@ pub fn parallel_writers(_out: &Path) -> Option<usize> {
     None
 }
 
+/// Not needed here: each file and folder is flushed on its own, whatever
+/// file system it is on.
+pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    Ok(Vec::new())
+}
+
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
 /// it is finished, and [`rename_flushed`] flushes the new name of every
 /// other rename.
@@ -1353,7 +1368,11 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         ),
         _ => e,
     })?;
-    let written = io::Write::write_all(&mut file, text.as_bytes());
+    // Flushed before the rename, as an extracted file is, so a power cut
+    // can't leave the link's name on text that never reached the disk. The
+    // name itself is flushed by the caller.
+    let written = io::Write::write_all(&mut file, text.as_bytes())
+        .and_then(|()| super::flush_link_copy(&file));
     drop(file);
     if let Err(e) = written {
         let _ = fs::remove_file(&part);

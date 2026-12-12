@@ -243,7 +243,10 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         }
         EntryKind::Sparse => bail!("'{name}' is a sparse file, which is not supported"),
         EntryKind::Other(what) => {
-            bail!("'{name}' is a {what} entry, which cannot be created")
+            bail!(
+                "'{name}' is {}, which HatchZip cannot create",
+                other_kind(&what)
+            )
         }
     };
     let Some(path) = safe_path(&name) else {
@@ -260,6 +263,20 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         mode: None,
         mtime: None,
     }))
+}
+
+/// An [`EntryKind::Other`] name in plain words, with its article. Callers
+/// tend to pass the tar crate's type names (`Fifo`, `Char`, `Block`), which
+/// read as code. The words match the tar parser's own refusals; the two
+/// mappings stay apart because one takes a `tar::EntryType` and this one
+/// whatever name the index gave.
+fn other_kind(what: &str) -> String {
+    match what.to_ascii_lowercase().as_str() {
+        "fifo" => "a named pipe (FIFO)".into(),
+        "char" => "a character device".into(),
+        "block" => "a block device".into(),
+        _ => format!("an entry of unknown type '{what}'"),
+    }
 }
 
 /// Builds a listing from bare paths, for callers that only want the name
@@ -445,9 +462,16 @@ mod tests {
         assert!(sparse.contains("sparse file"), "{sparse}");
         let fifo = refusal(vec![entry("pipe", EntryKind::Other("Fifo".into()))]);
         assert!(
-            fifo.contains("Fifo entry, which cannot be created"),
+            fifo.contains("'pipe' is a named pipe (FIFO), which HatchZip cannot create"),
             "{fifo}"
         );
+        assert!(!fifo.contains("Fifo"), "{fifo}");
+        let char = refusal(vec![entry("tty", EntryKind::Other("Char".into()))]);
+        assert!(char.contains("'tty' is a character device"), "{char}");
+        let block = refusal(vec![entry("sda", EntryKind::Other("Block".into()))]);
+        assert!(block.contains("'sda' is a block device"), "{block}");
+        let odd = refusal(vec![entry("x", EntryKind::Other("V".into()))]);
+        assert!(odd.contains("'x' is an entry of unknown type 'V'"), "{odd}");
     }
 
     /// A tar header stores 0 for a hard link, and the link may come before

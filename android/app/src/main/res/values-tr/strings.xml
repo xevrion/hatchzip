@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">tr</string>
     <string name="home_intro">Bir arşivi yerinde çıkarın: dosyalar çıktıkça arşiv küçülür, bu yüzden sadece dosyalar kadar alan gerekir.</string>
     <string name="home_pick">Arşiv seç</string>
     <string name="home_about">Hakkında</string>
@@ -18,6 +19,13 @@
     <string name="check_refused_names">Android bu adları kabul etmiyor, bu yüzden hiçbir şey değiştirilmedi:</string>
     <string name="check_solid_block">Bu arşivdeki büyük bir blok ancak tamamen çıkarıldıktan sonra boşaltılabilir.</string>
     <string name="check_kept_whole">Bu arşiv sonuna kadar bütün kalır.</string>
+    <string name="check_kept_shared">Bu arşivi paylaşan uygulama HatchZip\'in yalnızca okumasına izin veriyor, bu yüzden arşiv korunur.</string>
+    <string name="check_choose_folder">Başka bir klasör seç</string>
+    <string name="check_default_folder">Download/HatchZip kullan</string>
+    <string name="check_folder_unwritable">HatchZip o klasörde dosya oluşturamıyor, bu yüzden hedef değişmedi. Bu telefonda ya da SD kartında bir klasör seçin, örneğin Download veya Documents içinde bir klasör.</string>
+    <string name="check_kept_other_volume">Hedef klasör arşivden farklı bir depolamada, orada arşivi kısaltmak yer açmaz. Bu yüzden arşiv korunur ve gereken alan tüm dosyalar içindir.</string>
+    <string name="check_output_grant_lost">HatchZip artık bu çıkarmanın yazdığı klasöre erişemiyor. Devam etmek için o klasörü yeniden seçin ya da geri dönüp arşivi geri yükleyin.</string>
+    <string name="check_choose_that_folder">Bu çıkarma %1$s klasörüne yazıyor. Devam etmek için o klasörü seçin.</string>
     <string name="action_extract">Çıkar</string>
     <string name="check_fits">Sığıyor</string>
     <string name="check_needs_more">%1$s daha gerekiyor</string>
@@ -56,4 +64,9 @@
     <string name="about_rust">Rust paketleri</string>
     <string name="about_android_libs">Android ve Kotlin kütüphaneleri</string>
     <string name="about_license_texts">Lisans metinleri</string>
+
+    <string name="split_folder_title">%1$s, bir arşivin parçalarından biri</string>
+    <string name="split_folder_text">Tüm parçalarının bulunduğu klasörü seçin. HatchZip hepsini bu klasör üzerinden açar, yerinde çıkarır ve her parçayı boşaldığı anda siler. Klasör erişimi çıkarma bittiğinde geri verilir.</string>
+    <string name="split_folder_choose">Klasör seç</string>
+    <string name="split_folder_cancel">İptal</string>
 </resources>

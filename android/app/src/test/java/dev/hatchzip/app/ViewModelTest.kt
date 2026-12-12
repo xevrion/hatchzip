@@ -13,6 +13,7 @@ import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
+import dev.hatchzip.app.ui.FolderAsk
 import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.ProgressViewModel
@@ -62,6 +63,7 @@ class ViewModelTest {
     fun tearDown() {
         store.clear()
         Dispatchers.resetMain()
+        GrantsInUse.clear()
     }
 
     private fun picked(fd: Int, name: String, size: Long, continuing: Boolean = false): PickedArchive {
@@ -446,6 +448,196 @@ class ViewModelTest {
         assertEquals(40 * MB, engine.progress(again.run).bytesDone)
     }
 
+    /** Takes output folder grants into [grants]; a folder in [unwritable] has no path or refuses files. */
+    private fun folders(grants: TestGrants, unwritable: Set<String> = emptySet()) =
+        object : DocumentOpener by TestDocumentOpener(grants, descriptors) {
+            override fun takeFolder(treeUri: String): ChosenFolder? {
+                if (treeUri in unwritable) return null
+                val taken = if (treeUri in grants.held) 0 else GRANT_READ_WRITE
+                grants.held += treeUri
+                return ChosenFolder(treeUri, "/storage/1234-ABCD/" + treeUri.substringAfterLast('/'), taken)
+            }
+        }
+
+    @Test
+    fun aChosenOutputFolderIsHeldUntilItsRunEnds() = runTest(dispatcher) {
+        val doc = "content://docs/photos.zip"
+        val tree = "content://tree/Files"
+        val grants = TestGrants(doc)
+        val vm = store.create {
+            CheckViewModel(engine, grants, dispatcher, picked(3, "photos.zip", 100 * MB), outputs, folders(grants, setOf("content://tree/cloud")))
+        }
+        runCurrent()
+        assertTrue((vm.state.value as CheckState.Ready).canChooseFolder)
+
+        // A folder with no path keeps the output where it was.
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen("content://tree/cloud")
+        runCurrent()
+        var ready = vm.state.value as CheckState.Ready
+        assertTrue(ready.folderUnwritable)
+        assertEquals("$PARENT/photos", ready.plan.outputDir)
+
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen(tree)
+        runCurrent()
+        ready = vm.state.value as CheckState.Ready
+        assertFalse(ready.folderUnwritable)
+        assertTrue(ready.folderChosen)
+        assertEquals("/storage/1234-ABCD/Files/photos", ready.plan.outputDir)
+        assertEquals(setOf(doc, tree), grants.held)
+
+        // Back to the default gives the folder's grant back; choosing it again takes it again.
+        vm.useDefaultFolder()
+        runCurrent()
+        assertEquals("$PARENT/photos", (vm.state.value as CheckState.Ready).plan.outputDir)
+        assertEquals(setOf(doc), grants.held)
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen(tree)
+        runCurrent()
+
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        val run = checkNotNull(started)
+        assertEquals(tree, run.outputTreeUri)
+        assertEquals("/storage/1234-ABCD/Files/photos", run.outputDir)
+        assertEquals(tree, engine.listRuns().single().outputTreeUri)
+        val (runs, _) = watched(run, grants)
+        // The Check screen goes; the run still holds both grants.
+        store.clear()
+        assertEquals(setOf(doc, tree), grants.held)
+
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(RunState.Finished, runs.state.value?.progress?.state)
+        assertTrue(grants.held.isEmpty())
+    }
+
+    @Test
+    fun leavingCheckGivesBackAChosenFolderNoRunTook() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val vm = store.create { CheckViewModel(engine, grants, dispatcher, picked(3, "photos.zip", 100 * MB), outputs, folders(grants)) }
+        runCurrent()
+        vm.choosingFolder()
+        vm.folderChosen("content://tree/Files")
+        runCurrent()
+        assertTrue("content://tree/Files" in grants.held)
+
+        store.clear()
+        runCurrent()
+        assertFalse("content://tree/Files" in grants.held)
+    }
+
+    @Test
+    fun aRunContinuedAfterTheProcessDiedKeepsItsChosenFolderGrant() = runTest(dispatcher) {
+        val records = kotlin.io.path.createTempFile("runs", ".tsv").toFile().apply { delete() }
+        val doc = "content://docs/photos.zip"
+        val tree = "content://tree/Files"
+        val before = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records)
+        descriptors.sizes[3] = 100 * MB
+        val opened = (before.open(3, doc, "photos.zip") as EngineResult.Ok).value
+        val run = (before.start(opened.handle, "/storage/1234-ABCD/Files/photos", outputTreeUri = tree) as EngineResult.Ok).value
+        advanceTimeBy(1_000)
+        before.progress(run)
+        // The process dies here.
+
+        val grants = TestGrants(doc, tree, "content://tree/left-by-a-crash")
+        val after = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records)
+        val home = store.create { HomeViewModel(after, grants, folders(grants), OrphanGrants(after, grants), dispatcher) }
+        advanceUntilIdle()
+        // The startup sweep keeps the run's output folder grant.
+        assertEquals(setOf(doc, tree), grants.held)
+        assertEquals(tree, home.state.value.runs.single().outputTreeUri)
+
+        home.open(doc, takeGrant = false, continuing = true)
+        advanceUntilIdle()
+        val picked = checkNotNull(home.takeOpened())
+        assertEquals(tree, picked.outputTreeUri)
+        val vm = store.create { CheckViewModel(after, grants, dispatcher, picked, outputs, folders(grants)) }
+        runCurrent()
+        val ready = vm.state.value as CheckState.Ready
+        // A run that goes on keeps its folder: no other can be chosen.
+        assertFalse(ready.canChooseFolder)
+        assertEquals("/storage/1234-ABCD/Files/photos", ready.plan.outputDir)
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertEquals(tree, checkNotNull(started).outputTreeUri)
+        val runs = RunController(after, grants, dispatcher, backgroundScope)
+        runs.adopt(started!!)
+        store.clear()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(RunState.Finished, runs.state.value?.progress?.state)
+        assertTrue(grants.held.isEmpty())
+        records.delete()
+    }
+
+    @Test
+    fun aContinuedRunWhoseOutputGrantWasRevokedWaitsForThatFolderAgain() = runTest(dispatcher) {
+        val doc = "content://docs/photos.zip"
+        val tree = "content://tree/Files"
+        descriptors.sizes[3] = 100 * MB
+        val opened = (engine.open(3, doc, "photos.zip") as EngineResult.Ok).value
+        val run = (engine.start(opened.handle, "/storage/1234-ABCD/Files/photos", outputTreeUri = tree) as EngineResult.Ok).value
+        advanceTimeBy(500)
+        engine.cancel(run)
+        engine.release(opened.handle)
+        val paused = engine.listRuns().single()
+        val before = paused.bytesDone
+
+        // The person revoked the folder's access in Settings: only the document's grant is left.
+        val grants = TestGrants(doc)
+        descriptors.sizes[4] = 100 * MB
+        val picked = PickedArchive(4, doc, "photos.zip", continuing = true, outputTreeUri = tree)
+        val vm = store.create { CheckViewModel(engine, grants, dispatcher, picked, outputs, folders(grants)) }
+        runCurrent()
+        var ready = vm.state.value as CheckState.Ready
+        assertTrue(ready.outputGrantLost)
+        assertTrue(ready.canChooseFolder)
+
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertNull(started)
+        assertEquals(RunState.Paused, engine.progress(run).state)
+        assertEquals(before, engine.listRuns().single().bytesDone)
+
+        // Another folder is refused; the run keeps the folder it began in.
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen("content://tree/Other")
+        runCurrent()
+        ready = vm.state.value as CheckState.Ready
+        assertTrue(ready.outputGrantLost)
+        assertNotNull(ready.folderNeeded)
+        assertFalse("content://tree/Other" in grants.held)
+
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen(tree)
+        runCurrent()
+        ready = vm.state.value as CheckState.Ready
+        assertFalse(ready.outputGrantLost)
+        assertEquals("/storage/1234-ABCD/Files/photos", ready.plan.outputDir)
+        assertTrue(tree in grants.held)
+        vm.extract { started = it }
+        runCurrent()
+        assertEquals(tree, checkNotNull(started).outputTreeUri)
+        assertEquals(RunState.Running, engine.progress(run).state)
+    }
+
+    @Test
+    fun aTreeGrantNamesAPathOnlyOnThePhonesOwnStorage() {
+        val ext = "com.android.externalstorage.documents"
+        val root = "/storage/emulated/0"
+        assertEquals("$root/Download/Games", treeFolderPath(ext, "primary:Download/Games", root))
+        assertEquals("/storage/1234-ABCD/Files", treeFolderPath(ext, "1234-ABCD:Files", root))
+        assertEquals("/storage/1234-ABCD", treeFolderPath(ext, "1234-ABCD:", root))
+        assertNull(treeFolderPath("com.google.android.apps.docs.storage", "primary:Download", root))
+        assertNull(treeFolderPath(ext, "primary:Download/../Android/data", root))
+        assertNull(treeFolderPath(ext, "no-colon", root))
+    }
+
     @Test
     fun finishIsRefusedBeforeTheRunEnds() = runTest(dispatcher) {
         val run = started(picked(3, "photos.zip", 100 * MB), TestGrants())
@@ -523,6 +715,80 @@ class ViewModelTest {
 
         assertTrue(home.state.value.runs.isEmpty())
         assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun aPickedPartOfASplitSetAsksForItsFolder() = runTest(dispatcher) {
+        for (name in listOf("game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02")) {
+            assertTrue(name, isSplitSetPart(name))
+        }
+        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.part2.rar", "game.z001", "game.z00")) {
+            assertFalse(name, isSplitSetPart(name))
+        }
+        // Named like a split ZIP part no tool writes: said precisely.
+        assertTrue(isMisnamedSplitZipPart("game.z001"))
+        assertFalse(isMisnamedSplitZipPart("game.z01"))
+        assertFalse(isMisnamedSplitZipPart("game.z100"))
+
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        runCurrent()
+        home.open("content://docs/game.7z.002", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals(FolderAsk("game.7z.002", "content://docs/game.7z.002"), home.state.value.askFolder)
+        assertNull(home.state.value.opened)
+        // The volume's own grant and descriptor go back: one grant on the
+        // folder covers every volume.
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/game.7z.002"), documents.discarded.map { it.uri })
+        home.folderChosen(null)
+        assertNull(home.state.value.askFolder)
+
+        // A whole archive goes straight to the Check screen.
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        runCurrent()
+        assertNull(home.state.value.askFolder)
+        assertNotNull(home.takeOpened())
+    }
+
+    @Test
+    fun aSplitSetInTheRootOfDownloadIsMovedIntoAFolderFirst() = runTest(dispatcher) {
+        assertEquals("Download", folderThePickerRefuses("/storage/emulated/0/Download/game.7z.001"))
+        assertEquals("the phone's storage", folderThePickerRefuses("/storage/emulated/0/game.z01"))
+        assertEquals("Android/data/x", folderThePickerRefuses("/storage/emulated/0/Android/data/x/game.7z.001"))
+        assertNull(folderThePickerRefuses("/storage/emulated/0/Download/game/game.7z.001"))
+        assertNull(folderThePickerRefuses(null))
+
+        val grants = TestGrants()
+        val inner = TestDocumentOpener(grants, descriptors)
+        var at = "/storage/emulated/0/Download"
+        val documents = object : DocumentOpener by inner {
+            override fun open(uri: String, takeGrant: Boolean, continuing: Boolean) =
+                inner.open(uri, takeGrant, continuing).let { it.copy(sharedPath = "$at/${it.displayName}") }
+        }
+        val home = store.create {
+            HomeViewModel(engine, grants, documents, OrphanGrants(engine, grants), dispatcher, treeRootsRefused = true)
+        }
+        runCurrent()
+        home.open("content://docs/game.7z.001", takeGrant = true, continuing = false)
+        runCurrent()
+        // The picker would refuse Download itself: no dead end, the person
+        // is told where to move the parts, and nothing is held.
+        assertNull(home.state.value.askFolder)
+        assertEquals(
+            Message.Text(R.string.split_move_parts, listOf("game.7z.001", "game")),
+            home.state.value.message,
+        )
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/game.7z.001"), inner.discarded.map { it.uri })
+
+        // From a folder inside Download, the folder is asked for.
+        home.messageShown()
+        at = "/storage/emulated/0/Download/game"
+        home.open("content://docs/game.7z.001", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals("game.7z.001", home.state.value.askFolder?.name)
     }
 
     @Test

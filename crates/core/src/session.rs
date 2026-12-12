@@ -410,16 +410,59 @@ pub fn open_held(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
-    if output == Output::Default {
+    if storage::names_a_volume(name) {
         bail!(
-            "name the folder to extract {} to. Nothing was modified",
+            "{} is part of a split archive. Hand over all of its parts. Nothing was modified",
             name.display()
         );
     }
-    if storage::names_a_volume(name) {
+    open_held_set(
+        file,
+        Vec::new(),
+        &[name.to_path_buf()],
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        reads,
+    )
+}
+
+/// [`open_held`] for a split set handed over open: `file` is its first
+/// volume, `later` the others in order, and `names` every volume's name,
+/// the first's included, as [`storage::held_volume_names`] orders them.
+/// Nothing is opened by those names. When the run's progress files hold an
+/// extraction under way, a volume the run emptied already may be `None`,
+/// since the front end deletes each one as it is emptied; one it still
+/// needs must be there and be the volume it began on.
+#[allow(clippy::too_many_arguments)]
+pub fn open_held_set(
+    file: &fs::File,
+    later: Vec<Option<fs::File>>,
+    names: &[PathBuf],
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    let name = names
+        .first()
+        .context("an archive handed over open needs a name")?;
+    if names.len() != later.len() + 1 {
+        bail!("each volume handed over needs a name. Nothing was modified");
+    }
+    if !later.is_empty() && !storage::names_first_volume(name) {
         bail!(
-            "{} is part of a split archive, whose parts are only opened by their paths. Nothing \
-             was modified",
+            "{} is not the first part of a split archive. Nothing was modified",
+            name.display()
+        );
+    }
+    if output == Output::Default {
+        bail!(
+            "name the folder to extract {} to. Nothing was modified",
             name.display()
         );
     }
@@ -446,10 +489,15 @@ pub fn open_held(
     };
     if paths.identity.is_some() && paths.exists() {
         return open_held_progress(
-            file, name, paths, &output, only, writable, password, reads, run_lock,
+            file, later, names, paths, &output, only, writable, password, reads, run_lock,
         );
     }
-    let mut job = Job::open_held(file, name, writable, password, None, reads.clone())?;
+    let later = later
+        .into_iter()
+        .zip(&names[1..])
+        .map(|(f, n)| f.ok_or_else(|| crate::archive::MissingVolume::new(n.clone()).into()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut job = Job::open_held_set(file, names, later, writable, password, reads.clone())?;
     if let Some(out) = output.path() {
         job.punch_beside(&std::path::absolute(out)?);
     }
@@ -469,7 +517,7 @@ pub fn open_held(
 /// files in `paths`. Either would be moved aside as a file the run
 /// replaces and deleted at the end.
 pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Result<()> {
-    let archive = job.storage.identity();
+    let archive = job.storage.held_identities();
     let folded = |p: &Path| {
         let dir = p.parent().and_then(|d| fs::canonicalize(d).ok());
         let name = p
@@ -487,10 +535,12 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
         .collect();
     for item in job.units.iter().flat_map(|u| &u.items) {
         let dest = out.join(&item.path);
-        let is_archive = archive.is_some_and(|a| {
-            crate::platform::path_identity(&dest)
-                .is_ok_and(|d| (d.file, d.volume) == (a.file, a.volume))
-        });
+        let is_archive = !archive.is_empty()
+            && crate::platform::path_identity(&dest).is_ok_and(|d| {
+                archive
+                    .iter()
+                    .any(|a| (d.file, d.volume) == (a.file, a.volume))
+            });
         // Each progress file is written through `<name>.tmp` first.
         let at = folded(&dest);
         let is_progress = at.0.is_some()
@@ -518,7 +568,8 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn open_held_progress(
     file: &fs::File,
-    name: &Path,
+    later: Vec<Option<fs::File>>,
+    names: &[PathBuf],
     paths: &Paths,
     output: &Output,
     only: Option<&[PathBuf]>,
@@ -527,7 +578,14 @@ fn open_held_progress(
     reads: &Arc<Reads>,
     run_lock: Option<crate::platform::Exclusive>,
 ) -> Result<State> {
-    let (mut journal, tail) = load_held(file, name, paths, run_lock)?;
+    let name = &names[0];
+    let (mut journal, tail) = load_held(file, later, name, paths, run_lock)?;
+    if journal.parts.iter().map(|p| &p.0).ne(names.iter()) {
+        bail!(
+            "the parts handed over are not the ones {} was extracted from. Nothing was modified",
+            name.display()
+        );
+    }
     // The folder is the journal's; one named now must be the same. No
     // record vouches for it: only the front end writes in `paths`.
     if let Some(o) = output.path()
@@ -580,6 +638,7 @@ fn open_held_progress(
 /// on is what the run works on.
 pub(crate) fn load_held(
     file: &fs::File,
+    mut later: Vec<Option<fs::File>>,
     name: &Path,
     paths: &Paths,
     run_lock: Option<crate::platform::Exclusive>,
@@ -595,13 +654,22 @@ pub(crate) fn load_held(
         );
     }
     let identity = HeldIdentity::load(paths)?;
-    if journal.shared || journal.selected_volumes() || journal.parts.len() != 1 {
+    if journal.shared || journal.selected_volumes() {
         bail!(
             "{} is not the journal of an archive handed over open. Nothing was modified",
             paths.journal.display()
         );
     }
+    if journal.parts.len() != later.len() + 1 {
+        bail!(
+            "{} was extracted from {} parts, and {} were handed over. Nothing was modified",
+            name.display(),
+            journal.parts.len(),
+            later.len() + 1
+        );
+    }
     identity.check(file, &journal)?;
+    identity.check_later(&mut later, &journal)?;
     let file = file
         .try_clone()
         .with_context(|| format!("opening {}", name.display()))?;
@@ -615,6 +683,7 @@ pub(crate) fn load_held(
         identity,
         journal_at: paths.journal.clone(),
         identity_at,
+        later,
         _run_lock: run_lock,
     });
     Ok((journal, tail))
@@ -1793,6 +1862,67 @@ pub fn free_space(out: &Path) -> Result<u64> {
     fsutil::available_space(out)
 }
 
+/// How often free space is looked at while waiting for it.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How much more than at the stop to wait for when the stop did not say how
+/// much it was short.
+const WAIT_UNKNOWN: u64 = 64 << 20;
+
+/// How [`wait_for_space`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// Enough is free: running the extraction again resumes it.
+    Freed,
+    /// `stop` said to stop. The progress is saved, as after a pause.
+    Stopped,
+    /// The limit passed first.
+    GaveUp,
+}
+
+/// After a run stopped for want of space ([`crate::engine::no_room`]),
+/// waits until `more` bytes beyond what is free now are free on the disk
+/// holding `out`, or 64 MiB when the stop did not say. Every front end that
+/// waits goes through here, so they agree on what enough means. `stop` is
+/// looked at ten times a second; `missing` hears how much is still missing
+/// at the start and at every look at the disk. `limit`, if any, counts from
+/// the call, not from the start of the run.
+pub fn wait_for_space(
+    out: &Path,
+    more: Option<u64>,
+    limit: Option<std::time::Duration>,
+    stop: &dyn Fn() -> bool,
+    missing: &mut dyn FnMut(u64),
+) -> Result<Waited> {
+    use std::time::{Duration, Instant};
+    // Debug builds let a test poll fast.
+    let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(WAIT_POLL, Duration::from_millis);
+    let mut free = free_space(out)?;
+    let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
+    let started = Instant::now();
+    loop {
+        missing(want.saturating_sub(free));
+        let slept = Instant::now();
+        while slept.elapsed() < poll {
+            if stop() {
+                return Ok(Waited::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(100).min(poll));
+        }
+        free = free_space(out)?;
+        if free >= want {
+            return Ok(Waited::Freed);
+        }
+        if limit.is_some_and(|l| started.elapsed() >= l) {
+            return Ok(Waited::GaveUp);
+        }
+    }
+}
+
 /// The space plan for extracting `job` into `out`, keeping the archive or
 /// not. For a half-extracted archive, `keep_archive` must be what its
 /// journal says; see [`keeps_archive`].
@@ -2062,6 +2192,13 @@ fn begin_with(
     if job.storage.is_held() && (!job.storage.held_for_a_run() || paths.identity.is_none()) {
         bail!(
             "{} was opened only to look at it; open it for reading and writing to extract it. \
+             Nothing was modified",
+            job.storage.primary().display()
+        );
+    }
+    if job.storage.held_read_only() && !keep_archive {
+        bail!(
+            "{} can't be cut through a handle that only reads; extract it with the archive kept. \
              Nothing was modified",
             job.storage.primary().display()
         );

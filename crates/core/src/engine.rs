@@ -809,6 +809,44 @@ impl Job {
         Self::open_storage(Storage::open(path, writable)?, password, None, reads)
     }
 
+    /// [`Job::open_held`] for a split set handed over open: see
+    /// [`Storage::open_held_parts`].
+    pub fn open_held_set(
+        first: &fs::File,
+        names: &[PathBuf],
+        later: Vec<fs::File>,
+        writable: bool,
+        password: Option<&str>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        if later.is_empty() {
+            return Self::open_held(first, &names[0], writable, password, None, reads);
+        }
+        let storage = Storage::open_held_parts(first, names, later, writable)?;
+        // A set that ends early reads as a damaged archive; the likely
+        // cause is a part that is not there.
+        let after = storage.volume_after_last();
+        let mut job =
+            Self::open_storage(storage, password, None, reads).map_err(|e| {
+                match after.as_deref().and_then(Path::file_name) {
+                    Some(next)
+                        if !e.is::<archive::PasswordNeeded>()
+                            && !e.is::<archive::WrongPassword>()
+                            && !e.is::<archive::StrayVolume>() =>
+                    {
+                        e.context(format!(
+                            "{} was not found next to the first part. If the archive has more \
+                         parts, put them in one folder. Nothing was modified",
+                            next.to_string_lossy()
+                        ))
+                    }
+                    _ => e,
+                }
+            })?;
+        job.case_clashes = Box::new(job.check_layout()?);
+        Ok(job)
+    }
+
     /// [`Self::open_as_is`] for an archive handed over open, read only.
     pub(crate) fn open_held_as_is(
         file: &fs::File,
@@ -1534,6 +1572,12 @@ impl Job {
     fn held_refusal(&self) -> Option<String> {
         if !self.storage.is_held() {
             return None;
+        }
+        if self.storage.held_read_only() {
+            return Some(format!(
+                "{} was handed over to be read only, so it is kept",
+                self.storage.primary().display()
+            ));
         }
         match self.storage.keeps_file_numbers() {
             Ok(Some(true)) => None,
@@ -3438,7 +3482,11 @@ impl Run<'_> {
         streamed: bool,
         out: &Path,
     ) -> Result<bool> {
-        let Extracted { links, written } = extracted;
+        let Extracted {
+            links,
+            written,
+            folders,
+        } = extracted;
         let batch = &self.job.units[start..end];
         let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
@@ -3476,7 +3524,28 @@ impl Run<'_> {
         }
         // Last: where files and folders are only staged as they are
         // finished, this is what makes them durable.
-        platform::sync_batch(out).context("flushing extracted files to disk")?;
+        // A stream's resume points flushed what came before the last one.
+        // A folder entry counts as well as its parent: one that is a mount
+        // point gets its attributes on the mounted file system.
+        let folders: Vec<PathBuf> = folders.unwrap_or_else(|| {
+            let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
+            let all: BTreeSet<PathBuf> = batch
+                .iter()
+                .flat_map(|u| &u.items)
+                .filter(|it| !lost(it))
+                .filter_map(|it| {
+                    let at = out.join(&it.path);
+                    match it.kind {
+                        Kind::File => Some(at.parent()?.to_path_buf()),
+                        Kind::Dir => Some(at),
+                        _ => None,
+                    }
+                })
+                .filter(|dir| dir.starts_with(out))
+                .collect();
+            all.into_iter().collect()
+        });
+        sync_written(out, folders.iter().map(PathBuf::as_path))?;
         crash_point("after-extract");
 
         // Other programs on the computer, antivirus software above all, can
@@ -3772,6 +3841,8 @@ impl Run<'_> {
         Ok(Some(Extracted {
             links: Vec::new(),
             written: written.into_iter().collect(),
+
+            folders: None,
         }))
     }
 
@@ -3977,6 +4048,8 @@ impl Run<'_> {
         Ok(Some(Extracted {
             links: Vec::new(),
             written: written.into_iter().collect(),
+
+            folders: None,
         }))
     }
 
@@ -4416,7 +4489,11 @@ impl Run<'_> {
             pending.drain(..).for_each(writers::Finished::wait);
             pool.check()?;
         }
-        Ok(Some(Extracted { links, written }))
+        Ok(Some(Extracted {
+            links,
+            written,
+            folders: Some(dirs.into_iter().collect()),
+        }))
     }
 
     /// Makes `point` the one a crash resumes from, then frees the archive
@@ -4463,7 +4540,7 @@ impl Run<'_> {
             }
         }
         // After the folders, as in `commit`.
-        platform::sync_batch(out).context("flushing extracted files to disk")?;
+        sync_written(out, dirs.iter().map(PathBuf::as_path))?;
         dirs.clear();
         crash_point("stream-after-sync");
 
@@ -4721,6 +4798,8 @@ impl Run<'_> {
             return Ok(Some(Extracted {
                 links: sink.links,
                 written: sink.written.unwrap_or_default(),
+
+                folders: None,
             }));
         }
         let threads = self.threads(batch.len());
@@ -4755,6 +4834,7 @@ impl Run<'_> {
                             .as_mut()
                             .map(std::mem::take)
                             .unwrap_or_default(),
+                        folders: None,
                     })
                 },
             )
@@ -5291,6 +5371,9 @@ struct Extracted {
     /// What the run wrote and has not read back yet. Empty when it doesn't
     /// read back; see [`Run::reads_back`].
     written: Vec<Written>,
+    /// For a stream, the folders it wrote into after its last resume point,
+    /// which flushed the ones before. `None`: every folder of the batch.
+    folders: Option<Vec<PathBuf>>,
 }
 
 /// A file as a run wrote it, or the stretch of a streamed one since its last
@@ -5913,18 +5996,174 @@ fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
         bail!("simulated link folder flush failure");
     }
     platform::sync_batch(out).with_context(|| format!("flushing {}", out.display()))?;
-    if !platform::SYNC_EACH_FILE {
-        return Ok(());
-    }
     let dirs: BTreeSet<PathBuf> = links
         .iter()
         .flat_map(|link| link.path.ancestors().skip(1))
         .map(|dir| out.join(dir))
         .collect();
-    for dir in dirs {
-        fsutil::sync_dir(&dir)?;
+    // A folder on another mount below `out`, where a hard link falls back
+    // to a copy with `EXDEV`, is not reached by `sync_batch(out)`. Flushed
+    // here rather than as the link is made, so a resume that finds the
+    // link already in place flushes its name as well.
+    let (elsewhere, here): (Vec<_>, Vec<_>) = dirs.into_iter().partition(|dir| {
+        test_knob("HATCHZIP_LINKS_ON_OTHER_FS").is_some() || !fsutil::same_filesystem(dir, out)
+    });
+    for dir in &elsewhere {
+        flush_folder_elsewhere(dir)?;
+    }
+    if !platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    for dir in &here {
+        fsutil::sync_dir(dir)?;
     }
     Ok(())
+}
+
+/// Flushes a link's folder that is on another file system than the
+/// output. A debug build can be told to fail it, so the tests see it run.
+fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
+    if test_knob("HATCHZIP_FAIL_OTHER_FS_FLUSH").is_some() {
+        bail!("simulated flush failure of {}", dir.display());
+    }
+    fsutil::sync_dir(dir)
+}
+
+/// Makes what a batch or resume point wrote durable: `platform::sync_batch`
+/// on the output, and where that is one `syncfs` for the output's whole
+/// file system, once more for each other file system one of `dirs`, the
+/// folders the files went into, is on. A bind mount or another file system
+/// mounted below the output is not reached by the first, nor is a folder
+/// reached through a symbolic link already in the output. Where each file
+/// and folder is flushed on its own, the first call is all there is.
+///
+/// The cost on Linux: one `lstat` for each path component of the folders a
+/// batch or resume point wrote to that the call has not looked at yet, and
+/// one read of the mount table. Only folders reached through a link, or
+/// all of them when the table can't be read, are compared by `stat`.
+fn sync_written<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+    platform::sync_batch(out).context("flushing extracted files to disk")?;
+    if platform::SYNC_EACH_FILE {
+        return Ok(());
+    }
+    let mounts = platform::mounts_below(out).ok().map(|mut mounts| {
+        mounts.extend(test_mounts_below().into_iter().map(|at| out.join(at)));
+        mounts
+    });
+    let linked_elsewhere = test_knob("HATCHZIP_FILES_ON_OTHER_FS").is_some();
+    for dir in other_filesystems(out, dirs, mounts, linked_elsewhere) {
+        sync_other_filesystem(&dir)?;
+    }
+    Ok(())
+}
+
+/// One folder for each file system other than the output's that one of
+/// `dirs` is on, for [`sync_written`]. `mounts` are the mount points below
+/// `out`, `None` when the mount table can't be read, and then every folder's
+/// file system is compared with the output's. A folder reached through a
+/// symbolic link always is. `linked_elsewhere` takes each of those for
+/// another file system, so the tests can show that they are flushed.
+fn other_filesystems<'a>(
+    out: &Path,
+    dirs: impl IntoIterator<Item = &'a Path>,
+    mounts: Option<Vec<PathBuf>>,
+    linked_elsewhere: bool,
+) -> Vec<PathBuf> {
+    let mut linked: HashMap<PathBuf, bool> = HashMap::new();
+    let (through_link, plain): (Vec<&Path>, Vec<&Path>) = dirs
+        .into_iter()
+        .partition(|dir| reached_through_link(out, dir, &mut linked));
+    let Some(mut mounts) = mounts else {
+        let all = through_link.into_iter().chain(plain);
+        return on_other_devices(out, all, linked_elsewhere);
+    };
+    let mut found = on_other_devices(out, through_link, linked_elsewhere);
+    // The innermost mount a folder is in is the file system it is on.
+    mounts.sort_by_key(|m| std::cmp::Reverse(m.components().count()));
+    let mut hit: BTreeSet<&Path> = BTreeSet::new();
+    for dir in plain {
+        if let Some(m) = mounts.iter().find(|m| dir.starts_with(m)) {
+            hit.insert(m);
+        }
+    }
+    found.extend(hit.into_iter().map(Path::to_path_buf));
+    found
+}
+
+/// Whether the folder `dir` is reached from `out` through a symbolic link,
+/// or can't be shown not to be: outside `out`, or a component that can't
+/// be looked at. `linked` keeps the answer for every component looked at,
+/// so the folders of one call share their `lstat`s.
+fn reached_through_link(out: &Path, dir: &Path, linked: &mut HashMap<PathBuf, bool>) -> bool {
+    let Ok(rel) = dir.strip_prefix(out) else {
+        return true;
+    };
+    let mut at = out.to_path_buf();
+    for part in rel.components() {
+        at.push(part);
+        let link = match linked.get(&at) {
+            Some(&link) => link,
+            None => {
+                let link = match part {
+                    Component::Normal(_) => fs::symlink_metadata(&at)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(true),
+                    _ => true,
+                };
+                linked.insert(at.clone(), link);
+                link
+            }
+        };
+        if link {
+            return true;
+        }
+    }
+    false
+}
+
+/// Each of `dirs` on a file system that neither the output nor a folder
+/// before it is on: the folders reached through a link, or every folder
+/// when the mount table can't be read. `every` takes the output's own file
+/// system for another one, for the tests.
+fn on_other_devices<'a>(
+    out: &Path,
+    dirs: impl IntoIterator<Item = &'a Path>,
+    every: bool,
+) -> Vec<PathBuf> {
+    let mut found: Vec<&Path> = Vec::new();
+    for dir in dirs {
+        let seen = (!every && fsutil::same_filesystem(dir, out))
+            || found.iter().any(|d| fsutil::same_filesystem(dir, d));
+        if !seen {
+            found.push(dir);
+        }
+    }
+    found.into_iter().map(Path::to_path_buf).collect()
+}
+
+/// Folders, relative to the output and separated as in `PATH`, that a
+/// debug build takes for mount points of other file systems, so the tests
+/// see which flushes run.
+fn test_mounts_below() -> Vec<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return Vec::new();
+    }
+    std::env::var_os("HATCHZIP_MOUNT_BELOW")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default()
+}
+
+/// The `syncfs` of a file system below the output that the batch wrote to.
+/// A debug build can be told to fail it, so the tests see it run.
+fn sync_other_filesystem(dir: &Path) -> Result<()> {
+    if test_knob("HATCHZIP_FAIL_OTHER_FS_SYNC").is_some() {
+        bail!("simulated flush failure of {}", dir.display());
+    }
+    if !test_mounts_below().is_empty() {
+        eprintln!("flushing the file system at {}", dir.display());
+    }
+    platform::sync_batch(dir)
+        .with_context(|| format!("flushing extracted files in {}", dir.display()))
 }
 
 fn make_link(link: &Link, out: &Path) -> Result<()> {
@@ -6044,11 +6283,11 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                 let mut file = create_part(&part)?;
                 let copied = fs::File::open(&target)
                     .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
-                    // Linux flushes the copy with its folder's `syncfs`.
-                    .and_then(|()| match platform::SYNC_EACH_FILE {
-                        true => file.sync_all(),
-                        false => Ok(()),
-                    });
+                    // Flushed before it has the name, even on Linux: the
+                    // `syncfs` of the output does not reach a copy on
+                    // another mount below it, which is where a hard link
+                    // fails with `EXDEV`.
+                    .and_then(|()| platform::flush_link_copy(&file));
                 drop(file);
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
@@ -6771,7 +7010,7 @@ fn is_interrupt(e: &anyhow::Error) -> bool {
 /// bytes it came from are gone. A symlink cannot point at an empty path or
 /// one with a NUL byte in it on any system that has them, nor at one longer
 /// than the system's own limit ([`platform::MAX_LINK_TARGET`]).
-fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
+pub(crate) fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
     let target = String::from_utf8(link.unwrap_or_default())
         .map_err(|_| anyhow!("the link target is not valid UTF-8"))?;
     if target.is_empty() {
@@ -6906,7 +7145,7 @@ fn flush_created_folders(created: &[PathBuf]) -> Result<()> {
 }
 
 /// Settings only the test suite uses. Release builds ignore them.
-fn test_knob(name: &str) -> Option<u32> {
+pub(crate) fn test_knob(name: &str) -> Option<u32> {
     if !cfg!(debug_assertions) {
         return None;
     }
@@ -7610,6 +7849,60 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.to_string().contains("no longer a file"), "{err}");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// A folder written through a symbolic link already in the output is
+    /// flushed on its own, even with nothing mounted below the output: it
+    /// can be on any file system. Folders beside it are not.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_reached_through_a_link_is_flushed_on_its_own() {
+        let out = scratch("sync-through-link");
+        let elsewhere = scratch("sync-through-link-target");
+        fs::create_dir_all(elsewhere.join("deep")).unwrap();
+        fs::create_dir_all(out.join("game/many")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, out.join("game/data")).unwrap();
+        let (data, deep, many) = (
+            out.join("game/data"),
+            out.join("game/data/deep"),
+            out.join("game/many"),
+        );
+        let dirs = [data.as_path(), deep.as_path(), many.as_path()];
+        // On the output's file system, as in the test: nothing more to do.
+        assert!(other_filesystems(&out, dirs, Some(Vec::new()), false).is_empty());
+        // Taken for another one: the first folder there stands for both.
+        assert_eq!(
+            other_filesystems(&out, dirs, Some(Vec::new()), true),
+            vec![data.clone()]
+        );
+        // The same without the mount table.
+        assert_eq!(other_filesystems(&out, dirs, None, true), [data]);
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    /// A folder goes with the innermost mount it is in, by whole names.
+    #[test]
+    fn a_folder_goes_with_the_innermost_mount_it_is_in() {
+        let out = scratch("sync-mounts");
+        for d in ["a/data/x", "a/database", "b"] {
+            fs::create_dir_all(out.join(d)).unwrap();
+        }
+        let (a, data) = (out.join("a"), out.join("a/data"));
+        let mounts = Some(vec![a.clone(), data.clone()]);
+        let x = out.join("a/data/x");
+        let database = out.join("a/database");
+        let b = out.join("b");
+        let only = |dirs: &[&Path]| {
+            let mut got = other_filesystems(&out, dirs.iter().copied(), mounts.clone(), false);
+            got.sort();
+            got
+        };
+        assert_eq!(only(&[&x]), vec![data.clone()]);
+        assert_eq!(only(&[&database]), vec![a.clone()]);
+        assert!(only(&[&b]).is_empty());
+        assert_eq!(only(&[&x, &database, &b, &data]), [a, data]);
         fs::remove_dir_all(&out).unwrap();
     }
 

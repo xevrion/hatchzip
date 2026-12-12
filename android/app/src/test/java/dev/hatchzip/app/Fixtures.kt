@@ -27,6 +27,8 @@ class TestGrants(vararg held: String) : Grants {
     override fun keepOnly(uris: Set<String>) {
         held.retainAll(uris)
     }
+
+    override fun holds(uri: String): Boolean = uri in held
 }
 
 /** Opens documents as numbered descriptors; a grant taken is added to [grants]. */
@@ -40,6 +42,12 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
         val taken = if (takeGrant && uri !in grants.held) GRANT_READ_WRITE else 0
         if (takeGrant) grants.held += uri
         return PickedArchive(fd, uri, uri.substringAfterLast('/'), continuing, taken)
+    }
+
+    override fun openReadOnly(uri: String): PickedArchive {
+        val fd = nextFd++
+        descriptors.sizes[fd] = 100 * MB
+        return PickedArchive(fd, uri, uri.substringAfterLast('/'), grantModesTaken = 0, sharedReadOnly = true)
     }
 
     override fun discard(picked: PickedArchive) {

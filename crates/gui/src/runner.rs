@@ -348,10 +348,14 @@ impl Runner {
         if !self.running() {
             return true;
         }
-        let writing =
-            self.task.borrow().as_ref().is_some_and(|t| {
-                matches!(t.view.phase, crate::Phase::Working | crate::Phase::Pausing)
-            });
+        // A wait for space ends through a pause too, so the window can say
+        // the progress is saved before it closes.
+        let writing = self.task.borrow().as_ref().is_some_and(|t| {
+            matches!(
+                t.view.phase,
+                crate::Phase::Working | crate::Phase::Pausing | crate::Phase::WaitingSpace
+            )
+        });
         if !writing {
             // Checking and testing write nothing, or nothing a rerun doesn't
             // already recover from, so cutting them short is safe.

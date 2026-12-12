@@ -1,0 +1,146 @@
+package dev.hatchzip.app
+
+import dev.hatchzip.app.ui.OpenFailed
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+
+/** How an archive another app hands over is opened: in place where it can be, kept otherwise, never copied. */
+class IncomingTest {
+    private val downloads = "content://com.android.providers.downloads.documents/document/msf%3A42"
+    private val chat = "content://com.example.chat.files/attachments/7/photos.zip"
+
+    /** Opens like [TestDocumentOpener], with a provider that may refuse a writable grant. */
+    private class Opener(private val writable: Boolean, private val name: String = "photos.zip") : DocumentOpener {
+        private val grants = TestGrants()
+        private val inner = TestDocumentOpener(grants, TestDescriptors())
+        val calls = mutableListOf<String>()
+        val discarded get() = inner.discarded
+
+        override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+            calls += "rw"
+            if (!writable) throw IllegalStateException("no persistable grant")
+            return inner.open(uri, takeGrant, continuing).copy(displayName = name)
+        }
+
+        override fun openReadOnly(uri: String): PickedArchive {
+            calls += "r"
+            return inner.openReadOnly(uri).copy(displayName = name)
+        }
+
+        override fun discard(picked: PickedArchive) = inner.discard(picked)
+
+        override fun deleteIfEmptied(uri: String, inode: Long) = inner.deleteIfEmptied(uri, inode)
+    }
+
+    @Test
+    fun viewOfAWritableSystemDocumentIsOpenedLikeAPickedOne() {
+        val uri = Incoming.uri(Incoming.VIEW, downloads, null)!!
+        val opener = Opener(writable = true)
+        val picked = Incoming.open(uri, "application/zip", opener)
+        assertEquals(listOf("rw"), opener.calls)
+        assertEquals(GRANT_READ_WRITE, picked.grantModesTaken)
+        assertFalse(picked.sharedReadOnly)
+    }
+
+    @Test
+    fun viewOfAReadOnlyDocumentIsKept() {
+        // A system document whose grant can't be made writable falls back to kept.
+        val system = Opener(writable = false)
+        val kept = Incoming.open(downloads, "application/zip", system)
+        assertEquals(listOf("rw", "r"), system.calls)
+        assertTrue(kept.sharedReadOnly)
+        assertEquals(0, kept.grantModesTaken)
+        // Another app's URI is never tried for writing.
+        val other = Opener(writable = true)
+        val shared = Incoming.open(Incoming.uri(Incoming.VIEW, chat, null)!!, null, other)
+        assertEquals(listOf("r"), other.calls)
+        assertTrue(shared.sharedReadOnly)
+        assertFalse(shared.onPrimaryStorage)
+    }
+
+    @Test
+    fun sendHandsOverItsStream() {
+        assertEquals(chat, Incoming.uri(Incoming.SEND, null, chat))
+        // SEND's data is not what it shares, and file:// needs a permission the app doesn't ask for.
+        assertNull(Incoming.uri(Incoming.SEND, chat, null))
+        assertNull(Incoming.uri(Incoming.VIEW, "file:///sdcard/Download/a.zip", null))
+        assertNull(Incoming.uri("android.intent.action.MAIN", chat, chat))
+        // A file:// URI is said, not dropped silently; nothing handed over says nothing.
+        assertEquals(R.string.share_file_path, Incoming.refusal(Incoming.VIEW, "file:///sdcard/Download/a.zip", null))
+        assertEquals(R.string.share_unreadable, Incoming.refusal(Incoming.SEND, null, "http://example.com/a.zip"))
+        assertNull(Incoming.refusal(Incoming.VIEW, chat, null))
+        assertNull(Incoming.refusal("android.intent.action.MAIN", null, null))
+        val opener = Opener(writable = true, name = "backup.tar.zst")
+        val picked = Incoming.open(Incoming.uri(Incoming.SEND, null, chat)!!, "application/zstd", opener)
+        assertTrue(picked.sharedReadOnly)
+    }
+
+    @Test
+    fun anUnsupportedTypeIsRefusedAndClosed() {
+        val opener = Opener(writable = true, name = "notes.pdf")
+        try {
+            Incoming.open(downloads, "application/octet-stream", opener)
+            fail("a PDF was taken for an archive")
+        } catch (e: OpenFailed) {
+            assertEquals(R.string.open_not_archive, e.text)
+            assertEquals(listOf("notes.pdf"), e.args)
+        }
+        // The descriptor and the grant the open took are given back.
+        assertEquals(1, opener.discarded.size)
+    }
+
+    @Test
+    fun namesAndTypes() {
+        listOf("a.zip", "A.ZIP", "a.7z", "a.tar", "a.tar.gz", "a.tgz", "a.tar.bz2", "a.tbz2", "a.tar.xz", "a.txz", "a.tar.zst", "a.tzst")
+            .forEach { assertTrue(it, Incoming.supported(it, null)) }
+        listOf("a.gz", "a.rar", "a.apk", "a.zst").forEach { assertFalse(it, Incoming.supported(it, "application/octet-stream")) }
+        // No name to go by: the type decides, but only a type that names an archive by itself.
+        assertTrue(Incoming.supported("download", "application/zip"))
+        assertFalse(Incoming.supported("download", "application/gzip"))
+        assertFalse(Incoming.supported("notes.pdf", "application/zip"))
+        assertTrue(Incoming.isSystemDocument("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fa.zip"))
+        assertFalse(Incoming.isSystemDocument("content://com.android.providers.downloads.documents/tree/downloads"))
+        assertFalse(Incoming.isSystemDocument(chat))
+    }
+
+    /**
+     * What "Open with" offers HatchZip for is what [Incoming.supported]
+     * takes: an entry in one list only either refuses a file Android just
+     * offered, or never offers one HatchZip extracts.
+     */
+    @Test
+    fun manifestOffersWhatIsTaken() {
+        val android = "http://schemas.android.com/apk/res/android"
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val filters = doc.getElementsByTagName("intent-filter").let { list -> (0 until list.length).map { list.item(it) as Element } }
+            .filter { f -> f.children("action").any { it.getAttributeNS(android, "name") == Incoming.VIEW } }
+        val data = filters.flatMap { it.children("data") }
+        val types = data.mapNotNull { it.getAttributeNS(android, "mimeType").ifEmpty { null } }
+            // The by-name filter's type: every provider that doesn't know the file says it.
+            .filter { it != "application/octet-stream" }
+        assertEquals(types.size, types.toSet().size)
+        assertEquals(Incoming.TYPES + Incoming.STREAM_TYPES, types.toSet())
+        assertTrue(Incoming.TYPES.intersect(Incoming.STREAM_TYPES).isEmpty())
+
+        // PatternMatcher's .* stops at the first '.', so each name comes with
+        // up to two more dots in front of it. It is also case-sensitive, so each
+        // name is listed in lower and upper case.
+        val patterns = data.mapNotNull { it.getAttributeNS(android, "pathPattern").ifEmpty { null } }
+        val expected = (Incoming.SUFFIXES + Incoming.SUFFIXES.map { it.uppercase() }).flatMap { suffix ->
+            val escaped = suffix.replace(".", "\\\\.")
+            listOf(".*", ".*\\\\..*", ".*\\\\..*\\\\..*").map { it + escaped }
+        }
+        assertEquals(expected.sorted(), patterns.sorted())
+    }
+
+    private fun Element.children(tag: String): List<Element> =
+        getElementsByTagName(tag).let { list -> (0 until list.length).map { list.item(it) as Element } }
+}

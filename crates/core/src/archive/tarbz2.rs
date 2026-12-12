@@ -39,7 +39,24 @@ const fn magic_pairs() -> [u64; 1024] {
 /// Trial decodes allowed per block before it is refused as damaged.
 const MAX_CANDIDATES: u32 = 64;
 
-const NO_STREAM: &str = "the file does not start with a bzip2 stream; the archive is damaged and was not changed. Download it again";
+/// The next step for a damaged or truncated stream. The bzip2 tool writes
+/// each block as soon as its CRC passes and tar extracts each entry as it
+/// arrives, so from an untouched copy that pipe keeps the entries before
+/// the damage. These errors don't say whether the archive was changed:
+/// opening it checks the whole stream and says so, but the same decoder
+/// also runs while it is extracted.
+const DAMAGED_NEXT: &str = "copy or download the archive again. From a copy HatchZip has \
+                            not extracted from, `bzip2 -dc ARCHIVE | tar -x` recovers the files \
+                            before the damage";
+
+/// An error about damage in the stream, with [`DAMAGED_NEXT`].
+macro_rules! damaged {
+    ($($arg:tt)*) => {
+        anyhow::anyhow!("{}. To get the files, {}", format_args!($($arg)*), DAMAGED_NEXT)
+    };
+}
+
+const NO_STREAM: &str = "the file does not start with a bzip2 stream; the archive is damaged";
 
 fn find_magic(bytes: &[u8], base: u64, from_bit: u64) -> Option<(u64, u64)> {
     let mut next = from_bit.max(base * 8);
@@ -404,7 +421,7 @@ impl<R: Read + Seek> Bzip2<R> {
         let none_yet = self.input.bit == 0;
         if self.input.bit == self.input.end * 8 {
             if none_yet {
-                bail!(NO_STREAM);
+                return Err(damaged!("{NO_STREAM}"));
             }
             return Ok(false);
         }
@@ -415,7 +432,7 @@ impl<R: Read + Seek> Bzip2<R> {
         let first = self.input.take(8)?;
         if first == 0 {
             if none_yet {
-                bail!(NO_STREAM);
+                return Err(damaged!("{NO_STREAM}"));
             }
             // Check zero padding a chunk at a time and drop each one, so a
             // long padded tail costs no more memory than one chunk.
@@ -425,26 +442,26 @@ impl<R: Read + Seek> Bzip2<R> {
                 self.input.discard_before(byte);
                 self.input.bit = (self.input.base + self.input.bytes.len() as u64) * 8;
                 if self.input.bytes.iter().any(|&b| b != 0) {
-                    bail!(
-                        "unexpected data follows the compressed data at byte {at}; the archive is damaged and was not changed. Download it again"
-                    );
+                    return Err(damaged!(
+                        "unexpected data follows the compressed data at byte {at}; the archive is damaged"
+                    ));
                 }
             }
             return Ok(false);
         }
         if first != u64::from(b'B') || self.input.take(16)? != 0x5a68 {
             if none_yet {
-                bail!(NO_STREAM);
+                return Err(damaged!("{NO_STREAM}"));
             }
-            bail!(
-                "unexpected data follows the compressed data at byte {at}; the archive is damaged and was not changed. Download it again"
-            );
+            return Err(damaged!(
+                "unexpected data follows the compressed data at byte {at}; the archive is damaged"
+            ));
         }
         let level = self.input.take(8)? as u8;
         if !(b'1'..=b'9').contains(&level) {
-            bail!(
-                "the bzip2 stream at byte {at} has an invalid level; the archive is damaged and was not changed. Download it again"
-            );
+            return Err(damaged!(
+                "the bzip2 stream at byte {at} has an invalid level; the archive is damaged"
+            ));
         }
         self.point.level = level - b'0';
         self.point.crc = 0;
@@ -455,15 +472,15 @@ impl<R: Read + Seek> Bzip2<R> {
 
     fn trailer(&mut self) -> Result<()> {
         if self.input.take(32)? as u32 != self.point.crc {
-            bail!(
-                "the bzip2 stream is damaged (combined CRC mismatch); the archive is damaged and was not changed. Download it again"
-            );
+            return Err(damaged!(
+                "the bzip2 stream is damaged (combined CRC mismatch); the archive is damaged"
+            ));
         }
         let pad = (8 - self.input.bit % 8) % 8;
         if self.input.take(pad as usize)? != 0 {
-            bail!(
-                "the bzip2 stream has nonzero padding; the archive is damaged and was not changed. Download it again"
-            );
+            return Err(damaged!(
+                "the bzip2 stream has nonzero padding; the archive is damaged"
+            ));
         }
         self.point.bit = self.input.bit;
         self.point.stream_start = true;
@@ -481,10 +498,12 @@ impl<R: Read + Seek> Bzip2<R> {
         match self.input.take(48)? {
             END => return self.trailer(),
             BLOCK => {}
-            _ => bail!(
-                "the bzip2 block at bit {} has a damaged header; the archive is damaged and was not changed. Download it again",
-                self.point.bit
-            ),
+            _ => {
+                return Err(damaged!(
+                    "the bzip2 block at bit {} has a damaged header; the archive is damaged",
+                    self.point.bit
+                ));
+            }
         }
         let crc = self.input.take(32)? as u32;
         let start = self.point.bit;
@@ -515,9 +534,9 @@ impl<R: Read + Seek> Bzip2<R> {
                 next = candidate + 1;
                 tries += 1;
                 if tries > MAX_CANDIDATES {
-                    bail!(
-                        "the bzip2 block at bit {start} holds more than {MAX_CANDIDATES} false block signatures; the archive is damaged and was not changed. Download it again"
-                    );
+                    return Err(damaged!(
+                        "the bzip2 block at bit {start} holds more than {MAX_CANDIDATES} false block signatures; the archive is damaged"
+                    ));
                 }
                 let offset = (start / 8 - self.input.base) as usize;
                 if decode_block(
@@ -542,9 +561,10 @@ impl<R: Read + Seek> Bzip2<R> {
             }
             byte = stop;
             if byte > limit {
-                bail!(
-                    "the bzip2 block is damaged, or larger than any bzip2 compressor writes (no CRC-checked boundary); the archive was not changed. Download it again, or recompress it with bzip2"
-                );
+                return Err(damaged!(
+                    "the bzip2 block is damaged, or larger than any bzip2 compressor writes (no \
+                     CRC-checked boundary). If it is not damaged, recompress it with bzip2"
+                ));
             }
             // A signature in the final 47 bits may finish in the next chunk.
             next = next.max(stop * 8 - 47);
@@ -646,9 +666,9 @@ impl<R: Read + Seek> Bits<R> {
             let offset = self.base + self.bytes.len() as u64;
             let n = (self.end.saturating_sub(offset)).min(1 << 20) as usize;
             if n == 0 {
-                bail!(
-                    "the bzip2 data ends early or is damaged (no CRC-checked boundary); the archive was not changed. Download it again"
-                );
+                return Err(damaged!(
+                    "the bzip2 data ends early or is damaged (no CRC-checked boundary)"
+                ));
             }
             let start = self.bytes.len();
             self.bytes.resize(start + n, 0);
@@ -661,9 +681,9 @@ impl<R: Read + Seek> Bits<R> {
 
     fn take(&mut self, n: usize) -> Result<u64> {
         if n as u64 > (self.end * 8).saturating_sub(self.bit) {
-            bail!(
-                "the bzip2 data ends early or is damaged (no CRC-checked boundary); the archive was not changed. Download it again"
-            );
+            return Err(damaged!(
+                "the bzip2 data ends early or is damaged (no CRC-checked boundary)"
+            ));
         }
         let mut value = 0;
         let mut left = n;
@@ -958,5 +978,38 @@ mod tests {
         point.crc ^= 1;
         let err = decode(&mut decoder(&bytes, &point), 65536).unwrap_err();
         assert!(format!("{err:#}").contains("combined CRC mismatch"));
+    }
+
+    #[test]
+    fn damage_names_the_bzip2_pipe_as_the_next_step() {
+        let mut bytes = fixture("level1.tar.bz2");
+        bytes.truncate(bytes.len() / 2);
+        let err = format!(
+            "{:#}",
+            decode(&mut decoder(&bytes, &BzPoint::start()), 65536).unwrap_err()
+        );
+        assert!(err.contains("ends early"), "got: {err}");
+        assert!(
+            err.contains("copy or download the archive again"),
+            "got: {err}"
+        );
+        assert!(err.contains("`bzip2 -dc ARCHIVE | tar -x`"), "got: {err}");
+        assert!(!err.contains("Download it again"), "got: {err}");
+    }
+
+    #[test]
+    fn a_bare_bzip2_file_is_not_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notar.bz2");
+        let bytes = fixture("not-tar.bz2");
+        std::fs::write(&path, &bytes).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let err = match super::super::open(&storage, None, None, None) {
+            Ok(_) => panic!("a plain bzip2 file opened as an archive"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(err.contains("does not contain a tar archive"), "got: {err}");
+        drop(storage);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file was changed");
     }
 }

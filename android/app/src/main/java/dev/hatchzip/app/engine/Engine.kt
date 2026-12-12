@@ -34,17 +34,32 @@ interface Engine {
      * An encrypted archive answers [ErrorKind.PasswordNeeded] without a
      * [password] and [ErrorKind.WrongPassword] with one that doesn't open it;
      * the plan proves the password, so a wrong one is caught here.
+     * [otherVolume]: the person chose a folder on another storage volume
+     * than the archive's (StorageVolume), where the archive is kept.
      */
-    fun plan(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<SpacePlan>
+    fun plan(
+        archive: ArchiveHandle,
+        outputDir: String,
+        password: String? = null,
+        otherVolume: Boolean = false,
+    ): EngineResult<SpacePlan>
 
     /**
      * Starts extracting in place into [outputDir] on the engine's own thread,
      * or continues an unfinished run, which keeps the folder it started in.
      * [password] is proved again before anything is written. The engine
      * never writes it down, so continuing a run after the app was killed
-     * needs it again.
+     * needs it again. [outputTreeUri] is the grant on a folder the person
+     * chose for the output, recorded with the run until it ends; null for
+     * the default folder in Download. [otherVolume] as for [plan].
      */
-    fun start(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<RunId>
+    fun start(
+        archive: ArchiveHandle,
+        outputDir: String,
+        password: String? = null,
+        outputTreeUri: String? = null,
+        otherVolume: Boolean = false,
+    ): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */
     fun progress(run: RunId): Progress
@@ -70,7 +85,29 @@ interface Engine {
 
     /** Closes the archive's descriptor and frees what the engine holds for it. */
     fun release(archive: ArchiveHandle)
+
+    /**
+     * The volumes of the split set [picked] belongs to, first to last, among
+     * [names], the files in its folder; null for a whole archive. A missing
+     * volume is refused with a message naming it.
+     */
+    fun volumeNames(picked: String, names: List<String>): EngineResult<List<String>?> = EngineResult.Ok(null)
+
+    /**
+     * [open] for a split set found through the folder grant [treeUri]: every
+     * volume, first to last, each descriptor owned by the engine from here on.
+     * A volume found gone has fd -1, which only a run that already emptied it
+     * accepts.
+     */
+    fun openSet(parts: List<SetPart>, treeUri: String, onPrimaryStorage: Boolean = false): EngineResult<OpenedArchive> =
+        EngineResult.Err(EngineError(ErrorKind.Internal, "split archives are not supported by this engine"))
 }
+
+/** A volume of a split set: its descriptor (-1 when gone), document and name. */
+data class SetPart(val fd: Int, val uri: String, val name: String)
+
+/** A volume after the first that a run emptied, deleted by the app while it is still that file. */
+data class EmptiedPart(val uri: String, val inode: Long)
 
 @JvmInline
 value class ArchiveHandle(val id: Long)
@@ -140,6 +177,12 @@ data class SpacePlan(
     val archiveKeptWhole: Boolean = false,
     /** The first names Android refuses; when not empty, nothing can be extracted. */
     val refusedNames: List<String> = emptyList(),
+    /**
+     * The output folder is on another volume than the archive (an SD card),
+     * where cutting the archive frees nothing: it is kept, and the space
+     * needed is for every file.
+     */
+    val keptForOtherVolume: Boolean = false,
 ) {
     val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
 
@@ -169,6 +212,8 @@ data class Progress(
      * tells it from another file closely enough to delete it.
      */
     val archiveLeft: Boolean = false,
+    /** For a split set extracted in place, the volumes after the first the run has emptied so far. */
+    val partsEmptied: List<EmptiedPart> = emptyList(),
 ) {
     val fraction: Float
         get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
@@ -192,7 +237,18 @@ data class UnfinishedRun(
     val started: Boolean = true,
     /** The run was to cut its archive, so it can't be given up without asking, and a finished one may have left an empty document. */
     val inPlace: Boolean = false,
-)
+    /** For a split set, the folder grant its volumes are found through again, and every volume's name. */
+    val treeUri: String? = null,
+    val partNames: List<String> = emptyList(),
+    /** The grant on the output folder the person chose; null for the default one. */
+    val outputTreeUri: String? = null,
+) {
+    /** The persisted grant this run holds: the folder's for a split set. */
+    val grantUri: String get() = treeUri ?: documentUri
+
+    /** Every persisted grant this run holds: the archive's, and the output folder's if one was chosen. */
+    val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
+}
 
 /** How [Engine.restore] ended. */
 enum class Restored {

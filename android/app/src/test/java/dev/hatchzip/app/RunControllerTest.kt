@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,10 +47,13 @@ class RunControllerTest {
     ) : Engine {
         val calls = mutableListOf<String>()
 
+        /** Runs the bridge no longer records: finished, forgotten or restored. */
+        private val ended = mutableSetOf<RunId>()
+
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
             EngineResult.Ok(OpenedArchive(ArchiveHandle(1), displayName, 10))
-        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> = error("unused")
-        override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> = error("unused")
+        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> = error("unused")
+        override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> = error("unused")
         override fun progress(run: RunId) = Progress(
             RunState.Finished, 10, 10, 1, 1, if (emptied || left) 10 else 0,
             archiveEmptied = emptied, archiveInode = if (emptied) INODE else 0, archiveLeft = left,
@@ -57,15 +61,18 @@ class RunControllerTest {
         override fun cancel(run: RunId) = Unit
         override fun finish(run: RunId): EngineResult<Unit> {
             calls += "finish ${run.id}"
+            ended += run
             return EngineResult.Ok(Unit)
         }
-        override fun listRuns(): List<UnfinishedRun> = listed.filter { r -> "finish ${r.run.id}" !in calls }
+        override fun listRuns(): List<UnfinishedRun> = listed.filter { it.run !in ended }
         override fun restore(run: RunId): EngineResult<Restored> {
             calls += "restore ${run.id}"
+            ended += run
             return EngineResult.Ok(Restored.Forgotten)
         }
         override fun forget(run: RunId): EngineResult<Unit> {
             calls += "forget ${run.id}"
+            ended += run
             return EngineResult.Ok(Unit)
         }
         override fun release(archive: ArchiveHandle) {
@@ -93,6 +100,29 @@ class RunControllerTest {
             advanceUntilIdle()
         }
         return deleted to runs
+    }
+
+    @Test
+    fun aFolderGrantAnotherRunStillHoldsIsKept() {
+        val tree = "content://tree/Game"
+        val other = UnfinishedRun(
+            RunId("o"), "other.7z.001", "$tree/document/other.7z.001", "/out/other", 5, 10,
+            inPlace = true, treeUri = tree, partNames = listOf("other.7z.001", "other.7z.002"),
+        )
+        val set = run.copy(uri = "$tree/document/a.7z.001", grantUri = tree)
+        fun settle(engine: Finished): TestGrants {
+            val grants = TestGrants(tree)
+            val dispatcher = StandardTestDispatcher()
+            runTest(dispatcher) {
+                RunController(engine, grants, dispatcher, this).adopt(set)
+                advanceUntilIdle()
+            }
+            return grants
+        }
+        // Two sets in one folder share its grant: the one still paused keeps it.
+        assertEquals(setOf(tree), settle(Finished(listed = listOf(other))).held)
+        // Once no run names the folder, its grant goes.
+        assertTrue(settle(Finished()).held.isEmpty())
     }
 
     @Test
@@ -156,6 +186,12 @@ class RunControllerTest {
             return PickedArchive(7, uri, "a.zip", continuing, 0)
         }
 
+        override fun openReadOnly(uri: String): PickedArchive {
+            failure?.let { throw it }
+            opened += "r $uri"
+            return PickedArchive(8, uri, "a.zip", grantModesTaken = 0, sharedReadOnly = true)
+        }
+
         override fun discard(picked: PickedArchive) = Unit
 
         override fun deleteIfEmptied(uri: String, inode: Long): Deletion = error("not after a restart")
@@ -174,6 +210,8 @@ class RunControllerTest {
             store.clear()
         } finally {
             Dispatchers.resetMain()
+            // A pick the test took holds its grant in this process-wide map.
+            GrantsInUse.clear()
         }
     }
 
@@ -280,13 +318,82 @@ class RunControllerTest {
     fun aKeptRunWhoseDocumentIsAnotherFileIsDroppedWithoutAsking() {
         val engine = Unopenable(listOf(kept))
         val grants = TestGrants(kept.documentUri)
-        home(engine, grants, Opener()) { home ->
+        val documents = Opener()
+        home(engine, grants, documents) { home ->
             home.restore(kept)
             advanceUntilIdle()
             assertNull(home.state.value.forgetting)
-            assertTrue("forget k" in engine.calls)
+            // A kept archive has nothing to rebuild: its progress is dropped
+            // without opening the document at all.
+            assertTrue("restore k" in engine.calls)
+            assertTrue(documents.opened.isEmpty())
             assertTrue(kept.documentUri !in grants.held)
         }
+    }
+
+    /**
+     * A kept run from a document another app shared: its one-time read
+     * grant is gone after the app was stopped (SecurityException, not
+     * FileNotFoundException). Restore drops it without opening anything, and
+     * Continue, which opens it read only, drops it with a message instead
+     * of leaving it stuck.
+     */
+    @Test
+    fun aKeptRunWhoseSharedGrantIsGoneIsDroppedNotStuck() {
+        val denied = IllegalStateException("The archive could not be opened.", SecurityException("no grant"))
+        val engine = Finished(listed = listOf(kept))
+        home(engine, TestGrants(), Opener(denied)) { home ->
+            home.restore(kept)
+            advanceUntilIdle()
+            assertTrue("restore k" in engine.calls)
+            assertNull(home.state.value.forgetting)
+        }
+        val again = Finished(listed = listOf(kept))
+        home(again, TestGrants(), Opener(denied)) { home ->
+            home.continueRun(kept)
+            advanceUntilIdle()
+            assertTrue("forget k" in again.calls)
+            assertNull(home.state.value.opened)
+            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip", kept.outputDir)), home.state.value.message)
+        }
+    }
+
+    /** Continue opens a kept run's document read only, an in-place run's read and write. */
+    @Test
+    fun continueOpensAKeptRunReadOnly() {
+        val documents = Opener()
+        home(Finished(listed = listOf(kept, cut)), TestGrants(), documents) { home ->
+            home.continueRun(kept)
+            advanceUntilIdle()
+            val picked = checkNotNull(home.takeOpened())
+            assertTrue(picked.continuing)
+            assertFalse(picked.sharedReadOnly)
+            home.continueRun(cut)
+            advanceUntilIdle()
+            assertEquals(listOf("r ${kept.documentUri}", cut.documentUri), documents.opened)
+        }
+    }
+
+    @Test
+    fun aFolderGrantAPickOrAWatchedRunUsesIsKept() {
+        val tree = "content://tree/Game"
+        val finished = UnfinishedRun(
+            RunId("f"), "a.7z.001", "$tree/document/a.7z.001", "/out/a", 0, 0,
+            finished = true, inPlace = true, treeUri = tree, partNames = listOf("a.7z.001", "a.7z.002"),
+        )
+        // Set B in the same folder is on the Check screen, or running: the
+        // engine lists neither, but its grant is in use.
+        GrantsInUse.hold(tree)
+        try {
+            val grants = TestGrants(tree)
+            home(Finished(listed = listOf(finished)), grants, Opener()) { }
+            assertEquals(setOf(tree), grants.held)
+        } finally {
+            GrantsInUse.letGo(tree)
+        }
+        val grants = TestGrants(tree)
+        home(Finished(listed = listOf(finished)), grants, Opener()) { }
+        assertTrue(grants.held.isEmpty())
     }
 
     @Test

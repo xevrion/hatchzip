@@ -179,6 +179,30 @@ fn damage_exits_with_4() {
 }
 
 #[test]
+fn a_tar_cut_inside_a_header_exits_with_4() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("a.txt".to_string(), vec![b'a'; 100])]);
+    // The folder's header, then 100 bytes into the file's.
+    let bytes = tar_bytes_of(&files)[..512 + 100].to_vec();
+    let archive = tmp.path().join("cut.tar");
+    fs::write(&archive, &bytes).unwrap();
+    let a = archive.to_str().unwrap();
+
+    let test = hatchzip(&["test", a], &[]);
+    let said = String::from_utf8_lossy(&test.stderr);
+    assert_eq!(test.status.code(), Some(4), "{said}");
+    assert!(said.contains("ends inside an entry's header"), "{said}");
+    let run = hatchzip(&["x", a, "--keep-free", "0", "-y"], &[]);
+    assert_eq!(
+        run.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}
+
+#[test]
 fn quiet_prints_nothing_on_success() {
     let tmp = TempDir::new().unwrap();
     let (archive, files) = small_zip(tmp.path());

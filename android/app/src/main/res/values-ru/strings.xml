@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">ru</string>
     <string name="home_intro">Извлекайте архив на месте: он уменьшается по мере извлечения файлов, поэтому место нужно только для файлов.</string>
     <string name="home_pick">Выбрать архив</string>
     <string name="home_about">О программе</string>
@@ -18,6 +19,13 @@
     <string name="check_refused_names">Android не допускает эти имена, поэтому ничего не изменено:</string>
     <string name="check_solid_block">Один большой блок этого архива можно освободить только после его полного извлечения.</string>
     <string name="check_kept_whole">Этот архив остаётся целым до конца.</string>
+    <string name="check_kept_shared">Приложение, которое поделилось этим архивом, разрешает HatchZip только читать его, поэтому архив сохраняется.</string>
+    <string name="check_choose_folder">Выбрать другую папку</string>
+    <string name="check_default_folder">Использовать Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip не может создавать файлы в этой папке, поэтому папка назначения не изменилась. Выберите папку на этом телефоне или его SD-карте, например внутри Download или Documents.</string>
+    <string name="check_kept_other_volume">Папка назначения находится на другом накопителе, чем архив, и обрезка архива там ничего не освободит. Поэтому архив сохраняется, а нужно место для всех файлов.</string>
+    <string name="check_output_grant_lost">У HatchZip больше нет доступа к папке, в которую идёт это извлечение. Выберите эту папку снова, чтобы продолжить, или вернитесь назад и восстановите архив.</string>
+    <string name="check_choose_that_folder">Это извлечение идёт в %1$s. Выберите эту папку, чтобы продолжить.</string>
     <string name="action_extract">Извлечь</string>
     <string name="check_fits">Места хватает</string>
     <string name="check_needs_more">Нужно ещё %1$s</string>
@@ -58,4 +66,9 @@
     <string name="about_rust">Крейты Rust</string>
     <string name="about_android_libs">Библиотеки Android и Kotlin</string>
     <string name="about_license_texts">Тексты лицензий</string>
+
+    <string name="split_folder_title">%1$s является одним томом архива</string>
+    <string name="split_folder_text">Выберите папку, в которой лежат все его тома. HatchZip открывает их через эту папку, извлекает на месте и удаляет каждый том, как только он опустеет. Доступ к папке возвращается, когда извлечение закончится.</string>
+    <string name="split_folder_choose">Выбрать папку</string>
+    <string name="split_folder_cancel">Отмена</string>
 </resources>

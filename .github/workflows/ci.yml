@@ -27,8 +27,11 @@ permissions:
   contents: read
 
 # A new push to a pull request makes the running checks for the old one moot.
-# On main every commit finishes, so a failure points at the commit that
-# caused it and the caches get saved.
+# On main a run is never cancelled once it starts, so a failure points at the
+# commit that caused it and the caches get saved. GitHub keeps only one run
+# waiting per group, though: during a burst of merges a newer commit replaces
+# the one waiting, so the newest commit on main always gets a full run and
+# the commits in between may get none.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -51,8 +54,14 @@ jobs:
   # windows  the core, the CLI, platform code and the build setup; the
   #          Windows tests are the slowest, and a GUI or docs change rarely
   #          behaves differently there.
-  # macos    the macOS and shared Unix platform code, Cargo.lock and the
-  #          toolchain; everything else waits for main and the nightly run.
+  # macos    the macOS, shared Unix and shared platform code (each crate's
+  #          platform/mod.rs), the Finder quick action, the shell
+  #          registration tests, the GUI's build script and manifest,
+  #          Cargo.lock and the toolchain; everything else waits for main
+  #          and the nightly run.
+  # core     the core, the workspace manifests and the toolchain: clippy on
+  #          the core alone without default features, so each 7z coder
+  #          feature still builds without the others.
   # site     the website's own check.
   #
   # Any workflow change, or the `full-ci` label, runs everything. The label
@@ -70,6 +79,7 @@ jobs:
       bridge: ${{ steps.diff.outputs.bridge }}
       deny: ${{ steps.diff.outputs.deny }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
+      core: ${{ steps.diff.outputs.core }}
       site: ${{ steps.diff.outputs.site }}
       tests: ${{ steps.diff.outputs.tests }}
     steps:
@@ -86,8 +96,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          all() { rust=true bridge=true deny=true fuzz=true windows=true macos=true site=true; }
-          rust=false bridge=false deny=false fuzz=false windows=false macos=false site=false
+          all() { rust=true bridge=true deny=true fuzz=true core=true windows=true macos=true site=true; }
+          rust=false bridge=false deny=false fuzz=false core=false windows=false macos=false site=false
           if [ "$EVENT" != pull_request ]; then
             all
           else
@@ -102,8 +112,9 @@ jobs:
             has '^crates/android/' && bridge=true
             has '^deny\.toml$' && deny=true
             has '^(crates/core/|fuzz/)' && fuzz=true
+            has '^(crates/core/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' && core=true
             has '^(crates/(core|cli|shell)/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
-            has '^(crates/core/src/platform/(macos|unix)\.rs|crates/(shell|gui)/src/platform/macos\.rs|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
+            has '^(crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
             has '^site/' && site=true
             has '^\.github/workflows/' && all
             labels=$(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name')
@@ -123,6 +134,7 @@ jobs:
             echo "bridge=$bridge"
             echo "deny=$deny"
             echo "fuzz=$fuzz"
+            echo "core=$core"
             echo "site=$site"
             echo "tests=[$tests]"
           } | tee -a "$GITHUB_OUTPUT"
@@ -153,6 +165,10 @@ jobs:
       # With and without RAR support, which compiles different code.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy --workspace --all-targets --locked --features rar -- -D warnings
+      # The core with none of its 7z coders, so a coder's code that only
+      # builds with another coder on shows up here.
+      - if: needs.changes.outputs.core == 'true'
+        run: cargo clippy -p hatchzip-core --no-default-features --all-targets --locked -- -D warnings
 
   # Truncation, free space checks and file renames all behave differently per
   # OS and filesystem, so main runs the tests on all three; a pull request

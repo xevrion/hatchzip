@@ -451,14 +451,15 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if error.is::<drag::NoSpace>() {
-            ui.global::<Messages>()
-                .invoke_task_heading(Phase::NoSpace, false, false, "".into())
-                .to_string()
+        if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            let messages = ui.global::<Messages>();
+            let text = messages.invoke_task_no_space(human(space.short()).into());
+            let detail =
+                messages.invoke_drag_no_space_where(space.folder.display().to_string().into());
+            app.notify_with_detail(&text, &detail, true);
         } else {
-            sentence(&format!("{error:#}"))
-        };
-        app.notify(&text, true);
+            app.notify(&sentence(&format!("{error:#}")), true);
+        }
     });
 }
 
@@ -608,7 +609,10 @@ pub fn build(
             let mut on = dirs.as_ref().is_ok_and(hatchzip_shell::is_registered);
             // Entries from before an update that added more: installers
             // re-register on Windows, but nothing does on macOS and Linux.
-            if !on && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated) {
+            if platform::REPAIRS_SHELL_MENU
+                && !on
+                && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated)
+            {
                 on = shell::register().is_ok();
             }
             post(move |app| {
@@ -1491,17 +1495,24 @@ impl App {
         if self.picking.get() {
             return;
         }
-        let Some(w) = self
+        // Extract asks from the main window when the saved folder is gone;
+        // the Settings window's Browse button asks from that window.
+        let settings_window = self
             .settings_window
             .borrow()
             .as_ref()
-            .map(|w| w.clone_strong())
-        else {
-            return;
+            .map(|w| w.clone_strong());
+        let mut dialog = match settings_window {
+            Some(w) => rfd::AsyncFileDialog::new()
+                .set_title(w.invoke_destination_title().as_str())
+                .set_parent(&w.window().window_handle()),
+            None => {
+                let ui = self.ui();
+                rfd::AsyncFileDialog::new()
+                    .set_title(ui.global::<Messages>().invoke_destination_title().as_str())
+                    .set_parent(&ui.window().window_handle())
+            }
         };
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title(w.invoke_destination_title().as_str())
-            .set_parent(&w.window().window_handle());
         if let Some(dir) = self.settings.borrow().destination_folder.as_ref() {
             dialog = dialog.set_directory(dir);
         }
@@ -1585,7 +1596,7 @@ impl App {
         };
         std::thread::spawn(move || {
             if std::fs::create_dir_all(&dir).is_ok() {
-                let _ = open::that_detached(&dir);
+                open_folder_or_parent(&dir);
             }
         });
     }
@@ -1747,7 +1758,7 @@ impl App {
             if let Some(file) = dialog.save_file().await {
                 with_app(|app| {
                     if app.packing.phase.get() == PackPhase::Idle {
-                        *app.packing.chosen.borrow_mut() = Some(file.path().to_path_buf());
+                        *app.packing.chosen.borrow_mut() = Some(zip_named(file.path()));
                         app.plan_pack();
                     }
                 });
@@ -2096,7 +2107,7 @@ impl App {
                 .and_then(|p| p.archive.parent().map(Path::to_path_buf)),
         };
         if let Some(folder) = folder {
-            let _ = open::that_detached(folder);
+            open_folder_or_parent(&folder);
         }
     }
 
@@ -2230,6 +2241,27 @@ impl App {
             return;
         };
         if self.wait_for_drop() {
+            return;
+        }
+        if asks_for_destination(
+            self.mode.get(),
+            self.output_chosen.get(),
+            &self.settings.borrow(),
+        ) {
+            let gone = self
+                .settings
+                .borrow()
+                .missing_folder()
+                .map(Path::to_path_buf);
+            if let Some(gone) = gone {
+                let text = self
+                    .ui()
+                    .global::<Messages>()
+                    .invoke_destination_missing(gone.display().to_string().into());
+                self.notify(&text, true);
+            }
+            // The output follows the folder picked; Extract then runs there.
+            self.pick_default_folder();
             return;
         }
         self.runner.clear_queue();
@@ -2716,7 +2748,7 @@ impl App {
     fn open_folder(&self) {
         let task = self.runner.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {
-            let _ = open::that_detached(out);
+            open_folder_or_parent(&out);
         }
     }
 
@@ -2824,6 +2856,28 @@ pub fn open_sponsor_page() {
     let _ = open::that_detached(page);
 }
 
+/// Opens `folder` in the file manager. Once the person has moved or deleted
+/// it, the nearest folder above it that still exists opens instead, so the
+/// click still lands somewhere. A failure is logged rather than dropped.
+pub(crate) fn open_folder_or_parent(folder: &Path) {
+    let Some(target) = nearest_existing(folder) else {
+        eprintln!(
+            "hatchzip-gui: could not open {}: neither it nor any folder above it exists",
+            folder.display()
+        );
+        return;
+    };
+    if let Err(e) = open::that_detached(target) {
+        eprintln!("hatchzip-gui: could not open {}: {e}", target.display());
+    }
+}
+
+/// `path` itself, or the closest ancestor of it that is a folder on disk.
+fn nearest_existing(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
 /// Shows `view` in the main window. File > Open has a property of its own:
 /// bound to `task.phase`, Windows' native menu bar was rebuilt on every
 /// progress tick, which made the whole window flash during a run (#123).
@@ -2833,4 +2887,101 @@ fn show_task(ui: &MainWindow, view: TaskView) {
         crate::Phase::Idle | crate::Phase::Done
     ));
     ui.set_task(view);
+}
+
+#[cfg(test)]
+mod open_folder_tests {
+    use super::nearest_existing;
+
+    #[test]
+    fn an_existing_folder_opens_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(nearest_existing(dir.path()), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_removed_folder_falls_back_to_the_nearest_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("out").join("nested");
+        assert_eq!(nearest_existing(&gone), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(nearest_existing(&file.join("out")), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_relative_path_with_nothing_on_disk_finds_nothing() {
+        let missing = std::path::Path::new("no-such-folder-hatchzip/out");
+        assert_eq!(nearest_existing(missing), None);
+    }
+}
+
+/// Whether Extract asks for the default folder again instead of starting:
+/// a fresh archive the person did not send elsewhere, whose saved folder is
+/// gone. Going next to the archive instead is not what they set up.
+fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) -> bool {
+    mode == Mode::Fresh && !output_chosen && settings.missing_folder().is_some()
+}
+
+/// Some save dialogs (GTK, the portal) do not add the filter's extension to
+/// a typed name, and pack only writes names ending in `.zip`.
+fn zip_named(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        return path.to_path_buf();
+    }
+    let mut named = path.as_os_str().to_owned();
+    named.push(".zip");
+    PathBuf::from(named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_typed_without_zip_gets_it() {
+        assert_eq!(zip_named(Path::new("/a/site")), Path::new("/a/site.zip"));
+        assert_eq!(
+            zip_named(Path::new("/a/site.7z")),
+            Path::new("/a/site.7z.zip")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.ZIP")),
+            Path::new("/a/site.ZIP")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.zip")),
+            Path::new("/a/site.zip")
+        );
+    }
+
+    #[test]
+    fn a_removed_default_folder_asks_before_extracting() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            destination: Destination::Folder,
+            destination_folder: Some(dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        assert!(!asks_for_destination(Mode::Fresh, false, &s));
+        drop(dir);
+        assert!(asks_for_destination(Mode::Fresh, false, &s));
+        // A folder picked for this archive, or a resume, goes where it says.
+        assert!(!asks_for_destination(Mode::Fresh, true, &s));
+        assert!(!asks_for_destination(Mode::Resume, false, &s));
+        // Nothing saved: next to the archive, as before.
+        assert!(!asks_for_destination(
+            Mode::Fresh,
+            false,
+            &Settings::default()
+        ));
+    }
 }

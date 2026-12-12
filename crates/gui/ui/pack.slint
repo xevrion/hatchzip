@@ -416,6 +416,29 @@ export component PackConfirm inherits Rectangle {
                 root.cancel();
                 return accept;
             }
+            // Tab stays inside the prompt, or it would reach the Back and
+            // Pack buttons behind the scrim. Remove and pack is a stop only
+            // once the name matches, as it is enabled only then.
+            if event.text == Key.Tab {
+                if typed.has-focus {
+                    cancel-button.focus();
+                } else if cancel-button.has-focus && root.matches {
+                    remove-button.focus();
+                } else {
+                    typed.focus();
+                }
+                return accept;
+            }
+            if event.text == Key.Backtab {
+                if cancel-button.has-focus {
+                    typed.focus();
+                } else if typed.has-focus && root.matches {
+                    remove-button.focus();
+                } else {
+                    cancel-button.focus();
+                }
+                return accept;
+            }
             reject
         }
 
@@ -463,13 +486,13 @@ export component PackConfirm inherits Rectangle {
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
-                    Button {
+                    cancel-button := Button {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    remove-button := Button {
                         text: @tr("Remove and pack");
                         primary: true;
                         enabled: root.matches;

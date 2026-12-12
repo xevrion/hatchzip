@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Mac 磁盘已满，ZIP 无法解压：原因与解决方法</title>
+<meta name="description" content="归档实用工具或 ditto 提示 No space left on device？Mac 必须同时容纳 ZIP 和解压出的文件。这里列出真实的提示信息、它留下的文件，以及仍然能解压的方法。">
+<link rel="canonical" href="https://hatchzip.dev/zh-archive-utility-not-enough-space.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/archive-utility-not-enough-space.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-archive-utility-not-enough-space.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/archive-utility-not-enough-space.html">
+<meta property="og:url" content="https://hatchzip.dev/zh-archive-utility-not-enough-space.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Mac 磁盘已满，ZIP 无法解压：原因与解决方法">
+<meta property="og:description" content="在 macOS 上解压 ZIP 时磁盘写满，ditto 会提示什么、留下什么，以及如何仍然完成解压，附在 50 MB 磁盘上的测试。">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip：解压超大压缩包，无需双倍磁盘空间。">
+<meta property="article:published_time" content="2026-12-12">
+<meta property="article:modified_time" content="2026-12-12">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"Mac 磁盘已满，ZIP 无法解压：原因与解决方法","description":"在 macOS 上解压 ZIP 时磁盘写满，ditto 会提示什么、留下什么，以及如何仍然完成解压，附在 50 MB 磁盘上的测试。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-12","dateModified":"2026-12-12","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-archive-utility-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"Mac 磁盘已满，ZIP 无法解压","item":"https://hatchzip.dev/zh-archive-utility-not-enough-space.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<a class="skip-link" href="#main">跳至主要内容</a>
+<div class="page">
+<aside class="side">
+<a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="网站">
+<ul>
+<li><a href="zh.html">首页</a></li>
+<li><a href="zh.html#download">下载</a></li>
+</ul>
+<p class="label">指南</p>
+<ul>
+<li><a href="zh-space.html">解压需要多少空间</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">空间不足无法解压</a></li>
+<li><a href="zh-winrar-not-enough-space.html">WinRAR 空间不足</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 空间不足</a></li>
+<li><a href="zh-unzip-disk-full.html">unzip 和 tar 空间不足</a></li>
+<li><a href="zh-archive-utility-not-enough-space.html" aria-current="page">Mac 解压 ZIP 空间不足</a></li>
+</ul>
+<p class="label">项目</p>
+<ul>
+<li><a href="verify.html">校验下载文件（英文）</a></li>
+<li><a href="android.html">Android 版进展（英文）</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">源代码</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">报告问题</a></li>
+</ul>
+<p class="label">语言</p>
+<ul>
+<li><a href="archive-utility-not-enough-space.html" lang="en" hreflang="en">English</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="面包屑导航">
+<ol>
+<li><a href="zh.html">HatchZip</a></li>
+<li aria-current="page">Mac 磁盘已满，ZIP 无法解压</li>
+</ol>
+</nav>
+<h1>Mac 磁盘已满，ZIP 无法解压：原因与解决方法</h1>
+</header>
+<main id="main" tabindex="-1">
+<p class="answer">在 Mac 上解压 ZIP 时提示“No space left on device”，说明磁盘在解压到一半时空间用完了。在访达（Finder）中双击 ZIP 会打开归档实用工具，它把文件解压到 ZIP 旁边，并把 ZIP 留在原处，所以磁盘必须同时容纳 ZIP 和所有解压出的文件。要仍然完成解压，先删除解压到一半的文件夹，然后解压到另一块磁盘、释放空间，或者就地解压，这样只需为解压出的文件留出空间。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-12-12">2026-12-12</time>。</p>
+
+<section aria-labelledby="ditto">
+<h2 id="ditto">解压时磁盘写满会发生什么？</h2>
+<p>这次测试使用 <code>ditto</code>，它是 macOS 自带的、做同样工作的命令行工具，这样可以展示确切的提示信息和留下的文件。下面是在 macOS 27.0 上，把一个包含 6 个文件、大小为 30.0 MB 的 ZIP 解压到只剩 21.7 MB 可用空间的磁盘时，它的输出：</p>
+<pre><code>$ ditto -x -k photos.zip .
+ditto: /Volumes/hzfull/photos/IMG_0004.raw: No space left on device
+ditto: Couldn't read pkzip signature.</code></pre>
+<ul>
+<li><code>ditto</code> 的退出状态为 1。</li>
+<li>6 个文件中有 4 个被完整写入，每个都与原文件逐字节一致。第五个文件 <code>IMG_0004.raw</code> 放不下，也没有留在磁盘上。第六个文件根本没有被创建。</li>
+<li>“Couldn't read pkzip signature”（无法读取 pkzip 签名）紧跟在写入失败之后出现。ZIP 本身并没有损坏：如下文所示，同一个文件之后能够正确解压。</li>
+<li>ZIP 留在了磁盘上，磁盘只剩 1.7 MB 可用空间。</li>
+<li>它留下的文件夹和文件只有运行它的用户才能读取（文件夹权限为 700，文件为 600）。</li>
+</ul>
+<p>只包含部分文件的文件夹，乍一看像是已经解压完成。重试之前请先删除它，以免缺了文件却没有察觉。</p>
+</section>
+
+<section aria-labelledby="check">
+<h2 id="check">开始之前，怎样判断放不放得下？</h2>
+<p>把解压后的大小与 ZIP 所在磁盘的可用空间比较一下。</p>
+<ul>
+<li>在访达中选中磁盘，按 <kbd>Command</kbd>+<kbd>I</kbd>，查看“可用”一项。在终端中，<code>df -h .</code> 会在 Avail 列显示当前文件夹所在磁盘的可用空间。</li>
+<li><code>unzip -l archive.zip</code> 会列出所有文件，最后一行是它们解压后的总大小。视频、照片或游戏数据打包成 ZIP 后几乎不会变小，所以解压后的大小与 ZIP 的大小相差无几。</li>
+</ul>
+<p>由于文件会解压到 ZIP 旁边，这块磁盘除了 ZIP 之外，还需要有解压后大小那么多的可用空间。<code>hatchzip check archive.zip</code> 会读取 ZIP 的索引和可用空间，不做任何改动，并同时显示普通解压需要的空间和就地解压需要的空间。</p>
+</section>
+
+<section aria-labelledby="fixes">
+<h2 id="fixes">怎样仍然完成解压？</h2>
+<ul>
+<li>解压到另一块有足够空间的磁盘：<code>ditto -x -k archive.zip /Volumes/Other/folder</code>。ZIP 留在原处，只有目标磁盘需要空间。在访达中，先把 ZIP 复制到另一块磁盘，再在那里双击它，效果相同。</li>
+<li>释放磁盘空间。只有能释放出与解压后大小相当的空间时，这个方法才有效。</li>
+<li>就地解压。HatchZip 在压缩包中某一部分的文件安全写入之后，就把这一部分删除，因此磁盘只需容纳解压出的文件，再加一点余量；解压完成后，只剩下解压出的文件。它支持 ZIP、7z、tar、<code>.tar.gz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code>、<code>.tar.zst</code>、RAR 和分卷压缩包。<a href="zh.html#download">下载 HatchZip</a>，支持 macOS、Windows 和 Linux。</li>
+</ul>
+<p><a href="zh-not-enough-space-to-extract.html">磁盘空间不足时如何解压的指南</a>更详细地介绍了每种解决方法。</p>
+</section>
+
+<section aria-labelledby="measured">
+<h2 id="measured">实测：ditto 和 HatchZip 在 50 MB 磁盘上的表现</h2>
+<p>测试日期 2026-12-12。方法：6 个文件，每个文件 5,000,000 字节随机数据，共 30.0 MB，用 Info-ZIP Zip 3.0 打包成一个 30.0 MB 的 ZIP。用 <code>hdiutil create -size 50m -fs APFS</code> 创建一个 50 MB 的 APFS 磁盘映像，并用 <code>-nobrowse</code> 挂载。只把这个 ZIP 复制到磁盘上，复制后剩余 21.7 MB 可用空间，并解压到同一块磁盘。每个工具都使用新创建的磁盘映像。</p>
+<table class="stack">
+<thead>
+<tr><th scope="col">工具</th><th scope="col">结果</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><code>ditto -x -k</code></th><td data-label="结果">6 个文件中 4 个完整、1 个在失败后被删除、1 个未创建：“No space left on device”，退出状态 1</td></tr>
+<tr><th scope="row">HatchZip</th><td data-label="结果">完成：6 个文件全部解压，每个都与原文件逐字节一致，ZIP 已删除</td></tr>
+</tbody>
+</table>
+<p>下面是 HatchZip 的运行过程，预留空间降到了 5 MB，并用 <code>-y</code> 跳过确认提示：</p>
+<pre><code>$ hz extract photos.zip --keep-free 5M -y
+photos.zip  30.0 MB zip, 30.0 MB uncompressed in 7 entries
+  available                    21.7 MB
+  standard extraction needs    30.0 MB
+  required                     5.0 MB (+5.0 MB reserved)
+  available after              21.7 MB
+Extraction complete: 7 entries in /Volumes/hzfull/photos. The archive was removed.</code></pre>
+<ul>
+<li>“standard extraction needs”是归档实用工具或 ditto 在这里所需的空间：30.0 MB，超过了 21.7 MB 的可用空间。</li>
+<li>“required”是 HatchZip 在运行过程中任一时刻所需的最大可用空间，“available after”是完成后剩余的空间。</li>
+<li>这 7 个条目是 6 个文件和 ZIP 中的 <code>photos</code> 文件夹。HatchZip 会解压到以 ZIP 命名的文件夹中，所以文件最终位于 <code>photos/photos</code>。</li>
+</ul>
+<p>随后把每个文件与原文件进行了比较：</p>
+<pre><code>$ for f in photos/*.raw; do cmp "$f" "/Volumes/hzfull/photos/$f" &amp;&amp; echo "$f identical"; done
+photos/IMG_0001.raw identical
+photos/IMG_0002.raw identical
+photos/IMG_0003.raw identical
+photos/IMG_0004.raw identical
+photos/IMG_0005.raw identical
+photos/IMG_0006.raw identical</code></pre>
+<p>HatchZip 默认保留 2 GB 可用空间，确保磁盘不会被完全占满。测试磁盘只有 50 MB，所以用 <code>--keep-free 5M</code> 降低了预留空间。<code>hz</code> 是 <code>hatchzip</code> 命令的简称。</p>
+<p class="note">macOS 27.0，Apple M6。<code>ditto</code> 和 Zip 3.0 是 macOS 27.0 自带的版本。HatchZip 于 2026-12-12 从 main 分支构建，版本号显示为 0.1.14。磁盘映像在测试后已删除。</p>
+</section>
+
+<section aria-labelledby="fit">
+<h2 id="fit">HatchZip 能解决什么，不能解决什么</h2>
+<p>当 ZIP 和解压出的文件在同一块磁盘上，而磁盘放得下解压出的文件、却放不下两者时，HatchZip 能派上用场。</p>
+<p>以下情况它帮不上忙：</p>
+<ul>
+<li>磁盘连解压出的文件本身都放不下。这时只能换一块磁盘或更大的磁盘。</li>
+<li>压缩包是用 7-Zip 默认设置创建的小型 7z，内容不到 512 MiB。它是单个固实块，HatchZip 要等整个固实块解压完才能一次性释放它，所以磁盘需要容纳差不多全部内容。用 4 个或更多线程创建的大型 7z（7-Zip 在大多数电脑上的默认设置）在支持的磁盘上会边解压边释放空间。<code>hatchzip check</code> 会事先告诉你属于哪种情况。</li>
+<li>压缩包是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，因此需要完整的空间。</li>
+<li>解压后还想保留 ZIP。</li>
+</ul>
+<p>文件解压出来的同时，ZIP 也会被用掉。如果下载的文件已损坏，损坏位置之前的文件能解压出来，但 ZIP 已经部分删除；对于无法重新下载的文件，可以使用 <code>--verify-first</code>，它会在删除任何内容之前先读取整个 ZIP。</p>
+</section>
+
+<section aria-labelledby="sources">
+<h2 id="sources">资料来源</h2>
+<p class="note">核实于 2026-12-12。</p>
+<ul>
+<li>macOS 27.0 上的 <code>ditto</code> 手册页：<code>-x</code> 用于解压归档，<code>-k</code> 表示按 PKZip 格式读取。</li>
+<li>上文中的提示信息，来自在已满的磁盘上运行 <code>ditto</code> 和 HatchZip，测试方法如上所述。</li>
+</ul>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">相关指南</h2>
+<ul>
+<li><a href="zh-unzip-disk-full.html">Linux 和 macOS 上 unzip 提示“write error (disk full?)”：原因与解决方法</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决方法</a></li>
+<li><a href="zh-space.html">解压需要多少空间？</a></li>
+<li><a href="extract-damaged-archive.html" hreflang="en">如何解压损坏或未下载完整的压缩包（英文）</a></li>
+<li><a href="zh.html#download">下载 HatchZip</a>，支持 Windows、macOS 和 Linux</li>
+</ul>
+</section>
+<p class="note support">HatchZip 是免费的。如果这篇指南对你有帮助，欢迎<a href="zh-sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">支持它</a>。</p>
+</main>
+
+<footer>
+<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>。<a href="verify.html">校验你下载的文件（英文）</a>。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>。</p>
+<p>由 <a href="https://xevrion.dev">Yash Bavadiya</a>（<a href="https://x.com/xevrion_the1">@xevrion_the1</a>）开发。</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>

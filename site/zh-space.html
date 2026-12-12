@@ -167,8 +167,11 @@
 <tr><th scope="row">ZIP、ZIP64、自解压 <code>.exe</code>、分卷 <code>.z01</code> 到 <code>.zip</code> 以及 <code>.zip.001</code></th><td data-label="读取的内容">结尾记录和中央目录</td><td data-label="解压后的大小">准确</td><td data-label="HatchZip 的数字">约，与 <code>hatchzip check</code> 算法相同</td></tr>
 <tr><th scope="row">RAR 5 和 RAR 4，单个文件和分卷</th><td data-label="读取的内容">每个分卷中的每个文件头</td><td data-label="解压后的大小">准确，文件名加密的除外</td><td data-label="HatchZip 的数字">约；固实 RAR 只能在保留压缩包的情况下解压</td></tr>
 <tr><th scope="row">普通 tar，以及 <code>.tar.001</code> 分卷</th><td data-label="读取的内容">每个条目的文件头，跳过数据</td><td data-label="解压后的大小">准确</td><td data-label="HatchZip 的数字">约，与 <code>hatchzip check</code> 算法相同</td></tr>
-<tr><th scope="row">7z，以及 <code>.7z.001</code> 分卷</th><td data-label="读取的内容">起始头，用来检查分卷是否齐全</td><td data-label="解压后的大小">根据文件大小估算，或使用你输入的大小</td><td data-label="HatchZip 的数字">按一个固实块估算。请运行 <code>hatchzip check</code> 确认空间是否足够。</td></tr>
-<tr><th scope="row"><code>.tar.gz</code>、<code>.tgz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code>、<code>.tar.zst</code></th><td data-label="读取的内容">开头几个字节，用来识别格式</td><td data-label="解压后的大小">不解压就无法知道，请输入</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
+<tr><th scope="row">7z，以及 <code>.7z.001</code> 分卷</th><td data-label="读取的内容">起始头，用来检查分卷是否齐全，以及结尾的文件头</td><td data-label="解压后的大小">文件列表未压缩时（<code>-mhc=off</code>）是确切的；7-Zip 默认会压缩文件列表，这时请输入大小</td><td data-label="HatchZip 的数字">按一个固实块估算。请运行 <code>hatchzip check</code> 确认空间是否足够。</td></tr>
+<tr><th scope="row"><code>.tar.xz</code></th><td data-label="读取的内容">末尾的 xz 索引，它记录了每个块解压后的大小</td><td data-label="解压后的大小">整个 tar 的估算大小；每个文件实际占用多少磁盘空间仍无法知道</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
+<tr><th scope="row"><code>.tar.zst</code></th><td data-label="读取的内容">每个 zstd 帧的帧头，逐块跳过数据</td><td data-label="解压后的大小">每个帧头都记录了大小时，给出整个 tar 的估算大小（从管道压缩时 zstd 不记录）；否则请输入</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
+<tr><th scope="row"><code>.tar.gz</code>、<code>.tgz</code></th><td data-label="读取的内容">最后 4 个字节，记录解压后大小除以 4 GiB 的余数</td><td data-label="解压后的大小">估算；超过 4 GiB 时不正确，由多个 gzip 成员组成的文件只是下限</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
+<tr><th scope="row"><code>.tar.bz2</code></th><td data-label="读取的内容">开头几个字节，用来识别格式</td><td data-label="解压后的大小">不解压就无法知道，请输入</td><td data-label="HatchZip 的数字">只有 <code>hatchzip check</code> 能算出</td></tr>
 </tbody>
 </table>
 <p>缺少的分卷会被指出：编号中有空缺（<code>.z02</code>、<code>.part2.rar</code>、<code>.7z.002</code>），分卷 ZIP 缺少 <code>.zip</code>，RAR 分卷的最后一卷表示后面还有分卷，或者 7z、ZIP 分卷在结尾记录之前就结束了。</p>
@@ -176,7 +179,7 @@
 
 <section aria-labelledby="private">
 <h2 id="private">本页会上传我的压缩包吗？</h2>
-<p>不会。本页用浏览器的文件接口在你的浏览器中读取压缩包，而且只读取存放文件头的部分：ZIP 读取最后几 KB 和中央目录；tar 和 RAR 读取每个文件头附近的一小块。它会显示读取了多少字节，从不读取整个文件。</p>
+<p>不会。本页用浏览器的文件接口在你的浏览器中读取压缩包，而且只读取存放文件头的部分：ZIP 读取最后几 KB 和中央目录；tar 和 RAR 读取每个文件头附近的一小块；7z 读取起始头和结尾的文件列表；压缩的 tar 读取 xz 索引、zstd 的帧头和块头，或 gzip 文件的最后 4 个字节。它会显示读取了多少字节，从不读取整个文件。</p>
 <p>它也无法发送任何内容。本页的 Content-Security-Policy 只允许一个脚本，即本站的 <a href="https://github.com/xevrion/hatchzip/blob/main/site/space.js"><code>space.js</code></a>，并设置了 <code>connect-src 'none'</code> 和 <code>form-action 'none'</code>，所以浏览器会拒绝脚本发起的任何连接和任何表单提交。与网站其他页面不同，本页没有访问统计。hatchzip.dev 的其他页面没有自己的脚本，只有<a href="https://github.com/xevrion/hatchzip/blob/main/site/README.md">网站 README</a>（英文）中列出的两个访问计数器。</p>
 </section>
 
@@ -184,7 +187,7 @@
 <h2 id="limits">本页无法知道什么？</h2>
 <ul>
 <li>你的可用空间。网页看不到你的磁盘，请输入可用空间，与这些数字进行比较。</li>
-<li>7z 或压缩的 tar 里面有什么。7z 把文件列表压缩保存，压缩的 tar 根本没有文件列表，所以本页需要你提供大小，而且只有 <code>hatchzip check</code> 知道 7z 的固实块或压缩 tar 的数据是如何分布的。</li>
+<li>文件列表经过压缩的 7z 或压缩的 tar 里面有什么。7-Zip 默认会压缩文件列表，压缩的 tar 根本没有文件列表。对于 <code>.tar.xz</code>、<code>.tar.zst</code> 和 <code>.tar.gz</code>，本页读取压缩文件记录的总大小，但无法得知每个文件按块取整后实际占用多少磁盘空间。其他情况需要你提供大小。只有 <code>hatchzip check</code> 知道 7z 的固实块或压缩 tar 的数据是如何分布的。</li>
 <li>没有密码时，文件名加密的 RAR 中的大小。</li>
 <li>文件系统的确切行为。块大小各不相同；本页像 HatchZip 自己的估算一样，把文件取整到 4 KiB。</li>
 <li>目标位置已有的文件、只解压部分文件（<code>--only</code>），或者中断后继续的解压。<code>hatchzip check</code> 会把这些都考虑进去。</li>
@@ -211,6 +214,6 @@
 </footer>
 </div>
 </div>
-<script src="space.js?v=3"></script>
+<script src="space.js?v=5"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 //! The few choices remembered between runs. A missing or broken file is
 //! never an error: the app starts with the defaults and overwrites it on the
-//! next change.
+//! next change, keeping a broken one as `settings.json.broken` first.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -196,10 +196,21 @@ impl Settings {
     /// `None` for next to the archive. A folder that is gone, or on a drive
     /// that was unplugged, counts as none: extracting would make the path
     /// again on whatever disk holds its parent, which is not where the
-    /// person asked for.
+    /// person asked for. Front ends check [`Settings::missing_folder`] before
+    /// extracting, so this fallback is never taken without a word.
     pub fn default_folder(&self) -> Option<&Path> {
         match self.destination {
             Destination::Folder => self.destination_folder.as_deref().filter(|d| d.is_dir()),
+            Destination::NextToArchive => None,
+        }
+    }
+
+    /// The folder picked for "Always in a folder" when it is no longer
+    /// there, as when its drive was unplugged. Callers ask before falling
+    /// back: the person chose that folder, not one next to the archive.
+    pub fn missing_folder(&self) -> Option<&Path> {
+        match self.destination {
+            Destination::Folder => self.destination_folder.as_deref().filter(|d| !d.is_dir()),
             Destination::NextToArchive => None,
         }
     }
@@ -256,9 +267,22 @@ impl Settings {
         let new_object = new
             .as_object()
             .expect("a Settings always serializes as a JSON object");
-        // A missing or broken file is replaced whole; there is nothing worth
-        // keeping in it.
-        let mut disk = read_object(path).unwrap_or_else(|| new_object.clone());
+        // A missing or broken file is replaced whole. A broken one is most
+        // likely a hand edit with one typo, so a copy stays beside it for the
+        // user to fix, replacing any older copy.
+        let mut disk = match read_object(path) {
+            Some(disk) => disk,
+            None => {
+                let broken = beside(path, ".broken");
+                match std::fs::copy(path, &broken) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    r => {
+                        r.with_context(|| format!("keeping a copy as {}", broken.display()))?;
+                    }
+                }
+                new_object.clone()
+            }
+        };
         merge(before, new_object, &mut disk);
 
         let json = serde_json::to_vec_pretty(&Value::Object(disk))?;
@@ -456,6 +480,40 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let broken = dir.path().join("settings.json.broken");
+        std::fs::write(&broken, b"an older copy").unwrap();
+        std::fs::write(&path, b"{ \"appearance\": \"dark\", }").unwrap();
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&broken).unwrap(),
+            b"{ \"appearance\": \"dark\", }"
+        );
+        // The file now parses, so the next save leaves the copy alone.
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&broken).unwrap(),
+            b"{ \"appearance\": \"dark\", }"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_leaves_no_broken_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        Settings::default()
+            .save_to(&Settings::default(), &path)
+            .unwrap();
+        assert!(!dir.path().join("settings.json.broken").exists());
+    }
+
+    #[test]
     fn a_failed_save_leaves_no_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         // A directory where the file belongs: the temporary file is written
@@ -548,8 +606,11 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(s.output_for(next_to), dir.path().join("game"));
+        assert_eq!(s.missing_folder(), None);
+        let gone = dir.path().to_path_buf();
         drop(dir);
         assert_eq!(s.default_folder(), None);
+        assert_eq!(s.missing_folder(), Some(gone.as_path()));
         assert_eq!(s.output_for(next_to), next_to);
         // The choice itself is kept, for when the drive comes back.
         assert_eq!(s.destination, Destination::Folder);

@@ -75,17 +75,17 @@ A damaged 7z header is refused before anything is extracted:
 
 > this 7z archive's header is inconsistent, so the archive is damaged. Copy or download it again; 7-Zip may still extract the entries it can read
 
-A damaged `.tar.zst` stops with a message that names the problem and ends with what to do: copy or download the archive again, and from a copy HatchZip has not extracted from, `zstd -dc ARCHIVE | tar -x` recovers the files before the damage.
+A cut-off `.tar.gz` or `.tar.xz`, and a damaged or cut-off `.tar.bz2` or `.tar.zst`, stops with a message that names the problem and ends with what to do: copy or download the archive again, and from a copy HatchZip has not extracted from, `gzip -dc ARCHIVE | tar -x` (`xz -dc` for `.tar.xz`, `bzip2 -dc` for `.tar.bz2`, `zstd -dc` for `.tar.zst`) recovers the files before the damage.
 
 ## Unsupported methods and features
 
 Archive features HatchZip cannot extract are refused before the archive is touched. Each message says which feature it is, and most say which tool extracts it instead:
 
-- A 7z archive compressed with a method this build does not decode: "this 7z archive uses the ... compression method, which this build does not decode. Nothing was modified".
+- A 7z archive compressed with a method this build does not decode: "this 7z archive uses the ... compression method, which this build does not decode. Nothing was modified; 7-Zip can extract it". For the Zstandard, Brotli, LZ4, LZ5 and Lizard methods the message names 7-Zip ZS instead.
 - A 7z archive with deletion records: "this 7z archive contains deletion records (anti-items), which HatchZip cannot extract. The archive was not modified; 7-Zip can extract it".
 - A sparse file in a tar archive: "'NAME' is a sparse file, which HatchZip cannot extract. The archive was not modified; GNU tar can extract it". In a `.tar.gz`, the message reads "'NAME' is a sparse file, which is not supported".
 - A `.tar.xz` with several xz streams one after another, a SHA-256 check or an unknown filter: the message names the feature and says it "is not supported".
-- A RAR archive with links: "RAR archives with links are not supported yet". A RAR file compressed with an old RAR version or encrypted with a method this build does not know: "this build of HatchZip cannot decode".
+- A RAR archive with hard links, junctions, file references, Windows links to an absolute path, or encrypted or split RAR 4 links: "RAR archives with those are not supported yet; other symbolic links are. The archive was not modified; WinRAR or unrar can extract it". A RAR file compressed with a RAR version or encrypted with a method this build does not know: "this build of HatchZip cannot decode", followed by "the latest WinRAR or unrar can extract it".
 
 Extract these archives with the tool the message names, or with the tool that created them.
 
@@ -138,3 +138,77 @@ and then "Extraction paused. Run the same command to resume." A second Ctrl+C ex
 > a file of yours is already there. Move it away, then run again
 
 The output folder holds a file at a path where the archive has a link, and the file is not one this extraction created. HatchZip never overwrites a file it did not write. Move the file out of the output folder, then run the same command again.
+
+## Not a ZIP, or a ZIP without its index
+
+> this is not a ZIP archive HatchZip can read: invalid Zip archive: Could not find EOCD
+
+The file has a ZIP name but does not start like a ZIP archive, and has no ZIP end record either. It is often another kind of file saved under a `.zip` name, such as an error page from a failed download. Nothing was modified. Download the file again, or check what it is before extracting it.
+
+> this ZIP archive has no index HatchZip can read: it may be cut short, like a download that stopped early. `hatchzip extract --salvage` recovers the entries that are complete without modifying it: invalid Zip archive: Could not find EOCD
+
+The file starts like a ZIP archive, but its index (the central directory at the end) is missing or damaged, usually because the download stopped early. Nothing was modified. Download it again if possible. Otherwise run `hatchzip extract --salvage ARCHIVE`: it reads the archive from the front, writes every entry that is complete and whose checksum matches, lists the rest on screen and in `hatchzip-damaged-entries.txt` in the output folder, and exits with status 6. The archive is only read, never modified.
+
+## Names that differ only in case
+
+> 'A.txt' and 'a.txt' differ only in case, and DIR is not known to keep such names apart; extraction refused. Extract to a folder on a case-sensitive filesystem, or with another program
+
+The archive holds two entries whose names differ only in upper and lower case. Most Windows and macOS drives treat such names as the same file, so one entry would overwrite the other. Nothing was modified. Extract to a folder on a case-sensitive file system, such as a case-sensitive APFS volume or an ext4 drive, where both files are kept, or use another program and choose which file to keep.
+
+## A name that appears twice
+
+> 'same.txt' appears more than once in the archive; extraction refused
+
+The archive holds two entries with the same path, and HatchZip cannot tell which one is meant. `list` and `--only` refuse it the same way. Nothing was modified. Extract it with another program that asks which copy to keep.
+
+## An archive with another hard link
+
+> ARCHIVE has another hard link, which extracting in place would empty as well. Run the command again with --keep-archive to extract it and keep the archive, or extract it with another program
+
+The archive file has a second name elsewhere on the drive (a hard link), and both names share the same data. Extracting in place shrinks that data, so the other name would be emptied too. Nothing was modified. Run the command again with `--keep-archive`, which extracts the files and leaves the archive whole; it needs free space for all extracted files.
+
+## Already partially extracted to another folder
+
+> this archive is already partially extracted to DIR. Complete or restore that extraction first
+
+An earlier extraction of this archive stopped part way, and its progress belongs to the folder DIR, not to the one given with `-o`. A stopped extraction can only continue into the folder it started in. Nothing was modified. Run the command again without `-o`, or with `-o DIR`, to finish it there. To give it up instead, run `hatchzip restore ARCHIVE`: the entries not yet extracted become a normal archive again, and the files already extracted stay in DIR.
+
+## The destination is a file
+
+> the destination DIR is a file, not a folder. Nothing was modified
+
+The path given with `-o` already exists as a file. HatchZip writes into a folder and never replaces a file it did not write. Give another path with `-o`, or move the file away, then run the command again.
+
+## Archive in use by another program or run
+
+> ARCHIVE is in use by another program or HatchZip process
+
+HatchZip opens the archive for itself alone before it changes anything, since two programs cutting the same file would lose data. Another HatchZip run on the same archive holds it, or another program has it open or locked. Nothing was modified. Wait for the other run to finish, or close the program, then run the same command again.
+
+An archive another app hands over already open, as on Android, keeps its progress in a folder of its own, which only one run at a time may use:
+
+> the progress in FOLDER is in use by another HatchZip run
+
+Let the other run finish or stop it, then start again.
+
+`pack` refuses the same way while another run writes the same archive, with "another HatchZip run is writing ARCHIVE", or packs into the same folder with `--remove-sources`, with "another HatchZip run is packing into FOLDER".
+
+## FAT and exFAT drives
+
+FAT32 and exFAT, as on most USB sticks and SD cards, cannot release space inside a file. A ZIP, 7z, RAR or plain tar archive is still extracted in place there: its space is released by shortening the archive from the end. A single compressed stream such as a `.tar.gz` cannot be shortened, and the space plan says:
+
+> note: this drive cannot release space inside a file, so the compressed archive remains whole until extraction completes and room is required for the archive and every extracted file
+
+The required space then counts the whole archive and every extracted file. Free up that much space, or move the archive to a drive formatted as NTFS, APFS or ext4 first.
+
+An archive another app hands over already open, as on Android, is not extracted in place on FAT or exFAT:
+
+> ARCHIVE is on a FAT or exFAT file system, which may give it another file number after a restart, and a stopped extraction in place could then not be continued. Run the command again with --keep-archive to extract it and keep the archive, or extract it with another program
+
+A stopped run continues only on a file with the same number, and these file systems can give a file a new one after the drive is removed and put back. Nothing was modified. Extract with the archive kept, or copy it to a drive with another file system first.
+
+`pack --remove-sources` removes no files from a folder on FAT or exFAT:
+
+> FOLDER is on a FAT file system, which keeps a file's time to two seconds and no time of change, so a file that changed cannot be told from one that did not. HatchZip removes no files there; pack with --keep-source. Nothing was modified
+
+On exFAT the reason reads "an exFAT file system, which keeps no time of change for a file and no log of its own, so a file that changed cannot be told from one that did not". Pack with `--keep-source` and remove the folder yourself once the archive is checked, or move the folder to another drive first.

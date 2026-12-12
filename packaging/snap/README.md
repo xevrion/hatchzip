@@ -15,11 +15,12 @@ source on core24, for amd64 and arm64. `snapcraft.yaml` is the whole of it.
   license that is not a free software license, is left out. A RAR archive is
   refused before anything is touched, and the desktop entry drops the RAR
   types. The release downloads keep RAR support.
-- **The right-click menu switch does nothing.** Settings, "Show in the file
-  manager's context menu" writes its entries under `$XDG_DATA_HOME`, which
-  for a snap is inside `~/snap/hatchzip/`, and points them at a path inside
-  the snap. Hiding the switch when `SNAP` is set would need a change in
-  `crates/gui`.
+- **No right-click menu.** A snap's entries would land inside
+  `~/snap/hatchzip/`, which no file manager reads, and point at a path
+  inside the snap. So when `SNAP` is set, Settings, "Show in the file
+  manager's context menu" turns itself back off and says to use "Open with"
+  instead, and `hatchzip.gui --register-shell` fails with the same message.
+  "Open with" from the file manager works through the desktop entry.
 - **No man page.** Snaps don't export man pages; bash completion is
   installed through `completer`.
 
@@ -58,15 +59,16 @@ store requests once the snap is registered, with the reasons above.
 
 Needs [snapcraft](https://snapcraft.io/snapcraft) and LXD (or Multipass),
 which snapcraft builds in. The snap file is named
-`hatchzip_<version>_<arch>.snap` after `version` in `snapcraft.yaml`, 0.1.14
-at the time of writing; the commands below use that version:
+`hatchzip_<version>_<arch>.snap` after `version` in `snapcraft.yaml`;
+`sh packaging/check-versions.sh` shows the version it is at. The commands
+below write that version as `<version>`:
 
 ```sh
 sudo snap install snapcraft --classic
 sudo snap install lxd && sudo lxd init --auto
 cd packaging/snap
 snapcraft pack
-sudo snap install --dangerous ./hatchzip_0.1.14_amd64.snap
+sudo snap install --dangerous ./hatchzip_<version>_amd64.snap
 sudo snap connect hatchzip:removable-media
 hatchzip --version
 hatchzip.gui
@@ -82,7 +84,7 @@ on a USB drive, resuming an extraction stopped halfway, a split 7z
 (`.7z.001`), the file dialogs in the app, the app on Wayland and on X11, and
 that a RAR archive is refused with nothing changed. `snapcraft pack` runs
 snapcraft's linter on the result; `review-tools` (`sudo snap install
-review-tools`, then `review-tools.snap-review hatchzip_0.1.14_amd64.snap`)
+review-tools`, then `review-tools.snap-review hatchzip_<version>_amd64.snap`)
 runs the store's automated review locally.
 
 ## Publish
@@ -96,8 +98,8 @@ runs the store's automated review locally.
 4. Upload and release to a channel:
 
    ```sh
-   snapcraft upload --release=edge hatchzip_0.1.14_amd64.snap
-   snapcraft upload --release=edge hatchzip_0.1.14_arm64.snap
+   snapcraft upload --release=edge hatchzip_<version>_amd64.snap
+   snapcraft upload --release=edge hatchzip_<version>_arm64.snap
    ```
 
    Then, after trying the edge build, promote it:

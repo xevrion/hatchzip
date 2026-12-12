@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">hi</string>
     <string name="home_intro">आर्काइव को उसी जगह एक्सट्रैक्ट करें: फ़ाइलें निकलने के साथ यह छोटा होता जाता है, इसलिए केवल फ़ाइलों के लिए जगह चाहिए।</string>
     <string name="home_pick">आर्काइव चुनें</string>
     <string name="home_about">जानकारी</string>
@@ -18,6 +19,13 @@
     <string name="check_refused_names">Android इन नामों को स्वीकार नहीं करता, इसलिए कुछ भी नहीं बदला गया:</string>
     <string name="check_solid_block">इस आर्काइव का एक बड़ा ब्लॉक पूरी तरह एक्सट्रैक्ट होने के बाद ही खाली हो सकता है।</string>
     <string name="check_kept_whole">यह आर्काइव अंत तक पूरा रहता है।</string>
+    <string name="check_kept_shared">जिस ऐप ने यह आर्काइव शेयर किया, वह HatchZip को इसे सिर्फ़ पढ़ने देता है, इसलिए आर्काइव रखा जाता है।</string>
+    <string name="check_choose_folder">दूसरा फ़ोल्डर चुनें</string>
+    <string name="check_default_folder">Download/HatchZip इस्तेमाल करें</string>
+    <string name="check_folder_unwritable">HatchZip उस फ़ोल्डर में फ़ाइलें नहीं बना सकता, इसलिए गंतव्य वही रहता है। इस फ़ोन या उसके SD कार्ड का कोई फ़ोल्डर चुनें, जैसे Download या Documents के अंदर का कोई फ़ोल्डर।</string>
+    <string name="check_kept_other_volume">गंतव्य फ़ोल्डर आर्काइव से अलग स्टोरेज पर है, जहाँ आर्काइव को छोटा करने से कोई जगह खाली नहीं होगी। इसलिए आर्काइव रखा जाता है, और ज़रूरी जगह सभी फ़ाइलों के लिए है।</string>
+    <string name="check_output_grant_lost">HatchZip के पास अब उस फ़ोल्डर की पहुँच नहीं है जिसमें यह एक्सट्रैक्शन लिखता है। जारी रखने के लिए वही फ़ोल्डर फिर से चुनें, या वापस जाकर आर्काइव को पुनर्स्थापित करें।</string>
+    <string name="check_choose_that_folder">यह एक्सट्रैक्शन %1$s में लिखता है। जारी रखने के लिए वही फ़ोल्डर चुनें।</string>
     <string name="action_extract">एक्सट्रैक्ट करें</string>
     <string name="check_fits">जगह पर्याप्त है</string>
     <string name="check_needs_more">%1$s और चाहिए</string>
@@ -56,4 +64,9 @@
     <string name="about_rust">Rust क्रेट</string>
     <string name="about_android_libs">Android और Kotlin लाइब्रेरी</string>
     <string name="about_license_texts">लाइसेंस के पूरे पाठ</string>
+
+    <string name="split_folder_title">%1$s एक आर्काइव का एक वॉल्यूम है</string>
+    <string name="split_folder_text">वह फ़ोल्डर चुनें जिसमें इसके सभी वॉल्यूम हों। HatchZip उसी फ़ोल्डर से सभी वॉल्यूम खोलता है, उन्हें उसी जगह एक्सट्रैक्ट करता है और हर वॉल्यूम खाली होते ही उसे हटा देता है। एक्सट्रैक्शन खत्म होने पर फ़ोल्डर की अनुमति लौटा दी जाती है।</string>
+    <string name="split_folder_choose">फ़ोल्डर चुनें</string>
+    <string name="split_folder_cancel">रद्द करें</string>
 </resources>

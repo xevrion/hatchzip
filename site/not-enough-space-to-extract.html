@@ -21,10 +21,10 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
 <meta property="article:published_time" content="2026-10-25">
-<meta property="article:modified_time" content="2026-12-08">
+<meta property="article:modified_time" content="2026-12-12">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"How to extract a ZIP, RAR or 7z without enough disk space","description":"Why extraction needs room for the archive and the files at once, and four fixes that work, with a measured test on a nearly full disk.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-08","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/not-enough-space-to-extract.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Not enough disk space to extract","item":"https://hatchzip.dev/not-enough-space-to-extract.html"}]}]}
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"How to extract a ZIP, RAR or 7z without enough disk space","description":"Why extraction needs room for the archive and the files at once, and four fixes that work, with a measured test on a nearly full disk.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-12","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/not-enough-space-to-extract.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"Not enough disk space to extract","item":"https://hatchzip.dev/not-enough-space-to-extract.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=10">
@@ -165,7 +165,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <p>It does not help when:</p>
 <ul>
 <li>The drive cannot hold the extracted files themselves. Only another or a bigger drive helps then.</li>
-<li>The archive is a 7z made with 7-Zip's default settings. That can be one solid block, which HatchZip can only free once all of it is out, so it needs about as much space as a normal extraction. <code>hatchzip check</code> tells you first, as in the test above.</li>
+<li>The archive is a 7z made with 7-Zip's default settings. A small one, under 512 MiB of contents, is one solid block, which HatchZip frees whole once all of it is out, so it needs about as much space as its contents, as in a normal extraction. A larger one made on 4 or more threads, 7-Zip's default on most computers, frees its space as it goes on a disk that supports it. <code>hatchzip check</code> tells you which first, as in the test above.</li>
 <li>The archive is a solid RAR. HatchZip extracts it only while keeping the archive, which needs the full space.</li>
 <li>The cause is WinRAR's or 7-Zip's temporary folder, or a FAT32 drive refusing a file of 4 GiB or more. Those are not a lack of space on your drive; see the <a href="winrar-not-enough-space.html">WinRAR</a> and <a href="7zip-not-enough-space.html">7-Zip</a> guides.</li>
 <li>You want to keep the archive afterwards.</li>
@@ -180,6 +180,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <li><a href="winrar-not-enough-space.html">WinRAR says not enough space on disk when there is space: 4 causes</a></li>
 <li><a href="7zip-not-enough-space.html">7-Zip says "There is not enough space on the disk": causes and fixes</a></li>
 <li><a href="unzip-disk-full.html">unzip "write error (disk full?)" on Linux and macOS: causes and fixes</a></li>
+<li><a href="extract-damaged-archive.html">How to extract a damaged or partly downloaded archive</a></li>
 <li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
 </ul>
 </section>
