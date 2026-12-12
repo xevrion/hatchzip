@@ -81,7 +81,11 @@ fn name_state_dir() {
 /// Prints an error and returns the exit status it calls for.
 fn fail(e: &anyhow::Error) -> u8 {
     eprintln!("{ERROR}error:{ERROR:#} {e:#}");
-    if e.is::<PasswordNeeded>() || e.is::<WrongPassword>() {
+    if e.is::<WrongPassword>() {
+        // Saying how to pass one would repeat what the person just did.
+        eprintln!("The password given does not open this archive. Check it and run again.");
+        EXIT_PASSWORD
+    } else if e.is::<PasswordNeeded>() {
         if !io::stdin().is_terminal() {
             eprintln!(
                 "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
