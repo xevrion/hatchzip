@@ -88,6 +88,31 @@ impl VolumeBinding {
         Ok(true)
     }
 
+    /// The most of a file's start a binding looks at.
+    pub(crate) const SAMPLED: usize = SAMPLE_LEN;
+
+    /// [`Self::matches`] on the first bytes of a file, read already: those
+    /// still as they were when this was captured, up to [`Self::SAMPLED`].
+    /// Links are not looked at.
+    pub(crate) fn matches_start(&self, start: &[u8]) -> bool {
+        if start.is_empty() || !(1..=PREFIX_LEN).contains(&self.prefix.len()) {
+            return false;
+        }
+        let count = start.len().min(self.prefix.len());
+        if !self.prefix.starts_with(&start[..count]) {
+            return false;
+        }
+        match self
+            .fingerprints
+            .iter()
+            .rev()
+            .find(|f| f.len <= start.len())
+        {
+            Some(f) => <[u8; 32]>::from(Sha256::digest(&start[..f.len])) == f.sha256,
+            None => !self.fingerprints.is_empty(),
+        }
+    }
+
     fn check_fingerprint(&self, file: &File, available: u64) -> io::Result<bool> {
         let id = platform::file_id(file)?;
         if self.checked_id.get() == Some(&id) {

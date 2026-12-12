@@ -126,6 +126,9 @@ pub struct Job {
     /// Whether the archive's filesystem can free bytes inside a file, and
     /// what punching costs around a range there. Probed once, on first use.
     punch: OnceLock<Option<Punch>>,
+    /// For an archive handed over open, the folder to try punching in: see
+    /// [`Self::punch_beside`].
+    punch_probe: Option<PathBuf>,
     /// The streamed unit a previous run left half done, if any.
     resume: Option<Resume>,
     /// Whether a run may have extracted anything yet. Until it has, what
@@ -158,13 +161,17 @@ pub struct Job {
     /// not flushed yet, where [`platform::DEFER_FILE_SYNC`] leaves that to
     /// [`Job::flush_finished`]. Each run keeps its own: the tests run
     /// extractions side by side in one process.
-    unflushed: Mutex<Vec<Unflushed>>,
+    unflushed: Unflushed,
     /// How many threads write the large files of a unit decoded on one.
     writers: Writers,
 }
 
+/// Files waiting for [`Job::flush_finished`], shared with the writer
+/// threads that finish some of them ([`crate::writers`]).
+pub(crate) type Unflushed = Arc<Mutex<Vec<Deferred>>>;
+
 /// A file waiting for [`Job::flush_finished`].
-struct Unflushed {
+pub(crate) struct Deferred {
     /// The entry, as the archive names it.
     name: PathBuf,
     at: PathBuf,
@@ -196,6 +203,17 @@ impl std::error::Error for InTheWay {}
 /// front end keeps it elsewhere, as one handed the archive open must.
 fn names_need_flush(paths: &Paths, out: &Path) -> bool {
     !(fsutil::same_filesystem(&paths.journal, out) && platform::journal_save_orders_renames(out))
+}
+
+/// See [`Job::defer_flush`].
+pub(crate) fn defer_flush(list: &Mutex<Vec<Deferred>>, item: &Item, at: &Path) {
+    list.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Deferred {
+            name: item.path.clone(),
+            at: at.to_path_buf(),
+            len: item.size,
+        });
 }
 
 /// Gives a finished file its name. In a shared folder nothing already at
@@ -787,6 +805,12 @@ impl Job {
         Self::open_storage(Storage::open(path, writable)?, password, None, reads)
     }
 
+    /// [`Self::open_as_is`] for an archive handed over open, read only.
+    pub(crate) fn open_held_as_is(file: &fs::File, name: &Path) -> Result<Self> {
+        let storage = Storage::open_held(file, name, false)?;
+        Self::open_storage(storage, None, None, Arc::default())
+    }
+
     pub(crate) fn open_selected_volumes(
         primary: &Path,
         selected: &[PathBuf],
@@ -916,7 +940,7 @@ impl Job {
                 }
             }
         }
-        let mut storage = Storage::from_parts(journal.active_parts(), writable)?;
+        let mut storage = journal.reopen_storage(writable)?;
         if journal.selected_volumes() {
             storage = storage.with_volume_selection();
         }
@@ -1030,6 +1054,7 @@ impl Job {
             tail_start: opened.tail_start,
             top,
             punch: OnceLock::new(),
+            punch_probe: None,
             resume: None,
             started: false,
             case_clashes: Box::default(),
@@ -1039,7 +1064,7 @@ impl Job {
             skipped: false,
             found: Mutex::default(),
             pending_links: Vec::new(),
-            unflushed: Mutex::default(),
+            unflushed: Unflushed::default(),
             writers: Writers::Auto,
         })
     }
@@ -1159,14 +1184,13 @@ impl Job {
     /// Notes a file finished at `at` without a flush, for the next commit or
     /// resume point to flush.
     pub(crate) fn defer_flush(&self, item: &Item, at: &Path) {
-        self.unflushed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Unflushed {
-                name: item.path.clone(),
-                at: at.to_path_buf(),
-                len: item.size,
-            });
+        defer_flush(&self.unflushed, item, at);
+    }
+
+    /// The list [`Job::defer_flush`] adds to, for threads that do not hold
+    /// the job.
+    pub(crate) fn unflushed(&self) -> Unflushed {
+        Arc::clone(&self.unflushed)
     }
 
     /// Flushes every file noted by [`Job::defer_flush`], before anything
@@ -1376,21 +1400,33 @@ impl Job {
             if test_knob("HATCHZIP_NO_PUNCH").is_some() {
                 return None;
             }
-            // An archive handed over open is only ever kept for now, so it
-            // is never punched; and its name's folder may not be its own,
-            // so a probe there would say nothing about it.
-            if self.storage.is_held() {
-                return None;
-            }
-            let dir = match self.storage.primary().parent() {
-                Some(d) if !d.as_os_str().is_empty() => d,
-                _ => Path::new("."),
+            // An archive handed over open has a name, not a folder: the
+            // probe goes in the output folder, on the archive's file system
+            // or nowhere. One elsewhere frees no space by punching anyway.
+            let dir = if self.storage.is_held() {
+                let dir = self.punch_probe.as_deref()?;
+                if !self.storage.on_filesystem_of(dir) {
+                    return None;
+                }
+                fsutil::existing_ancestor(dir)
+            } else {
+                match self.storage.primary().parent() {
+                    Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+                    _ => PathBuf::from("."),
+                }
             };
+            let dir = dir.as_path();
             fsutil::can_punch(dir).then(|| Punch {
                 margin: platform::punch_margin(dir),
                 overlap: platform::punch_overlap(dir),
             })
         })
+    }
+
+    /// Where [`Self::punch_support`] tries punching for an archive handed
+    /// over open: `out`, the folder it extracts to. Before anything asks.
+    pub(crate) fn punch_beside(&mut self, out: &Path) {
+        self.punch_probe = Some(out.to_path_buf());
     }
 
     pub fn encrypted(&self) -> bool {
@@ -1475,14 +1511,42 @@ impl Job {
                     .into(),
             );
         }
-        self.format.refuses_in_place().or_else(|| {
-            self.storage.hard_linked().map(|path| {
-                format!(
-                    "{} has another hard link, which extracting in place would empty as well",
-                    path.display()
-                )
+        self.format
+            .refuses_in_place()
+            .or_else(|| {
+                self.storage.hard_linked().map(|path| {
+                    format!(
+                        "{} has another hard link, which extracting in place would empty as well",
+                        path.display()
+                    )
+                })
             })
-        })
+            .or_else(|| self.held_refusal())
+    }
+
+    /// Why an archive handed over open is not extracted in place: a run
+    /// that stopped is taken up only for a file with the same file number,
+    /// and FAT and exFAT, as on most SD cards, can give the same file
+    /// another one after a remount, which would leave it cut with nothing
+    /// able to continue or restore it.
+    fn held_refusal(&self) -> Option<String> {
+        if !self.storage.is_held() {
+            return None;
+        }
+        match self.storage.keeps_file_numbers() {
+            Ok(Some(true)) => None,
+            Ok(Some(false)) => Some(format!(
+                "{} is on a FAT or exFAT file system, which may give it another file number \
+                 after a restart, and a stopped extraction in place could then not be continued",
+                self.storage.primary().display()
+            )),
+            Ok(None) => Some(format!(
+                "{} is on storage that does not say whether it keeps a file's number after a \
+                 restart, and a stopped extraction in place could then not be continued",
+                self.storage.primary().display()
+            )),
+            Err(e) => Some(format!("{e:#}")),
+        }
     }
 
     /// What the solid blocks of at least `min` bytes of output say about
@@ -2776,17 +2840,7 @@ struct OpenFile {
 impl OpenFile {
     /// The stretch written since the last resume point, for the read back.
     fn unread(&self, part: bool) -> Option<Written> {
-        let (from, crc) = self.unread.as_ref()?;
-        Some(Written {
-            path: self.item.path.clone(),
-            at: if part { At::Part } else { At::Final },
-            from: *from,
-            len: self.written,
-            crc: crc.clone().finalize(),
-            // A tar's resume point holds no checksum of the open file.
-            head: None,
-            unreadable: !part && owner_cannot_read(&self.item),
-        })
+        unread_of(&self.item, self.written, self.unread.as_ref(), part)
     }
 
     /// Gives the finished file its metadata and its real name. `flush` is
@@ -2817,6 +2871,79 @@ impl OpenFile {
             job.defer_flush(&self.item, &self.dest);
         }
         Ok(())
+    }
+}
+
+/// The stretch of `item`'s file written since the last resume point, up to
+/// `written`, for the read back.
+fn unread_of(
+    item: &Item,
+    written: u64,
+    unread: Option<&(u64, crc32fast::Hasher)>,
+    part: bool,
+) -> Option<Written> {
+    let (from, crc) = unread?;
+    Some(Written {
+        path: item.path.clone(),
+        at: if part { At::Part } else { At::Final },
+        from: *from,
+        len: written,
+        crc: crc.clone().finalize(),
+        // A tar's resume point holds no checksum of the open file.
+        head: None,
+        unreadable: !part && owner_cannot_read(item),
+    })
+}
+
+/// A file a stream hands to a writer thread ([`crate::writers`]), as
+/// [`OpenFile`] is one this thread writes. Only a file the stream begins
+/// goes there; one a resumed run takes back stays with [`OpenFile`].
+struct Pooled<'p> {
+    item: Item,
+    part: PathBuf,
+    dest: PathBuf,
+    written: u64,
+    unread: Option<(u64, crc32fast::Hasher)>,
+    handle: writers::Handle<'p>,
+}
+
+/// The file a stream is writing.
+enum Open<'p> {
+    Here(OpenFile),
+    Pooled(Pooled<'p>),
+}
+
+impl Open<'_> {
+    fn item(&self) -> &Item {
+        match self {
+            Open::Here(f) => &f.item,
+            Open::Pooled(f) => &f.item,
+        }
+    }
+
+    fn part(&self) -> &Path {
+        match self {
+            Open::Here(f) => &f.part,
+            Open::Pooled(f) => &f.part,
+        }
+    }
+
+    fn unread(&self, part: bool) -> Option<Written> {
+        match self {
+            Open::Here(f) => f.unread(part),
+            Open::Pooled(f) => unread_of(&f.item, f.written, f.unread.as_ref(), part),
+        }
+    }
+
+    /// Starts the stretch the next resume point reads back.
+    fn claimed(&mut self) {
+        let (written, unread) = match self {
+            Open::Here(f) => (f.written, &mut f.unread),
+            Open::Pooled(f) => (f.written, &mut f.unread),
+        };
+        if unread.is_some() {
+            *unread = Some((written, crc32fast::Hasher::new()));
+        }
     }
 }
 
@@ -3098,7 +3225,17 @@ impl Run<'_> {
                     }
                 }
                 let walk = solid.walk(from)?;
-                let extracted = self.stream_solid(next, walk, reclaims, &out);
+                // The writers count progress, and the stream needs `self`
+                // whole: the counter is lent to both for the stream.
+                let on_bytes = std::mem::replace(&mut self.progress.on_bytes, Box::new(|_| {}));
+                let width = self.stream_writers(next, &out);
+                let extracted = match width {
+                    0 => self.stream_solid(next, walk, reclaims, &out, None, &*on_bytes),
+                    _ => writers::run(width, self.job.unflushed(), &*on_bytes, |pool| {
+                        self.stream_solid(next, walk, reclaims, &out, Some(pool), &*on_bytes)
+                    }),
+                };
+                self.progress.on_bytes = on_bytes;
                 let extracted =
                     extracted.map_err(|e| self.not_written(self.unskipped(next, e), &what));
                 let Some(extracted) = extracted? else {
@@ -3382,6 +3519,7 @@ impl Run<'_> {
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
         self.job.resume = None;
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         crash_point("after-journal");
 
@@ -3802,6 +3940,7 @@ impl Run<'_> {
         }
 
         self.journal.resume = Some(point.clone());
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
@@ -3823,6 +3962,19 @@ impl Run<'_> {
         Ok(punching)
     }
 
+    /// How many writer threads the stream of `units[i]` gets: as for a
+    /// batch ([`Run::writers_for`]), when it holds 2 files or more of
+    /// [`writers::MIN_SIZE`].
+    fn stream_writers(&self, i: usize, out: &Path) -> usize {
+        let width = self.job.writers.width(out);
+        let large = self.job.units[i]
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::File && i.size >= writers::MIN_SIZE)
+            .count();
+        if width >= 2 && large >= 2 { width } else { 0 }
+    }
+
     /// Extracts a compressed tar, `units[i]`, front to back from `walk`,
     /// freeing the compressed bytes behind the decoder. Returns the links
     /// found since the last resume point, for the commit, or `None` if a
@@ -3835,12 +3987,21 @@ impl Run<'_> {
     /// to the byte it restarts in. Files finished after the last point are
     /// written again on resume, the half-written one is cut back to the
     /// point.
+    ///
+    /// Files of [`writers::MIN_SIZE`] or more that it begins go to `pool`
+    /// when there is one. Every point first waits for those writers: the
+    /// file they have open is written and flushed up to the point, and
+    /// every file finished before it is named, before the point is flushed,
+    /// read back and journaled.
+    #[allow(clippy::too_many_arguments)]
     fn stream_solid(
         &mut self,
         i: usize,
         mut walk: Box<dyn SolidWalker>,
         reclaims: bool,
         out: &Path,
+        pool: Option<&Pool>,
+        on_bytes: &(dyn Fn(u64) + Sync),
     ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
         let end = self.job.unit_end(i);
@@ -3869,7 +4030,9 @@ impl Run<'_> {
         let mut punched = unit;
         let mut since_point = 0u64;
         let mut checked = 0u64;
-        let mut open: Option<OpenFile> = None;
+        let mut open: Option<Open> = None;
+        // Files handed to writers whole since the last point.
+        let mut pending: Vec<writers::Finished> = Vec::new();
         let mut links = Vec::new();
         let mut dirs = HashSet::new();
         // The part file of the file a resumed run continues still holds
@@ -3932,6 +4095,37 @@ impl Run<'_> {
                                 fs::create_dir_all(parent).with_context(what)?;
                             }
                             let part = part_path(&dest);
+                            // The file the resume point lies inside is taken
+                            // back here, by `open_part`, even with none of it
+                            // written: its part file is this extraction's.
+                            if let Some(pool) = pool
+                                && !resumed
+                                && item.size >= writers::MIN_SIZE
+                            {
+                                // Nothing of it is written: the writer
+                                // creates its part file where nothing is,
+                                // as `open_part` does here.
+                                let handle = pool
+                                    .start(
+                                        &item,
+                                        &dest,
+                                        &part,
+                                        out,
+                                        self.job.shared,
+                                        flush_names,
+                                        true,
+                                    )
+                                    .with_context(what)?;
+                                open = Some(Open::Pooled(Pooled {
+                                    item,
+                                    part,
+                                    dest,
+                                    written: 0,
+                                    unread: reads_back.then(|| (0, crc32fast::Hasher::new())),
+                                    handle,
+                                }));
+                                continue;
+                            }
                             // A 7z point holds the CRC-32 of what the open
                             // file has so far, and the part file has to
                             // match it before anything after it is cut off
@@ -3969,14 +4163,14 @@ impl Run<'_> {
                                 Err(e) if is_interrupt(&e) => return Ok(None),
                                 Err(e) => return Err(e).with_context(what),
                             };
-                            open = Some(OpenFile {
+                            open = Some(Open::Here(OpenFile {
                                 item,
                                 dest,
                                 part,
                                 file,
                                 written: done,
                                 unread: reads_back.then(|| (done, crc32fast::Hasher::new())),
-                            });
+                            }));
                         }
                     }
                 }
@@ -3985,17 +4179,26 @@ impl Run<'_> {
                     let f = open
                         .as_mut()
                         .ok_or_else(|| anyhow!("the tar stream holds data outside a file"))?;
-                    f.file
-                        .write_all(bytes)
-                        .with_context(|| format!("extracting '{}'", f.item.path.display()))?;
-                    if let Some((_, crc)) = &mut f.unread {
+                    let what = format!("extracting '{}'", f.item().path.display());
+                    let n = bytes.len() as u64;
+                    let (written, unread) = match f {
+                        Open::Here(f) => {
+                            f.file.write_all(bytes).context(what)?;
+                            on_bytes(n);
+                            (&mut f.written, &mut f.unread)
+                        }
+                        // The writer counts the progress as it writes.
+                        Open::Pooled(f) => {
+                            f.handle.send(bytes.to_vec()).context(what)?;
+                            (&mut f.written, &mut f.unread)
+                        }
+                    };
+                    if let Some((_, crc)) = unread {
                         crc.update(bytes);
                     }
-                    let n = bytes.len() as u64;
-                    f.written += n;
+                    *written += n;
                     since_point += n;
                     left = left.saturating_sub(n);
-                    (self.progress.on_bytes)(n);
                     // A deflate block runs as long as its encoder likes, and
                     // until it ends there is nowhere to resume from, so nothing
                     // can be freed: stop before the disk fills.
@@ -4004,7 +4207,12 @@ impl Run<'_> {
                         && since_point - checked >= BUF_SIZE as u64
                     {
                         checked = since_point;
-                        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+                        // Bytes still with the writers are not on disk yet,
+                        // so the space they will take still shows as free.
+                        let queued = pool.map_or(0, Pool::in_flight);
+                        let avail = fsutil::available_space(out)?
+                            .saturating_sub(self.keep_free)
+                            .saturating_sub(queued);
                         if avail < 2 * BUF_SIZE as u64 {
                             return Err(NoRoom {
                                 message: format!(
@@ -4030,14 +4238,30 @@ impl Run<'_> {
                     let f = open
                         .take()
                         .ok_or_else(|| anyhow!("the tar stream ends a file it never began"))?;
-                    let pad = f.item.size.checked_next_multiple_of(4096).ok_or_else(|| {
-                        anyhow!("'{}' has a size HatchZip cannot pad", f.item.path.display())
-                    })? - f.item.size;
-                    let path = f.item.path.clone();
-                    let parent = f.dest.parent().map(Path::to_path_buf);
+                    let item = f.item();
+                    let pad = item.size.checked_next_multiple_of(4096).ok_or_else(|| {
+                        anyhow!("'{}' has a size HatchZip cannot pad", item.path.display())
+                    })? - item.size;
+                    let path = item.path.clone();
                     let whole = f.unread(false);
-                    f.finish(&self.job, out, flush_names)
-                        .with_context(|| format!("extracting '{}'", path.display()))?;
+                    let what = || format!("extracting '{}'", path.display());
+                    let parent = match f {
+                        Open::Here(f) => {
+                            let parent = f.dest.parent().map(Path::to_path_buf);
+                            f.finish(&self.job, out, flush_names).with_context(what)?;
+                            parent
+                        }
+                        Open::Pooled(f) => {
+                            if f.written != f.item.size {
+                                return Err(anyhow!("it is smaller than the archive records"))
+                                    .with_context(what);
+                            }
+                            // Named by its writer, which the next point or
+                            // the end waits for.
+                            pending.push(f.handle.done().with_context(what)?);
+                            f.dest.parent().map(Path::to_path_buf)
+                        }
+                    };
                     written.extend(whole);
                     dirs.extend(parent);
                     since_point += pad;
@@ -4054,9 +4278,28 @@ impl Run<'_> {
                     let mut point = walk.point()?;
                     point.unit = unit;
                     written.extend(open.as_ref().and_then(|f| f.unread(true)));
+                    // The point claims what the writers have: the file they
+                    // have open, up to here, written and flushed, and every
+                    // one finished before it named.
+                    if let Some(Open::Pooled(f)) = &mut open {
+                        f.handle
+                            .sync()
+                            .with_context(|| format!("extracting '{}'", f.item.path.display()))?;
+                    }
+                    if let Some(pool) = pool {
+                        pending.drain(..).for_each(writers::Finished::wait);
+                        pool.check()?;
+                    }
+                    if let Some(f) = &open {
+                        dirs.extend(f.part().parent().map(Path::to_path_buf));
+                    }
+                    let here = match &open {
+                        Some(Open::Here(f)) => Some(f),
+                        _ => None,
+                    };
                     punching = match self.solid_point(
                         point,
-                        open.as_ref(),
+                        here,
                         &mut links,
                         &mut dirs,
                         out,
@@ -4074,10 +4317,8 @@ impl Run<'_> {
                     // The point claims all of it, and the archive bytes
                     // behind it are gone.
                     written.clear();
-                    if let Some(f) = &mut open
-                        && f.unread.is_some()
-                    {
-                        f.unread = Some((f.written, crc32fast::Hasher::new()));
+                    if let Some(f) = &mut open {
+                        f.claimed();
                     }
                     since_point = 0;
                     checked = 0;
@@ -4094,6 +4335,11 @@ impl Run<'_> {
         }
         if open.is_some() {
             bail!("the tar stream ended inside a file");
+        }
+        // The commit claims every file: their writers are done first.
+        if let Some(pool) = pool {
+            pending.drain(..).for_each(writers::Finished::wait);
+            pool.check()?;
         }
         Ok(Some(Extracted { links, written }))
     }
@@ -4154,6 +4400,7 @@ impl Run<'_> {
         let start = point.unit;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
@@ -4279,7 +4526,7 @@ impl Run<'_> {
             return self.extract_with(batch, out, None);
         }
         let on_bytes = &*self.progress.on_bytes;
-        writers::run(width, &self.job, on_bytes, |pool| {
+        writers::run(width, self.job.unflushed(), on_bytes, |pool| {
             self.extract_with(batch, out, Some(pool))
         })
     }
@@ -4403,6 +4650,17 @@ impl Run<'_> {
             }
         }
         Ok((!interrupted).then_some(all))
+    }
+
+    /// For an archive handed over open, samples the bytes near where the
+    /// journal about to be saved has got to (see
+    /// [`crate::journal::HeldIdentity::note`]). A kept archive never
+    /// changes, so its sample from the start stands.
+    fn note_held(&self) -> Result<()> {
+        if !self.job.storage.is_held() || self.journal.keep {
+            return Ok(());
+        }
+        crate::journal::HeldIdentity::note(&self.paths, &self.job.storage, &self.journal)
     }
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
@@ -5059,13 +5317,22 @@ pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished>
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
     }
+    // An archive handed over open is held locked and checked once more for
+    // the rest, but never cut or emptied here: past the last commit
+    // nothing tells it from another file closely enough, and whoever
+    // handed it over deletes it.
+    let _held = if journal.held_run {
+        Some(journal.reopen_storage(true)?)
+    } else {
+        None
+    };
     let out = journal.output.clone();
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out);
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
-    if journal.done && !journal.keep {
+    if journal.done && !journal.keep && !journal.held_run {
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
@@ -5730,7 +5997,7 @@ impl DiskSink<'_> {
     ) -> Result<()> {
         let job = self.watch.job;
         let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
-        let mut file = pool.start(item, dest, part, self.out, self.shared, flush)?;
+        let mut file = pool.start(item, dest, part, self.out, self.shared, flush, false)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         let sent = self.pump(item, data, &mut tally, &mut |bytes| {
             if !bytes.is_empty() {
@@ -5740,6 +6007,7 @@ impl DiskSink<'_> {
         });
         match sent {
             Ok(()) => {
+                // `run` waits for every writer before the batch goes on.
                 file.done()?;
                 self.wrote(item, &tally);
                 Ok(())

@@ -1563,9 +1563,10 @@ def drive_tar_links_and_stray_part(r: Run) -> dict:
 
 def drive_held_extract(r: Run) -> dict:
     """An archive opened and renamed away at once, then extracted through the
-    open handle while it is kept. A run killed mid-way is refused when run
-    again, with nothing touched and a stranger's file at the old name; an
-    extraction in place is refused. Nothing may read or delete by the name."""
+    open handle: kept, and in place (cut and emptied through the handle). A
+    run killed mid-way is taken up when handed the same file, with a
+    stranger's file at the old name, and refused with nothing touched when
+    handed a copy. Nothing may read or delete by the name."""
     drv = str(held_driver())
     make_tree(r.src)
     r.save("source-manifest.txt", manifest(r.src))
@@ -1581,44 +1582,76 @@ def drive_held_extract(r: Run) -> dict:
     def side_files(archive: Path) -> list:
         return progress_files(archive)
 
+    def no_progress(progress: Path) -> bool:
+        return not any((progress / n).exists() for n in ("journal", "tail", "folders", "identity"))
+
+    def state(proc) -> str:
+        try:
+            return json.loads(proc.stdout.strip().splitlines()[-1]).get("state", "")
+        except (ValueError, IndexError):
+            return ""
+
+    comparisons = {}
+
     # A clean run, keeping the archive.
     archive, moved, progress, out, how, sha = setup("clean")
     r.notes.append(f"archives written by {how}")
     r.run("open, rename away, extract held, keep it", [drv, archive, moved, progress, out], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
     r.check("nothing recreated the archive's old name", not archive.exists())
     r.check("the held archive is kept byte for byte", moved.exists() and sha256_file(moved) == sha)
-    r.check("no progress files left, none next to the name", not (progress / "journal").exists() and side_files(archive) == [], side_files(archive))
+    r.check("no progress files left, none next to the name", no_progress(progress) and side_files(archive) == [], side_files(archive))
     cmp = compare_trees(r.src, out)
-    r.check("output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    comparisons["keep"] = cmp
+    r.check("kept: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
     r.save("output-manifest.txt", manifest(out))
 
-    # Killed mid-way, then run again with a decoy at the old name.
+    # A clean run in place: the held file is cut and emptied, not deleted.
+    archive, moved, progress, out, _, sha = setup("in-place")
+    r.run("open, rename away, extract held in place", [drv, archive, moved, progress, out, "--in-place"], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+    r.check("in place: nothing recreated the archive's old name", not archive.exists())
+    r.check("in place: the held file is emptied through its handle", moved.exists() and moved.stat().st_size == 0, moved.stat().st_size if moved.exists() else None)
+    r.check("in place: no progress files left, none next to the name", no_progress(progress) and side_files(archive) == [])
+    cmp = compare_trees(r.src, out)
+    comparisons["in-place"] = cmp
+    r.check("in place: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+
+    # Killed mid-way in place, then taken up with a decoy at the old name.
     archive, moved, progress, out, _, sha = setup("crash")
+    size = archive.stat().st_size
     crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "2"}
-    first = r.run("held run killed after the 3rd journal write", [drv, archive, moved, progress, out], env_extra=crash, expect="nonzero")
+    first = r.run("held in-place run killed after the 3rd journal write", [drv, archive, moved, progress, out, "--in-place"], env_extra=crash, expect="nonzero")
     r.check("the run was killed, not finished", first.returncode != 0, first.returncode)
-    r.check("the journal is in the run's own progress folder", (progress / "journal").exists())
+    r.check("the journal and identity are in the run's own progress folder", (progress / "journal").exists() and (progress / "identity").exists())
     r.check("nothing next to the old name", side_files(archive) == [], side_files(archive))
-    r.check("the held archive is unchanged after the crash", sha256_file(moved) == sha)
+    cut = moved.stat().st_size
+    r.check("the held archive was cut through its handle", 0 < cut < size, {"before": size, "after": cut})
     if (progress / "journal").exists():
         r.save("journal-after-crash.json", (progress / "journal").read_text())
+        r.save("identity-after-crash.json", (progress / "identity").read_text())
     decoy = b"a stranger's file at the archive's old name\n"
     archive.write_bytes(decoy)
-    before = {p: sha256_file(p) for p in (moved, archive, progress / "journal", progress / "tail") if p.exists()}
-    before_out = manifest(out) if out.exists() else ""
-    second = r.run("run again: refused, a held run is not continued yet", [drv, archive, moved, progress, out], expect="nonzero")
-    r.check("the refusal says why", "cannot yet continue" in second.stdout, second.stdout.strip()[-300:])
-    after = {p: sha256_file(p) for p in before}
-    r.check("the refusal touched nothing: archive, decoy, journal", after == before)
-    r.check("the refusal touched no output", (manifest(out) if out.exists() else "") == before_out)
 
-    # In place is refused before anything is written.
-    archive, moved, progress, out, _, sha = setup("in-place")
-    third = r.run("ask for an extraction in place: refused", [drv, archive, moved, progress, out, "--in-place"], expect="nonzero")
-    r.check("the refusal says why", "while keeping it" in third.stdout, third.stdout.strip()[-300:])
-    r.check("the held archive is unchanged", sha256_file(moved) == sha)
-    r.check("no journal was written", not (progress / "journal").exists())
-    return {"comparison": cmp}
+    # Handed a copy: another file number, refused with nothing touched.
+    copy = r.work / "copy-of-the-cut-archive.bin"
+    shutil.copyfile(moved, copy)
+    before = {p: sha256_file(p) for p in (moved, copy, archive, progress / "journal", progress / "tail", progress / "identity") if p.exists()}
+    before_out = manifest(out) if out.exists() else ""
+    refused = r.run("handed a copy of the archive: refused", [drv, archive, copy, progress, out], expect="nonzero")
+    r.check("the refusal names the file number", "is not the file this extraction began on" in refused.stdout and "file number" in refused.stdout, refused.stdout.strip()[-300:])
+    r.check("the refusal touched nothing: archive, copy, decoy, journal", {p: sha256_file(p) for p in before} == before)
+    r.check("the refusal touched no output", (manifest(out) if out.exists() else "") == before_out)
+    copy.unlink()
+
+    # Handed the file it began on: resumed and finished in place.
+    second = r.run("handed the same file: resumed", [drv, archive, moved, progress, out])
+    r.check("the run says it resumed", state(second) == "resumed", second.stdout.strip()[-300:])
+    r.check("resumed: the held file is emptied through its handle", moved.stat().st_size == 0, moved.stat().st_size)
+    r.check("resumed: the decoy at the old name is untouched", archive.read_bytes() == decoy)
+    r.check("resumed: no progress files left, none next to the name", no_progress(progress) and side_files(archive) == [])
+    cmp = compare_trees(r.src, out)
+    comparisons["crash-resume"] = cmp
+    r.check("resumed: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    return {"comparison": comparisons}
 
 
 DRIVERS = {

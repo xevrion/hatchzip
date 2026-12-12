@@ -392,6 +392,25 @@ fn dir_case_sensitive(dir: &Path) -> Option<bool> {
     }
 }
 
+/// Whether the file system `file` is on keeps a file's number for as long
+/// as the file lives. FAT and exFAT have none of their own: the numbers are
+/// made up, and the same file can get another one after a remount. `None`
+/// for a FUSE mount, which says nothing about what is behind it.
+pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
+    // SAFETY: all zeros is a valid `statfs`, which the call fills.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    Ok(match kind.to_bytes() {
+        b"msdos" | b"exfat" => Some(false),
+        k if k.starts_with(b"macfuse") || k.starts_with(b"osxfuse") || k == b"fuse" => None,
+        _ => Some(true),
+    })
+}
+
 fn block_size(file: &File) -> io::Result<u64> {
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {

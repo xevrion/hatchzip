@@ -159,6 +159,7 @@ pub fn extract(source: &Source, entries: &[PathBuf], work: &Path) -> Result<Path
         tail: work.join("tail"),
         folders: work.join("folders"),
         stub: None,
+        identity: None,
     };
     let reads = Arc::new(Reads::default());
     // Read-only: no lock, so the window's own handle on it stays valid,
@@ -472,6 +473,7 @@ mod tests {
             tail: work.join("tail"),
             folders: work.join("folders"),
             stub: None,
+            identity: None,
         };
         let state = session::open(
             &paths.archive,

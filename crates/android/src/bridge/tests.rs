@@ -138,8 +138,7 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     assert_eq!(listed[0].bytes_total, original.len() as u64);
     assert!(listed[0].bytes_done <= listed[0].bytes_total);
 
-    // The core can't yet go on with a held archive's run; the bridge passes
-    // its refusal on instead of starting over.
+    // The run goes on with the archive handed over again.
     s.bridge.release(opened.handle);
     let again = s.bridge.open(open_rw(&s.archive), URI, "big.zip").unwrap();
     // The run keeps the folder it began in, whatever the app asks.
@@ -148,9 +147,16 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
         s.bridge.plan(again.handle, &elsewhere).unwrap().output_dir,
         out
     );
-    let refused = s.bridge.start(again.handle, &elsewhere).unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
-    assert!(refused.message.contains("Nothing was modified"));
+    let resumed = s.bridge.start(again.handle, &elsewhere).unwrap();
+    assert_eq!(resumed, run);
+    s.bridge.cancel(&run);
+    let end = wait(&s.bridge, &run);
+    assert!(
+        matches!(end.state, RunState::Paused | RunState::Finished),
+        "{:?}",
+        end.error
+    );
+    assert!(!elsewhere.exists(), "the run moved to another folder");
 
     s.bridge.restore(&run).unwrap();
     assert!(s.bridge.list_runs().is_empty());
