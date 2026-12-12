@@ -72,6 +72,31 @@ pub(super) fn output_name(primary: &Path, suffixes: &[&str]) -> PathBuf {
     }
 }
 
+/// The formats' advice for damage names a pipe into `tar -x`, which fails
+/// on a stream that is not a tar. For one file, the same tool's output goes
+/// to a file of its own. Errors that give no such advice are left as they
+/// are; the rest keep their message otherwise, and whether they are damage
+/// and a stream that ends early.
+pub(super) fn for_one_file(e: anyhow::Error) -> anyhow::Error {
+    const TAR: &str = " ARCHIVE | tar -x` recovers the files before the damage";
+    const ONE: &str = " ARCHIVE > NAME` recovers the data before the damage";
+    let text = format!("{e:#}");
+    if !text.contains(TAR) {
+        return e;
+    }
+    let text = text.replace(TAR, ONE);
+    let fixed = if super::reads_cut_short(&e) {
+        anyhow::Error::new(super::CutShort(text))
+    } else {
+        anyhow::Error::msg(text)
+    };
+    if e.is::<super::Damaged>() {
+        super::Damaged(fixed).into()
+    } else {
+        fixed
+    }
+}
+
 /// Takes the size the scan counted into `raw`: the one item a raw stream
 /// lists is its file, and the scan set the item's size to the bytes it
 /// decoded. A size the container or the journal gave stays as it is; the
@@ -319,5 +344,32 @@ mod tests {
         let zst = |n: &str| output_name(Path::new(n), &[".zst", ".zstd"]);
         assert_eq!(zst("disk.iso.zst"), Path::new("disk.iso"));
         assert_eq!(zst("disk.iso.zstd"), Path::new("disk.iso"));
+    }
+
+    #[test]
+    fn the_advice_for_one_file_keeps_what_the_error_is() {
+        use anyhow::Context;
+
+        let tar = "the compressed data ends early. From a copy, `gzip -dc ARCHIVE | tar -x` \
+                   recovers the files before the damage";
+        let cut = anyhow::Error::new(crate::archive::CutShort(tar.into()));
+        let e = for_one_file(
+            Err::<(), _>(anyhow::Error::new(crate::archive::Damaged(cut)))
+                .context("checking a.gz")
+                .unwrap_err(),
+        );
+        let text = format!("{e:#}");
+        assert!(text.starts_with("checking a.gz: "), "{text}");
+        assert!(
+            text.contains("`gzip -dc ARCHIVE > NAME` recovers the data before the damage"),
+            "{text}"
+        );
+        assert!(!text.contains("tar -x"), "{text}");
+        assert!(e.is::<crate::archive::Damaged>(), "{text}");
+        assert!(crate::archive::reads_cut_short(&e), "{text}");
+
+        let other = for_one_file(anyhow::anyhow!("no such file"));
+        assert_eq!(format!("{other:#}"), "no such file");
+        assert!(!other.is::<crate::archive::Damaged>());
     }
 }

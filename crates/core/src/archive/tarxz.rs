@@ -302,7 +302,7 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
 
 /// [`open`] for a `.xz` that holds one file instead of a tar.
 pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
-    open_as(storage, from, true)
+    open_as(storage, from, true).map_err(super::raw::for_one_file)
 }
 
 fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
