@@ -31,7 +31,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -257,7 +259,7 @@ const val HATCH_URL = "https://github.com/Xnick417x/hatchzip-android"
 const val HATCH_AUTHOR = "@Xnick417x"
 
 @Composable
-fun AboutScreen(version: String, onBack: () -> Unit) {
+fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit) {
     val uri = LocalUriHandler.current
     Page(stringResource(R.string.about_title)) { padding ->
         Column(
@@ -273,11 +275,11 @@ fun AboutScreen(version: String, onBack: () -> Unit) {
             Text(stringResource(R.string.about_summary), style = MaterialTheme.typography.bodyLarge)
             Text(stringResource(R.string.about_permissions), style = MaterialTheme.typography.bodyLarge)
             Text(stringResource(R.string.about_license), style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { uri.openUri(REPO_URL) }) { Text(REPO_URL.removePrefix("https://")) }
+            TextButton(onClick = { open(uri, REPO_URL) }) { Text(REPO_URL.removePrefix("https://")) }
 
             Text(stringResource(R.string.about_thanks), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.about_credits, HATCH_AUTHOR), style = MaterialTheme.typography.bodyLarge)
-            TextButton(onClick = { uri.openUri(HATCH_URL) }) { Text(HATCH_URL.removePrefix("https://")) }
+            TextButton(onClick = { open(uri, HATCH_URL) }) { Text(HATCH_URL.removePrefix("https://")) }
 
             Text(stringResource(R.string.about_licenses), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.about_licenses_intro), style = MaterialTheme.typography.bodyMedium)
@@ -285,6 +287,7 @@ fun AboutScreen(version: String, onBack: () -> Unit) {
             RUST_CRATES.forEach { NoticeRow(it) }
             Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall)
             JAVA_LIBRARIES.forEach { NoticeRow(it) }
+            OutlinedButton(onClick = onLicenseTexts) { Text(stringResource(R.string.about_license_texts)) }
 
             OutlinedButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
         }
@@ -298,3 +301,28 @@ private fun NoticeRow(notice: Notice) {
         Text(notice.license, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+/** A phone with no browser has nothing to open a link with; the link text stays readable. */
+private fun open(uri: UriHandler, url: String) {
+    runCatching { uri.openUri(url) }
+}
+
+/** The licence texts from assets/licenses.txt (ci/licenses.py), one item per library. */
+@Composable
+fun LicenseTextsScreen() {
+    val context = LocalContext.current
+    val sections = remember {
+        context.assets.open(LICENSE_TEXTS).bufferedReader().use { it.readText() }.split(Regex("\n(?=== )"))
+    }
+    Page(stringResource(R.string.about_license_texts)) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            items(sections) { Text(it.trim(), style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+const val LICENSE_TEXTS = "licenses.txt"

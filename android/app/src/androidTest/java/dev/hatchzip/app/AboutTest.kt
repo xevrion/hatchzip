@@ -33,6 +33,10 @@ class AboutTest {
         compose.onNodeWithText("zstd").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("androidx.compose.ui").performScrollTo().assertIsDisplayed()
 
+        compose.onNodeWithText(text(R.string.about_license_texts)).performScrollTo().performClick()
+        compose.onNodeWithText("== adler2", substring = true).assertIsDisplayed()
+        compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+
         compose.onNodeWithText(text(R.string.action_back)).performScrollTo().performClick()
         compose.onNodeWithText(text(R.string.home_pick)).assertIsDisplayed()
     }

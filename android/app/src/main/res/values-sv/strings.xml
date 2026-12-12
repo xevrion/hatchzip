@@ -50,4 +50,5 @@
     <string name="about_licenses_intro">Appen innehåller de här biblioteken, vart och ett under licensen som anges.</string>
     <string name="about_rust">Rust-crates</string>
     <string name="about_android_libs">Android- och Kotlin-bibliotek</string>
+    <string name="about_license_texts">Licenstexter</string>
 </resources>

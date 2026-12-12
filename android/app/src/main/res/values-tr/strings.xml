@@ -50,4 +50,5 @@
     <string name="about_licenses_intro">Uygulama bu kütüphaneleri içerir; her biri belirtilen lisansla kullanılır.</string>
     <string name="about_rust">Rust paketleri</string>
     <string name="about_android_libs">Android ve Kotlin kütüphaneleri</string>
+    <string name="about_license_texts">Lisans metinleri</string>
 </resources>

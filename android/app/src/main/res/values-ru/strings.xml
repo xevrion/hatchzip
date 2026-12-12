@@ -52,4 +52,5 @@
     <string name="about_licenses_intro">Приложение включает эти библиотеки, каждая распространяется под указанной лицензией.</string>
     <string name="about_rust">Крейты Rust</string>
     <string name="about_android_libs">Библиотеки Android и Kotlin</string>
+    <string name="about_license_texts">Тексты лицензий</string>
 </resources>

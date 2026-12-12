@@ -77,6 +77,15 @@ class LicensesTest {
     }
 
     @Test
+    fun licenceTextsCoverEveryCrate() {
+        val header = Regex("""^== (\S+) \S+ \((.+)\)$""", RegexOption.MULTILINE)
+        val inFile = header.findAll(File("src/main/assets/licenses.txt").readText())
+            .map { Notice(it.groupValues[1], it.groupValues[2]) }
+            .toSet()
+        assertEquals("assets/licenses.txt is out of date: run python3 ci/licenses.py", RUST_CRATES.toSet(), inFile)
+    }
+
+    @Test
     fun everyDeclaredLibraryIsListed() {
         val declared = Regex("""implementation\(\s*(?:platform\()?"([^":]+):""")
             .findAll(File("build.gradle.kts").readText())

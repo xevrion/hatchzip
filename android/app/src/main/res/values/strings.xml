@@ -70,4 +70,5 @@
     <string name="about_licenses_intro">The app includes these libraries, each under the licence shown.</string>
     <string name="about_rust">Rust crates</string>
     <string name="about_android_libs">Android and Kotlin libraries</string>
+    <string name="about_license_texts">Licence texts</string>
 </resources>

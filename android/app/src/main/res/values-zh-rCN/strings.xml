@@ -49,4 +49,5 @@
     <string name="about_licenses_intro">本应用包含以下库，各自按所示许可证使用。</string>
     <string name="about_rust">Rust crate</string>
     <string name="about_android_libs">Android 和 Kotlin 库</string>
+    <string name="about_license_texts">许可证全文</string>
 </resources>

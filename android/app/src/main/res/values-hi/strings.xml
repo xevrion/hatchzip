@@ -50,4 +50,5 @@
     <string name="about_licenses_intro">इस ऐप में ये लाइब्रेरी शामिल हैं, हर एक अपने साथ दिखाए गए लाइसेंस के तहत।</string>
     <string name="about_rust">Rust क्रेट</string>
     <string name="about_android_libs">Android और Kotlin लाइब्रेरी</string>
+    <string name="about_license_texts">लाइसेंस के पूरे पाठ</string>
 </resources>
