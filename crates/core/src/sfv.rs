@@ -220,7 +220,10 @@ pub(crate) fn check_volumes_cancellable(
             .iter()
             .any(|entry| entry.file_name.eq_ignore_ascii_case(&name))
         {
-            bail!("{name} has no checksum in {sfv_display}. Nothing was modified");
+            bail!(
+                "{name} has no checksum in {sfv_display}. Nothing was modified. {}",
+                NEXT_STEP
+            );
         }
     }
     let total = storage.parts().iter().map(|part| part.len).sum();
@@ -248,11 +251,12 @@ pub(crate) fn check_volumes_cancellable(
             let computed = file_crc32(file, &part.path, &reads, cancelled)?;
             if computed != entry.crc32 {
                 bail!(
-                    "{} does not match its CRC-32 in {} (expected {:08x}, computed {:08x}). Nothing was modified",
+                    "{} does not match its CRC-32 in {} (expected {:08x}, computed {:08x}). Nothing was modified. {}",
                     part_name,
                     sfv_display,
                     entry.crc32,
-                    computed
+                    computed,
+                    NEXT_STEP
                 );
             }
         }
@@ -261,6 +265,11 @@ pub(crate) fn check_volumes_cancellable(
     storage.mark_sfv_checked();
     Ok(Some(sfv_path))
 }
+
+/// What to do when a volume and the `.sfv` next to it disagree. Nothing
+/// skips the check, so the fix is in the folder.
+const NEXT_STEP: &str = "Download that volume again, or, if the .sfv file belongs to \
+    another copy of the archive, move it out of the folder and run again";
 
 // Recognise numbered volumes, not arbitrary files sharing an archive prefix.
 fn same_volume_set(primary: &str, candidate: &str) -> bool {
@@ -321,6 +330,48 @@ fn is_split_zip_part(ext: &str) -> bool {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn sfv_errors_say_what_to_do_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("lone.zip");
+        fs::write(&archive, b"data").unwrap();
+        let sfv = dir.path().join("lone.sfv");
+
+        fs::write(&sfv, "lone.zip 00000000\n").unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        let mismatch = check_volumes(&storage).unwrap_err().to_string();
+        assert!(
+            mismatch.contains("lone.zip does not match its CRC-32 in lone.sfv"),
+            "{mismatch}"
+        );
+
+        let first = dir.path().join("set.7z.001");
+        fs::write(&first, b"one").unwrap();
+        fs::write(dir.path().join("set.7z.002"), b"two").unwrap();
+        fs::write(
+            dir.path().join("set.sfv"),
+            format!("set.7z.001 {:08X}\n", crc32fast::hash(b"one")),
+        )
+        .unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let unlisted = check_volumes(&storage).unwrap_err().to_string();
+        assert!(
+            unlisted.contains("set.7z.002 has no checksum in set.sfv"),
+            "{unlisted}"
+        );
+
+        for error in [mismatch, unlisted] {
+            assert!(
+                error.ends_with(
+                    "Nothing was modified. Download that volume again, or, if the .sfv \
+                     file belongs to another copy of the archive, move it out of the \
+                     folder and run again"
+                ),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn parses_sfv_lines_and_ignores_comments() {

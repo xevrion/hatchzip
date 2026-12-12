@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">zh-CN</string>
     <string name="home_intro">原地解压压缩包：文件解压出来的同时，压缩包随之缩小，因此只需为文件预留空间。</string>
     <string name="home_pick">选择压缩包</string>
     <string name="home_about">关于</string>
@@ -18,6 +19,7 @@
     <string name="check_refused_names">Android 不接受这些名称，因此未做任何更改：</string>
     <string name="check_solid_block">此压缩包中有一个大块，只有将其完全解压后才能释放。</string>
     <string name="check_kept_whole">此压缩包会保持完整，直到解压结束。</string>
+    <string name="check_kept_shared">分享此压缩包的应用只允许 HatchZip 读取它，因此会保留压缩包。</string>
     <string name="action_extract">解压</string>
     <string name="check_fits">空间足够</string>
     <string name="check_needs_more">还需要 %1$s</string>

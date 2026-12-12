@@ -852,4 +852,309 @@ mod tests {
         ));
         assert_eq!(date >> 9, 2023 - 1980);
     }
+
+    fn at(secs: u64) -> Option<SystemTime> {
+        Some(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+    }
+
+    fn add_data(w: &mut Writer, dir: &std::path::Path, meta: &Meta, data: &[u8], method: Method) {
+        let p = dir.join("src");
+        std::fs::write(&p, data).unwrap();
+        let mut f = File::open(&p).unwrap();
+        let stop = AtomicBool::new(false);
+        w.add_file(meta, &mut f, data.len() as u64, method, &stop, &mut |_| {})
+            .unwrap();
+    }
+
+    fn open(archive: &std::path::Path) -> zip::ZipArchive<File> {
+        zip::ZipArchive::new(File::open(archive).unwrap()).unwrap()
+    }
+
+    /// Folders with nothing in them, nested ones included, are entries of
+    /// their own and come back as folders.
+    #[test]
+    fn empty_folders_are_kept() {
+        let dir = temp("empty-dirs");
+        let archive = dir.join("a.zip");
+        let mut w = Writer::new(File::create(&archive).unwrap(), false);
+        for name in ["top/", "top/empty/", "top/a/", "top/a/b/", "top/a/b/c/"] {
+            w.add_dir(&Meta {
+                name,
+                mode: 0o40755,
+                mtime: at(1_700_000_000),
+            })
+            .unwrap();
+        }
+        add_data(
+            &mut w,
+            &dir,
+            &Meta {
+                name: "top/a/file",
+                mode: 0o100644,
+                mtime: at(1_700_000_000),
+            },
+            b"x",
+            Method::Deflate(6),
+        );
+        w.finish().unwrap();
+
+        let mut zip = open(&archive);
+        assert_eq!(zip.len(), 6);
+        for name in ["top/empty/", "top/a/b/c/"] {
+            let e = zip.by_name(name).unwrap();
+            assert!(e.is_dir(), "{name}");
+            assert_eq!(e.size(), 0, "{name}");
+            assert_eq!(e.unix_mode(), Some(0o40755), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link's target is its data, stored as it is, whether it points
+    /// inside the folder, outside it, or nowhere.
+    #[test]
+    fn symlinks_are_kept_with_their_targets() {
+        let dir = temp("links");
+        let archive = dir.join("a.zip");
+        let links = [
+            ("l/inside", "../file"),
+            ("l/outside", "../../elsewhere/x"),
+            ("l/absolute", "/etc/hosts"),
+            ("l/dangling", "missing"),
+            ("l/folder", "sub/dir/"),
+        ];
+        let mut w = Writer::new(File::create(&archive).unwrap(), false);
+        for (name, target) in links {
+            w.add_link(
+                &Meta {
+                    name,
+                    mode: 0o120755,
+                    mtime: at(1_700_000_000),
+                },
+                target,
+            )
+            .unwrap();
+        }
+        w.finish().unwrap();
+
+        let mut zip = open(&archive);
+        assert_eq!(zip.len(), links.len());
+        for (name, target) in links {
+            let mut e = zip.by_name(name).unwrap();
+            assert!(e.is_symlink(), "{name}");
+            assert!(!e.is_dir(), "{name}");
+            assert_eq!(e.unix_mode(), Some(0o120755), "{name}");
+            assert_eq!(e.compression(), zip::CompressionMethod::Stored, "{name}");
+            let mut got = String::new();
+            e.read_to_string(&mut got).unwrap();
+            assert_eq!(got, target, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every kind of entry keeps its exact Unix mode, setuid and sticky
+    /// bits included, and its modification time: to the second in the
+    /// extended timestamp, to two seconds of local time in the DOS fields.
+    #[test]
+    fn unix_modes_and_mtimes_are_kept() {
+        let dir = temp("modes");
+        let archive = dir.join("a.zip");
+        // Odd seconds, which the DOS fields can't hold.
+        let entries: [(&str, u32, u64); 7] = [
+            ("d/", 0o40711, 1_600_000_001),
+            ("d/sticky/", 0o41777, 1_600_000_003),
+            ("d/run", 0o100755, 1_700_000_005),
+            ("d/secret", 0o100600, 1_700_000_007),
+            ("d/readonly", 0o100444, 946_684_799),
+            ("d/setuid", 0o104755, 1_234_567_891),
+            ("d/link", 0o120777, 2_000_000_009),
+        ];
+        let mut w = Writer::new(File::create(&archive).unwrap(), false);
+        for (name, mode, secs) in entries {
+            let meta = Meta {
+                name,
+                mode,
+                mtime: at(secs),
+            };
+            match mode >> 12 {
+                0o4 => w.add_dir(&meta).unwrap(),
+                0o12 => w.add_link(&meta, "run").unwrap(),
+                _ => add_data(&mut w, &dir, &meta, b"some data\n", Method::Deflate(6)),
+            }
+        }
+        w.finish().unwrap();
+
+        let mut zip = open(&archive);
+        for (name, mode, secs) in entries {
+            let e = zip.by_name(name).unwrap();
+            // The zip crate's `unix_mode` drops setuid, setgid and sticky,
+            // so the attributes are read as written.
+            assert_eq!(e.external_attributes() >> 16, mode, "{name}");
+            assert_eq!(e.unix_mode(), Some(mode & !0o7000), "{name}");
+            let unix = e.extra_data_fields().find_map(|f| match f {
+                zip::ExtraField::ExtendedTimestamp(t) => t.mod_time(),
+                _ => None,
+            });
+            assert_eq!(unix, Some(secs as u32), "{name}");
+            let (year, month, day, hour, minute, second) =
+                crate::platform::local_parts(at(secs).unwrap()).unwrap();
+            let dos = e.last_modified().unwrap();
+            assert_eq!(
+                (
+                    dos.year(),
+                    dos.month(),
+                    dos.day(),
+                    dos.hour(),
+                    dos.minute(),
+                    dos.second()
+                ),
+                (year, month, day, hour, minute, second / 2 * 2),
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn has(bytes: &[u8], sig: u32) -> bool {
+        bytes.windows(4).any(|w| w == sig.to_le_bytes())
+    }
+
+    /// 65,535 entries is the first count the 16-bit field can't hold, so
+    /// that archive needs the ZIP64 end records and the one below it
+    /// doesn't. Both read back whole.
+    #[test]
+    fn zip64_end_records_come_with_the_entry_count_that_needs_them() {
+        let dir = temp("count");
+        for (count, zip64) in [(U16_MAX as usize - 1, false), (U16_MAX as usize, true)] {
+            let archive = dir.join(format!("{count}.zip"));
+            let mut w = Writer::new(File::create(&archive).unwrap(), false);
+            for i in 0..count {
+                let name = format!("{i:x}");
+                w.add_link(
+                    &Meta {
+                        name: &name,
+                        mode: 0o120777,
+                        mtime: None,
+                    },
+                    "t",
+                )
+                .unwrap();
+            }
+            w.finish().unwrap();
+            let bytes = std::fs::read(&archive).unwrap();
+            assert_eq!(has(&bytes, END64), zip64, "{count}");
+            assert_eq!(has(&bytes, LOCATOR64), zip64, "{count}");
+            let mut zip = open(&archive);
+            assert_eq!(zip.len(), count);
+            let mut last = String::new();
+            zip.by_name(&format!("{:x}", count - 1))
+                .unwrap()
+                .read_to_string(&mut last)
+                .unwrap();
+            assert_eq!(last, "t");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Sizes get ZIP64 from 4 GiB minus one, decided before writing:
+    /// stored data at its own size, deflate at its worst case, which
+    /// reaches the limit with a smaller file.
+    #[test]
+    fn zip64_sizes_are_used_from_the_size_that_needs_them() {
+        assert!(!needs_zip64_sizes(U32_MAX - 1, Method::Store));
+        assert!(needs_zip64_sizes(U32_MAX, Method::Store));
+        for level in 1..=9 {
+            // The largest file whose deflate bound stays below the limit.
+            let (mut lo, mut hi) = (0, U32_MAX);
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2;
+                if deflate_bound(mid, level) < U32_MAX {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            assert!(!needs_zip64_sizes(lo, Method::Deflate(level)), "{level}");
+            assert!(needs_zip64_sizes(lo + 1, Method::Deflate(level)), "{level}");
+            assert!(lo < U32_MAX - 1, "{level}");
+        }
+        // Small files only get them when forced, and the zip crate reads
+        // the forced fields as the sizes.
+        let dir = temp("zip64-sizes");
+        for force in [false, true] {
+            let archive = dir.join(format!("{force}.zip"));
+            let mut w = Writer::new(File::create(&archive).unwrap(), force);
+            let data = b"abc".repeat(10_000);
+            add_data(
+                &mut w,
+                &dir,
+                &Meta {
+                    name: "f",
+                    mode: 0o100644,
+                    mtime: None,
+                },
+                &data,
+                Method::Deflate(6),
+            );
+            w.finish().unwrap();
+            let bytes = std::fs::read(&archive).unwrap();
+            // The local header's 32-bit sizes say "look in ZIP64" or not.
+            assert_eq!(bytes[18..26] == [0xFF; 8], force);
+            let mut zip = open(&archive);
+            let mut e = zip.by_name("f").unwrap();
+            assert_eq!(e.size(), data.len() as u64);
+            let mut got = Vec::new();
+            e.read_to_end(&mut got).unwrap();
+            assert!(got == data);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file deflate would make larger is stored, at every level, and the
+    /// entries around it are unharmed: the stored copy overwrites the
+    /// deflated one in place, and `finish` cuts off what it left past the
+    /// end when it is the last entry.
+    #[test]
+    fn a_file_deflate_would_grow_is_stored() {
+        let dir = temp("grow");
+        let text = b"compress me please ".repeat(4000);
+        for level in 1..=9 {
+            let archive = dir.join(format!("{level}.zip"));
+            let mut w = Writer::new(File::create(&archive).unwrap(), false);
+            let files: [(&str, Vec<u8>); 6] = [
+                ("empty", Vec::new()),
+                ("one", b"x".to_vec()),
+                ("noise", noise(200_000, level)),
+                ("text", text.clone()),
+                ("tiny", b"ab".to_vec()),
+                ("noise-last", noise(300_000, level + 100)),
+            ];
+            for (name, data) in &files {
+                let meta = Meta {
+                    name,
+                    mode: 0o100644,
+                    mtime: None,
+                };
+                add_data(&mut w, &dir, &meta, data, Method::Deflate(level));
+            }
+            let end = w.finish().unwrap().metadata().unwrap().len();
+            assert_eq!(std::fs::metadata(&archive).unwrap().len(), end);
+
+            let mut zip = open(&archive);
+            for (name, data) in &files {
+                let mut e = zip.by_name(name).unwrap();
+                let grows = *name != "text";
+                let want = if grows {
+                    zip::CompressionMethod::Stored
+                } else {
+                    zip::CompressionMethod::Deflated
+                };
+                assert_eq!(e.compression(), want, "level {level}: {name}");
+                assert!(e.compressed_size() <= e.size(), "level {level}: {name}");
+                let mut got = Vec::new();
+                e.read_to_end(&mut got).unwrap();
+                assert!(got == *data, "level {level}: {name} differs");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

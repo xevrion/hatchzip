@@ -451,9 +451,13 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if error.is::<drag::NoSpace>() {
+        let text = if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            // TODO(#458): say where the temporary copy goes and point to
+            // Extract selected… once the catalogs can take a new message;
+            // until then that part reaches only the log.
+            eprintln!("dragging entries out: {error:#}");
             ui.global::<Messages>()
-                .invoke_task_heading(Phase::NoSpace, false, false, "".into())
+                .invoke_task_no_space(human(space.short()).into())
                 .to_string()
         } else {
             sentence(&format!("{error:#}"))
@@ -1491,17 +1495,24 @@ impl App {
         if self.picking.get() {
             return;
         }
-        let Some(w) = self
+        // Extract asks from the main window when the saved folder is gone;
+        // the Settings window's Browse button asks from that window.
+        let settings_window = self
             .settings_window
             .borrow()
             .as_ref()
-            .map(|w| w.clone_strong())
-        else {
-            return;
+            .map(|w| w.clone_strong());
+        let mut dialog = match settings_window {
+            Some(w) => rfd::AsyncFileDialog::new()
+                .set_title(w.invoke_destination_title().as_str())
+                .set_parent(&w.window().window_handle()),
+            None => {
+                let ui = self.ui();
+                rfd::AsyncFileDialog::new()
+                    .set_title(ui.global::<Messages>().invoke_destination_title().as_str())
+                    .set_parent(&ui.window().window_handle())
+            }
         };
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title(w.invoke_destination_title().as_str())
-            .set_parent(&w.window().window_handle());
         if let Some(dir) = self.settings.borrow().destination_folder.as_ref() {
             dialog = dialog.set_directory(dir);
         }
@@ -1585,7 +1596,7 @@ impl App {
         };
         std::thread::spawn(move || {
             if std::fs::create_dir_all(&dir).is_ok() {
-                let _ = open::that_detached(&dir);
+                open_folder_or_parent(&dir);
             }
         });
     }
@@ -2096,7 +2107,7 @@ impl App {
                 .and_then(|p| p.archive.parent().map(Path::to_path_buf)),
         };
         if let Some(folder) = folder {
-            let _ = open::that_detached(folder);
+            open_folder_or_parent(&folder);
         }
     }
 
@@ -2230,6 +2241,16 @@ impl App {
             return;
         };
         if self.wait_for_drop() {
+            return;
+        }
+        // TODO(#458): a translated line saying the saved folder is gone.
+        if asks_for_destination(
+            self.mode.get(),
+            self.output_chosen.get(),
+            &self.settings.borrow(),
+        ) {
+            // The output follows the folder picked; Extract then runs there.
+            self.pick_default_folder();
             return;
         }
         self.runner.clear_queue();
@@ -2716,7 +2737,7 @@ impl App {
     fn open_folder(&self) {
         let task = self.runner.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {
-            let _ = open::that_detached(out);
+            open_folder_or_parent(&out);
         }
     }
 
@@ -2824,6 +2845,28 @@ pub fn open_sponsor_page() {
     let _ = open::that_detached(page);
 }
 
+/// Opens `folder` in the file manager. Once the person has moved or deleted
+/// it, the nearest folder above it that still exists opens instead, so the
+/// click still lands somewhere. A failure is logged rather than dropped.
+pub(crate) fn open_folder_or_parent(folder: &Path) {
+    let Some(target) = nearest_existing(folder) else {
+        eprintln!(
+            "hatchzip-gui: could not open {}: neither it nor any folder above it exists",
+            folder.display()
+        );
+        return;
+    };
+    if let Err(e) = open::that_detached(target) {
+        eprintln!("hatchzip-gui: could not open {}: {e}", target.display());
+    }
+}
+
+/// `path` itself, or the closest ancestor of it that is a folder on disk.
+fn nearest_existing(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
 /// Shows `view` in the main window. File > Open has a property of its own:
 /// bound to `task.phase`, Windows' native menu bar was rebuilt on every
 /// progress tick, which made the whole window flash during a run (#123).
@@ -2833,4 +2876,70 @@ fn show_task(ui: &MainWindow, view: TaskView) {
         crate::Phase::Idle | crate::Phase::Done
     ));
     ui.set_task(view);
+}
+
+#[cfg(test)]
+mod open_folder_tests {
+    use super::nearest_existing;
+
+    #[test]
+    fn an_existing_folder_opens_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(nearest_existing(dir.path()), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_removed_folder_falls_back_to_the_nearest_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("out").join("nested");
+        assert_eq!(nearest_existing(&gone), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(nearest_existing(&file.join("out")), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_relative_path_with_nothing_on_disk_finds_nothing() {
+        let missing = std::path::Path::new("no-such-folder-hatchzip/out");
+        assert_eq!(nearest_existing(missing), None);
+    }
+}
+
+/// Whether Extract asks for the default folder again instead of starting:
+/// a fresh archive the person did not send elsewhere, whose saved folder is
+/// gone. Going next to the archive instead is not what they set up.
+fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) -> bool {
+    mode == Mode::Fresh && !output_chosen && settings.missing_folder().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_default_folder_asks_before_extracting() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            destination: Destination::Folder,
+            destination_folder: Some(dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        assert!(!asks_for_destination(Mode::Fresh, false, &s));
+        drop(dir);
+        assert!(asks_for_destination(Mode::Fresh, false, &s));
+        // A folder picked for this archive, or a resume, goes where it says.
+        assert!(!asks_for_destination(Mode::Fresh, true, &s));
+        assert!(!asks_for_destination(Mode::Resume, false, &s));
+        // Nothing saved: next to the archive, as before.
+        assert!(!asks_for_destination(
+            Mode::Fresh,
+            false,
+            &Settings::default()
+        ));
+    }
 }

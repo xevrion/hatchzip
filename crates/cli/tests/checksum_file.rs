@@ -348,3 +348,47 @@ fn a_resumed_extraction_skips_the_file() {
     assert_tree(&out, &files());
     assert_consumed(&archive);
 }
+
+/// `sha512sum a.zip > a.zip.sha512` next to the archive: `check` is fine
+/// with it, a match extracts, and an archive changed since stops the run
+/// with nothing touched.
+#[test]
+fn a_sha512_sidecar_is_checked_too() {
+    use sha2::Sha512;
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "a.zip", &files());
+    let sha512: String = Sha512::digest(fs::read(&archive).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // What sha512sum writes, made here since Windows has no sha512sum.
+    fs::write(
+        tmp.path().join("a.zip.sha512"),
+        format!("{sha512}  a.zip\n"),
+    )
+    .unwrap();
+
+    let checked = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+    assert_ok(&checked);
+
+    // A byte of the first entry's data, so the archive still opens.
+    let mut bytes = fs::read(&archive).unwrap();
+    bytes[100] ^= 0xff;
+    fs::write(&archive, &bytes).unwrap();
+    let before = snapshot(&archive);
+    let out = tmp.path().join("out");
+    assert_refused(
+        &run(&archive, &out, &[], &[]),
+        &before,
+        &out,
+        &["the archive's SHA-512", "a.zip.sha512", &sha512],
+    );
+
+    bytes[100] ^= 0xff;
+    fs::write(&archive, &bytes).unwrap();
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(stdout(&done).contains(&sha512), "{}", stdout(&done));
+    assert_tree(&out, &files());
+    assert_consumed(&archive);
+}

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">es</string>
     <string name="home_intro">Extrae un archivo en su sitio: se reduce a medida que salen los ficheros, así que solo se necesita espacio para los ficheros.</string>
     <string name="home_pick">Elegir un archivo</string>
     <string name="home_about">Acerca de</string>
@@ -18,6 +19,7 @@
     <string name="check_refused_names">Android rechaza estos nombres, así que no se ha cambiado nada:</string>
     <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
     <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
+    <string name="check_kept_shared">La app que compartió este archivo solo permite a HatchZip leerlo, así que el archivo se conserva.</string>
     <string name="action_extract">Extraer</string>
     <string name="check_fits">Cabe</string>
     <string name="check_needs_more">Faltan %1$s</string>

@@ -66,7 +66,8 @@ impl Plan {
     pub(crate) fn for_entry(entry: PathBuf) -> Option<Self> {
         if !is_supported(&entry)
             || !entry.components().all(|part| {
-                matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(':'))
+                matches!(part, Component::Normal(name)
+                    if !name.to_string_lossy().contains(platform::NAME_REFUSED_CHARS))
             })
         {
             return None;
@@ -183,8 +184,34 @@ mod tests {
 
     #[test]
     fn refuses_paths_that_can_leave_the_preview_folder() {
-        for path in ["../a.txt", "/a.txt", "C:a.txt"] {
+        for path in [
+            "../a.txt",
+            "folder/../../a.txt",
+            "folder/../a.txt",
+            "./a.txt",
+            "/a.txt",
+        ] {
             assert!(Plan::for_entry(path.into()).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn refuses_an_unlisted_type_even_in_a_safe_folder() {
+        for path in ["folder/notes", "folder/notes.", "folder/notes.txt.exe"] {
+            assert!(Plan::for_entry(path.into()).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_colon_is_a_plain_character_only_where_the_system_allows_it() {
+        let colon = ["notes: 2024.txt", "folder/a:b.png", "C:a.txt"];
+        let windows = std::env::consts::OS == "windows";
+        for path in colon {
+            assert_eq!(Plan::for_entry(path.into()).is_none(), windows, "{path}");
+        }
+        for c in platform::NAME_REFUSED_CHARS {
+            let path = format!("folder/a{c}b.txt");
+            assert!(Plan::for_entry(path.clone().into()).is_none(), "{path}");
         }
     }
 }

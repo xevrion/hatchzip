@@ -30,13 +30,21 @@ pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Resu
     Ok(())
 }
 
+/// Characters an entry name can't hold here. Only `/` and NUL are special,
+/// and the path is already split on `/`, so `notes: 2024.txt` is a plain name.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &[];
+
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Files;
 
-/// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo, Thunar).
+/// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo,
+/// Thunar, Caja, PCManFM-Qt).
 pub fn shell_menu() -> bool {
     true
 }
+
+/// Whether stderr reaches the user, or at least a terminal or log.
+pub const HAS_CONSOLE: bool = true;
 
 /// The menu bar is drawn inside the window here, so the content gets an
 /// edge under it.

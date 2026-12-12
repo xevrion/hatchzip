@@ -275,8 +275,331 @@ fn format_modified_at(value: SystemTime) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::format_modified_at;
-    use std::time::{Duration, UNIX_EPOCH};
+    use super::*;
+    use serde_json::{Value, json};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn item(path: &str, kind: Kind) -> Item {
+        Item {
+            path: PathBuf::from(path),
+            size: 4096,
+            kind,
+            mode: None,
+            mtime: None,
+        }
+    }
+
+    fn to_json(value: &impl Serialize) -> Value {
+        serde_json::to_value(value).unwrap()
+    }
+
+    fn keys(value: &Value) -> Vec<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn list_entry_carries_mode_mtime_and_encryption() {
+        let mut file = item("dir/readme.txt", Kind::File);
+        file.mode = Some(0o100644);
+        file.mtime = Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+        assert_eq!(
+            to_json(&ListEntry::from_item(&file, true)),
+            json!({
+                "path": "dir/readme.txt",
+                "kind": "file",
+                "size_bytes": 4096,
+                "mode": 33188,
+                "modified_at": "2023-11-14T22:13:20Z",
+                "encrypted": true,
+                "hard_link_target": null,
+            })
+        );
+
+        let bare = to_json(&ListEntry::from_item(&item("a", Kind::File), false));
+        assert_eq!(bare["mode"], Value::Null);
+        assert_eq!(bare["modified_at"], Value::Null);
+        assert_eq!(bare["encrypted"], false);
+    }
+
+    #[test]
+    fn list_entry_names_every_kind() {
+        let cases = [
+            (Kind::File, "file", Value::Null),
+            (Kind::Dir, "directory", Value::Null),
+            (Kind::Symlink, "symlink", Value::Null),
+            (
+                Kind::HardLink(PathBuf::from("dir\\target")),
+                "hard_link",
+                json!("dir/target"),
+            ),
+        ];
+        for (kind, name, target) in cases {
+            let entry = to_json(&ListEntry::from_item(&item("x", kind), false));
+            assert_eq!(entry["kind"], name);
+            assert_eq!(entry["hard_link_target"], target);
+        }
+    }
+
+    #[test]
+    fn damaged_entry_names_its_saved_file_only_when_bytes_were_saved() {
+        let mut entry = DamagedEntry {
+            path: PathBuf::from("dir\\big.bin"),
+            size: 1000,
+            saved: 600,
+            why: Damage::Decode,
+            reread_from: 512,
+        };
+        assert_eq!(
+            to_json(&DamagedJson::from(&entry)),
+            json!({
+                "path": "dir/big.bin",
+                "size_bytes": 1000,
+                "saved_bytes": 600,
+                "saved_path": "dir/big.bin.damaged",
+                "reason": "decode",
+                "reread_from_byte": 512,
+            })
+        );
+
+        entry.saved = 0;
+        entry.why = Damage::AfterDamage;
+        entry.reread_from = 0;
+        let nothing = to_json(&DamagedJson::from(&entry));
+        assert_eq!(nothing["saved_path"], Value::Null);
+        assert_eq!(nothing["reason"], "after_damage");
+        // The journal leaves a zero out; the JSON always has the field.
+        assert_eq!(nothing["reread_from_byte"], 0);
+
+        entry.why = Damage::Checksum;
+        assert_eq!(to_json(&DamagedJson::from(&entry))["reason"], "checksum");
+    }
+
+    fn block(restarts: Restarts) -> Value {
+        to_json(&CheckSolidBlock::from(&BlockRestarts {
+            packed: 300,
+            unpacked: 1000,
+            method: "LZMA2".into(),
+            restarts,
+        }))
+    }
+
+    #[test]
+    fn solid_block_reports_restart_points_by_how_far_the_search_got() {
+        assert_eq!(
+            block(Restarts::Mapped {
+                points: 3,
+                widest: 400
+            }),
+            json!({
+                "packed_size_bytes": 300,
+                "uncompressed_size_bytes": 1000,
+                "method": "LZMA2",
+                "restart_points": 3,
+                "restart_points_complete": true,
+                "searched_uncompressed_size_bytes": 1000,
+                "max_restart_spacing_bytes": 400,
+                "no_restart_points_reason": null,
+            })
+        );
+
+        let none = block(Restarts::Mapped {
+            points: 0,
+            widest: 1000,
+        });
+        assert_eq!(none["restart_points"], 0);
+        assert_eq!(none["restart_points_complete"], true);
+        assert_eq!(none["searched_uncompressed_size_bytes"], 1000);
+        assert_eq!(none["max_restart_spacing_bytes"], Value::Null);
+        assert_eq!(none["no_restart_points_reason"], "no_dictionary_resets");
+
+        // A search cut short gives no spacing: the widest gap may lie in
+        // the part it never reached.
+        let partial = block(Restarts::Partial {
+            points: 2,
+            output: 600,
+        });
+        assert_eq!(partial["restart_points"], 2);
+        assert_eq!(partial["restart_points_complete"], false);
+        assert_eq!(partial["searched_uncompressed_size_bytes"], 600);
+        assert_eq!(partial["max_restart_spacing_bytes"], Value::Null);
+        assert_eq!(partial["no_restart_points_reason"], Value::Null);
+
+        let timed_out = block(Restarts::Partial {
+            points: 0,
+            output: 0,
+        });
+        assert_eq!(timed_out["restart_points"], 0);
+        assert_eq!(timed_out["restart_points_complete"], false);
+        assert_eq!(timed_out["searched_uncompressed_size_bytes"], 0);
+        assert_eq!(timed_out["no_restart_points_reason"], "time_limit");
+    }
+
+    #[test]
+    fn solid_block_not_searched_has_null_points_and_a_reason() {
+        let cases = [
+            (Unmapped::Lzma, "lzma"),
+            (Unmapped::Filter, "filter"),
+            (Unmapped::Bcj2, "bcj2"),
+            (Unmapped::Encrypted, "encrypted"),
+            (Unmapped::OtherMethod, "other_method"),
+            (Unmapped::Invalid, "invalid_chunks"),
+            (Unmapped::TooLong, "too_many_chunks"),
+            (Unmapped::Unreadable, "read_error"),
+        ];
+        for (why, reason) in cases {
+            let value = block(Restarts::Unmapped(why));
+            assert_eq!(value["restart_points"], Value::Null);
+            assert_eq!(value["restart_points_complete"], Value::Null);
+            assert_eq!(value["searched_uncompressed_size_bytes"], Value::Null);
+            assert_eq!(value["max_restart_spacing_bytes"], Value::Null);
+            assert_eq!(value["no_restart_points_reason"], reason);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_names_become_replacement_characters() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+        assert_eq!(
+            member_path(&path(b"dir/caf\xe9.txt")),
+            "dir/caf\u{FFFD}.txt"
+        );
+        assert_eq!(archive_path(&path(b"g\xffme.zip")), "g\u{FFFD}me.zip");
+        assert_eq!(
+            archive_path(&path(b"d\xff/game.7z.002")),
+            "d\u{FFFD}/game.7z.001"
+        );
+
+        let mut link = item("x", Kind::HardLink(path(b"t\xfe")));
+        link.path = path(b"l\xfe");
+        let entry = ListEntry::from_item(&link, false);
+        assert_eq!(entry.path, "l\u{FFFD}");
+        assert_eq!(entry.hard_link_target.as_deref(), Some("t\u{FFFD}"));
+
+        let damaged = DamagedJson::from(&DamagedEntry {
+            path: path(b"b\xff"),
+            size: 2,
+            saved: 1,
+            why: Damage::Decode,
+            reread_from: 0,
+        });
+        assert_eq!(damaged.path, "b\u{FFFD}");
+        assert_eq!(damaged.saved_path.as_deref(), Some("b\u{FFFD}.damaged"));
+    }
+
+    /// The field names of each table in README's JSON section.
+    fn readme_tables() -> Vec<Vec<String>> {
+        let readme = include_str!("../../../README.md");
+        let section = readme
+            .split("### Machine-readable output (JSON)")
+            .nth(1)
+            .unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        let mut tables = Vec::new();
+        let mut current: Option<Vec<String>> = None;
+        for line in section.lines() {
+            if line.starts_with("| Field |") {
+                current = Some(Vec::new());
+            } else if let Some(fields) = current.as_mut() {
+                if let Some(rest) = line.strip_prefix("| `") {
+                    fields.push(rest.split('`').next().unwrap().to_owned());
+                } else if !line.starts_with("|---") {
+                    tables.push(current.take().unwrap());
+                }
+            }
+        }
+        tables.extend(current);
+        tables
+    }
+
+    #[test]
+    fn field_names_match_the_readme() {
+        // serde_json sorts an object's keys, so compare sorted names.
+        let mut tables = readme_tables();
+        tables.iter_mut().for_each(|t| t.sort());
+        let metadata = ArchiveMetadata {
+            archive_path: "a.zip".into(),
+            state: Some(ArchiveState::Fresh),
+            format: None,
+            archive_size_bytes: None,
+            entry_count: None,
+            remaining_uncompressed_size_bytes: None,
+        };
+        let entry = ListEntry::from_item(&item("a", Kind::File), false);
+        let plan = CheckSpacePlan {
+            needed_bytes: 0,
+            available_bytes: 0,
+            reserved_bytes: 0,
+            fits_in_place: None,
+            fits_with_archive_kept: None,
+            in_place_refusal_reason: None,
+        };
+        let solid = block(Restarts::Unmapped(Unmapped::Lzma));
+        assert_eq!(
+            tables,
+            vec![
+                keys(&to_json(&metadata)),
+                keys(&to_json(&entry)),
+                keys(&to_json(&plan)),
+                keys(&solid),
+            ]
+        );
+
+        // The damaged entries' fields are named in a sentence, not a table.
+        let readme = include_str!("../../../README.md");
+        let damaged = DamagedJson::from(&DamagedEntry {
+            path: "a".into(),
+            size: 0,
+            saved: 0,
+            why: Damage::Checksum,
+            reread_from: 0,
+        });
+        let sentence = readme
+            .lines()
+            .find(|l| l.contains("has a `damaged_entries` list"))
+            .unwrap();
+        for key in keys(&to_json(&damaged)) {
+            assert!(sentence.contains(&format!("`{key}`")), "{key}");
+        }
+
+        // The envelope and the per-archive lists.
+        let document = to_json(&JsonDocument::new(vec![ListArchive {
+            archive: metadata,
+            entries: None,
+            error: None,
+        }]));
+        assert_eq!(keys(&document), ["archives", "version"]);
+        assert_eq!(document["version"], 1);
+        let check = to_json(&CheckArchive {
+            archive: ArchiveMetadata {
+                archive_path: "a.zip".into(),
+                state: Some(ArchiveState::Resuming),
+                format: None,
+                archive_size_bytes: None,
+                entry_count: None,
+                remaining_uncompressed_size_bytes: None,
+            },
+            space_plan: None,
+            solid_blocks: None,
+            damaged_entries: None,
+            error: None,
+        });
+        assert_eq!(check["state"], "resuming");
+        for key in [
+            "space_plan",
+            "solid_blocks",
+            "damaged_entries",
+            "error",
+            "archive_path",
+        ] {
+            assert!(check.get(key).is_some(), "{key}");
+            assert!(readme.contains(&format!("`{key}`")), "{key}");
+        }
+    }
 
     #[test]
     fn modified_at_preserves_subsecond_precision_on_both_sides_of_epoch() {

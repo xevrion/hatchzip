@@ -367,7 +367,7 @@ Out:
 
 - RAR.
 - Split archives. Each volume picked on its own would need its own grant, against the 512 grant cap; one `ACTION_OPEN_DOCUMENT_TREE` grant on the folder covers every volume, so a split set costs one grant.
-- "Open with" and the share sheet (milestone 2). Most URIs other apps hand over (chat apps, mail attachments, browsers) are read only, so those archives can only be extracted while kept. URIs from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) can usually be resolved to the real file.
+- "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.
 - Renaming entries Android refuses.

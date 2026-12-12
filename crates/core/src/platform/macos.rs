@@ -336,6 +336,12 @@ pub fn stage_dir(dir: &Path, out: &Path) -> io::Result<()> {
     stage(&File::open(dir)?, out)
 }
 
+/// Not needed here: each file and folder is flushed on its own, whatever
+/// file system it is on.
+pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    Ok(Vec::new())
+}
+
 /// Makes durable everything staged for the batch in `out`: one
 /// `F_FULLFSYNC`, which `File::sync_all` issues here and which is the only
 /// call that gets data past the drive's own cache. It is asked of `out`

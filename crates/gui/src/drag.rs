@@ -58,12 +58,59 @@ pub struct Drag {
 
 /// The disk the entries would go to has no room for them.
 #[derive(Debug)]
-pub struct NoSpace;
+pub struct NoSpace {
+    /// Free space the temporary copy needs, as the plan counted it.
+    pub needed: u64,
+    pub free: u64,
+    pub keep_free: u64,
+    /// The folder the temporary copy goes in: the system's temporary
+    /// folder, or the one the Finder is dropping into.
+    pub folder: PathBuf,
+}
+
+impl NoSpace {
+    /// How much more free space the copy needs, as the task window counts it.
+    pub fn short(&self) -> u64 {
+        (self.needed + self.keep_free).saturating_sub(self.free)
+    }
+}
 
 impl std::fmt::Display for NoSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("there is not enough free space for the temporary extraction")
+        use hatchzip_core::engine::human;
+        write!(
+            f,
+            "the temporary copy needs {} free on the drive of {}, which has {}",
+            human(self.needed),
+            self.folder.display(),
+            human(self.free)
+        )?;
+        if self.keep_free > 0 {
+            write!(f, " with {} kept free", human(self.keep_free))?;
+        }
+        write!(
+            f,
+            ", so {} more is required. Extract selected… writes straight to the \
+             destination without a temporary copy",
+            human(self.short())
+        )
     }
+}
+
+/// The folder a temporary copy in `work` lands in, without the folders this
+/// app made for it, which mean nothing to the person reading the error.
+fn temporary_location(work: &Path) -> PathBuf {
+    work.ancestors()
+        .find(|dir| !is_ours(dir) && !is_preview(dir))
+        .unwrap_or(work)
+        .to_path_buf()
+}
+
+fn is_preview(path: &Path) -> bool {
+    path.components().any(|c| {
+        matches!(c, Component::Normal(name)
+            if name.to_str().is_some_and(|n| n.starts_with(crate::open_entry::PREVIEW_PREFIX)))
+    })
 }
 
 impl std::error::Error for NoSpace {}
@@ -215,18 +262,20 @@ fn extract_temporary(
         );
     };
     if one_file {
-        let mut selected = job.units.iter().flat_map(|unit| &unit.items);
-        if !selected
-            .next()
-            .is_some_and(|item| item.path == entries[0] && matches!(item.kind, Kind::File))
-            || selected.next().is_some()
-        {
-            bail!("the selection does not identify exactly one regular file");
+        let selected: Vec<_> = job.units.iter().flat_map(|unit| &unit.items).collect();
+        if let Some(problem) = not_one_file(&entries[0], &selected) {
+            bail!(problem);
         }
     }
     let plan = session::plan(&job, &out, false, source.keep_free, true)?;
     if !plan.fits {
-        return Err(NoSpace.into());
+        return Err(NoSpace {
+            needed: plan.needed,
+            free: plan.free,
+            keep_free: plan.keep_free,
+            folder: temporary_location(work),
+        }
+        .into());
     }
     if stop.load(Ordering::Acquire) {
         bail!("the temporary extraction stopped");
@@ -249,6 +298,27 @@ fn extract_temporary(
     }
 }
 
+/// Why the items the archive gave for `entry` can't be opened as one file,
+/// or `None` when they can.
+fn not_one_file(entry: &Path, selected: &[&hatchzip_core::archive::Item]) -> Option<String> {
+    let name = entry.display();
+    match selected {
+        [item] if item.path == entry => match item.kind {
+            Kind::File => None,
+            Kind::Dir => Some(format!("{name} is a folder; only a file can be opened")),
+            Kind::Symlink | Kind::HardLink(_) => Some(format!(
+                "{name} is a link; open the file it points to instead"
+            )),
+        },
+        [] => Some(format!("{name} is not a file in this archive")),
+        _ => Some(format!(
+            "{name} matches {} entries in the archive, so it can't be opened as one file. \
+             Use Extract selected… instead",
+            selected.len()
+        )),
+    }
+}
+
 /// Extracts the dragged entries into `work` and checks that each is where
 /// the file manager was told it would be.
 #[allow(dead_code)] // Only the platforms that extract before the drop use it.
@@ -256,12 +326,30 @@ pub fn extract_all(drag: &Drag, work: &Path) -> Result<()> {
     let entries: Vec<PathBuf> = drag.entries.iter().map(|e| e.path.clone()).collect();
     extract(&drag.source, &entries, work)?;
     for e in &drag.entries {
-        let path = extracted(work, &e.path);
-        if !path.exists() {
-            bail!("{} was not extracted", e.path.display());
-        }
+        missing(&e.path, &extracted(work, &e.path))?;
     }
     Ok(())
+}
+
+/// Fails, saying why, when `entry` is not at `path` after its extraction.
+fn missing(entry: &Path, path: &Path) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    let name = entry.display();
+    match fs::read_link(path) {
+        // There, but `exists` follows the link to nothing.
+        Ok(target) => bail!(
+            "{name} is a link to {}, which is not among the extracted files, so there is \
+             nothing to drop. Drag what it points to as well, or use Extract selected…",
+            target.display()
+        ),
+        Err(e) => bail!(
+            "{name} is not in {} after its extraction ({e}). Security software may have \
+             removed it; try again, or use Extract selected…",
+            path.parent().unwrap_or(path).display()
+        ),
+    }
 }
 
 /// Writes `entry` to `dest`, a path that does not exist yet, as the Finder
@@ -631,6 +719,101 @@ mod tests {
         drop(active_lock);
         clean_stale_in(dir.path(), Duration::ZERO);
         assert!(!active.exists(), "a preview left after exit is removable");
+    }
+
+    #[test]
+    fn no_space_says_how_much_where_and_what_to_use_instead() {
+        let temp = std::env::temp_dir();
+        let work = temp.join(format!("{PREFIX}1")).join("0");
+        let folder = temporary_location(&work);
+        assert_eq!(folder, temp, "the app's own folders are left out");
+        let err = NoSpace {
+            needed: 3_000_000_000,
+            free: 1_000_000_000,
+            keep_free: 500_000_000,
+            folder,
+        };
+        assert_eq!(err.short(), 2_500_000_000);
+        let text = err.to_string();
+        for part in [
+            "3.0 GB free",
+            // As the folder prints, which drops the separator the
+            // system's temporary folder may end with.
+            &format!("on the drive of {}, which has", err.folder.display()),
+            "which has 1.0 GB with 500.0 MB kept free",
+            "2.5 GB more is required",
+            "Extract selected… writes straight to the destination without a temporary copy",
+        ] {
+            assert!(text.contains(part), "{part:?} in {text:?}");
+        }
+        // A Finder drop extracts next to where it goes.
+        let dest = Path::new("Desktop");
+        assert_eq!(
+            temporary_location(&dest.join(format!(".{PREFIX}1-0"))),
+            dest
+        );
+        let preview = temp.join(format!("{}x", crate::open_entry::PREVIEW_PREFIX));
+        assert_eq!(temporary_location(&preview), temp);
+    }
+
+    #[test]
+    fn a_drag_too_big_for_the_disk_is_refused_with_the_amounts() {
+        state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let work = dir.path().join(format!("{PREFIX}full"));
+        let huge = Source {
+            keep_free: u64::MAX / 4,
+            ..source(&archive)
+        };
+        let err = extract(&huge, &["game".into()], &work).unwrap_err();
+        let space = err.downcast_ref::<NoSpace>().expect("a NoSpace");
+        assert_eq!(space.folder, dir.path());
+        assert!(space.needed > 0 && space.short() > 0, "{space:?}");
+        assert!(!output(&work).exists(), "nothing was extracted");
+    }
+
+    #[test]
+    fn a_preview_says_why_the_entry_is_not_one_file() {
+        use hatchzip_core::archive::Item;
+        let item = |path: &str, kind| Item {
+            path: path.into(),
+            size: 0,
+            kind,
+            mode: None,
+            mtime: None,
+        };
+        let entry = Path::new("a/b");
+        let file = item("a/b", Kind::File);
+        assert_eq!(not_one_file(entry, &[&file]), None);
+        let says = |items: &[&Item]| not_one_file(entry, items).unwrap();
+        assert_eq!(
+            says(&[&item("a/b", Kind::Dir)]),
+            "a/b is a folder; only a file can be opened"
+        );
+        assert_eq!(
+            says(&[&item("a/b", Kind::Symlink)]),
+            "a/b is a link; open the file it points to instead"
+        );
+        assert_eq!(says(&[]), "a/b is not a file in this archive");
+        assert!(
+            says(&[&file, &file]).starts_with("a/b matches 2 entries in the archive"),
+            "{}",
+            says(&[&file, &file])
+        );
+    }
+
+    #[test]
+    fn an_entry_missing_after_the_extraction_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("there.txt");
+        fs::write(&there, b"x").unwrap();
+        missing(Path::new("there.txt"), &there).unwrap();
+        let err = missing(Path::new("gone.txt"), &dir.path().join("gone.txt")).unwrap_err();
+        let text = err.to_string();
+        assert!(text.starts_with("gone.txt is not in "), "{text}");
+        assert!(text.contains("after its extraction ("), "{text}");
+        assert!(text.contains("Extract selected…"), "{text}");
     }
 
     #[test]

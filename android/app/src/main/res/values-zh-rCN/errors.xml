@@ -14,10 +14,14 @@
     <string name="error_refused_name">此压缩包中的某个名称无法在此处使用。</string>
     <string name="error_unsupported">此压缩包使用了 HatchZip 无法解压的内容。</string>
     <string name="open_failed">无法打开压缩包。</string>
+    <string name="open_not_archive">HatchZip 无法打开 %1$s。它可以解压 zip、7z 和 tar 压缩包，包括 .tar.gz、.tar.bz2、.tar.xz 和 .tar.zst。</string>
+    <string name="share_file_path">该应用传来的是文件路径，HatchZip 没有存储权限无法打开。请改用“选择压缩包”。</string>
+    <string name="share_unreadable">HatchZip 无法打开该应用传来的内容。</string>
     <string name="open_read_only">此应用无法更改该文件。请先将压缩包复制到此手机。</string>
     <string name="home_restored">%1$s 已恢复为普通压缩包</string>
     <string name="home_only_progress_dropped">仅丢弃了 %1$s 的进度；已解压的文件夹保留在 Download/HatchZip 中</string>
     <string name="home_progress_dropped">已丢弃 %1$s 的进度；已解压的文件夹保留在 Download/HatchZip 中</string>
+    <string name="home_unreadable_dropped">HatchZip 无法再读取 %1$s，因此已丢弃其进度；已解压的文件夹保留在 Download/HatchZip 中</string>
     <string name="home_closed_before_start">HatchZip 在开始解压 %1$s 之前已关闭。未做任何更改。</string>
     <string name="home_finished_while_closed">%1$s 在 HatchZip 关闭前已完成。如果 Download 中仍有空的 %1$s，请自行删除。</string>
     <string name="home_try_again_kept">请重试；解压进度会保留。</string>

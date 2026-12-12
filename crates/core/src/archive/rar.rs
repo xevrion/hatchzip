@@ -48,7 +48,8 @@ use unrar_ng_sys as native;
 use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
     Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded,
-    Proof, Sink, Stream, Unit, UnitDamaged, Worker, WrongPassword, is_symlink_mode, safe_path,
+    Proof, Sink, Stream, Unit, UnitDamaged, Worker, WrongChecksum, WrongPassword, is_symlink_mode,
+    safe_path,
 };
 use crate::{engine, platform};
 
@@ -143,6 +144,9 @@ struct Header {
     encrypted: bool,
     check: Option<Check>,
     link: bool,
+    /// A RAR 5 redirection record: its type and the name it redirects to,
+    /// as stored.
+    redirect: Option<(u64, Vec<u8>)>,
     solid: bool,
     stored: bool,
     crc: Option<u32>,
@@ -222,6 +226,7 @@ struct File {
     encrypted: bool,
     check: Option<Check>,
     link: bool,
+    redirect: Option<(u64, Vec<u8>)>,
     solid: bool,
     stored: bool,
     crc: Option<u32>,
@@ -249,13 +254,68 @@ impl File {
                 self.name
             )
         })?;
+        let (kind, size) = match self.symlink() {
+            _ if self.dir => (Kind::Dir, 0),
+            Some(Symlink::Named(target)) => (Kind::Symlink, target.len() as u64),
+            Some(Symlink::InData) => (Kind::Symlink, self.size),
+            None => (Kind::File, self.size),
+        };
         Ok(Item {
             path,
-            size: if self.dir { 0 } else { self.size },
-            kind: if self.dir { Kind::Dir } else { Kind::File },
+            size,
+            kind,
             mode: self.mode,
             mtime: self.mtime,
         })
+    }
+
+    /// The symbolic link this file is, if it is one HatchZip makes. The
+    /// engine gets it as tar's links, the target as the item's data, and
+    /// makes it at the end under the same rules. A RAR 5 link names its
+    /// target in its redirection record: type 1 is a Unix link, type 2 a
+    /// Windows one, whose `\` becomes `/` as UnRAR turns it on Unix
+    /// (`ExtractUnixLink50`). A RAR 4 link is a Unix file whose mode says
+    /// so, and its data, stored as it is, is the target
+    /// (`ExtractUnixLink30`).
+    ///
+    /// Not hard links, file copies or junctions (types 4, 5 and 3), not a
+    /// Windows link to an absolute path (`\??\` in front, `/??/` since
+    /// RAR 5.1), which UnRAR 7 makes on Unix without that marker, as a
+    /// path relative to the link, and not an encrypted RAR 4 link or one
+    /// split across volumes: those are refused when the archive is opened.
+    fn symlink(&self) -> Option<Symlink> {
+        if !self.link || self.dir {
+            return None;
+        }
+        if self.rar5 {
+            let (kind @ (1 | 2), name) = self.redirect.as_ref()? else {
+                return None;
+            };
+            if *kind == 2 && (name.starts_with(b"\\??\\") || name.starts_with(b"/??/")) {
+                return None;
+            }
+            let target: Vec<u8> = if *kind == 2 {
+                name.iter()
+                    .map(|&b| if b == b'\\' { b'/' } else { b })
+                    .collect()
+            } else {
+                name.clone()
+            };
+            return (!target.is_empty()).then_some(Symlink::Named(target));
+        }
+        let whole = matches!(self.pieces.as_slice(), [(_, packed)] if *packed == self.size);
+        (!self.encrypted && whole && self.size > 0 && self.size <= MAX_LINK && self.crc.is_some())
+            .then_some(Symlink::InData)
+    }
+
+    /// The redirection type UnRAR reports for this file, which
+    /// [`check_with_unrar`] compares.
+    fn redirect_type(&self) -> c_uint {
+        match (&self.redirect, self.symlink()) {
+            (Some((kind, _)), _) => c_uint::try_from(*kind).unwrap_or(c_uint::MAX),
+            (None, Some(_)) => 1,
+            (None, None) => 0,
+        }
     }
 
     /// Whether UnRAR's name for this file extracts to the same place.
@@ -285,6 +345,37 @@ impl File {
             && is(native::RHDF_SOLID) == self.solid
             && sizes
             && crc
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Symlink {
+    /// RAR 5: the target, from the header.
+    Named(Vec<u8>),
+    /// RAR 4: the target is the file's data.
+    InData,
+}
+
+/// The most data a RAR 4 link may have: UnRAR makes no link of one with
+/// more (`MAXPATHSIZE` in `ExtractUnixLink30`), and HatchZip refuses it.
+const MAX_LINK: u64 = 0x10000;
+
+impl File {
+    /// Whether UnRAR reads the same link as HatchZip: the same redirection
+    /// type and, in RAR 5, the same name. UnRAR writes its separator for
+    /// `/` on Windows, so both are compared with `/`.
+    fn same_redirect(&self, s: &Session) -> bool {
+        if s.header.redir_type != self.redirect_type() {
+            return false;
+        }
+        let Some((_, ours)) = &self.redirect else {
+            return true;
+        };
+        let theirs = wide_to_string(&s.redir);
+        let ours = String::from_utf8_lossy(ours);
+        let slashes = |t: &str| t.replace(['\\', std::path::MAIN_SEPARATOR], "/");
+        // UnRAR cuts a name longer than its buffer.
+        ours.len() < NAME_ROOM / 2 && slashes(&theirs) == slashes(&ours)
     }
 }
 
@@ -449,7 +540,8 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     }
 
     let files = files(&parsed.headers, resuming).map_err(|e| anyhow::Error::new(Damaged(e)))?;
-    refuse_unsupported(&files)?;
+    refuse_unsupported(&files, resuming)?;
+    refuse_bad_links(storage, &files)?;
     let solid = parsed.solid || files.iter().any(|f| f.solid);
 
     let selected = storage
@@ -507,29 +599,83 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     })
 }
 
-/// What this build can't extract, refused before anything is touched.
-fn refuse_unsupported(files: &[File]) -> Result<()> {
-    if let Some(f) = files.iter().find(|f| f.link) {
+/// What this build can't extract, refused before anything is touched. A
+/// resumed run already cut what it extracted, so only a fresh one can say
+/// the archive was not modified; what is left opens in other tools once
+/// `restore` gives it an end.
+fn refuse_unsupported(files: &[File], resuming: bool) -> Result<()> {
+    let next = |tool: &str| {
+        if resuming {
+            format!("Run `hatchzip restore` on it, then {tool} can extract what is left")
+        } else {
+            format!("The archive was not modified; {tool} can extract it")
+        }
+    };
+    if let Some(f) = files.iter().find(|f| f.link && f.symlink().is_none()) {
         bail!(
-            "'{}' is a link or a file reference. RAR archives with links are not supported yet",
-            f.name
+            "'{}' is a hard link, a junction, a file reference, a Windows link to an absolute \
+             path, or an encrypted or split RAR 4 link. RAR archives with those are not \
+             supported yet; other symbolic links are. {}",
+            f.name,
+            next("WinRAR or unrar")
         );
     }
     if let Some(f) = files.iter().find(|f| !f.known) {
         bail!(
-            "'{}' is compressed with a RAR version this build of HatchZip cannot decode",
-            f.name
+            "'{}' is compressed with a RAR version this build of HatchZip cannot decode. {}",
+            f.name,
+            next("the latest WinRAR or unrar")
         );
     }
     if let Some(f) = files.iter().find(|f| f.dict > MAX_DICT) {
         bail!(
             "'{}' is compressed with a {} GB dictionary, which needs that much memory to extract. \
-             HatchZip extracts RAR archives with dictionaries of up to 4 GB",
+             HatchZip extracts RAR archives with dictionaries of up to 4 GB. {}",
             f.name,
-            f.dict >> 30
+            f.dict >> 30,
+            next("WinRAR 7 or unrar 7, on a computer with that much memory,")
         );
     }
     Ok(())
+}
+
+/// A link whose target the engine could not make at the end, refused now,
+/// before anything is touched, as tar's are ([`engine::link_target`]): by
+/// the end the archive bytes it came from are gone. A RAR 4 target is read
+/// from the volume for this. One that fails its CRC-32 is left to the
+/// extraction, which reports it as damage, so `--skip-damaged` can go
+/// past it.
+fn refuse_bad_links(storage: &Storage, files: &[File]) -> Result<()> {
+    let mut reader = storage.reader(None);
+    for f in files {
+        let target = match f.symlink() {
+            None => continue,
+            Some(Symlink::Named(target)) => target,
+            Some(Symlink::InData) => match read_link4(&mut reader, f)? {
+                Some(target) => target,
+                None => continue,
+            },
+        };
+        engine::link_target(Some(target)).with_context(|| {
+            format!(
+                "'{}' is a symbolic link that cannot be made, so the archive was not modified",
+                f.name
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The target of a RAR 4 link ([`Symlink::InData`]), or `None` if it fails
+/// the file's CRC-32.
+fn read_link4(reader: &mut Reader, f: &File) -> Result<Option<Vec<u8>>> {
+    let (at, len) = f.pieces[0];
+    reader.seek(SeekFrom::Start(at))?;
+    let mut target = vec![0; len as usize];
+    reader
+        .read_exact(&mut target)
+        .with_context(|| format!("reading the target of '{}'", f.name))?;
+    Ok((f.crc == Some(crc32fast::hash(&target))).then_some(target))
 }
 
 /// Joins the per-volume headers of files that span volumes into one entry
@@ -574,6 +720,7 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
             encrypted: h.encrypted,
             check: h.check.clone(),
             link: h.link,
+            redirect: h.redirect.clone(),
             solid: h.solid,
             stored: h.stored,
             crc: h.crc,
@@ -710,7 +857,12 @@ fn u16le(b: &[u8], at: usize) -> Result<u16> {
 }
 
 fn unknown_encryption() -> anyhow::Error {
-    unsupported("this RAR archive uses an encryption method this build of HatchZip cannot decode")
+    // Also met while `restore` rewrites a header, so it makes no claim about
+    // whether the archive was touched.
+    unsupported(
+        "this RAR archive uses an encryption method this build of HatchZip cannot decode; the \
+         latest WinRAR or unrar can extract it",
+    )
 }
 
 /// One RAR 5 header as stored at `pos`, checked against its checksum: the
@@ -1122,6 +1274,7 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
     };
 
     let (mut encrypted, mut check, mut link) = (false, None, is_symlink_mode(mode));
+    let mut redirect = None;
     let mut e = 0;
     while e < extra.len() {
         let len = usize::try_from(vint(extra, &mut e)?).unwrap_or(usize::MAX);
@@ -1139,7 +1292,10 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
                 encrypted = true;
                 check = crypt5(&extra[e..end])?;
             }
-            5 => link = true,
+            5 => {
+                link = true;
+                redirect = redirect5(&extra[e..end])?;
+            }
             _ => {}
         }
         e = end;
@@ -1158,6 +1314,7 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
         encrypted,
         check,
         link,
+        redirect,
         solid: info & 0x40 != 0,
         stored: (info >> 7) & 7 == 0,
         crc,
@@ -1167,6 +1324,21 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
         mtime,
         raw: Vec::new(),
     })
+}
+
+/// A RAR 5 file's redirection record: its type and the name it redirects
+/// to. UnRAR ignores a record with an empty name, and so does HatchZip:
+/// the file stays a link it refuses.
+fn redirect5(r: &[u8]) -> Result<Option<(u64, Vec<u8>)>> {
+    let mut p = 0;
+    let kind = vint(r, &mut p)?;
+    let _flags = vint(r, &mut p)?;
+    let n = usize::try_from(vint(r, &mut p)?).unwrap_or(usize::MAX);
+    let name = p
+        .checked_add(n)
+        .and_then(|end| r.get(p..end))
+        .ok_or_else(|| anyhow!("a header's redirection record runs past its end"))?;
+    Ok((!name.is_empty()).then(|| (kind, name.to_vec())))
 }
 
 /// The encryption record of a RAR 5 file: its password check value, if it
@@ -1390,6 +1562,7 @@ fn file4(v: usize, flags: u16, b: &[u8]) -> Result<Header> {
         encrypted: flags & 4 != 0,
         check: None,
         link: is_symlink_mode(mode),
+        redirect: None,
         solid: flags & 0x10 != 0,
         stored: method == 0x30,
         crc: Some(crc),
@@ -1600,7 +1773,7 @@ impl Format for Rar {
     /// it by, is bytes the engine can read and free itself.
     fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
         let f = &self.files[unit.key];
-        if self.solid || f.dir || f.encrypted || !f.stored || f.first != f.last {
+        if self.solid || f.dir || f.link || f.encrypted || !f.stored || f.first != f.last {
             return Ok(None);
         }
         let (Some(crc), [(data, packed)]) = (f.crc, f.pieces.as_slice()) else {
@@ -1691,6 +1864,20 @@ impl Format for Rar {
 }
 
 impl Rar {
+    /// The target of `files[index]`, a symbolic link ([`File::symlink`]),
+    /// or the error its data reads as. A RAR 4 target is read from the
+    /// volume and checked against the file's CRC-32, as UnRAR checks it;
+    /// one that fails is damage, which `--skip-damaged` goes past.
+    fn symlink_target(&self, index: usize) -> Result<Result<Vec<u8>, io::Error>> {
+        let f = &self.files[index];
+        match f.symlink() {
+            Some(Symlink::Named(target)) => Ok(Ok(target)),
+            Some(Symlink::InData) => Ok(read_link4(&mut self.storage.reader(None), f)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, WrongChecksum))),
+            None => bail!("'{}' is not a symbolic link", f.name),
+        }
+    }
+
     /// The headers prove the password for the encrypted file `f`: RAR 5
     /// keeps a check value for it, which UnRAR compares before decoding.
     fn proves_password(&self, f: &File) -> bool {
@@ -1818,6 +2005,18 @@ impl RarWorker<'_> {
             // Nothing to decode; the walk steps over its header later.
             return sink.item(item, &mut io::empty());
         }
+        if item.kind == Kind::Symlink {
+            // UnRAR never hands out a link's target, not even when it tests
+            // the file, so it is read here. The walk steps over its header
+            // later, as over a folder's.
+            let target = fmt
+                .symlink_target(index)
+                .with_context(|| format!("reading the target of '{}'", item.path.display()))?;
+            return match target {
+                Ok(target) => sink.item(item, &mut target.as_slice()),
+                Err(damaged) => sink.item(item, &mut Failing(Some(damaged))),
+            };
+        }
         // The second decoding of a file that failed is meant to read past
         // the system's cache (`Reads::from_disk`), but UnRAR opens the
         // volumes itself and reads through it. So the file's data is read
@@ -1912,6 +2111,19 @@ impl RarWorker<'_> {
         }
         drop(misread);
         decoded
+    }
+}
+
+/// Data that fails with the error it holds, as a link's target that fails
+/// its checksum reads.
+struct Failing(Option<io::Error>);
+
+impl Read for Failing {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(self
+            .0
+            .take()
+            .unwrap_or_else(|| io::Error::other("the link's target was already reported")))
     }
 }
 
@@ -2244,6 +2456,8 @@ struct Session {
     header: Box<native::HeaderDataEx>,
     /// UnRAR's `FileNameW` holds 1023 characters; this takes any name.
     name: Vec<native::WCHAR>,
+    /// Where UnRAR writes a link's target, which it otherwise leaves out.
+    redir: Vec<native::WCHAR>,
     /// The index in `Rar::files` of the file the next header read belongs
     /// to.
     next: usize,
@@ -2292,6 +2506,7 @@ impl Session {
             shared,
             header: Box::default(),
             name: vec![0; NAME_ROOM],
+            redir: vec![0; NAME_ROOM],
             next,
             _turn: turn,
         })
@@ -2301,8 +2516,9 @@ impl Session {
         let h = &mut *self.header;
         h.comment_buffer = std::ptr::null_mut();
         h.comment_buffer_size = 0;
-        h.redir_name = std::ptr::null_mut();
-        h.redir_name_size = 0;
+        self.redir[0] = 0;
+        h.redir_name = self.redir.as_mut_ptr();
+        h.redir_name_size = self.redir.len() as c_uint;
         h.file_name_ex = self.name.as_mut_ptr();
         h.file_name_ex_size = self.name.len() as c_uint;
         // UnRAR writes the header, so the pointer comes from a unique borrow
@@ -2635,7 +2851,7 @@ fn check_with_unrar(
                 theirs.map_or("missing".to_string(), |n| format!("'{n}'"))
             );
         }
-        if !f.same_header(&session.header) {
+        if !f.same_header(&session.header) || !f.same_redirect(&session) {
             bail!(
                 "UnRAR reads the header of '{}' differently, so it cannot be extracted reliably. \
                  The archive was not modified",
@@ -2726,6 +2942,7 @@ mod tests {
             encrypted: false,
             check: None,
             link: false,
+            redirect: None,
             solid: false,
             stored: true,
             crc,
@@ -2772,6 +2989,7 @@ mod tests {
             encrypted: false,
             check: None,
             link: false,
+            redirect: None,
             solid: false,
             stored: true,
             crc: None,
@@ -2781,6 +2999,85 @@ mod tests {
             mode: None,
             mtime: None,
         }
+    }
+
+    /// Each refusal names a tool that extracts the archive, and only a
+    /// fresh run says the archive was not modified.
+    #[test]
+    fn unsupported_files_name_a_tool_and_whether_anything_was_touched() {
+        let hard_link = File {
+            link: true,
+            ..spanning(0, 0, vec![(0, 1)])
+        };
+        let new_version = File {
+            known: false,
+            ..spanning(0, 0, vec![(0, 1)])
+        };
+        let huge = File {
+            dict: 8 << 30,
+            ..spanning(0, 0, vec![(0, 1)])
+        };
+        for (f, tool) in [
+            (hard_link, "WinRAR or unrar can extract"),
+            (new_version, "the latest WinRAR or unrar can extract"),
+            (
+                huge,
+                "WinRAR 7 or unrar 7, on a computer with that much memory, can extract",
+            ),
+        ] {
+            let files = [f];
+            let fresh = format!("{:#}", refuse_unsupported(&files, false).unwrap_err());
+            assert!(fresh.contains("The archive was not modified"), "{fresh}");
+            assert!(fresh.contains(&format!("{tool} it")), "{fresh}");
+
+            let resumed = format!("{:#}", refuse_unsupported(&files, true).unwrap_err());
+            assert!(!resumed.contains("not modified"), "{resumed}");
+            assert!(
+                resumed.contains("Run `hatchzip restore` on it"),
+                "{resumed}"
+            );
+            assert!(
+                resumed.contains(&format!("{tool} what is left")),
+                "{resumed}"
+            );
+        }
+        let e = unknown_encryption().to_string();
+        assert!(
+            e.contains("the latest WinRAR or unrar can extract it"),
+            "{e}"
+        );
+    }
+
+    /// RAR 5 redirection records: Unix and Windows links are symbolic
+    /// links, a Windows target with `/`; a Windows link to an absolute path
+    /// and everything else stays refused.
+    #[test]
+    fn rar5_redirections_become_symlinks_only_for_types_1_and_2() {
+        let record = |kind: u8, name: &str| {
+            let mut r = vec![kind, 0, name.len() as u8];
+            r.extend_from_slice(name.as_bytes());
+            redirect5(&r).unwrap()
+        };
+        let link = |kind: u8, name: &str| {
+            let mut f = spanning(0, 0, vec![(0, 0)]);
+            f.link = true;
+            f.redirect = record(kind, name);
+            f.symlink()
+        };
+        let named = |t: &str| Some(Symlink::Named(t.into()));
+        assert_eq!(link(1, "../a.txt"), named("../a.txt"));
+        assert_eq!(link(1, "a\\b"), named("a\\b"));
+        assert_eq!(link(2, "sub\\b.txt"), named("sub/b.txt"));
+        assert_eq!(link(2, "\\??\\C:\\x"), None);
+        assert_eq!(link(2, "/??/C:/x"), None);
+        for kind in [3, 4, 5, 9] {
+            assert_eq!(link(kind, "a.txt"), None, "type {kind}");
+        }
+        assert_eq!(record(1, ""), None);
+        assert!(redirect5(&[1, 0, 5, b'a']).is_err());
+        let mut no_record = spanning(0, 0, vec![(0, 0)]);
+        no_record.link = true;
+        assert_eq!(no_record.symlink(), None);
     }
 
     /// A volume of a file that is gone, a folder or shorter than the

@@ -9,6 +9,10 @@ against the SHA-256 in `tools/chocolateyinstall.ps1`, and runs it silently.
 | `hatchzip.nuspec` | Package metadata |
 | `tools/chocolateyinstall.ps1` | Downloads, checks and runs the setup |
 | `tools/chocolateyuninstall.ps1` | Runs the setup's own uninstaller |
+| `pack.py` | Builds the `.nupkg` without `choco`, for pushing from macOS or Linux |
+
+The nuspec and `tools/chocolateyinstall.ps1` are at the newest release;
+`sh packaging/check-versions.sh` shows the version they are at. The commands below write that version as `<version>`.
 
 Nothing is embedded in the package, so it needs no `LICENSE.txt` or
 `VERIFICATION.txt` (rules CPMR0005 and CPMR0006 apply only to packages that
@@ -78,7 +82,7 @@ instead. Windows Sandbox also gives a clean machine for a quick check.
    ```powershell
    choco apikey --key <api key> --source https://push.chocolatey.org/
    choco pack
-   choco push hatchzip.0.1.12.nupkg --source https://push.chocolatey.org/
+   choco push hatchzip.<version>.nupkg --source https://push.chocolatey.org/
    ```
 
 3. Follow the package's page on community.chocolatey.org through moderation,
@@ -94,7 +98,7 @@ from the clipboard (macOS), so the key never lands in the shell history:
 ```sh
 python3 packaging/chocolatey/pack.py
 curl -sS -w "\nHTTP %{http_code}\n" -X PUT -H "X-NuGet-ApiKey: $(pbpaste)" \
-  -F "package=@hatchzip.0.1.12.nupkg" https://push.chocolatey.org/api/v2/package/
+  -F "package=@hatchzip.<version>.nupkg" https://push.chocolatey.org/api/v2/package/
 pbcopy < /dev/null
 ```
 
@@ -160,7 +164,7 @@ description above.
 The nuspec here is at the newest release. A fix a moderator asks for on an
 earlier version goes into the nuspec on `main` first, then that version is
 packed from a throwaway worktree, so the earlier version number and checksum
-never reach `main`:
+never reach `main`. For example, for 0.1.13:
 
 ```sh
 git worktree add ../hatchzip-repack origin/main
@@ -181,11 +185,17 @@ one. Check before pushing that `checksum64` in
 
 ## New version
 
-`update-manifests.py` rewrites the version, the download URL, the icon and
-release notes URLs and the checksum here, along with the other manifests:
+The release workflow (`.github/workflows/release.yml`, job `publish`) runs
+`update-manifests.py` for the new tag once the release is published, and
+uploads the result, this folder included, as the `package-manifests`
+artifact of the run. It pushes nothing to Chocolatey. The script replaces
+every mention of the previous version in the nuspec and
+`tools/chocolateyinstall.ps1` (`<version>`, the `@v` in `<iconUrl>`, the
+tag in `<releaseNotes>` and `url64bit`) and swaps `checksum64` for the new
+release's. The same by hand, for example for v0.1.15:
 
 ```sh
-python3 packaging/update-manifests.py v0.1.9
+python3 packaging/update-manifests.py v0.1.15
 git diff packaging/chocolatey
 ```
 

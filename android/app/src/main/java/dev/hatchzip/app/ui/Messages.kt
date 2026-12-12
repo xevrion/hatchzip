@@ -23,11 +23,15 @@ sealed interface Message {
 }
 
 /** Opening a document failed; [text] says why in the app's language. */
-class OpenFailed(@StringRes val text: Int, cause: Throwable? = null) : IllegalStateException(cause)
+class OpenFailed(
+    @StringRes val text: Int,
+    cause: Throwable? = null,
+    val args: List<Any> = emptyList(),
+) : IllegalStateException(cause)
 
 /** What the app says when opening [e] failed, with the system's English under it. */
 fun openFailed(e: Throwable): Message.Text = when (e) {
-    is OpenFailed -> Message.Text(e.text, detail = e.cause?.message)
+    is OpenFailed -> Message.Text(e.text, e.args, detail = e.cause?.message)
     else -> Message.Text(R.string.open_failed, detail = e.message)
 }
 
@@ -59,8 +63,10 @@ internal fun localized(error: EngineError, kinds: Map<ErrorKind, Int> = kindText
 /** A byte count, formatted when shown. */
 data class Bytes(val count: Long)
 
-fun Message.Text.resolve(res: Resources): String =
-    res.getString(id, *args.map { if (it is Bytes) formatBytes(it.count) else it }.toTypedArray())
+fun Message.Text.resolve(res: Resources): String {
+    val locale = res.appLocale()
+    return res.getString(id, *args.map { if (it is Bytes) formatBytes(it.count, locale) else it }.toTypedArray())
+}
 
 /**
  * The whole message as one string, for a snackbar, a notification or a

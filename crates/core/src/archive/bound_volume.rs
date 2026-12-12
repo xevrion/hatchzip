@@ -228,4 +228,106 @@ mod tests {
         destination.set_len(20 * 1024).unwrap();
         assert!(binding.matches(destination, u64::MAX).unwrap());
     }
+
+    /// Bytes that differ at every offset, so a change anywhere shows.
+    fn varied(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    fn file_with(bytes: &[u8]) -> tempfile::NamedTempFile {
+        let named = tempfile::NamedTempFile::new().unwrap();
+        named.as_file().write_all(bytes).unwrap();
+        named
+    }
+
+    /// A new run reads the binding back from the journal, without what an
+    /// earlier run learned about the file.
+    fn reloaded(binding: &VolumeBinding) -> VolumeBinding {
+        serde_json::from_slice(&serde_json::to_vec(binding).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_truncated_volume_matches_on_the_fingerprints_that_still_fit() {
+        let data = varied(SAMPLE_LEN);
+        let original = file_with(&data);
+        let file = original.as_file();
+        let binding = VolumeBinding::capture(file).unwrap();
+        assert!(binding.fingerprints.len() > 2);
+
+        // Between two checkpoints, and below the first one, which leaves
+        // only the recorded prefix to compare.
+        for cut in [SAMPLE_LEN as u64 - 1, 1000, 129, 100, PREFIX_LEN as u64, 1] {
+            file.set_len(cut).unwrap();
+            assert!(binding.matches(file, u64::MAX).unwrap(), "cut to {cut}");
+            assert!(reloaded(&binding).matches(file, u64::MAX).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_volume_with_a_new_id_is_recognized_by_its_bytes() {
+        let data = varied(SAMPLE_LEN * 2);
+        let original = file_with(&data);
+        let binding = reloaded(&VolumeBinding::capture(original.as_file()).unwrap());
+
+        // As a filesystem that renumbers files on remount would show it: the
+        // same bytes, already cut by the run, under another ID.
+        for cut in [data.len(), 5000, 300] {
+            let moved = file_with(&data[..cut]);
+            assert_ne!(
+                platform::file_id(original.as_file()).unwrap(),
+                platform::file_id(moved.as_file()).unwrap()
+            );
+            assert!(binding.matches(moved.as_file(), u64::MAX).unwrap(), "{cut}");
+            assert!(!binding.emptied(moved.as_file()).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_different_volume_does_not_match() {
+        let data = varied(SAMPLE_LEN);
+        let original = file_with(&data);
+        let binding = VolumeBinding::capture(original.as_file()).unwrap();
+        assert!(binding.matches(original.as_file(), u64::MAX).unwrap());
+
+        let other = file_with(&[7; SAMPLE_LEN]);
+        assert!(!binding.matches(other.as_file(), u64::MAX).unwrap());
+
+        // The same start, then a change inside the largest fingerprint, the
+        // last checkpoint's range, and the first one's.
+        for at in [SAMPLE_LEN - 1, SAMPLE_LEN / 2 + 1, PREFIX_LEN + 1] {
+            let mut changed = data.clone();
+            changed[at] ^= 0xff;
+            let lookalike = file_with(&changed);
+            assert!(
+                !binding.matches(lookalike.as_file(), u64::MAX).unwrap(),
+                "changed at {at}"
+            );
+            // A match on the original remembers its ID, not that any file
+            // matched.
+            assert!(binding.matches(original.as_file(), u64::MAX).unwrap());
+            assert!(!binding.matches(lookalike.as_file(), u64::MAX).unwrap());
+        }
+
+        // A cut copy of a different volume that keeps the same first bytes.
+        let mut changed = data.clone();
+        changed[200] ^= 0xff;
+        let lookalike = file_with(&changed[..1000]);
+        assert!(!binding.matches(lookalike.as_file(), u64::MAX).unwrap());
+    }
+
+    #[test]
+    fn only_the_volume_itself_counts_as_emptied() {
+        let original = file_with(&varied(1000));
+        let binding = VolumeBinding::capture(original.as_file()).unwrap();
+        assert!(!binding.emptied(original.as_file()).unwrap());
+
+        // Nothing left to compare: an empty file with another ID is not it.
+        let stranger = tempfile::NamedTempFile::new().unwrap();
+        assert!(!binding.emptied(stranger.as_file()).unwrap());
+        assert!(!binding.matches(stranger.as_file(), u64::MAX).unwrap());
+
+        original.as_file().set_len(0).unwrap();
+        assert!(binding.emptied(original.as_file()).unwrap());
+        assert!(!binding.matches(original.as_file(), u64::MAX).unwrap());
+    }
 }

@@ -59,7 +59,7 @@ class BootReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_IMMUTABLE,
             )
             val n = Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_stat_hatchzip)
                 .setContentTitle(context.getString(R.string.boot_paused))
                 .setAutoCancel(true)
                 .setContentIntent(open)
