@@ -150,14 +150,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         }
         e.context(NotReplaced(path.to_path_buf()))
     };
-    let written = full_for_test(true)
+    // A failed create leaves the name alone: whatever is there now appeared
+    // after the removal above and is not this call's to remove.
+    let mut f = full_for_test(true)
         .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
         .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
-        .and_then(|mut f| {
-            f.write_all(bytes)
-                .and_then(|()| f.sync_all())
-                .with_context(|| format!("writing {}", platform::shown_path(&tmp)))
-        });
+        .map_err(|e| e.context(NotReplaced(path.to_path_buf())))?;
+    let written = f
+        .write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .with_context(|| format!("writing {}", platform::shown_path(&tmp)));
+    // Closed before the removal or the rename, which Windows refuses on an
+    // open file.
+    drop(f);
     written.map_err(not_replaced)?;
     // The data is flushed above; the rename publishes it. On Windows it
     // flushes the new name, since the file may be the output choice
@@ -245,7 +250,6 @@ pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
 pub fn can_punch(dir: &Path) -> bool {
     let probe = dir.join(format!(".hatchzip-probe-{}", std::process::id()));
     let verdict = punch_probe(&probe);
-    let _ = fs::remove_file(&probe);
     if cfg!(debug_assertions) {
         eprintln!(
             "hatchzip: punch probe in {}: {}",
@@ -284,8 +288,10 @@ impl Probe {
     }
 }
 
+/// Runs [`measure_punch`] on a scratch file at `path` and removes it after.
+/// Only a file this call created is removed: anything already at that name
+/// fails the probe and is left as it was.
 fn punch_probe(path: &Path) -> Probe {
-    const LEN: u64 = 1 << 20;
     let mut f = match fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -295,6 +301,15 @@ fn punch_probe(path: &Path) -> Probe {
         Ok(f) => f,
         Err(e) => return Probe::Failed(e),
     };
+    let verdict = measure_punch(&mut f, path);
+    // Closed first: Windows does not remove an open file.
+    drop(f);
+    let _ = fs::remove_file(path);
+    verdict
+}
+
+fn measure_punch(f: &mut fs::File, path: &Path) -> Probe {
+    const LEN: u64 = 1 << 20;
     // Noise, because btrfs, ZFS and NTFS compress zeros or repeats into
     // almost nothing, and then there would be nothing to see freed.
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -316,7 +331,7 @@ fn punch_probe(path: &Path) -> Probe {
         Ok(b) => b,
         Err(e) => return Probe::Failed(e),
     };
-    match platform::punch_hole(&f, 0, LEN) {
+    match platform::punch_hole(f, 0, LEN) {
         Ok(true) => {}
         Ok(false) => return Probe::Refused,
         Err(e) => return Probe::Failed(e),
@@ -637,6 +652,19 @@ mod tests {
             assert!(!dir.join("game.zip.hatchzip.tmp").exists());
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The probe's scratch name may already hold a file, and that file is
+    /// not the probe's to remove.
+    #[test]
+    fn the_punch_probe_leaves_a_file_at_its_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir
+            .path()
+            .join(format!(".hatchzip-probe-{}", std::process::id()));
+        fs::write(&there, b"keep me").unwrap();
+        assert!(!can_punch(dir.path()));
+        assert_eq!(fs::read(&there).unwrap(), b"keep me");
     }
 
     /// Where the probe says punching works, a punched range must read as
