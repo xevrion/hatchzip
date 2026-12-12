@@ -3351,6 +3351,17 @@ fn names_guards_flow() {
         let ui = w.unwrap();
         ui.get_plan().ready && row_names(&ui) == ["あ.txt"]
     });
+    // Back while another reading is under way looks at the archive again
+    // with the pick the tree shows, Japanese, not the CP437 one being read.
+    start_reading(&ui, 0);
+    ui.invoke_back();
+    let w = ui.as_weak();
+    wait_until("the archive to reopen", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 1, "reopened with the pick shown");
+    assert_eq!(row_names(&ui), ["あ.txt"]);
     choose_row(&ui, "あ.txt");
     ui.invoke_extract_selected();
     let w = ui.as_weak();
