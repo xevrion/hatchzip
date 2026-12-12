@@ -31,11 +31,28 @@ pub fn output_for(kind: &TaskKind, primary: &Path, settings: &Settings) -> Optio
     }
 }
 
+/// The saved destination folder "Extract to a folder" would use, when it is
+/// gone. The run is refused then: going next to the archive instead is not
+/// what the person set up, and this window has nowhere to ask.
+pub fn missing_destination<'a>(kind: &TaskKind, settings: &'a Settings) -> Option<&'a Path> {
+    match kind {
+        TaskKind::ExtractTo => settings.missing_folder(),
+        _ => None,
+    }
+}
+
 pub fn run(mut args: TaskArgs) -> Result<()> {
     // The window exists before the picker so its title comes from the same
     // translated messages as the rest, and the picker still runs on the
     // thread that will show it.
     let settings = Settings::saved();
+    // TODO(#458): say this in the window once a translated message exists.
+    if let Some(dir) = missing_destination(&args.kind, &settings) {
+        anyhow::bail!(
+            "the default destination folder {} is not there; connect its drive or choose another folder in Settings",
+            dir.display()
+        );
+    }
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
     if args.kind == TaskKind::ExtractFiles(None) {
@@ -363,6 +380,32 @@ mod tests {
         assert_eq!(
             output_for(&TaskKind::ExtractFiles(Some(chosen.clone())), primary, &s),
             Some(chosen)
+        );
+    }
+
+    #[test]
+    fn a_removed_default_folder_refuses_extract_to_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            destination: crate::settings::Destination::Folder,
+            destination_folder: Some(dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        assert_eq!(missing_destination(&TaskKind::ExtractTo, &s), None);
+        let gone = dir.path().to_path_buf();
+        drop(dir);
+        assert_eq!(
+            missing_destination(&TaskKind::ExtractTo, &s),
+            Some(gone.as_path())
+        );
+        assert_eq!(missing_destination(&TaskKind::ExtractHere, &s), None);
+        assert_eq!(missing_destination(&TaskKind::Test, &s), None);
+        let chosen = TaskKind::ExtractFiles(Some(PathBuf::from("/media/usb")));
+        assert_eq!(missing_destination(&chosen, &s), None);
+        // Nothing saved: next to the archive, as before.
+        assert_eq!(
+            missing_destination(&TaskKind::ExtractTo, &Settings::default()),
+            None
         );
     }
 }

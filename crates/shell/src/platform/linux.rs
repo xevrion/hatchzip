@@ -3,6 +3,7 @@
 //! edits too, so only HatchZip's own `<action>` blocks are ever touched there.
 //! Folders get one entry in each, [`PACK`], outside the HatchZip submenu.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::ops::Range;
@@ -30,22 +31,38 @@ const MIME_TYPES: &str = "application/zip;application/x-zip-compressed;applicati
 const MARK: &str = "Added by HatchZip; `hatchzip-gui --unregister-shell` removes it.";
 
 pub fn current_dirs() -> Result<Dirs> {
-    let data = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        Some(d) => PathBuf::from(d),
-        None => std::env::home_dir()
-            .ok_or_else(|| anyhow!("no home folder to install the menu into"))?
-            .join(".local/share"),
+    dirs_from(|name| std::env::var_os(name), std::env::home_dir())
+}
+
+/// The XDG base directory spec says a relative path in any of these
+/// variables is invalid and must be ignored. Taken as is, it would put the
+/// menu entries under whatever folder the app was started from.
+fn dirs_from(var: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> Result<Dirs> {
+    let absolute = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = || {
+        home.clone()
+            .ok_or_else(|| anyhow!("no home folder to install the menu into"))
     };
-    let config = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(d) => PathBuf::from(d),
-        None => std::env::home_dir()
-            .ok_or_else(|| anyhow!("no home folder to install the menu into"))?
-            .join(".config"),
+    let data = match absolute("XDG_DATA_HOME") {
+        Some(d) => d,
+        None => home()?.join(".local/share"),
     };
-    let system_config = std::env::var_os("XDG_CONFIG_DIRS")
-        .filter(|v| !v.is_empty())
-        .map(|v| std::env::split_paths(&v).collect())
-        .unwrap_or_else(|| vec![PathBuf::from("/etc/xdg")]);
+    let config = match absolute("XDG_CONFIG_HOME") {
+        Some(d) => d,
+        None => home()?.join(".config"),
+    };
+    let system_config: Vec<PathBuf> = var("XDG_CONFIG_DIRS")
+        .map(|v| {
+            std::env::split_paths(&v)
+                .filter(|p| p.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    let system_config = if system_config.is_empty() {
+        vec![PathBuf::from("/etc/xdg")]
+    } else {
+        system_config
+    };
     Ok(Dirs {
         data,
         config,
@@ -813,6 +830,51 @@ fn thunar_text(dirs: &Dirs) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        }
+    }
+
+    #[test]
+    fn relative_xdg_paths_are_ignored() {
+        let home = Some(PathBuf::from("/home/u"));
+        let d = dirs_from(
+            env(&[
+                ("XDG_DATA_HOME", "rel/data"),
+                ("XDG_CONFIG_HOME", "./cfg"),
+                ("XDG_CONFIG_DIRS", "rel:/opt/xdg:also/rel"),
+            ]),
+            home.clone(),
+        )
+        .unwrap();
+        assert_eq!(d.data, Path::new("/home/u/.local/share"));
+        assert_eq!(d.config, Path::new("/home/u/.config"));
+        assert_eq!(d.system_config, vec![PathBuf::from("/opt/xdg")]);
+
+        let d = dirs_from(env(&[("XDG_CONFIG_DIRS", "rel:other")]), home.clone()).unwrap();
+        assert_eq!(d.system_config, vec![PathBuf::from("/etc/xdg")]);
+
+        let d = dirs_from(
+            env(&[
+                ("XDG_DATA_HOME", "/x/data"),
+                ("XDG_CONFIG_HOME", "/x/config"),
+                ("XDG_CONFIG_DIRS", "/a:/b"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(d.data, Path::new("/x/data"));
+        assert_eq!(d.config, Path::new("/x/config"));
+        assert_eq!(d.system_config, [PathBuf::from("/a"), PathBuf::from("/b")]);
+
+        assert!(dirs_from(env(&[("XDG_DATA_HOME", "rel")]), None).is_err());
+        assert!(current_dirs().is_ok_and(|d| d.data.is_absolute() && d.config.is_absolute()));
+    }
 
     fn dirs(tmp: &Path) -> Dirs {
         Dirs {
