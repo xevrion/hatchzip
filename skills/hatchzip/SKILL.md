@@ -46,6 +46,10 @@ It changes nothing. Read `archives[0].space_plan`:
 
 Never pass `--yes` without the user's yes to removing the archive. Use `--keep-free` lower than 2GB only if the user asks.
 
+**When the user wants only some files,** pass `--only PATH` once per file or folder, with the path as `hatchzip list ARCHIVE` prints it (a folder includes everything inside it). It always keeps the archive and the space check counts only those entries, so it can fit when the whole archive does not. A path not in the archive is refused before anything is written.
+
+**When files already exist in the output folder,** HatchZip refuses before changing anything. What to do with them is the user's choice: never add `--replace`, `--skip-existing` or `--keep-both` unasked. Tell the user which files are in the way and offer the three: `--replace` (the archive's copies replace them), `--skip-existing` (theirs stay, the archive's copies are not extracted) or `--keep-both` (theirs stay, the archive's copies are added beside them as `name (2).ext`). Or extract to another folder with `-o`.
+
 **Never add `--skip-damaged` on your own.** It makes HatchZip go past damaged entries, and extracting in place then removes their data from the archive for good, so no other program can try to read them again. In a solid 7z block, the files after data that cannot be decoded are lost with nothing saved. If an extraction stops at an entry whose data did not decode, stop too: show the user the whole message, which says what the choices are in that state. Usually they are `hatchzip restore ARCHIVE` (what is left becomes a normal archive again, the damaged entry included), downloading the archive again, or `--skip-damaged`, which saves what decodes of each damaged file as `NAME.damaged` and cannot be undone. When the message says `restore` cannot give the archive back (a large entry was partly extracted and its archive data released), do not run `restore`: the choices are `--skip-damaged` or leaving everything as it is. Pass `--skip-damaged` only after the user chose it in so many words, and never together with `--replace`, `--skip-existing` or `--keep-both`, which it refuses.
 
 ## 4. If it stops
@@ -94,5 +98,7 @@ Do not use it inside a folder a cloud service syncs (Dropbox, Google Drive, OneD
 ## Good to know
 
 - Formats: ZIP (and split `.z01`), 7z, RAR (optional build feature, included in the release downloads), tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split sets like `.7z.001`. Pass any part of a split set.
+- A single `.xz`, `.zst`, `.gz` or `.bz2` file that is not a tar (`game.img.xz`, `dump.sql.gz`) is one file: it extracts to `game.img`, by default in `game.img.xz-extracted/`, and in place it removes the compressed file as it goes, so ask first as for any archive. `--nested` never extracts such bare files.
+- Given a folder, `list`, `check`, `test` and `extract` refuse it as not an archive. To zip a folder, see step 5.
 - `hatchzip list ARCHIVE --json` lists the entries; `hatchzip test ARCHIVE` verifies every file without writing.
 - HatchZip makes no network connections. To extract straight from a URL, HatchZip Link (`cargo install hatchzip-link`) checks the fit before downloading: https://github.com/xevrion/hatchzip-link
