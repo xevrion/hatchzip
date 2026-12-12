@@ -378,12 +378,12 @@ impl Solid {
 
     /// The same frames read as one file. Its size is the sum of the frames'
     /// content sizes when every header gives one. When one does not (the
-    /// `zstd` CLI leaves it out when it compresses a pipe), the frames are
-    /// decoded once here only to count, every checksum verified, before
-    /// the scan decodes them again: the size has to be known before the
-    /// file's first byte is handed out, since the space check, the part
-    /// file and every resume point carry it. A resumed run takes it from
-    /// its journal, and the frames left have to add up to what is left.
+    /// `zstd` CLI leaves it out when it compresses a pipe), the scan counts
+    /// it as it decodes the frames, every checksum verified (see
+    /// [`raw::counted`]): the size has to be known before the file's first
+    /// byte is written, since the space check, the part file and every
+    /// resume point carry it. A resumed run takes it from its journal, and
+    /// the frames left have to add up to what is left.
     fn new_raw(storage: Arc<Storage>, from: Option<&Resume>) -> Result<Self> {
         let mut solid = Self::new(storage, from)?;
         let declared = solid
@@ -393,7 +393,7 @@ impl Solid {
         solid.raw = Some(match from {
             Some(r) => {
                 let raw = raw::resumed(r, None)?;
-                if declared.is_some_and(|left| r.written.checked_add(left) != Some(raw.size)) {
+                if declared.is_some_and(|left| r.written.checked_add(left) != raw.size) {
                     bail!(
                         "the journal's resume point is inconsistent; the archive will not be \
                          modified"
@@ -403,31 +403,10 @@ impl Solid {
             }
             None => Raw {
                 path: raw::output_name(solid.storage.primary(), &[".zst", ".zstd"]),
-                size: match declared {
-                    Some(size) => size,
-                    None => {
-                        // The progress shown covers both passes.
-                        let len = solid.storage.original_len();
-                        solid.storage.expect_reads(len.saturating_mul(2));
-                        solid.count()?
-                    }
-                },
+                size: declared,
             },
         });
         Ok(solid)
-    }
-
-    /// Decodes every frame to count the output, verifying each checksum.
-    fn count(&self) -> Result<u64> {
-        let mut feed = ZstdFeed::new(self.storage.clone(), self.frames.clone(), 0, 0);
-        let mut buf = vec![0u8; BUF];
-        let mut total = 0u64;
-        loop {
-            match feed.fill(&mut buf)? {
-                0 => return Ok(total),
-                n => total += n as u64,
-            }
-        }
     }
 
     /// Walks the whole of what `from` leaves, or the whole archive.
@@ -470,12 +449,13 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
     let read = (|| -> Result<(Solid, Vec<Item>, Profile)> {
-        let solid = if is_raw {
+        let mut solid = if is_raw {
             Solid::new_raw(storage.clone(), from)?
         } else {
             Solid::new(storage.clone(), from)?
         };
         let (items, profile) = super::scan(storage, &solid, from)?;
+        raw::counted(&mut solid.raw, &items)?;
         Ok((solid, items, profile))
     })();
     // Unsupported is not damage: the archive is valid, this build just does

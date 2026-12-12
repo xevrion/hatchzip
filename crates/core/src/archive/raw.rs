@@ -23,14 +23,18 @@ use crate::journal::Resume;
 pub(super) struct Raw {
     /// A single name, extracted into the output folder.
     pub path: PathBuf,
-    pub size: u64,
+    /// `None` while nothing has counted it yet: a fresh run of a container
+    /// that does not record it (bzip2, gzip, zstd frames without a content
+    /// size). The scan counts it as it decodes, every check verified, and
+    /// [`counted`] sets it before anything is extracted.
+    pub size: Option<u64>,
 }
 
 impl Raw {
     fn item(&self) -> Item {
         Item {
             path: self.path.clone(),
-            size: self.size,
+            size: self.size.unwrap_or(0),
             kind: Kind::File,
             mode: None,
             mtime: None,
@@ -68,18 +72,22 @@ pub(super) fn output_name(primary: &Path, suffixes: &[&str]) -> PathBuf {
     }
 }
 
-/// Decodes all of `feed`, every check verified, to count the output: the
-/// size of a file whose container does not record it (bzip2), or records it
-/// only modulo 4 GiB (gzip's ISIZE).
-pub(super) fn count(feed: &mut impl Feed) -> Result<u64> {
-    let mut buf = vec![0u8; BUF];
-    let mut total = 0u64;
-    loop {
-        match feed.fill(&mut buf)? {
-            0 => return Ok(total),
-            n => total += n as u64,
-        }
-    }
+/// Takes the size the scan counted into `raw`: the one item a raw stream
+/// lists is its file, and the scan set the item's size to the bytes it
+/// decoded. A size the container or the journal gave stays as it is; the
+/// walk already refused a stream that disagreed with it.
+pub(super) fn counted(raw: &mut Option<Raw>, items: &[Item]) -> Result<()> {
+    let Some(raw) = raw.as_mut().filter(|r| r.size.is_none()) else {
+        return Ok(());
+    };
+    let [item] = items else {
+        bail!(
+            "the scan of a compressed file listed {} entries",
+            items.len()
+        );
+    };
+    raw.size = Some(item.size);
+    Ok(())
 }
 
 /// The file a resumed run continues, from its journal: the point has to be
@@ -111,7 +119,7 @@ pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
     }
     Ok(Raw {
         path: path.clone(),
-        size: *journaled,
+        size: Some(*journaled),
     })
 }
 
@@ -135,6 +143,9 @@ pub(super) struct RawStream<F: Feed> {
     pos: usize,
     len: usize,
     item: Item,
+    /// The file's size when it is known; `None` counts it, the scan's
+    /// walk of a fresh run, and the file ends where the stream does.
+    size: Option<u64>,
     /// Offset in the output of `buf[pos]`.
     out: u64,
     phase: Phase,
@@ -153,6 +164,7 @@ impl<F: Feed> RawStream<F> {
             pos: 0,
             len: 0,
             item: raw.item(),
+            size: raw.size,
             out: done,
             phase: Phase::Announce { done },
             restartable: false,
@@ -188,7 +200,7 @@ impl<F: Feed> RawStream<F> {
         }
         loop {
             if self.pos == self.len {
-                if self.out == self.item.size {
+                if self.size == Some(self.out) {
                     self.phase = Phase::Ended;
                     return Ok(Event::FileEnd);
                 }
@@ -196,6 +208,14 @@ impl<F: Feed> RawStream<F> {
                     return Ok(Event::Point);
                 }
                 let n = self.feed.fill(&mut self.buf)?;
+                if n == 0 && self.size.is_none() {
+                    // The feed verified every check up to the stream's
+                    // end and refused anything after it, so this is the
+                    // file's size.
+                    self.item.size = self.out;
+                    self.phase = Phase::Done;
+                    return Ok(Event::FileEnd);
+                }
                 if n == 0 {
                     bail!(
                         "the compressed stream ends {} bytes before the end of its file; it \
@@ -208,7 +228,7 @@ impl<F: Feed> RawStream<F> {
                 self.restartable = self.feed.restartable();
             }
             let avail = (self.len - self.pos) as u64;
-            if avail > self.item.size - self.out {
+            if self.size.is_some_and(|size| avail > size - self.out) {
                 bail!(
                     "the compressed stream holds more than the {} bytes its file has; it is \
                      damaged",
@@ -226,9 +246,14 @@ impl<F: Feed> RawStream<F> {
     }
 
     pub(super) fn point(&self) -> Result<Resume> {
+        // Only the scan walks a file still being counted, and it records
+        // no points; a journal must never carry a size nothing counted.
+        let size = self
+            .size
+            .ok_or_else(|| anyhow!("the compressed file's size is not known yet"))?;
         let at = TarAt::File {
             path: self.item.path.clone(),
-            size: self.item.size,
+            size,
             mode: None,
             mtime: None,
             data_start: 0,

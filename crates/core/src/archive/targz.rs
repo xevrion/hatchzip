@@ -741,23 +741,19 @@ pub(super) fn head(storage: &Storage, max: usize) -> Result<Vec<u8>> {
 }
 
 /// The one file a stream that is not a tar holds. The gzip container
-/// does not say how long it is (a member's ISIZE is its length modulo 4 GiB), so a
-/// fresh run decodes the whole stream once to count it, every check
-/// verified, before the scan decodes it again. A resumed run takes the size
-/// from its journal, and the walk stops as damage if the stream ends
-/// anywhere else.
+/// does not say how long it is (a member's ISIZE is its length modulo 4
+/// GiB), so a fresh run leaves the size to the scan,
+/// which counts it as it decodes the stream with every check verified (see
+/// [`super::raw::counted`]). A resumed run takes the size from its journal,
+/// and the walk stops as damage if the stream ends anywhere else.
 fn raw_of(storage: &Storage, from: Option<&Resume>) -> Result<super::raw::Raw> {
-    if let Some(r) = from {
-        return super::raw::resumed(r, None);
+    match from {
+        Some(r) => super::raw::resumed(r, None),
+        None => Ok(super::raw::Raw {
+            path: super::raw::output_name(storage.primary(), &[".gz"]),
+            size: None,
+        }),
     }
-    let len = storage.original_len();
-    // The progress shown covers both passes.
-    storage.expect_reads(len.saturating_mul(2));
-    let mut feed = Gzip::new(storage.reader(None), len, &GzPoint::start())?;
-    Ok(super::raw::Raw {
-        path: super::raw::output_name(storage.primary(), &[".gz"]),
-        size: super::raw::count(&mut feed)?,
-    })
 }
 
 fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
@@ -782,7 +778,9 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         if is_raw {
             solid.raw = Some(raw_of(storage, from)?);
         }
-        super::scan(storage, &solid, from)
+        let scanned = super::scan(storage, &solid, from)?;
+        super::raw::counted(&mut solid.raw, &scanned.0)?;
+        Ok(scanned)
     })();
     let (items, profile) = read
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
