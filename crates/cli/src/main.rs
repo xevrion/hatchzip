@@ -505,6 +505,20 @@ fn split_parts(mut target: Target) -> Result<(Target, Vec<PathBuf>)> {
 /// (`game.z01.hatchzip`, ...), which are left out when their archive is
 /// given too.
 fn distinct(archives: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    // An absolute path can still reach one file two ways, through a linked
+    // folder, so repeats are told apart by the path with links resolved.
+    // The archive may be gone already (a resume after its last volume was
+    // emptied), so its folder is resolved instead.
+    let key = |a: &Path| -> Result<PathBuf> {
+        let primary = locate(a)?.0;
+        Ok(std::fs::canonicalize(&primary)
+            .ok()
+            .or_else(|| {
+                let dir = std::fs::canonicalize(primary.parent()?).ok()?;
+                Some(dir.join(primary.file_name()?))
+            })
+            .unwrap_or(primary))
+    };
     let owner = |a: &Path| {
         let name = a.to_str()?;
         [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
@@ -514,17 +528,17 @@ fn distinct(archives: &[PathBuf]) -> Result<Vec<PathBuf>> {
     };
     let mut given = std::collections::HashSet::new();
     for a in archives.iter().filter(|a| owner(a.as_path()).is_none()) {
-        given.insert(locate(a)?.0);
+        given.insert(key(a)?);
     }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for a in archives {
         if let Some(of) = owner(a.as_path())
-            && given.contains(&locate(&of)?.0)
+            && given.contains(&key(&of)?)
         {
             continue;
         }
-        if seen.insert(locate(a)?.0) {
+        if seen.insert(key(a)?) {
             out.push(a.clone());
         }
     }
