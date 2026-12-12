@@ -39,6 +39,29 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+/// The file stops where a stream's end should be, which is what an archive
+/// cut off in a download or copy looks like. Still damage, `InvalidData`,
+/// but marked so the caller can say what to do about it.
+#[derive(Debug)]
+pub struct EndsEarly(&'static str);
+
+impl std::fmt::Display for EndsEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for EndsEarly {}
+
+fn ends_early(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, EndsEarly(msg))
+}
+
+/// Whether `e` is an [`EndsEarly`].
+pub fn is_ends_early(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<EndsEarly>())
+}
+
 /// A valid container this build refuses to read, as opposed to damage.
 fn unsupported(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, msg)
@@ -243,7 +266,9 @@ fn skip_padding_tail<R: Read + Seek>(reader: &mut R, end: u64) -> io::Result<u64
         pos -= 1;
     }
     if !(end - pos).is_multiple_of(4) {
-        return Err(invalid("the file ends in a partial run of stream padding"));
+        return Err(ends_early(
+            "the file ends in a partial run of stream padding",
+        ));
     }
     Ok(pos)
 }
@@ -262,13 +287,13 @@ fn parse_stream_end<R: Read + Seek>(
     skip: u64,
 ) -> io::Result<(Stream, u64)> {
     if end < 32 || end > len {
-        return Err(invalid("the file ends before a whole stream"));
+        return Err(ends_early("the file ends before a whole stream"));
     }
     // The footer (spec 2.1.2): CRC32 of the six bytes that follow it,
     // backward size, a copy of the stream flags, and the 'YZ' magic.
     let foot = read_at(reader, end - 12, 12)?;
     if foot[10..12] != FOOTER_MAGIC {
-        return Err(invalid("missing the footer magic bytes"));
+        return Err(ends_early("missing the footer magic bytes"));
     }
     if crc32(&foot[4..10]) != le_u32(&foot[0..4]) {
         return Err(invalid("the stream footer CRC32 does not match"));
