@@ -575,6 +575,58 @@ class ViewModelTest {
     }
 
     @Test
+    fun aContinuedRunWhoseOutputGrantWasRevokedWaitsForThatFolderAgain() = runTest(dispatcher) {
+        val doc = "content://docs/photos.zip"
+        val tree = "content://tree/Files"
+        descriptors.sizes[3] = 100 * MB
+        val opened = (engine.open(3, doc, "photos.zip") as EngineResult.Ok).value
+        val run = (engine.start(opened.handle, "/storage/1234-ABCD/Files/photos", outputTreeUri = tree) as EngineResult.Ok).value
+        advanceTimeBy(500)
+        engine.cancel(run)
+        engine.release(opened.handle)
+        val paused = engine.listRuns().single()
+        val before = paused.bytesDone
+
+        // The person revoked the folder's access in Settings: only the document's grant is left.
+        val grants = TestGrants(doc)
+        descriptors.sizes[4] = 100 * MB
+        val picked = PickedArchive(4, doc, "photos.zip", continuing = true, outputTreeUri = tree)
+        val vm = store.create { CheckViewModel(engine, grants, dispatcher, picked, outputs, folders(grants)) }
+        runCurrent()
+        var ready = vm.state.value as CheckState.Ready
+        assertTrue(ready.outputGrantLost)
+        assertTrue(ready.canChooseFolder)
+
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertNull(started)
+        assertEquals(RunState.Paused, engine.progress(run).state)
+        assertEquals(before, engine.listRuns().single().bytesDone)
+
+        // Another folder is refused; the run keeps the folder it began in.
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen("content://tree/Other")
+        runCurrent()
+        ready = vm.state.value as CheckState.Ready
+        assertTrue(ready.outputGrantLost)
+        assertNotNull(ready.folderNeeded)
+        assertFalse("content://tree/Other" in grants.held)
+
+        assertTrue(vm.choosingFolder())
+        vm.folderChosen(tree)
+        runCurrent()
+        ready = vm.state.value as CheckState.Ready
+        assertFalse(ready.outputGrantLost)
+        assertEquals("/storage/1234-ABCD/Files/photos", ready.plan.outputDir)
+        assertTrue(tree in grants.held)
+        vm.extract { started = it }
+        runCurrent()
+        assertEquals(tree, checkNotNull(started).outputTreeUri)
+        assertEquals(RunState.Running, engine.progress(run).state)
+    }
+
+    @Test
     fun aTreeGrantNamesAPathOnlyOnThePhonesOwnStorage() {
         val ext = "com.android.externalstorage.documents"
         val root = "/storage/emulated/0"

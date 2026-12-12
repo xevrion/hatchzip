@@ -24,6 +24,8 @@
     <string name="check_default_folder">Download/HatchZip kullan</string>
     <string name="check_folder_unwritable">HatchZip o klasörde dosya oluşturamıyor, bu yüzden hedef değişmedi. Bu telefonda ya da SD kartında bir klasör seçin, örneğin Download veya Documents içinde bir klasör.</string>
     <string name="check_kept_other_volume">Hedef klasör arşivden farklı bir depolamada, orada arşivi kısaltmak yer açmaz. Bu yüzden arşiv korunur ve gereken alan tüm dosyalar içindir.</string>
+    <string name="check_output_grant_lost">HatchZip artık bu çıkarmanın yazdığı klasöre erişemiyor. Devam etmek için o klasörü yeniden seçin ya da geri dönüp arşivi geri yükleyin.</string>
+    <string name="check_choose_that_folder">Bu çıkarma %1$s klasörüne yazıyor. Devam etmek için o klasörü seçin.</string>
     <string name="action_extract">Çıkar</string>
     <string name="check_fits">Sığıyor</string>
     <string name="check_needs_more">%1$s daha gerekiyor</string>

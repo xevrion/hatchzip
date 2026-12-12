@@ -46,6 +46,14 @@ sealed interface CheckState {
         val folderUnwritable: Boolean = false,
         /** The engine refused the last folder chosen; the output stayed where it was. */
         val folderError: EngineError? = null,
+        /**
+         * A continued run's output folder grant was revoked (Settings). Nothing
+         * starts until the person chooses that folder again; the journal is
+         * not touched meanwhile.
+         */
+        val outputGrantLost: Boolean = false,
+        /** The folder a continued run writes to, when another one was chosen to replace its revoked grant. */
+        val folderNeeded: String? = null,
     ) : CheckState
 
     data class Failed(val name: String, val error: EngineError) : CheckState
@@ -142,11 +150,21 @@ class CheckViewModel(
         _state.value = planned(opened)
     }
 
-    private fun planned(opened: OpenedArchive): CheckState =
-        when (val r = engine.plan(opened.handle, outputDir, password)) {
-            is EngineResult.Ok -> CheckState.Ready(opened, r.value, sharedReadOnly = picked.sharedReadOnly, canChooseFolder = canChoose())
+    private fun planned(opened: OpenedArchive): CheckState {
+        // The engine writes by path whatever the grant says, so a revoked
+        // grant is caught here, before start, not by a write that fails.
+        val lost = picked.outputTreeUri?.let { !grants.holds(it) } ?: false
+        return when (val r = engine.plan(opened.handle, outputDir, password)) {
+            is EngineResult.Ok -> CheckState.Ready(
+                opened,
+                r.value,
+                sharedReadOnly = picked.sharedReadOnly,
+                canChooseFolder = canChoose() || lost,
+                outputGrantLost = lost,
+            )
             is EngineResult.Err -> askAgain(opened, r.error) ?: CheckState.Failed(picked.displayName, r.error)
         }
+    }
 
     /** Asks for the password when the engine needs one, or a better one; null for any other error. */
     private fun askAgain(opened: OpenedArchive, error: EngineError): CheckState? {
@@ -169,6 +187,9 @@ class CheckViewModel(
         }
     }
 
+    /** The person chose a folder on another storage volume than the archive's, where the engine keeps it. */
+    private fun otherVolume(folder: ChosenFolder?) = folder != null && (!folder.primary || !picked.onPrimaryStorage)
+
     // A run being continued writes where it began, whatever is chosen.
     private fun canChoose() = documents != null && !picked.continuing && picked.outputTreeUri == null
 
@@ -176,7 +197,7 @@ class CheckViewModel(
     fun choosingFolder(): Boolean {
         val ready = _state.value as? CheckState.Ready ?: return false
         if (!ready.canChooseFolder || ready.starting || ready.choosingFolder) return false
-        _state.value = ready.copy(choosingFolder = true, folderUnwritable = false, folderError = null)
+        _state.value = ready.copy(choosingFolder = true, folderUnwritable = false, folderError = null, folderNeeded = null)
         return true
     }
 
@@ -189,6 +210,7 @@ class CheckViewModel(
      */
     fun folderChosen(treeUri: String?) = changeFolder { ready ->
         if (treeUri == null) return@changeFolder ready
+        if (ready.outputGrantLost) return@changeFolder regrant(ready, treeUri)
         val taken = documents?.takeFolder(treeUri) ?: return@changeFolder ready.copy(folderUnwritable = true)
         // The same folder again finds its grant held: the modes the first
         // choice took are still this screen's to give back.
@@ -196,6 +218,24 @@ class CheckViewModel(
             ?.let { taken.copy(grantModesTaken = taken.grantModesTaken or it.grantModesTaken) } ?: taken
         GrantsInUse.hold(folder.treeUri)
         replan(ready, folder)
+    }
+
+    /**
+     * Takes the grant again on the folder the run writes to, after it was
+     * revoked; any other folder is refused, since a continued run keeps the
+     * folder it began in and the plan was made for this one.
+     */
+    private fun regrant(ready: CheckState.Ready, treeUri: String): CheckState.Ready {
+        val expected = chosen?.treeUri ?: picked.outputTreeUri
+        if (treeUri != expected) {
+            val folder = outputDir.substringBeforeLast('/')
+            return ready.copy(folderNeeded = folder)
+        }
+        val folder = documents?.takeFolder(treeUri) ?: return ready.copy(folderUnwritable = true)
+        val before = chosen
+        if (before == null) GrantsInUse.hold(folder.treeUri)
+        chosen = folder.copy(grantModesTaken = folder.grantModesTaken or (before?.grantModesTaken ?: 0))
+        return ready.copy(outputGrantLost = false, canChooseFolder = canChoose(), folderUnwritable = false, folderError = null, folderNeeded = null)
     }
 
     /** Goes back to Download/HatchZip from a folder the person chose. */
@@ -234,7 +274,7 @@ class CheckViewModel(
         } else {
             outputs.choose(picked.uri, ready.archive.displayName, runs, inside = folder.path)
         }
-        return when (val r = engine.plan(ready.archive.handle, dir, password)) {
+        return when (val r = engine.plan(ready.archive.handle, dir, password, otherVolume(folder))) {
             is EngineResult.Ok -> {
                 chosen?.let(::giveBack)
                 chosen = folder
@@ -256,7 +296,7 @@ class CheckViewModel(
 
     fun extract(onStarted: (StartedRun) -> Unit) {
         val ready = _state.value as? CheckState.Ready ?: return
-        if (!ready.plan.fits || ready.starting || ready.choosingFolder) return
+        if (!ready.plan.fits || ready.starting || ready.choosingFolder || ready.outputGrantLost) return
         synchronized(lock) {
             if (cleared || phase != Phase.Open) return
             phase = Phase.Starting
@@ -275,7 +315,19 @@ class CheckViewModel(
     /** Starts the run; null when it failed or the person already left (then it is paused again). */
     private fun start(ready: CheckState.Ready): StartedRun? {
         val outputTree = chosen?.treeUri ?: picked.outputTreeUri
-        val r = engine.start(ready.archive.handle, outputDir, password, outputTree)
+        // Checked again: the grant can be revoked while the screen is open.
+        if (outputTree != null && !grants.holds(outputTree)) {
+            synchronized(lock) {
+                phase = Phase.Open
+                if (cleared) {
+                    onClearedWhileOpen()
+                    return null
+                }
+            }
+            _state.value = ready.copy(outputGrantLost = true, canChooseFolder = true)
+            return null
+        }
+        val r = engine.start(ready.archive.handle, outputDir, password, outputTree, otherVolume(chosen))
         // The run's thread holds it from here; nothing else needs it.
         if (r is EngineResult.Ok) password = null
         synchronized(lock) {

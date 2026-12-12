@@ -17,10 +17,10 @@ internal object Native {
     @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
 
     /** [password] is "" for none. */
-    @JvmStatic external fun plan(handle: Long, outputDir: String, password: String): String
+    @JvmStatic external fun plan(handle: Long, outputDir: String, password: String, otherVolume: Boolean): String
 
     /** [password] and [outputTree] are "" for none. */
-    @JvmStatic external fun start(handle: Long, outputDir: String, password: String, outputTree: String): String
+    @JvmStatic external fun start(handle: Long, outputDir: String, password: String, outputTree: String, otherVolume: Boolean): String
 
     @JvmStatic external fun progress(run: String): String
 

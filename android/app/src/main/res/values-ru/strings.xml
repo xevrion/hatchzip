@@ -24,6 +24,8 @@
     <string name="check_default_folder">Использовать Download/HatchZip</string>
     <string name="check_folder_unwritable">HatchZip не может создавать файлы в этой папке, поэтому папка назначения не изменилась. Выберите папку на этом телефоне или его SD-карте, например внутри Download или Documents.</string>
     <string name="check_kept_other_volume">Папка назначения находится на другом накопителе, чем архив, и обрезка архива там ничего не освободит. Поэтому архив сохраняется, а нужно место для всех файлов.</string>
+    <string name="check_output_grant_lost">У HatchZip больше нет доступа к папке, в которую идёт это извлечение. Выберите эту папку снова, чтобы продолжить, или вернитесь назад и восстановите архив.</string>
+    <string name="check_choose_that_folder">Это извлечение идёт в %1$s. Выберите эту папку, чтобы продолжить.</string>
     <string name="action_extract">Извлечь</string>
     <string name="check_fits">Места хватает</string>
     <string name="check_needs_more">Нужно ещё %1$s</string>

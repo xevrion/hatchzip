@@ -21,6 +21,9 @@ interface Grants {
 
     /** Releases every grant whose URI is not in [uris]. */
     fun keepOnly(uris: Set<String>)
+
+    /** Whether the app still holds a persisted grant on [uri]; the person can revoke one in Settings. */
+    fun holds(uri: String): Boolean = true
 }
 
 /**
@@ -70,7 +73,16 @@ data class PickedArchive(
  * engine writes to. [grantModesTaken] are the modes this choice took, given
  * back if no run takes the folder.
  */
-data class ChosenFolder(val treeUri: String, val path: String, val grantModesTaken: Int)
+data class ChosenFolder(
+    val treeUri: String,
+    val path: String,
+    val grantModesTaken: Int,
+    /** On the phone's own storage, not an SD card or USB drive ([isPrimaryTree]). */
+    val primary: Boolean = true,
+)
+
+/** Whether a tree document ID of the phone's storage provider is on its own storage (`primary:`). */
+fun isPrimaryTree(treeDocumentId: String): Boolean = treeDocumentId.startsWith("primary:")
 
 /**
  * The path of the folder a tree grant names, for the engine, which writes

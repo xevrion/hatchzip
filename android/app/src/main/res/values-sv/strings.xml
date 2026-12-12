@@ -24,6 +24,8 @@
     <string name="check_default_folder">Använd Download/HatchZip</string>
     <string name="check_folder_unwritable">HatchZip kan inte skapa filer i den mappen, så målet ändras inte. Välj en mapp på telefonen eller dess SD-kort, till exempel en i Download eller Documents.</string>
     <string name="check_kept_other_volume">Målmappen ligger på en annan lagring än arkivet, där det inte frigör något att korta arkivet. Därför behålls arkivet, och utrymmet som behövs räcker till alla filer.</string>
+    <string name="check_output_grant_lost">HatchZip har inte längre åtkomst till mappen som den här uppackningen skriver till. Välj den mappen igen för att fortsätta, eller gå tillbaka och återställ arkivet.</string>
+    <string name="check_choose_that_folder">Den här uppackningen skriver till %1$s. Välj den mappen för att fortsätta.</string>
     <string name="action_extract">Packa upp</string>
     <string name="check_fits">Får plats</string>
     <string name="check_needs_more">Behöver %1$s till</string>

@@ -202,8 +202,14 @@ fun CheckScreen(
                             }
                         }
                     }
+                    if (state.outputGrantLost) {
+                        Text(stringResource(R.string.check_output_grant_lost), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
                     if (state.folderUnwritable) {
                         Text(stringResource(R.string.check_folder_unwritable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    state.folderNeeded?.let {
+                        Text(stringResource(R.string.check_choose_that_folder, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
                     state.folderError?.let { Text(it.text(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
                     Fact(stringResource(R.string.check_needed), formatBytes(plan.neededBytes, appLocale()))
@@ -231,7 +237,7 @@ fun CheckScreen(
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onExtract,
-                        enabled = plan.fits && !state.starting && !state.choosingFolder,
+                        enabled = plan.fits && !state.starting && !state.choosingFolder && !state.outputGrantLost,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.action_extract)) }
                     OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_back)) }

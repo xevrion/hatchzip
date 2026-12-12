@@ -34,8 +34,15 @@ interface Engine {
      * An encrypted archive answers [ErrorKind.PasswordNeeded] without a
      * [password] and [ErrorKind.WrongPassword] with one that doesn't open it;
      * the plan proves the password, so a wrong one is caught here.
+     * [otherVolume]: the person chose a folder on another storage volume
+     * than the archive's (StorageVolume), where the archive is kept.
      */
-    fun plan(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<SpacePlan>
+    fun plan(
+        archive: ArchiveHandle,
+        outputDir: String,
+        password: String? = null,
+        otherVolume: Boolean = false,
+    ): EngineResult<SpacePlan>
 
     /**
      * Starts extracting in place into [outputDir] on the engine's own thread,
@@ -44,13 +51,14 @@ interface Engine {
      * never writes it down, so continuing a run after the app was killed
      * needs it again. [outputTreeUri] is the grant on a folder the person
      * chose for the output, recorded with the run until it ends; null for
-     * the default folder in Download.
+     * the default folder in Download. [otherVolume] as for [plan].
      */
     fun start(
         archive: ArchiveHandle,
         outputDir: String,
         password: String? = null,
         outputTreeUri: String? = null,
+        otherVolume: Boolean = false,
     ): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */

@@ -23,8 +23,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
     internal interface Calls {
         fun init(stateDir: String): String
         fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
-        fun plan(handle: Long, outputDir: String, password: String): String
-        fun start(handle: Long, outputDir: String, password: String, outputTree: String): String
+        fun plan(handle: Long, outputDir: String, password: String, otherVolume: Boolean): String
+        fun start(handle: Long, outputDir: String, password: String, outputTree: String, otherVolume: Boolean): String
         fun progress(run: String): String
         fun cancel(run: String): String
         fun finish(run: String): String
@@ -43,9 +43,9 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun init(stateDir: String) = Native.init(stateDir)
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
             Native.open(fd, documentUri, displayName, onPrimaryStorage)
-        override fun plan(handle: Long, outputDir: String, password: String) = Native.plan(handle, outputDir, password)
-        override fun start(handle: Long, outputDir: String, password: String, outputTree: String) =
-            Native.start(handle, outputDir, password, outputTree)
+        override fun plan(handle: Long, outputDir: String, password: String, otherVolume: Boolean) = Native.plan(handle, outputDir, password, otherVolume)
+        override fun start(handle: Long, outputDir: String, password: String, outputTree: String, otherVolume: Boolean) =
+            Native.start(handle, outputDir, password, outputTree, otherVolume)
         override fun progress(run: String) = Native.progress(run)
         override fun cancel(run: String) = Native.cancel(run)
         override fun finish(run: String) = Native.finish(run)
@@ -98,8 +98,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             if (ok == JSONObject.NULL) null else (ok as JSONArray).strings()
         }
 
-    override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> =
-        call({ calls.plan(archive.id, outputDir, password.orEmpty()) }) { ok ->
+    override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> =
+        call({ calls.plan(archive.id, outputDir, password.orEmpty(), otherVolume) }) { ok ->
             val o = ok as JSONObject
             SpacePlan(
                 outputDir = o.getString("outputDir"),
@@ -112,8 +112,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             )
         }
 
-    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?): EngineResult<RunId> =
-        call({ calls.start(archive.id, outputDir, password.orEmpty(), outputTreeUri.orEmpty()) }) { ok -> RunId(ok as String) }
+    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> =
+        call({ calls.start(archive.id, outputDir, password.orEmpty(), outputTreeUri.orEmpty(), otherVolume) }) { ok -> RunId(ok as String) }
 
     override fun progress(run: RunId): Progress =
         when (val r = call({ calls.progress(run.id) }) { ok -> progressOf(ok as JSONObject) }) {

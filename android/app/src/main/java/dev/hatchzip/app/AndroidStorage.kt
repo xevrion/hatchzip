@@ -21,6 +21,11 @@ class AndroidGrants(private val resolver: ContentResolver) : Grants {
         resolver.persistedUriPermissions.filter { it.uri == parsed }.forEach { release(it.uri, modes) }
     }
 
+    override fun holds(uri: String): Boolean {
+        val parsed = Uri.parse(uri)
+        return resolver.persistedUriPermissions.any { it.uri == parsed && it.isReadPermission && it.isWritePermission }
+    }
+
     override fun keepOnly(uris: Set<String>) {
         resolver.persistedUriPermissions.filter { it.uri.toString() !in uris }.forEach { release(it.uri, GRANT_READ_WRITE) }
     }
@@ -150,18 +155,15 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         } catch (_: SecurityException) {
             return null
         }
-        val path = treeFolderPath(
-            tree.authority,
-            DocumentsContract.getTreeDocumentId(tree),
-            Environment.getExternalStorageDirectory().path,
-        )
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        val path = treeFolderPath(tree.authority, id, Environment.getExternalStorageDirectory().path)
         // The engine writes by path, which scoped storage allows in some
         // folders and not others; trying is the only way to know.
         if (path == null || !createsFiles(File(path))) {
             if (taken != 0) grants.release(treeUri, taken)
             return null
         }
-        return ChosenFolder(treeUri, path, taken)
+        return ChosenFolder(treeUri, path, taken, primary = isPrimaryTree(id))
     }
 
     private fun createsFiles(dir: File): Boolean = try {

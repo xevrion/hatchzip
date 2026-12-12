@@ -78,7 +78,7 @@ class FakeEngine(
         }
     }
 
-    override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> {
+    override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> {
         val a = synchronized(lock) { archives[archive.id] } ?: return unknownArchive()
         passwordRefusal(a, password)?.let { return it }
         val done = synchronized(lock) { runFor(a.uri)?.let(::doneOf) } ?: 0L
@@ -93,7 +93,7 @@ class FakeEngine(
         )
     }
 
-    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?): EngineResult<RunId> = synchronized(lock) {
+    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> = synchronized(lock) {
         val a = archives[archive.id] ?: return unknownArchive()
         passwordRefusal(a, password)?.let { return it }
         val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputDir), a.size, outputTreeUri)

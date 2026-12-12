@@ -37,6 +37,8 @@
     <string name="check_default_folder">Use Download/HatchZip</string>
     <string name="check_folder_unwritable">HatchZip can\'t create files in that folder, so the output stays where it was. Choose a folder on this phone or its SD card, such as one inside Download or Documents.</string>
     <string name="check_kept_other_volume">The output folder is on other storage than the archive, where cutting the archive would free nothing. So the archive is kept, and the space needed is room for every file.</string>
+    <string name="check_output_grant_lost">HatchZip no longer has access to the folder this extraction writes to. Choose that folder again to continue, or go back and restore the archive.</string>
+    <string name="check_choose_that_folder">This extraction writes to %1$s. Choose that folder to continue.</string>
     <string name="action_extract">Extract</string>
     <string name="check_fits">Fits</string>
     <string name="check_needs_more">Needs %1$s more</string>

@@ -24,6 +24,8 @@
     <string name="check_default_folder">Usar Download/HatchZip</string>
     <string name="check_folder_unwritable">HatchZip no puede crear archivos en esa carpeta, así que el destino no cambia. Elige una carpeta de este teléfono o de su tarjeta SD, por ejemplo una dentro de Download o Documents.</string>
     <string name="check_kept_other_volume">La carpeta de destino está en otro almacenamiento que el archivo, donde recortar el archivo no liberaría nada. Por eso el archivo se conserva y el espacio necesario es el de todos los archivos extraídos.</string>
+    <string name="check_output_grant_lost">HatchZip ya no tiene acceso a la carpeta en la que escribe esta extracción. Vuelve a elegir esa carpeta para continuar, o vuelve atrás y restaura el archivo.</string>
+    <string name="check_choose_that_folder">Esta extracción escribe en %1$s. Elige esa carpeta para continuar.</string>
     <string name="action_extract">Extraer</string>
     <string name="check_fits">Cabe</string>
     <string name="check_needs_more">Faltan %1$s</string>

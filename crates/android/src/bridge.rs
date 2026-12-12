@@ -298,6 +298,9 @@ struct Record {
     /// The grant on a folder the person chose for the output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output_tree: Option<String>,
+    /// The archive is kept only because the output is on another volume.
+    #[serde(default)]
+    kept_for_other_volume: bool,
     /// Set once the journal is written, before the engine runs, and only
     /// read when the journal is gone: false then means the run never began.
     /// Records written before this field were all of runs that began.
@@ -386,12 +389,16 @@ impl Archive {
             .collect()
     }
 
-    /// Whether a new run of this archive into `out` extracts in place, when
-    /// the bridge allows it at all ([`Bridge::in_place`]), and if not,
-    /// whether only the output's volume keeps it.
-    fn in_place(&self, allowed: bool, job: &Job, same_volume: bool) -> (bool, bool) {
+    /// Whether a new run of this archive extracts in place, when the bridge
+    /// allows it at all ([`Bridge::in_place`]), and if not, whether only an
+    /// output on another volume keeps it. `other_volume` is the app's
+    /// answer, from `StorageVolume`, for a folder the person chose; the
+    /// default folder in Download never is. Not from `st_dev`: the provider
+    /// opens a document on the lower file system, while an output path goes
+    /// through FUSE, so the two differ on the same storage.
+    fn in_place(&self, allowed: bool, job: &Job, other_volume: bool) -> (bool, bool) {
         let could = allowed && self.primary && self.writable && job.in_place_refusal().is_none();
-        (could && same_volume, could && !same_volume)
+        (could && !other_volume, could && other_volume)
     }
 
     /// Refuses to go on with a run that cuts its archive through a
@@ -560,10 +567,6 @@ pub struct Bridge {
     next: AtomicI64,
     /// [`IN_PLACE`]; the host tests turn it on.
     in_place: bool,
-    /// Whether the output folder is on the archive's volume, where cutting
-    /// the archive frees space for the files. The host tests, which have
-    /// one volume, stand in for a second one here.
-    same_volume: fn(&Job, &Path) -> bool,
     /// Held by whatever begins or forgets a run (start, finish, restore),
     /// so two of them never act on the same run's folder at once.
     changing: Mutex<()>,
@@ -580,7 +583,6 @@ impl Bridge {
             runs: Mutex::new(HashMap::new()),
             next: AtomicI64::new(1),
             in_place: IN_PLACE,
-            same_volume: |job, out| job.storage.on_filesystem_of(out),
             changing: Mutex::new(()),
         }
     }
@@ -661,11 +663,14 @@ impl Bridge {
     /// chose, or the one a recorded run of the same document began in. An
     /// encrypted archive needs its `password` here already: the plan proves
     /// it, so a wrong one is caught on the Check screen, not in the run.
+    /// `other_volume`: the person chose a folder on another storage volume
+    /// than the archive's ([`Archive::in_place`]).
     pub fn plan(
         &self,
         handle: i64,
         output_dir: &Path,
         password: Option<&str>,
+        other_volume: bool,
     ) -> BridgeResult<Plan> {
         let archive = self.archive(handle)?;
         let key = run_key(&archive.uri);
@@ -681,14 +686,23 @@ impl Bridge {
                 // is checked here as start will check it.
                 let out = core(session::retarget(&job, &out))?;
                 archive.vouch(&job);
-                let (in_place, other_volume) =
-                    archive.in_place(self.in_place, &job, (self.same_volume)(&job, &out));
-                (job, out, false, !in_place, other_volume)
+                let (in_place, kept_for_volume) =
+                    archive.in_place(self.in_place, &job, other_volume);
+                (job, out, false, !in_place, kept_for_volume)
             }
             State::Resume(job, journal) => {
                 check_password(&job)?;
                 archive.vouch(&job);
-                (job, journal.output.clone(), true, journal.keep, false)
+                // A kept run says why again when it goes on.
+                let kept_for_volume = journal.keep
+                    && read_record(&self.run_dir(&key)).is_ok_and(|r| r.kept_for_other_volume);
+                (
+                    job,
+                    journal.output.clone(),
+                    true,
+                    journal.keep,
+                    kept_for_volume,
+                )
             }
             // Every entry is out; starting it only finishes the cleanup.
             State::Orphan(journal) => {
@@ -725,13 +739,14 @@ impl Bridge {
     ///
     /// `output_tree` is the grant on a folder the person chose for the
     /// output, kept in the run's record until it ends; a run that goes on
-    /// keeps the one it began with.
+    /// keeps the one it began with. `other_volume` as for [`Bridge::plan`].
     pub fn start(
         &self,
         handle: i64,
         output_dir: &Path,
         password: Option<&str>,
         output_tree: Option<&str>,
+        other_volume: bool,
     ) -> BridgeResult<String> {
         let _changing = lock(&self.changing);
         let archive = self.archive(handle)?;
@@ -753,9 +768,9 @@ impl Bridge {
             State::Fresh(job, out) => {
                 check_password(&job)?;
                 archive.vouch(&job);
-                let keep = !archive
-                    .in_place(self.in_place, &job, (self.same_volume)(&job, &out))
-                    .0;
+                let (in_place, kept_for_other_volume) =
+                    archive.in_place(self.in_place, &job, other_volume);
+                let keep = !in_place;
                 fits(core(session::plan(&job, &out, false, 0, keep))?)?;
                 let mut record = Record {
                     uri: archive.uri.clone(),
@@ -768,6 +783,7 @@ impl Bridge {
                         None => Vec::new(),
                     },
                     output_tree: output_tree.map(str::to_string),
+                    kept_for_other_volume,
                     started: false,
                 };
                 write_record(&self.run_dir(&key), &record)
