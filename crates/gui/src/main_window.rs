@@ -723,10 +723,17 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     });
     let a = app.clone();
     ui.on_filter_entries(move |query| {
-        let Some(count) = a.entries.borrow().as_ref().map(|tree| tree.filter(&query)) else {
+        let Some((count, filtering)) = a
+            .entries
+            .borrow()
+            .as_ref()
+            .map(|tree| (tree.filter(&query), tree.filtering()))
+        else {
             return;
         };
-        show_chosen(&a.ui(), count);
+        let ui = a.ui();
+        ui.set_filtering(filtering);
+        show_chosen(&ui, count);
     });
     let a = app.clone();
     ui.on_drag_entries(move |row| a.drag_out(row));
@@ -874,6 +881,7 @@ impl App {
         ui.set_plan(PlanView::default());
         ui.set_entries(ModelRc::default());
         ui.set_selection_count(0);
+        ui.set_filtering(false);
         *self.entries.borrow_mut() = None;
         ui.set_archive_name(
             path.file_name()
@@ -1137,7 +1145,8 @@ impl App {
         self.show_summary();
         let tree = Rc::new(EntriesModel::new(loaded.entries));
         // The same archive read again keeps what the filter box says.
-        tree.filter(&ui.get_filter_text());
+        let chosen = tree.filter(&ui.get_filter_text());
+        ui.set_filtering(tree.filtering());
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
@@ -1150,7 +1159,7 @@ impl App {
                     .is_some_and(Job::selected_volumes_require_keep),
         );
         ui.set_kept_run(loaded.kept);
-        ui.set_selection_count(0);
+        show_chosen(&ui, chosen);
         self.shown_names.set(loaded.names);
         self.shown_pick.set(self.names.get());
         ui.set_names_index(names_index(loaded.names));

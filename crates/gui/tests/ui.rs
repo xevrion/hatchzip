@@ -1093,10 +1093,19 @@ fn filter_flow(scheme: ColorScheme, tag: &str) {
     let mut expected = vec!["Northwind".to_string(), "Northwind/data".to_string()];
     expected.extend((0..10).map(|i| format!("Northwind/data/level{i:02}.pak")));
     assert_eq!(row_names(&ui), expected, "case is ignored, folders open");
+    // README.txt is hidden, so it is not part of what is extracted; with
+    // nothing else chosen, the main button takes every row shown, the ten
+    // files, and nothing else.
+    assert_eq!(ui.get_selection_count(), 10);
     assert_eq!(
-        ui.get_selection_count(),
-        0,
-        "README.txt is hidden, so it is not part of what is extracted"
+        ElementHandle::find_by_accessible_label(&ui, "Extract selected…").count(),
+        1,
+        "the main button, not a second one"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Extract all")
+            .next()
+            .is_none()
     );
     shot(ui.window(), &format!("{tag}-23-filter"));
 
@@ -1104,6 +1113,7 @@ fn filter_flow(scheme: ColorScheme, tag: &str) {
     press(&ui, Key::Escape);
     assert_eq!(row_names(&ui), all, "Escape clears the box");
     assert_eq!(ui.get_selection_count(), 1, "and the choice is back");
+    inside_window(&ui, "Extract all");
     type_text(&ui, "data/level29");
     assert_eq!(
         row_names(&ui),
@@ -1116,30 +1126,33 @@ fn filter_flow(scheme: ColorScheme, tag: &str) {
     press(&ui, Key::Escape);
     assert_eq!(row_names(&ui), all);
 
-    // Chosen among the shown rows: level03 joins the hidden README.txt,
-    // and only level03 is extracted.
+    // The main button under a filter extracts only the rows shown, keeping
+    // the archive although "Remove the archive during extraction" is on.
+    assert!(ui.get_remove_archive());
+    let before = std::fs::read(&archive).unwrap();
     find_shortcut(&ui);
-    type_text(&ui, "level03");
-    click_control(&ui, "Northwind/data/level03.pak");
-    press(&ui, Key::Space);
-    assert_eq!(ui.get_selection_count(), 1);
+    type_text(&ui, "level0");
     let picked = dir.path().join("picked");
     let answer = picked.clone();
     main_window::answer_folder_picker(move || Some(answer.clone()));
-    ui.invoke_extract_selected();
+    click_control(&ui, "Extract selected…");
     let w = ui.as_weak();
-    wait_until("the extraction of the filtered selection", move || {
+    wait_until("the extraction of the filtered rows", move || {
         w.unwrap().get_task().phase == Phase::Done
     });
-    assert_eq!(
-        std::fs::read(picked.join("Northwind/data/level03.pak")).unwrap(),
-        vec![3u8; 43_000]
-    );
+    for i in 0..10u8 {
+        assert_eq!(
+            std::fs::read(picked.join(format!("Northwind/data/level{i:02}.pak"))).unwrap(),
+            vec![i; 40_000 + usize::from(i) * 1000]
+        );
+    }
     assert!(
         !picked.join("Northwind/README.txt").exists(),
         "a chosen row the filter hid is not extracted"
     );
-    assert!(!picked.join("Northwind/data/level04.pak").exists());
+    assert!(!picked.join("Northwind/data/level10.pak").exists());
+    assert!(!picked.join("Northwind/bin").exists());
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
     ui.hide().unwrap();
 }
 

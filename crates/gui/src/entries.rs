@@ -339,23 +339,64 @@ impl Entries {
         }
     }
 
-    /// The chosen rows that count: those the filter shows, except those
-    /// inside a chosen folder, which comes with everything in it anyway.
-    /// A row the filter hides is never extracted unseen, unless a chosen
-    /// folder on screen holds it.
-    fn picked(&self) -> impl Iterator<Item = usize> + '_ {
-        (1..self.nodes.len())
-            .filter(|&i| self.nodes[i].selected && self.shown(i) && !self.inside_chosen(i))
+    /// The fewest rows that take what `seed` marks and what is shown
+    /// inside it, and nothing the filter hides: a folder with hidden rows
+    /// in it stands for its shown rows instead of itself. Without a filter
+    /// that is each marked row not inside a marked folder.
+    fn cover(&self, seed: impl Fn(usize) -> bool) -> Vec<usize> {
+        let n = self.nodes.len();
+        // A node's index is always past its folder's, so going down the
+        // indices sees every child before its folder.
+        let mut whole = vec![false; n];
+        for i in (1..n).rev() {
+            whole[i] = self.shown(i) && self.nodes[i].children.iter().all(|&c| whole[c]);
+        }
+        let mut taken = vec![false; n];
+        let mut out = Vec::new();
+        for i in 1..n {
+            if !self.shown(i) {
+                continue;
+            }
+            let parent = self.nodes[i].parent;
+            taken[i] = seed(i) || taken[parent];
+            if taken[i] && whole[i] && !(taken[parent] && whole[parent]) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// What the chosen rows on screen take. A chosen row the filter hides
+    /// is never extracted unseen, nor are hidden rows in a chosen folder.
+    fn picked(&self) -> Vec<usize> {
+        self.cover(|i| self.nodes[i].selected)
+    }
+
+    /// What "Extract selected…" takes: the chosen rows on screen, or while
+    /// the filter has text and none is chosen, every row it shows.
+    fn taken(&self) -> Vec<usize> {
+        let picked = self.picked();
+        if picked.is_empty() && self.filter.is_some() {
+            self.cover(|_| true)
+        } else {
+            picked
+        }
+    }
+
+    /// Whether the filter has text, so "Extract selected…" is what
+    /// extracting does.
+    pub fn filtering(&self) -> bool {
+        self.filter.is_some()
     }
 
     /// How many paths [`Self::chosen`] gives, without building them.
     pub fn chosen_count(&self) -> usize {
-        self.picked().count()
+        self.taken().len()
     }
 
-    /// The paths to extract, from [`Self::picked`].
+    /// The paths to extract, from [`Self::taken`].
     pub fn chosen(&self) -> Vec<String> {
-        self.picked().map(|i| self.path(i)).collect()
+        self.taken().into_iter().map(|i| self.path(i)).collect()
     }
 
     /// What dragging the row at `row` takes: the whole selection when the
@@ -365,10 +406,10 @@ impl Entries {
     pub fn dragged(&self, row: usize) -> Option<DragRows> {
         let &(node, _) = self.visible.get(row)?;
         let chosen = self.nodes[node].selected || self.inside_chosen(node);
-        let picked: Vec<usize> = if chosen {
-            self.picked().collect()
+        let picked = if chosen {
+            self.picked()
         } else {
-            vec![node]
+            self.cover(|i| i == node)
         };
         let size = picked
             .iter()
@@ -520,8 +561,12 @@ impl EntriesModel {
         self.tree.borrow().chosen()
     }
 
-    /// See [`Entries::set_filter`]. Returns how many rows are chosen now,
-    /// counting only those shown.
+    pub fn filtering(&self) -> bool {
+        self.tree.borrow().filtering()
+    }
+
+    /// See [`Entries::set_filter`]. Returns how many rows "Extract
+    /// selected…" takes now.
     pub fn filter(&self, query: &str) -> usize {
         let changed = self.tree.borrow_mut().set_filter(query);
         if changed {
@@ -933,8 +978,8 @@ mod tests {
         let model = EntriesModel::new(sample());
         // data, Docs, docs2, top.txt.
         model.choose(3, 1);
-        assert_eq!(model.filter("docs"), 0, "top.txt is hidden now");
-        assert!(model.chosen().is_empty());
+        assert_eq!(model.filter("docs"), 2, "top.txt is hidden now");
+        assert_eq!(model.chosen(), ["Docs", "docs2"], "so all shown are taken");
         // Docs, docs2: choose docs2 among the shown rows.
         assert_eq!(model.choose(1, 1), 1);
         assert_eq!(model.chosen(), ["docs2"]);
@@ -942,6 +987,40 @@ mod tests {
         // Cleared, the choice made before the filter is back.
         assert_eq!(model.filter(""), 2);
         assert_eq!(model.chosen(), ["docs2", "top.txt"]);
+    }
+
+    #[test]
+    fn a_chosen_folder_takes_only_its_shown_rows() {
+        let mut entries = vec![file("data/y/other", 4)];
+        entries.extend([
+            file("data/x/one.bin", 1),
+            file("data/y/README", 2),
+            file("Docs/Readme.md", 8),
+        ]);
+        let model = EntriesModel::new(Entries::new(entries));
+        model.filter("readme");
+        // data, data/y, data/y/README, Docs, Docs/Readme.md.
+        assert_eq!(model.choose(0, 1), 1);
+        assert_eq!(model.chosen(), ["data/y/README"], "not data/x or other");
+        assert_eq!(
+            model.dragged(0).unwrap(),
+            (vec![("data/y/README".to_string(), false)], 2, true)
+        );
+        // A row dragged alone is cut down the same way; a folder the
+        // filter shows whole goes as itself.
+        model.choose(0, 3);
+        assert_eq!(
+            model.dragged(1).unwrap(),
+            (vec![("data/y/README".to_string(), false)], 2, false)
+        );
+        assert_eq!(
+            model.dragged(3).unwrap(),
+            (vec![("Docs".to_string(), true)], 8, false)
+        );
+        // Cleared, the folder is the folder again.
+        model.choose(0, 1);
+        model.filter("");
+        assert_eq!(model.chosen(), ["data"]);
     }
 
     #[test]

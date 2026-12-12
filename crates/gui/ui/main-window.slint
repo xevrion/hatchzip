@@ -441,6 +441,9 @@ export component MainWindow inherits Window {
     callback choose-entry(int, int);
     // The filter box above the tree; kept for the same archive read again.
     in-out property <string> filter-text;
+    // The filter shows only some rows: extracting takes the chosen ones on
+    // screen, or all it shows, as "Extract selected…" does.
+    in property <bool> filtering;
     callback filter-entries(string);
     // The press on this row became a drag out of the window.
     callback drag-entries(int);
@@ -1075,7 +1078,7 @@ export component MainWindow inherits Window {
                         }
                         // Only what is chosen, into a folder picked now, and the
                         // archive is kept whatever the Remove setting says.
-                        if root.mode == Mode.fresh && root.selection-count > 0: Button {
+                        if root.mode == Mode.fresh && root.selection-count > 0 && !root.filtering: Button {
                             text: @tr("Extract selected…");
                             // Not while the names are read again, which withholds
                             // the plan until the tree shows the new reading.
@@ -1099,12 +1102,19 @@ export component MainWindow inherits Window {
                             }
                         }
                         Button {
+                            // While the filter has text it extracts what is on
+                            // screen, never the rows it hides.
+                            property <bool> only-shown: root.mode == Mode.fresh && root.filtering;
                             // With rows chosen, say that this one still takes everything.
-                            text: root.mode == Mode.fresh ? (root.selection-count > 0 ? @tr("Extract all") : @tr("Extract")) : (root.mode == Mode.resume ? @tr("Resume extraction") : @tr("Finish"));
+                            text: self.only-shown ? @tr("Extract selected…") : root.mode == Mode.fresh ? (root.selection-count > 0 ? @tr("Extract all") : @tr("Extract")) : (root.mode == Mode.resume ? @tr("Resume extraction") : @tr("Finish"));
                             primary: true;
-                            enabled: !root.open-entry-preparing && (root.mode == Mode.orphan || (root.plan.ready && root.plan.fits && root.keep-free-valid));
+                            enabled: !root.open-entry-preparing && (self.only-shown ? root.selection-count > 0 && root.keep-free-valid && root.plan.ready : (root.mode == Mode.orphan || (root.plan.ready && root.plan.fits && root.keep-free-valid)));
                             clicked => {
-                                root.extract();
+                                if self.only-shown {
+                                    root.extract-selected();
+                                } else {
+                                    root.extract();
+                                }
                             }
                         }
                     }
