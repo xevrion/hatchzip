@@ -31,6 +31,8 @@ data class PickedArchive(
      * run's grant) belongs to whoever took it.
      */
     val grantModesTaken: Int = if (continuing) 0 else GRANT_READ_WRITE,
+    /** The document is on the phone's own shared storage, where it is extracted in place. */
+    val onPrimaryStorage: Boolean = false,
 )
 
 /** Opens a document for the engine, and undoes that if nobody takes the result. */
@@ -43,4 +45,10 @@ interface DocumentOpener {
 
     /** Closes [picked]'s descriptor and gives back the grant modes the pick took. */
     fun discard(picked: PickedArchive)
+
+    /**
+     * Deletes the document at [uri], an archive a run emptied. True when it
+     * is gone, also when it already was.
+     */
+    fun delete(uri: String): Boolean
 }

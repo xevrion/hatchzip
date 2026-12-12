@@ -22,7 +22,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
     /** The functions of [Native], as an interface tests can stand in for. */
     internal interface Calls {
         fun init(stateDir: String): String
-        fun open(fd: Int, documentUri: String, displayName: String): String
+        fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
         fun plan(handle: Long, outputDir: String): String
         fun start(handle: Long, outputDir: String): String
         fun progress(run: String): String
@@ -38,7 +38,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
 
     private object LibraryCalls : Calls {
         override fun init(stateDir: String) = Native.init(stateDir)
-        override fun open(fd: Int, documentUri: String, displayName: String) = Native.open(fd, documentUri, displayName)
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
+            Native.open(fd, documentUri, displayName, onPrimaryStorage)
         override fun plan(handle: Long, outputDir: String) = Native.plan(handle, outputDir)
         override fun start(handle: Long, outputDir: String) = Native.start(handle, outputDir)
         override fun progress(run: String) = Native.progress(run)
@@ -50,10 +51,15 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun closeUnopened(fd: Int) = ParcelFileDescriptor.adoptFd(fd).close()
     }
 
-    override fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive> =
+    override fun open(
+        fd: Int,
+        documentUri: String,
+        displayName: String,
+        onPrimaryStorage: Boolean,
+    ): EngineResult<OpenedArchive> =
         call({
             try {
-                calls.open(fd, documentUri, displayName)
+                calls.open(fd, documentUri, displayName, onPrimaryStorage)
             } catch (e: LinkageError) {
                 // The library never ran, so the descriptor is still ours to close.
                 calls.closeUnopened(fd)
@@ -148,6 +154,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         filesTotal = o.getLong("filesTotal"),
         bytesFreed = o.getLong("bytesFreed"),
         error = if (o.isNull("error")) null else errorOf(o.getJSONObject("error")),
+        archiveEmptied = o.optBoolean("archiveEmptied", false),
     )
 
     private fun unfinishedOf(o: JSONObject) = UnfinishedRun(

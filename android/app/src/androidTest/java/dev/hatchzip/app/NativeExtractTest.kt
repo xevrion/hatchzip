@@ -8,6 +8,7 @@ import dev.hatchzip.app.engine.NativeEngine
 import dev.hatchzip.app.engine.RunState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -24,28 +25,46 @@ import kotlin.random.Random
  *
  * The archive is the app's own file opened read and write by path, the same
  * kind of FUSE descriptor the system picker hands over for a document in
- * Download. Every run keeps its archive until the core can continue a held
- * archive's run, so the archive must come out unchanged.
+ * Download. On primary storage it is extracted in place and comes out
+ * empty; handed over as if it were elsewhere, it is kept unchanged.
  */
 @RunWith(AndroidJUnit4::class)
 class NativeExtractTest {
+    // In place stays off in the bridge (IN_PLACE in crates/android) until the
+    // held identity check covers a small committed length; this runs again
+    // with the change that turns it on.
+    @Ignore("IN_PLACE is off in crates/android/src/bridge.rs")
     @Test
-    fun extractsAZipInDownloadByteForByte() {
+    fun extractsAZipInDownloadInPlace() = extract(inPlace = true)
+
+    @Test
+    fun extractsAZipKeepingItWhenNotOnPrimaryStorage() = extract(inPlace = false)
+
+    /**
+     * [inPlace]: the archive is handed over as on primary storage, which the
+     * app reads from the descriptor ([onPrimaryStorage]); otherwise as if it
+     * were elsewhere, where a run keeps it.
+     */
+    private fun extract(inPlace: Boolean) {
         val api = Build.VERSION.SDK_INT
-        val name = "native-extract-api$api.zip"
+        val mode = if (inPlace) "in-place" else "kept"
+        val name = "native-extract-$mode-api$api.zip"
         val shared = File("/storage/emulated/0/Download/${Device.FOLDER}").apply { mkdirs() }
         val archive = File(shared, name)
-        val out = File("/storage/emulated/0/Download/HatchZip/native-extract-api$api")
+        val out = File("/storage/emulated/0/Download/HatchZip/native-extract-$mode-api$api")
         out.deleteRecursively()
         archive.delete()
 
         val files = writeZip(archive)
+        val size = archive.length()
         val archiveSha = Device.sha256(archive.readBytes())
         val engine = NativeEngine(File(Device.app.noBackupFilesDir, "native-extract-test").path)
 
         val fd = ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_WRITE).detachFd()
-        val opened = engine.open(fd, "file://${archive.path}", name).ok("open")
-        assertEquals(archive.length(), opened.sizeBytes)
+        val primary = onPrimaryStorage(fd)
+        assertTrue("Download is not seen as primary storage", primary)
+        val opened = engine.open(fd, "file://${archive.path}", name, primary && inPlace).ok("open")
+        assertEquals(size, opened.sizeBytes)
         val plan = engine.plan(opened.handle, out.path).ok("plan")
         assertEquals(out.path, plan.outputDir)
         assertTrue("The plan says it does not fit: $plan", plan.fits)
@@ -59,18 +78,23 @@ class NativeExtractTest {
             progress = engine.progress(run)
         }
         val millis = System.currentTimeMillis() - started
+        engine.release(opened.handle)
 
         val mismatched = files.filter { (path, bytes) ->
             val f = File(out, path)
             !f.isFile || !f.readBytes().contentEquals(bytes)
         }.keys
+        val left = archive.length()
         val archiveKept = Device.sha256(archive.readBytes()) == archiveSha
-        val ok = progress.state == RunState.Finished && mismatched.isEmpty() && archiveKept &&
+        val archiveRight = if (inPlace) left == 0L && progress.archiveEmptied && progress.bytesFreed == size
+        else archiveKept && !progress.archiveEmptied && progress.bytesFreed == 0L
+        val ok = progress.state == RunState.Finished && mismatched.isEmpty() && archiveRight &&
             progress.filesDone == files.size.toLong() && progress.filesTotal == files.size.toLong()
         Device.report(
             "native_extract",
             ok,
             mapOf(
+                "mode" to mode,
                 "state" to progress.state.name,
                 "error" to progress.error?.message,
                 "files" to files.size,
@@ -78,20 +102,32 @@ class NativeExtractTest {
                 "files_done" to progress.filesDone,
                 "bytes_done" to progress.bytesDone,
                 "mismatched" to mismatched.joinToString(),
+                "archive_bytes_before" to size,
+                "archive_bytes_after" to left,
+                "bytes_freed" to progress.bytesFreed,
+                "archive_emptied" to progress.archiveEmptied,
                 "archive_kept" to archiveKept,
                 "millis" to millis,
             ),
         )
         assertEquals("The run ended ${progress.state}: ${progress.error}", RunState.Finished, progress.state)
         assertTrue("These files differ from the archive's: $mismatched", mismatched.isEmpty())
-        assertTrue("The kept archive changed", archiveKept)
+        if (inPlace) {
+            assertEquals("The archive was not emptied", 0L, left)
+            assertTrue(progress.archiveEmptied)
+            assertEquals(size, progress.bytesFreed)
+            // What the app does with an emptied archive, before finishing.
+            assertTrue(archive.delete())
+        } else {
+            assertTrue("The kept archive changed", archiveKept)
+            assertTrue(!progress.archiveEmptied)
+        }
         assertEquals(files.size.toLong(), progress.filesDone)
         assertEquals(files.size.toLong(), progress.filesTotal)
         assertEquals(files.values.sumOf { it.size.toLong() }, progress.bytesTotal)
 
         engine.finish(run).ok("finish")
         assertTrue("A finished run is still listed", engine.listRuns().none { it.run == run })
-        engine.release(opened.handle)
 
         out.deleteRecursively()
         archive.delete()

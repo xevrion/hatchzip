@@ -32,6 +32,7 @@ class HatchZipApp : Application() {
             grants,
             Dispatchers.IO,
             processScope,
+            deleteDocument = documents::delete,
             scan = { paths -> MediaScannerConnection.scanFile(this, paths.toTypedArray(), null, null) },
         ) { ExtractionService.showEnd(this, it) }
     }

@@ -57,7 +57,12 @@ class FakeEngine(
         load()
     }
 
-    override fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive> {
+    override fun open(
+        fd: Int,
+        documentUri: String,
+        displayName: String,
+        onPrimaryStorage: Boolean,
+    ): EngineResult<OpenedArchive> {
         val size = descriptors.size(fd)
         if (size < 0) {
             descriptors.close(fd)

@@ -44,6 +44,8 @@ class RunController(
     private val io: CoroutineDispatcher,
     private val scope: CoroutineScope,
     private val pollMillis: Long = 250,
+    /** Deletes an archive a run emptied; true when it is gone. */
+    private val deleteDocument: (String) -> Boolean = { true },
     /**
      * Hands paths to the media scanner (MediaScannerConnection.scanFile).
      * Files written by path are not in MediaStore until they are scanned,
@@ -91,7 +93,7 @@ class RunController(
                 // NonCancellable: once the run has stopped, its end is
                 // recorded even if the process is being wound down.
                 withContext(io + NonCancellable) {
-                    settle(run, p.state)
+                    settle(run, p)
                     synchronized(polls) { if (polls[run.run]?.second == run) polls.remove(run.run) }
                     onSettled(_state.value?.takeIf { it.run == run } ?: ActiveRun(run, p))
                 }
@@ -101,13 +103,19 @@ class RunController(
         }
     }
 
-    private fun settle(run: StartedRun, state: RunState) {
-        when (state) {
+    private fun settle(run: StartedRun, p: Progress) {
+        when (p.state) {
             RunState.Finished -> {
+                // The engine stops at an emptied archive; the document goes
+                // before the run's record, so a run killed in between is
+                // finished again and its document deleted then.
+                engine.release(run.archive)
+                if (p.archiveEmptied && !deleteDocument(run.uri)) {
+                    val message = "${run.displayName} is empty now but could not be deleted. Delete it yourself."
+                    _state.update { if (it?.run == run) it.copy(message = message) else it }
+                }
                 val r = engine.finish(run.run)
                 if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = r.error.message) else it }
-                engine.release(run.archive)
-                // Deleting the emptied document comes with the engine bridge.
                 grants.release(run.uri)
                 scan(filesUnder(run.outputDir))
             }

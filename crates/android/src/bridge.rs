@@ -18,17 +18,16 @@ use std::thread;
 use anyhow::{Context, Result};
 use hatchzip_core::archive::Kind;
 use hatchzip_core::archive::storage::Reads;
-use hatchzip_core::engine::{Job, Outcome, Progress as EngineProgress, Run};
+use hatchzip_core::engine::{self, Job, Outcome, Progress as EngineProgress, Run};
 use hatchzip_core::journal::{Journal, Paths};
 use hatchzip_core::session::{self, Output, State};
 use serde::{Deserialize, Serialize};
 
-/// Whether a run extracts in place. The core can now continue and restore
-/// a held run in place, but only on storage that keeps file numbers, which
-/// on Android's FUSE storage only the app can vouch for
-/// (`Storage::vouch_file_numbers` for a document on primary storage). Until
-/// the bridge does that, and offers restore for such a run, every run keeps
-/// the archive and frees nothing.
+/// Whether a run on primary storage extracts in place. The bridge vouches
+/// for such a document's file numbers (`Storage::vouch_file_numbers`) and
+/// restores it through the core, but in place stays off until the held
+/// identity check also covers a small committed length, where a re-download
+/// could reuse the file's number. Until then every run keeps the archive.
 const IN_PLACE: bool = false;
 
 /// The folder under the state folder that holds one folder per run.
@@ -117,6 +116,9 @@ pub struct Snapshot {
     pub files_done: u64,
     pub files_total: u64,
     pub bytes_freed: u64,
+    /// The run finished in place: the archive is empty, and the app deletes
+    /// the document before it calls [`Bridge::finish`].
+    pub archive_emptied: bool,
     pub error: Option<BridgeError>,
 }
 
@@ -147,6 +149,26 @@ struct Archive {
     file: File,
     uri: String,
     name: String,
+    /// The app says the document is on the phone's own shared storage
+    /// (`StorageVolume.isPrimary`), which keeps a file's number for as long
+    /// as the file lives. Only there is an archive extracted in place: an
+    /// SD card behind the same FUSE can be FAT, which renumbers files.
+    primary: bool,
+}
+
+impl Archive {
+    /// Whether a new run of this archive extracts in place, when the bridge
+    /// allows it at all ([`Bridge::in_place`]).
+    fn in_place(&self, allowed: bool, job: &Job) -> bool {
+        allowed && self.primary && job.in_place_refusal().is_none()
+    }
+
+    /// Tells the core what only the app knows about where the document is.
+    fn vouch(&self, job: &Job) {
+        if self.primary {
+            job.storage.vouch_file_numbers();
+        }
+    }
 }
 
 /// A run's numbers, shared with its thread.
@@ -163,6 +185,20 @@ struct Slot {
 }
 
 impl Slot {
+    /// A run that is already over: one finished after its last commit.
+    fn finished(journal: &Journal) -> Self {
+        Slot {
+            stop: AtomicBool::new(false),
+            done: AtomicU64::new(journal.total_size),
+            total: AtomicU64::new(journal.total_size),
+            archive_len: AtomicU64::new(0),
+            original_len: journal.parts.first().map_or(0, |p| p.1),
+            keep: journal.keep,
+            units: Vec::new(),
+            end: Mutex::new((RunState::Finished, None)),
+        }
+    }
+
     fn state(&self) -> RunState {
         lock(&self.end).0
     }
@@ -200,6 +236,7 @@ impl Slot {
             },
             files_total,
             bytes_freed: freed,
+            archive_emptied: state == RunState::Finished && !self.keep,
             error,
         }
     }
@@ -213,6 +250,8 @@ pub struct Bridge {
     archives: Mutex<HashMap<i64, Arc<Archive>>>,
     runs: Mutex<HashMap<String, Arc<Slot>>>,
     next: AtomicI64,
+    /// [`IN_PLACE`]; the host tests turn it on.
+    in_place: bool,
     /// Held by whatever begins or forgets a run (start, finish, restore),
     /// so two of them never act on the same run's folder at once.
     changing: Mutex<()>,
@@ -228,6 +267,7 @@ impl Bridge {
             archives: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
             next: AtomicI64::new(1),
+            in_place: IN_PLACE,
             changing: Mutex::new(()),
         }
     }
@@ -235,8 +275,9 @@ impl Bridge {
     /// Takes `file`, opened read and write on a picked document. Anything
     /// but a regular file (a pipe from a provider that streams) can't be
     /// extracted in place and is refused, and dropped, here, as is a
-    /// descriptor opened read only or for appending.
-    pub fn open(&self, file: File, uri: &str, name: &str) -> BridgeResult<Opened> {
+    /// descriptor opened read only or for appending. `primary`: the document
+    /// is on the phone's own shared storage (see [`Archive::primary`]).
+    pub fn open(&self, file: File, uri: &str, name: &str, primary: bool) -> BridgeResult<Opened> {
         let meta = file
             .metadata()
             .map_err(|e| BridgeError::new(ErrorKind::Io, format!("reading the archive: {e}")))?;
@@ -268,6 +309,7 @@ impl Bridge {
                 file,
                 uri: uri.to_string(),
                 name: name.to_string(),
+                primary,
             }),
         );
         Ok(Opened {
@@ -306,14 +348,21 @@ impl Bridge {
                 // can't see every file other apps made there, so the folder
                 // is checked here as start will check it.
                 let out = core(session::retarget(&job, &out))?;
-                (job, out, false, !IN_PLACE)
+                let keep = !archive.in_place(self.in_place, &job);
+                (job, out, false, keep)
             }
             State::Resume(job, journal) => (job, journal.output.clone(), true, journal.keep),
-            State::Orphan(_) => {
-                return Err(BridgeError::new(
-                    ErrorKind::Mismatch,
-                    "this archive's extraction already finished",
-                ));
+            // Every entry is out; starting it only finishes the cleanup.
+            State::Orphan(journal) => {
+                let free = session::free_space(&journal.output).unwrap_or(0);
+                return Ok(Plan {
+                    output_dir: journal.output,
+                    needed: 0,
+                    free,
+                    solid_block_bound: false,
+                    archive_kept_whole: false,
+                    refused_names: Vec::new(),
+                });
             }
         };
         let plan = core(session::plan(&job, &out, resuming, 0, keep))?;
@@ -359,7 +408,8 @@ impl Bridge {
         ))?;
         let (job, journal) = match state {
             State::Fresh(job, out) => {
-                let keep = !IN_PLACE;
+                archive.vouch(&job);
+                let keep = !archive.in_place(self.in_place, &job);
                 fits(core(session::plan(&job, &out, false, 0, keep))?)?;
                 let record = Record {
                     uri: archive.uri.clone(),
@@ -380,6 +430,7 @@ impl Bridge {
                 (job, journal)
             }
             State::Resume(job, journal) => {
+                archive.vouch(&job);
                 fits(core(session::plan(
                     &job,
                     &journal.output,
@@ -390,11 +441,14 @@ impl Bridge {
                 core(session::clear_uncommitted(&job, &journal.output))?;
                 (job, journal)
             }
-            State::Orphan(_) => {
-                return Err(BridgeError::new(
-                    ErrorKind::Mismatch,
-                    "this archive's extraction already finished",
-                ));
+            // The run got past its last commit before it was stopped: the
+            // archive is as good as emptied, and nothing of it is cut any
+            // more. Only the cleanup is left, then the app deletes it.
+            State::Orphan(mut journal) => {
+                core(engine::finish_orphaned(&mut journal, &paths))?;
+                let slot = Arc::new(Slot::finished(&journal));
+                lock(&self.runs).insert(key.clone(), slot);
+                return Ok(key);
             }
         };
         let slot = Arc::new(slot_for(&job, &journal));
@@ -420,6 +474,7 @@ impl Bridge {
                 files_done: 0,
                 files_total: 0,
                 bytes_freed: 0,
+                archive_emptied: false,
                 error: Some(BridgeError::new(
                     ErrorKind::Internal,
                     format!("no run {run} is going"),
@@ -490,9 +545,12 @@ impl Bridge {
         runs
     }
 
-    /// Gives up on a run. A run that kept its archive never touched it, so
-    /// forgetting its progress is all there is to do; the files it wrote
-    /// stay in the output folder.
+    /// Gives up on a run and turns its archive back into a normal one with
+    /// what is left in it. That needs the archive open ([`Bridge::open`]):
+    /// the core checks it is the file the run began on, clears what a batch
+    /// half wrote, and rebuilds it. A run that kept its archive can also be
+    /// given up without it, when its document is gone; the files it wrote
+    /// stay in the output folder either way.
     pub fn restore(&self, run: &str) -> BridgeResult<()> {
         let _changing = lock(&self.changing);
         if self
@@ -507,11 +565,28 @@ impl Bridge {
         let record = self.read_record(run).map_err(|_| {
             BridgeError::new(ErrorKind::Internal, format!("no run {run} is recorded"))
         })?;
-        if !record.keep {
-            return Err(BridgeError::new(
-                ErrorKind::Refused,
-                "HatchZip cannot yet restore an archive it was handed open. Nothing was modified",
-            ));
+        let paths = self.paths(run, &record.name);
+        let open = lock(&self.archives)
+            .values()
+            .find(|a| a.uri == record.uri)
+            .cloned();
+        match open {
+            Some(archive) => {
+                core(hatchzip_core::restore::restore_held(
+                    &archive.file,
+                    Path::new(&record.name),
+                    &paths,
+                ))?;
+            }
+            None if record.keep => {
+                core(session::discard_held(&paths))?;
+            }
+            None => {
+                return Err(BridgeError::new(
+                    ErrorKind::Internal,
+                    "open the archive before restoring it",
+                ));
+            }
         }
         lock(&self.runs).remove(run);
         remove_dir(&self.run_dir(run))
