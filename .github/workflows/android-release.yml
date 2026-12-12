@@ -18,13 +18,15 @@ name: android release
 #
 # Pre-release tags (v0.2.0-rc.1) are skipped: Play version codes come from
 # X.Y.Z only (ci/version.sh).
+#
+# A pull request that changes only the core doesn't run it: ci.yml's
+# `fmt, clippy` builds and lints the bridge, its `clippy (<target>)` jobs
+# lint the core for each Android ABI, and android.yml builds the app on main.
 on:
   pull_request:
     paths:
       - 'android/app/**'
       - 'crates/android/**'
-      - 'crates/core/**'
-      - 'Cargo.lock'
       - '.github/workflows/android-release.yml'
   workflow_dispatch:
   # Off until the app runs the real engine. Uncommenting the next line
