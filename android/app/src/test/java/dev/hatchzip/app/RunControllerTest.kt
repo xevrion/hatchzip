@@ -354,7 +354,7 @@ class RunControllerTest {
             advanceUntilIdle()
             assertTrue("forget k" in again.calls)
             assertNull(home.state.value.opened)
-            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip")), home.state.value.message)
+            assertEquals(Message.Text(R.string.home_unreadable_dropped, listOf("kept.zip", kept.outputDir)), home.state.value.message)
         }
     }
 

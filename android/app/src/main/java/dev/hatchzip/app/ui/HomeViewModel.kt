@@ -281,7 +281,7 @@ class HomeViewModel(
                         withContext(io) { grants.releaseUnlessARunHolds(run.grantUris, engine) }
                         val message = when (result.value) {
                             Restored.Rebuilt -> Message.Text(R.string.home_restored, listOf(run.displayName))
-                            Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName))
+                            Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName, run.outputDir))
                         }
                         _state.update { it.copy(message = message) }
                     }
@@ -319,9 +319,9 @@ class HomeViewModel(
             is EngineResult.Ok -> {
                 withContext(io) { grants.releaseUnlessARunHolds(run.grantUris, engine) }
                 if (why == null) {
-                    Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
+                    Message.Text(R.string.home_progress_dropped, listOf(run.displayName, run.outputDir))
                 } else {
-                    Message.Text(why, listOf(run.displayName))
+                    Message.Text(why, listOf(run.displayName, run.outputDir))
                 }
             }
             is EngineResult.Err -> Message.Failed(result.error)
