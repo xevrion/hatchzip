@@ -109,8 +109,8 @@ fn a_journal_the_disk_cannot_hold_after_a_batch_does_not_stop_the_run() {
 }
 
 /// Right after the failed save, before anything else is written: no
-/// temporary file, the journal and the archive as they were, and nothing of
-/// the batch on disk. The next run finishes.
+/// temporary file, and the journal and the archive as they were. The next
+/// run finishes.
 #[test]
 fn a_failed_journal_save_leaves_no_temporary_file() {
     for at in ["rename", "create"] {

@@ -3546,16 +3546,20 @@ impl Run<'_> {
         // Lets the test suite fill the disk before the journal of a batch
         // of more units than `HATCHZIP_JOURNAL_FULL_ABOVE` is saved, while
         // the temporary file is created with `HATCHZIP_JOURNAL_FULL_AT`
-        // set to `create`, otherwise at the rename.
+        // set to `create`, otherwise at the rename. With it set to `held`,
+        // only the record of an archive handed over open fails.
+        let full_at = std::env::var("HATCHZIP_JOURNAL_FULL_AT").unwrap_or_default();
         if test_knob("HATCHZIP_JOURNAL_FULL_ABOVE").is_some_and(|n| end - start > n as usize) {
-            let create = std::env::var("HATCHZIP_JOURNAL_FULL_AT").is_ok_and(|v| v == "create");
-            fsutil::fail_next_replace_for_test(create);
+            fsutil::fail_next_replace_for_test(full_at == "create");
         }
         // The record of an archive handed over open is written the same
         // way, on the same disk, so it is undone with the journal.
-        let saved = self
-            .note_held()
-            .and_then(|()| self.journal.save(&self.paths));
+        let saved = self.note_held().and_then(|()| {
+            if full_at == "held" {
+                fsutil::clear_fail_for_test();
+            }
+            self.journal.save(&self.paths)
+        });
         if let Err(e) = saved {
             if !journal_full(&e) {
                 return Err(e);

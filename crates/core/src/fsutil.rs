@@ -205,6 +205,11 @@ pub(crate) fn fail_next_replace_for_test(create: bool) {
     }
 }
 
+/// Takes back [`fail_next_replace_for_test`] if it has not fired yet.
+pub(crate) fn clear_fail_for_test() {
+    FAIL_NEXT_REPLACE.set(None);
+}
+
 fn full_for_test(create: bool) -> Option<std::io::Error> {
     let due = FAIL_NEXT_REPLACE.get() == Some(create);
     if due {
