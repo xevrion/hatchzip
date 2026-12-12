@@ -29,6 +29,9 @@ struct Zip {
     known: OnceLock<usize>,
     /// Why this archive may only be extracted while it is kept, if so.
     refusal: Option<String>,
+    /// Why this archive may not be extracted at all, though it can be
+    /// listed: a name its index holds twice.
+    duplicate: Option<String>,
     /// What names that are not UTF-8 were read as, if there are any.
     names: Option<NameEncoding>,
 }
@@ -92,8 +95,8 @@ pub fn open(
     }
     let resuming = tail.clone();
     let mut zip = open_archive(move || storage.reader(tail.clone()))?;
-    let (tail_start, refusal) = match resuming {
-        Some(t) => (t.start, None),
+    let ((tail_start, duplicate), refusal) = match resuming {
+        Some(t) => ((t.start, None), None),
         None => {
             // A `.zip.001` set ends with its end record; a part after it
             // has the set's name and nothing else of it.
@@ -108,26 +111,38 @@ pub fn open(
             )
         }
     };
-    listing("zip", storage, zip, tail_start, password, refusal, names)
+    let refusals = Refusals { refusal, duplicate };
+    listing("zip", storage, zip, tail_start, password, refusals, names)
+}
+
+/// What [`Zip::refuses_in_place`] and [`Zip::refuses_extraction`] say.
+#[derive(Default)]
+struct Refusals {
+    refusal: Option<String>,
+    duplicate: Option<String>,
 }
 
 /// Refusals made before anything is touched, and where the tail starts:
 /// after the last entry's data. `records` reads the central directory the
-/// zip crate was given.
-fn fresh_checks<R: Read + Seek>(zip: &mut ZipArchive<R>, records: Reader) -> Result<u64> {
+/// zip crate was given. Also why extraction is refused while listing is
+/// not, if it is.
+fn fresh_checks<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    records: Reader,
+) -> Result<(u64, Option<String>)> {
     if zip.has_overlapping_entries()? {
         bail!(
             "entries in this archive overlap, which in-place extraction \
              cannot handle safely"
         );
     }
-    check_records(records, zip.central_directory_start())?;
+    let duplicate = check_records(records, zip.central_directory_start())?;
     let mut end = 0;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i)?;
         end = end.max(f.data_start().unwrap_or(f.header_start()) + f.compressed_size());
     }
-    Ok(end)
+    Ok((end, duplicate))
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
@@ -137,7 +152,7 @@ fn listing<R: Read + Seek>(
     mut zip: ZipArchive<R>,
     tail_start: u64,
     password: Option<&str>,
-    refusal: Option<String>,
+    refusals: Refusals,
     names: Option<NameEncoding>,
 ) -> Result<Opened> {
     let (units, names) = units(&mut zip, names)?;
@@ -148,7 +163,8 @@ fn listing<R: Read + Seek>(
             meta: zip.metadata(),
             passwords: password.map(zip_password_bytes),
             known: OnceLock::new(),
-            refusal,
+            refusal: refusals.refusal,
+            duplicate: refusals.duplicate,
             names,
         }),
         units,
@@ -364,6 +380,10 @@ impl Format for Zip {
         self.refusal.clone()
     }
 
+    fn refuses_extraction(&self) -> Option<String> {
+        self.duplicate.clone()
+    }
+
     fn name_encoding(&self) -> Option<NameEncoding> {
         self.names
     }
@@ -507,29 +527,32 @@ fn right_password<R: Read + Seek>(
     }
 }
 
-/// Refuses a name two records of the central directory at `dir_start`
-/// share. The zip crate keys entries by name, so it keeps only the last of
-/// them, and the engine's own duplicate check never sees the others. Tools
-/// that read the first copy would show something other than what lands on
-/// disk. Also refuses a record on another disk than the first: a ZIP that is
-/// one file has only that one, and a split ZIP's records reach the crate
-/// rewritten to it (see [`open_split`]).
-fn check_records(reader: Reader, dir_start: u64) -> Result<()> {
+/// Why extraction is refused, if two records of the central directory at
+/// `dir_start` share a name. The zip crate keys entries by name, so it keeps
+/// only the last of them, and the engine's own duplicate check never sees
+/// the others. Tools that read the first copy would show something other
+/// than what lands on disk. Listing it is still fine, so this is said by
+/// [`Zip::refuses_extraction`] rather than here. Refuses outright a record
+/// on another disk than the first: a ZIP that is one file has only that
+/// one, and a split ZIP's records reach the crate rewritten to it (see
+/// [`open_split`]).
+fn check_records(reader: Reader, dir_start: u64) -> Result<Option<String>> {
     use std::io::BufReader;
 
     let mut r = BufReader::with_capacity(1 << 20, reader);
     r.seek(SeekFrom::Start(dir_start))?;
     let mut seen = std::collections::HashSet::new();
+    let mut duplicate = None;
     let mut fixed = [0u8; 46];
     loop {
         // The records end where the end records begin, or with the file.
         match r.read_exact(&mut fixed) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(duplicate),
             Err(e) => return Err(e).context("reading the ZIP central directory"),
         }
         if u32_at(&fixed, 0) != Some(CDFH) {
-            return Ok(());
+            return Ok(duplicate);
         }
         let len = |at| u16_at(&fixed, at).map_or(0, usize::from);
         let mut name = vec![0; len(28)];
@@ -539,11 +562,12 @@ fn check_records(reader: Reader, dir_start: u64) -> Result<()> {
         r.read_exact(&mut extra)
             .context("reading the ZIP central directory")?;
         r.seek_relative(len(32) as i64)?;
-        if !seen.insert(name.clone()) {
-            bail!(
-                "'{}' appears more than once in the archive; extraction refused",
+        if duplicate.is_none() && !seen.insert(name.clone()) {
+            duplicate = Some(format!(
+                "'{}' appears more than once in the archive, so which copy is the file depends \
+                 on the tool that reads it; HatchZip does not extract it",
                 String::from_utf8_lossy(&name)
-            );
+            ));
         }
         // A ZIP64 writer may saturate the disk to 0xFFFF and keep the real
         // one in the ZIP64 extra field.
@@ -1539,15 +1563,15 @@ pub fn open_split(
     )
     .map_err(|e| damaged(&e.to_string()))?;
 
-    let tail_start = match &saved {
-        Some(t) => t.start,
+    let (tail_start, duplicate) = match &saved {
+        Some(t) => (t.start, None),
         None => {
-            let end = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
+            let (end, duplicate) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
             if end > index.cd_start {
                 return Err(damaged("an entry's data runs into the central directory"));
             }
             check_local_headers(storage, &index)?;
-            end
+            (end, duplicate)
         }
     };
     // What the crate reads must be the index checked above.
@@ -1562,7 +1586,11 @@ pub fn open_split(
     if !same {
         return Err(damaged("the zip library reads it differently"));
     }
-    listing(SPLIT, storage, zip, tail_start, password, None, names)
+    let refusals = Refusals {
+        duplicate,
+        ..Default::default()
+    };
+    listing(SPLIT, storage, zip, tail_start, password, refusals, names)
 }
 
 /// [`rebuild_index`] for a native split ZIP. The records of the entries
@@ -1739,6 +1767,7 @@ mod tests {
             passwords: Some(candidates),
             known: OnceLock::new(),
             refusal: None,
+            duplicate: None,
             names: None,
         };
         (tmp, format, unit)
