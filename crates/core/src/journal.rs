@@ -556,6 +556,14 @@ pub(crate) struct HeldIdentity {
     /// save that moves the cut or the resume point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     near: Option<Sample>,
+    /// Up to 16 KiB just above the cut, the bytes a commit is about to cut
+    /// away, sampled with it. A file the run left is either cut where this
+    /// starts or still holds all of it, so a longer file must hold these
+    /// bytes: when the cut is near the start, the first bytes and `near`
+    /// cover little, and a newer file that shares them would otherwise be
+    /// cut to the old length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    above: Option<Sample>,
 }
 
 /// Bytes of the archive and their SHA-256.
@@ -620,6 +628,7 @@ impl HeldIdentity {
             volume: id.volume,
             binding,
             near: None,
+            above: None,
         };
         identity.near = identity.sample(storage, near_range(false, original, original, None))?;
         Ok(identity)
@@ -653,8 +662,24 @@ impl HeldIdentity {
         // Nothing near is left only past the last commit, where the sample
         // before still guards the archive until that journal lands, and
         // after it is either still there or cut away with the rest.
+        let mut changed = false;
         if let Some(near) = identity.sample(storage, range)? {
             identity.near = Some(near);
+            changed = true;
+        }
+        // At a commit the bytes past the new cut are still there; at a
+        // stream point the last commit already cut them, and the sample it
+        // took stands.
+        let cut = journal.committed_len;
+        let end = storage
+            .first_len()?
+            .min(journal.parts[0].1)
+            .min(cut.saturating_add(NEAR));
+        if let Some(above) = identity.sample(storage, (cut < end).then_some((cut, end)))? {
+            identity.above = Some(above);
+            changed = true;
+        }
+        if changed {
             identity.save(paths)?;
         }
         // Between the record and the journal save it goes before.
@@ -770,6 +795,27 @@ impl HeldIdentity {
                         near.at
                     )));
                 }
+            }
+        }
+        // An interrupted restore appended past the cut, and the archive
+        // emptied after its last commit holds nothing there.
+        if let Some(above) = self.above.as_ref().filter(|_| journal.restoring.is_none())
+            && len > above.at
+        {
+            let end = above.at.saturating_add(above.len);
+            if len < end {
+                return Err(not_it(format!(
+                    "its length is {len} bytes, neither {} nor at least {end} bytes as the \
+                     extraction left it",
+                    above.at
+                )));
+            }
+            let bytes = read_original(file, above.at, above.len, journal).with_context(reading)?;
+            if <[u8; 32]>::from(Sha256::digest(&bytes)) != above.sha256 {
+                return Err(not_it(format!(
+                    "its bytes at {} are not the ones the extraction was about to cut",
+                    above.at
+                )));
             }
         }
         Ok(())

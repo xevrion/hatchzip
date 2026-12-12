@@ -182,14 +182,30 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
 }
 
 /// Whether the file system `file` is on keeps a file's number for as long
-/// as the file lives. FAT and exFAT have no inodes: the kernel makes the
-/// numbers up as files are looked up, and the same file can get another one
-/// after a remount, as an SD card gets on every insertion. `None` for FUSE,
-/// which says nothing about the file system behind it: Android serves both
-/// its own storage and SD cards that way.
+/// as the file lives: `Some(true)` only for local file systems known to,
+/// whose numbers are inodes on disk. FAT and exFAT have none: the kernel
+/// makes them up as files are looked up, and the same file can get another
+/// one after a remount, as an SD card gets on every insertion. Network file
+/// systems may hand out numbers of their own (SMB with `noserverino`, NFS
+/// across a server's restart), and FUSE says nothing about the file system
+/// behind it: Android serves both its own storage and SD cards that way.
+/// Every one not known is `None`, and the caller refuses what it can't
+/// rely on.
 pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     const MSDOS: u32 = 0x4D44;
     const EXFAT: u32 = 0x2011_BAB0;
+    // From the kernel's magic.h, and bcachefs and ZFS's own.
+    const KEEPS: [u32; 9] = [
+        0xEF53,      // ext2, ext3, ext4
+        0x5846_5342, // XFS
+        0x9123_683E, // Btrfs
+        0xF2F5_2010, // F2FS, Android's own storage
+        0x0102_1994, // tmpfs
+        0x8584_58F6, // ramfs
+        0x2FC1_2FC1, // ZFS
+        0xCA45_1A4E, // bcachefs
+        0x3153_464A, // JFS
+    ];
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid `statfs` for the call to fill.
     if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
@@ -197,8 +213,8 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     }
     Ok(match st.f_type as u32 {
         MSDOS | EXFAT => Some(false),
-        FUSE => None,
-        _ => Some(true),
+        kind if KEEPS.contains(&kind) => Some(true),
+        _ => None,
     })
 }
 

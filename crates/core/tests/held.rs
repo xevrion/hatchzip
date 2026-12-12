@@ -1675,7 +1675,74 @@ fn a_kept_held_run_past_its_last_commit_needs_the_whole_archive() {
         .unwrap()
         .set_len(bytes.len() as u64 - 1)
         .unwrap();
-    assert_refused(tmp.path(), &l, &l.away.clone(), "its length is");
+    let why = format!(
+        "its length is {} bytes, not {} bytes",
+        bytes.len() - 1,
+        bytes.len()
+    );
+    assert_refused(tmp.path(), &l, &l.away.clone(), &why);
+}
+
+/// The bytes a commit is about to cut are sampled with it. Killed between
+/// the journal save and the cut, the file still holds them, and one that
+/// holds others there is not the archive: cutting it would lose them.
+#[test]
+fn a_held_file_changed_just_above_the_cut_is_refused() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_in_place(tmp.path(), &l, &zip_bytes(&files));
+    let committed = journal_json(&l)["committed_len"].as_u64().unwrap();
+    assert!(
+        fs::metadata(&l.away).unwrap().len() > committed,
+        "the crash came after the cut"
+    );
+    flip(&l.away, committed);
+    assert_refused(tmp.path(), &l, &l.away.clone(), "was about to cut");
+    flip(&l.away, committed);
+    assert_resumes(tmp.path(), &l, &files);
+}
+
+/// A run killed after its cut left the file at the cut. One that is longer
+/// now, as a newer download put at the same file number would be when it
+/// starts as the archive did, is not what the run left: going on would cut
+/// it back to the old length.
+#[test]
+fn a_held_file_grown_past_the_cut_is_refused() {
+    let files = files();
+    let bytes = zip_bytes(&files);
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&bytes);
+    let crashed = first_run(
+        tmp.path(),
+        &l,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+            ("HELD_IN_PLACE", "1"),
+        ],
+    );
+    assert!(!crashed.status.success(), "the run did not crash");
+    let committed = journal_json(&l)["committed_len"].as_u64().unwrap();
+    assert_eq!(
+        fs::metadata(&l.away).unwrap().len(),
+        committed,
+        "the crash came before the cut"
+    );
+    // The same start, then other bytes, as long as the archive was.
+    let mut grown = fs::read(&l.away).unwrap();
+    grown.extend(noise((bytes.len() as u64 - committed) as usize, 99));
+    fs::write(&l.away, &grown).unwrap();
+    assert_refused(tmp.path(), &l, &l.away.clone(), "was about to cut");
+    OpenOptions::new()
+        .write(true)
+        .open(&l.away)
+        .unwrap()
+        .set_len(committed)
+        .unwrap();
+    assert_resumes(tmp.path(), &l, &files);
 }
 
 /// Emptying the archive at the end of a run empties every name it has. A

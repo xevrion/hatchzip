@@ -393,9 +393,11 @@ fn dir_case_sensitive(dir: &Path) -> Option<bool> {
 }
 
 /// Whether the file system `file` is on keeps a file's number for as long
-/// as the file lives. FAT and exFAT have none of their own: the numbers are
-/// made up, and the same file can get another one after a remount. `None`
-/// for a FUSE mount, which says nothing about what is behind it.
+/// as the file lives: `Some(true)` only for APFS and HFS+, whose numbers
+/// are on disk. FAT and exFAT have none of their own: the numbers are made
+/// up, and the same file can get another one after a remount. Network
+/// shares and FUSE mounts may hand out numbers of their own, and any other
+/// is not known: `None`, which the caller refuses.
 pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     // SAFETY: all zeros is a valid `statfs`, which the call fills.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
@@ -406,8 +408,8 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
     Ok(match kind.to_bytes() {
         b"msdos" | b"exfat" => Some(false),
-        k if k.starts_with(b"macfuse") || k.starts_with(b"osxfuse") || k == b"fuse" => None,
-        _ => Some(true),
+        b"apfs" | b"hfs" => Some(true),
+        _ => None,
     })
 }
 
