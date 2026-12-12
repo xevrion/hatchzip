@@ -1,6 +1,7 @@
 package dev.hatchzip.app.ui
 
 import androidx.annotation.StringRes
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.DocumentOpener
@@ -27,6 +28,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +67,16 @@ internal fun movePartsMessage(name: String): Message.Text =
 /** The picked volume [name] at [uri], where the folder picker starts. */
 data class FolderAsk(val name: String, val uri: String)
 
+/** Where [HomeViewModel] keeps [HomeState.askFolder]; two strings, so no Parcelable. */
+internal const val ASK_NAME = "askFolder.name"
+internal const val ASK_URI = "askFolder.uri"
+
+private fun savedFolderAsk(saved: SavedStateHandle): FolderAsk? {
+    val name = saved.get<String>(ASK_NAME) ?: return null
+    val uri = saved.get<String>(ASK_URI) ?: return null
+    return FolderAsk(name, uri)
+}
+
 /**
  * Releases every persisted grant no run names, once per process: a grant left
  * by a crash between "run ended" and "grant released" never counts against
@@ -99,10 +112,16 @@ class HomeViewModel(
      * into a folder of its own first ([folderThePickerRefuses]).
      */
     private val treeRootsRefused: Boolean = false,
+    /**
+     * Keeps [HomeState.askFolder] across process death: with "Don't keep
+     * activities", or Android reclaiming the app while the folder picker is
+     * open, the granted folder comes back to a new view model.
+     */
+    private val saved: SavedStateHandle = SavedStateHandle(),
     /** The run the service is extracting now, which is not offered to continue or restore. */
     private val running: () -> RunId? = { null },
 ) : ViewModel() {
-    private val _state = MutableStateFlow(HomeState())
+    private val _state = MutableStateFlow(HomeState(askFolder = savedFolderAsk(saved)))
     val state: StateFlow<HomeState> = _state.asStateFlow()
 
     private val sweep: Job = viewModelScope.launch(io) { orphans.sweepOnce() }
@@ -114,6 +133,14 @@ class HomeViewModel(
     private var pending: PickedArchive? = null
 
     init {
+        // Written from the main thread, as SavedStateHandle wants, though
+        // the ask is set by an open on io.
+        viewModelScope.launch {
+            _state.map { it.askFolder }.distinctUntilChanged().collect { ask ->
+                saved[ASK_NAME] = ask?.name
+                saved[ASK_URI] = ask?.uri
+            }
+        }
         refresh()
     }
 
