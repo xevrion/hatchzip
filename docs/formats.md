@@ -245,16 +245,36 @@ HatchZip recognises these formats by their signature and refuses them before any
 | `.iso` | `CD001` at byte 0x8001, 0x8801 or 0x9001 (an ISO 9660 volume descriptor) | 7-Zip (`7zz x`, checked with 7-Zip 26.05) |
 | `.cab` | `MSCF` followed by four zero bytes at the start | 7-Zip lists Cab among the formats it reads (`7zz i`); not checked on a sample |
 | `.lz4` (a plain file, or `.tar.lz4`) | The LZ4 frame magic `04 22 4D 18` at the start | `lz4 -d`, then HatchZip on the `.tar` if it holds one |
+| `.wim` | `MSWIM` and three zero bytes at the start | 7-Zip or wimlib |
+| `.xar`, `.pkg` | `xar!` at the start, then version 1 after the header size | `xar -x`, or `pkgutil --expand` on macOS for a `.pkg` |
+| `.deb` | `!<arch>` and a newline at the start, then a first member named `debian-binary` | `dpkg-deb -x`, or `ar x` and then tar on the `data.tar` inside |
+| `ar` (a static library or any other ar archive) | `!<arch>` and a newline at the start, any other first member | `ar x` |
+| `.rpm` | `ED AB EE DB` at the start, then major version 3 or 4 | `rpm2cpio` piped into `cpio -id`, or 7-Zip |
+| `.cpio` | `070701` or `070702` and a header of hex digits, `070707` and a header of octal digits, or the binary magic `0x71C7` in either byte order with a name ending in a zero byte where its size says | `cpio -id`, or `bsdtar -xf` |
+| `.Z` | `1F 9D` at the start, then a byte with a code size of 9 to 16 bits and the two reserved bits clear | `uncompress` or `gzip -d`, then HatchZip on the `.tar` if it holds one |
+| `.lzh`, `.lha` | `-lh` at byte 2, a method of `0` to `7` or `d`, and `-` at byte 6 | `lha x`, or 7-Zip |
+| `.arj` | `60 EA` at the start, then a main header (file type 2) of at most 2600 bytes | 7-Zip, or `arj x` |
 
-Checked with `hatchzip check` built from main on macOS 27.0, on an image made with `hdiutil create -format UDZO`, one made with `hdiutil makehybrid -iso -joliet`, and a file compressed with `lz4` 1.11.1. No sample `.cab` was checked, as no tool that writes one was installed; the tests use a crafted header. The messages:
+Checked with `hatchzip check` built from main on macOS 27.0, on an image made with `hdiutil create -format UDZO`, one made with `hdiutil makehybrid -iso -joliet`, and a file compressed with `lz4` 1.11.1. No sample `.cab` was checked, as no tool that writes one was installed; the tests use a crafted header.
+
+The later signatures were checked the same way on macOS 27.0 with files made by the tools installed there: cpio archives in the `newc`, `odc` and `bin` formats and ar archives in the BSD and GNU formats from `bsdtar` 3.5.3, a `.deb` assembled with `bsdtar --format argnu` from `debian-binary`, `control.tar.gz` and `data.tar.gz`, a `.xar` from `xar -cf`, a `.pkg` from `pkgbuild`, a `.wim` from `7zz a -twim` (7-Zip 26.05) and a `.tar.Z` from `compress`. No `.rpm`, `.lzh` or `.arj` sample was checked, as no tool that writes one was installed; the tests use crafted headers. The messages:
 
 ```text
 error: game.dmg is a disk image (.dmg), which HatchZip doesn't extract yet. 7-Zip can extract it, and on macOS hdiutil attach opens it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 error: game.iso is a disk image (.iso), which HatchZip doesn't extract yet. 7-Zip can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 error: notes.lz4 is LZ4-compressed (.lz4), which HatchZip doesn't extract yet. Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: t.wim is a Windows image (.wim), which HatchZip doesn't extract yet. 7-Zip or wimlib can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: t.pkg is a xar archive (.xar or .pkg), which HatchZip doesn't extract yet. xar -x extracts it, and on macOS pkgutil --expand opens a .pkg; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: t.deb is a Debian package (.deb), which HatchZip doesn't extract yet. dpkg-deb -x extracts it, or ar x and then tar on the data.tar inside; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: gnu.a is an ar archive, which HatchZip doesn't extract yet. ar x extracts it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: tool.rpm is an RPM package (.rpm), which HatchZip doesn't extract yet. rpm2cpio piped into cpio -id extracts it, and so does 7-Zip; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: newc.cpio is a cpio archive (.cpio), which HatchZip doesn't extract yet. cpio -id or bsdtar -xf extracts it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: t.tar.Z is compress-compressed (.Z), which HatchZip doesn't extract yet. Decompress it with uncompress or gzip -d first; if it holds a tar, HatchZip can extract that; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: old.lzh is an LHA archive (.lzh or .lha), which HatchZip doesn't extract yet. lha x or 7-Zip can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: old.arj is an ARJ archive (.arj), which HatchZip doesn't extract yet. 7-Zip or arj x can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 ```
 
-A `.cab` gets the `.iso` message with "is a cabinet file (.cab)" in place of "is a disk image (.iso)". A file that also ends with a ZIP end record whose comment runs to the end of the file, such as an ISO with a ZIP appended, is still read as a ZIP, as before. A file with none of these signatures still gets the ZIP reader's message, `this is not a ZIP archive HatchZip can read`. Research on `.dmg` support is in [Disk images (.dmg)](dmg.md).
+A `.cab` gets the `.iso` message with "is a cabinet file (.cab)" in place of "is a disk image (.iso)". An ar archive whose first member isn't `debian-binary` gets the generic ar message even when it is named `.deb`, and a `1F 9D`, `60 EA` or binary cpio magic without the structure that follows it in the real format gets the ZIP reader's message, not a wrong name. A file that also ends with a ZIP end record whose comment runs to the end of the file, such as an ISO with a ZIP appended, is still read as a ZIP, as before. A file with none of these signatures still gets the ZIP reader's message, `this is not a ZIP archive HatchZip can read`. Research on `.dmg` support is in [Disk images (.dmg)](dmg.md).
 
 ## Dependency licenses
 

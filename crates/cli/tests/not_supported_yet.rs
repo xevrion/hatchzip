@@ -95,6 +95,227 @@ fn a_cab_is_refused_naming_7zip() {
     );
 }
 
+/// `magic` followed by noise.
+fn with(magic: &[u8], seed: u64) -> Vec<u8> {
+    let mut b = magic.to_vec();
+    b.extend(noise(400, seed));
+    b
+}
+
+/// An ar archive whose first member is `name`, holding `data`.
+fn ar(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut b = b"!<arch>\n".to_vec();
+    let header = format!(
+        "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        0,
+        0,
+        0,
+        100644,
+        data.len()
+    );
+    assert_eq!(header.len(), 60);
+    b.extend(header.as_bytes());
+    b.extend(data);
+    b
+}
+
+/// A cpio archive with one file, `a.txt`, in the ASCII header `magic`
+/// starts with: 13 hex fields of 8 for newc and crc, 9 octal fields of 6
+/// and two of 11 for odc.
+fn ascii_cpio(magic: &str) -> Vec<u8> {
+    let header = if magic == "070707" {
+        format!("{magic}{:053}{:06o}{:011o}", 0, 6, 5)
+    } else {
+        format!("{magic}{}{:08X}{:08X}", "0".repeat(88), 6, 0)
+    };
+    let mut b = header.into_bytes();
+    b.extend(b"a.txt\0hello");
+    b
+}
+
+/// A binary cpio archive with one file, `a.txt`, in either byte order.
+fn binary_cpio(le: bool) -> Vec<u8> {
+    let fields: [u16; 13] = [0o070707, 0, 1, 0o100644, 0, 0, 1, 0, 0, 0, 6, 0, 5];
+    let mut b = Vec::new();
+    for f in fields {
+        b.extend(if le { f.to_le_bytes() } else { f.to_be_bytes() });
+    }
+    b.extend(b"a.txt\0hello");
+    b
+}
+
+/// An ARJ main header of type `kind`: basic header size 40, first header
+/// size 30, versions 11 and 1, host 2, no flags.
+fn arj(kind: u8) -> Vec<u8> {
+    with(&[0x60, 0xEA, 40, 0, 30, 11, 1, 2, 0, 0, kind], 12)
+}
+
+const SEE: &str =
+    "; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified";
+
+#[test]
+fn a_wim_is_refused_naming_7zip_and_wimlib() {
+    refused(
+        "install.wim",
+        &with(b"MSWIM\0\0\0\xD0\0\0\0", 5),
+        &format!(
+            "install.wim is a Windows image (.wim), which HatchZip doesn't extract yet. 7-Zip or \
+             wimlib can extract it{SEE}"
+        ),
+    );
+}
+
+#[test]
+fn a_xar_or_pkg_is_refused_naming_xar_and_pkgutil() {
+    let xar = with(b"xar!\0\x1C\0\x01", 6);
+    for name in ["tools.xar", "Installer.pkg"] {
+        refused(
+            name,
+            &xar,
+            &format!(
+                "{name} is a xar archive (.xar or .pkg), which HatchZip doesn't extract yet. \
+                 xar -x extracts it, and on macOS pkgutil --expand opens a .pkg{SEE}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_deb_is_refused_naming_dpkg_deb() {
+    refused(
+        "tool.deb",
+        &ar("debian-binary", b"2.0\n"),
+        &format!(
+            "tool.deb is a Debian package (.deb), which HatchZip doesn't extract yet. dpkg-deb -x \
+             extracts it, or ar x and then tar on the data.tar inside{SEE}"
+        ),
+    );
+}
+
+/// A static library is an ar archive too, but not a Debian package.
+#[test]
+fn a_plain_ar_archive_gets_the_generic_words() {
+    let bytes = ar("hello.o/", &noise(100, 7));
+    refused(
+        "libhello.a",
+        &bytes,
+        &format!(
+            "libhello.a is an ar archive, which HatchZip doesn't extract yet. ar x extracts it{SEE}"
+        ),
+    );
+    // Even when it is named like one.
+    let tmp = TempDir::new().unwrap();
+    let deb = tmp.path().join("tool.deb");
+    fs::write(&deb, &bytes).unwrap();
+    let run = hatchzip(&["check", deb.to_str().unwrap()], &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("is an ar archive,"), "{stderr}");
+    assert!(!stderr.contains("Debian"), "{stderr}");
+}
+
+#[test]
+fn an_rpm_is_refused_naming_rpm2cpio() {
+    refused(
+        "tool.rpm",
+        &with(b"\xED\xAB\xEE\xDB\x03\x00\x00\x00", 8),
+        &format!(
+            "tool.rpm is an RPM package (.rpm), which HatchZip doesn't extract yet. rpm2cpio \
+             piped into cpio -id extracts it, and so does 7-Zip{SEE}"
+        ),
+    );
+}
+
+#[test]
+fn every_cpio_header_is_refused_naming_cpio() {
+    let says = "is a cpio archive (.cpio), which HatchZip doesn't extract yet. cpio -id or bsdtar \
+                -xf extracts it";
+    for magic in ["070701", "070702", "070707"] {
+        refused(
+            "initrd.cpio",
+            &ascii_cpio(magic),
+            &format!("initrd.cpio {says}{SEE}"),
+        );
+    }
+    for le in [true, false] {
+        refused(
+            "old.cpio",
+            &binary_cpio(le),
+            &format!("old.cpio {says}{SEE}"),
+        );
+    }
+}
+
+#[test]
+fn a_compress_file_is_refused_naming_uncompress() {
+    let says = "is compress-compressed (.Z), which HatchZip doesn't extract yet. Decompress it with \
+                uncompress or gzip -d first; if it holds a tar, HatchZip can extract that";
+    let z = with(b"\x1F\x9D\x90", 9);
+    refused("notes.Z", &z, &format!("notes.Z {says}{SEE}"));
+    refused("game.tar.Z", &z, &format!("game.tar.Z {says}{SEE}"));
+}
+
+#[test]
+fn an_lha_is_refused_naming_lha() {
+    for method in [b"-lh5-", b"-lhd-"] {
+        let mut lzh = vec![0x2A, 0x5C];
+        lzh.extend(method);
+        refused(
+            "old.lzh",
+            &with(&lzh, 10),
+            &format!(
+                "old.lzh is an LHA archive (.lzh or .lha), which HatchZip doesn't extract yet. \
+                 lha x or 7-Zip can extract it{SEE}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_arj_is_refused_naming_7zip() {
+    refused(
+        "old.arj",
+        &arj(2),
+        &format!(
+            "old.arj is an ARJ archive (.arj), which HatchZip doesn't extract yet. 7-Zip or arj x can extract it{SEE}"
+        ),
+    );
+}
+
+/// Short or loose magics without the structure that follows them in the
+/// real format still get the ZIP message, not a wrong name.
+#[test]
+fn magics_without_their_structure_get_the_zip_message() {
+    let mut lzh_bad = vec![0x2A, 0x5C];
+    lzh_bad.extend(b"-lhx-");
+    let mut cpio_bad = b"070707".to_vec();
+    cpio_bad.extend(b"hello, this line is just text that starts with digits and goes on");
+    let mut bin_cpio_bad = binary_cpio(true);
+    bin_cpio_bad[26 + 5] = b'x'; // the name has no zero byte where it ends
+    for (i, bytes) in [
+        with(b"\x1F\x9D\x70", 20),     // reserved bits set
+        with(b"\x1F\x9D\x88", 21),     // 8-bit codes
+        arj(1),                        // not a main header
+        with(&[0x60, 0xEA, 0, 0], 22), // an empty basic header
+        with(b"\xED\xAB\xEE\xDB\x09", 23),
+        with(b"xar!\0\x1C\0\x09", 24),
+        with(&lzh_bad, 25),
+        cpio_bad,
+        bin_cpio_bad,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("data.bin");
+        fs::write(&file, &bytes).unwrap();
+        let run = hatchzip(&["check", file.to_str().unwrap()], &[]);
+        assert_eq!(run.status.code(), Some(1), "{i}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("not a ZIP archive"), "{i}: {stderr}");
+        assert!(!stderr.contains("doesn't extract yet"), "{i}: {stderr}");
+    }
+}
+
 /// A file with no known signature still gets the ZIP parse.
 #[test]
 fn an_unknown_file_still_gets_the_zip_message() {
@@ -115,6 +336,21 @@ fn supported_formats_with_the_same_bytes_are_unchanged() {
     let mut files = sample_files();
     // Stored first in the ZIP and in the tar, so CD001 lands near 32 KiB.
     files.insert("aaa.iso".into(), iso(0x9800, 0x8001));
+    // Every signature from the list, inside the archive instead of at its
+    // start.
+    for (name, bytes) in [
+        ("b.wim", with(b"MSWIM\0\0\0", 30)),
+        ("b.xar", with(b"xar!\0\x1C\0\x01", 31)),
+        ("b.deb", ar("debian-binary", b"2.0\n")),
+        ("b.rpm", with(b"\xED\xAB\xEE\xDB\x03\x00", 32)),
+        ("b.cpio", ascii_cpio("070701")),
+        ("c.cpio", binary_cpio(true)),
+        ("b.Z", with(b"\x1F\x9D\x90", 33)),
+        ("b.lzh", with(b"\x2A\x5C-lh5-", 34)),
+        ("b.arj", arj(2)),
+    ] {
+        files.insert(name.into(), bytes);
+    }
     let tmp = TempDir::new().unwrap();
     let mut archives = vec![
         zip_of(tmp.path(), "a.zip", &files),
