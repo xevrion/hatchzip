@@ -155,7 +155,8 @@ photos/IMG_0006.raw identical</code></pre>
 <p>It does not help when:</p>
 <ul>
 <li>The disk cannot hold the extracted files themselves. Only another or a bigger disk helps then.</li>
-<li>The archive is a 7z made with 7-Zip's default settings, which can be one solid block, or a solid RAR. HatchZip extracts those only while keeping the archive, which needs the full space. <code>hatchzip check</code> tells you first.</li>
+<li>The archive is a small 7z made with 7-Zip's default settings, under 512 MiB of contents. That is one solid block, which HatchZip frees whole once all of it is out, so the disk needs room for about all of its contents. A larger one made on 4 or more threads, 7-Zip's default on most computers, frees its space as it goes on a disk that supports it. <code>hatchzip check</code> tells you which first.</li>
+<li>The archive is a solid RAR. HatchZip extracts it only while keeping the archive, which needs the full space.</li>
 <li>You want to keep the ZIP afterwards.</li>
 </ul>
 <p>The ZIP is used up as the files come out. If the download is damaged, the files before the damage come out and the ZIP is partly gone; <code>--verify-first</code> reads the whole ZIP before deleting anything, for downloads you cannot fetch again.</p>
