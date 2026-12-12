@@ -211,6 +211,10 @@ struct Entry {
     dir: bool,
     /// RAR 5 compression information: 0 is RAR 5's algorithm, stored.
     info: u64,
+    /// A symbolic link: its redirection type and target. RAR 4 writes a
+    /// Unix link with the target as its data, which `data` must hold; RAR 5
+    /// a redirection record, with no data.
+    link: Option<(u64, Vec<u8>)>,
 }
 
 fn entry(name: &str, data: Vec<u8>) -> Entry {
@@ -219,6 +223,7 @@ fn entry(name: &str, data: Vec<u8>) -> Entry {
         data,
         dir: false,
         info: 0,
+        link: None,
     }
 }
 
@@ -229,6 +234,7 @@ fn entries_of(files: &Files) -> Vec<Entry> {
         data: Vec::new(),
         dir: true,
         info: 0,
+        link: None,
     });
     entries
 }
@@ -346,34 +352,61 @@ fn file_piece(v: Version, e: &Entry, chunk: &[u8], before: bool, after: bool) ->
             let mut body = Vec::new();
             body.extend((chunk.len() as u32).to_le_bytes());
             body.extend((e.data.len() as u32).to_le_bytes());
-            body.push(2); // Windows
+            body.push(if e.link.is_some() { 3 } else { 2 }); // Unix, Windows
             body.extend(crc32fast::hash(&e.data).to_le_bytes());
             body.extend(0x5821_0000u32.to_le_bytes()); // 2024-01-01, DOS time
             body.push(29);
             body.push(0x30); // stored
             body.extend((name.len() as u16).to_le_bytes());
-            body.extend(if e.dir { 0x10u32 } else { 0x20 }.to_le_bytes());
+            let attr = match (e.dir, &e.link) {
+                (_, Some(_)) => 0o120_777u32,
+                (true, None) => 0x10,
+                (false, None) => 0x20,
+            };
+            body.extend(attr.to_le_bytes());
             body.extend(&name);
             let mut out = block4(0x74, flags, &body);
             out.extend(chunk);
             out
         }
         Version::Five => {
+            let mut extra = Vec::new();
+            if let Some((kind, target)) = &e.link {
+                let mut record = Vec::new();
+                vint(5, &mut record); // redirection
+                vint(*kind, &mut record);
+                vint(0, &mut record);
+                vint(target.len() as u64, &mut record);
+                record.extend(target);
+                vint(record.len() as u64, &mut extra);
+                extra.extend(record);
+            }
             let mut body = Vec::new();
             vint(2, &mut body); // file header
             vint(
-                0x02 | u64::from(before) << 3 | u64::from(after) << 4,
+                0x02 | u64::from(!extra.is_empty())
+                    | u64::from(before) << 3
+                    | u64::from(after) << 4,
                 &mut body,
             );
+            if !extra.is_empty() {
+                vint(extra.len() as u64, &mut body);
+            }
             vint(chunk.len() as u64, &mut body);
             vint(u64::from(e.dir) | 0x04, &mut body); // CRC-32 present
             vint(e.data.len() as u64, &mut body);
-            vint(if e.dir { 0x10 } else { 0x20 }, &mut body);
+            let (attr, host) = match (e.dir, &e.link) {
+                (_, Some(_)) => (0o120_777, 1), // Unix
+                (true, None) => (0x10, 0),      // Windows
+                (false, None) => (0x20, 0),
+            };
+            vint(attr, &mut body);
             body.extend(crc32fast::hash(&e.data).to_le_bytes());
             vint(e.info, &mut body);
-            vint(0, &mut body); // Windows
+            vint(host, &mut body);
             vint(e.name.len() as u64, &mut body);
             body.extend(&e.name);
+            body.extend(&extra);
             let mut out = block5(&body);
             out.extend(chunk);
             out
@@ -2702,6 +2735,7 @@ fn a_name_without_its_unicode_form() {
         data: b"oem\n".to_vec(),
         dir: false,
         info: 0,
+        link: None,
     });
 }
 
@@ -3003,7 +3037,8 @@ fn link_files() -> Files {
 }
 
 /// The links of the `links` fixtures and their targets: to a file, to a
-/// folder, up a level, and out of the output folder.
+/// folder, up a level, and out of the output folder, to `outside.txt` next
+/// to it.
 const LINKS: [(&str, &str); 4] = [
     ("game/to-file", "a.txt"),
     ("game/to-dir", "sub"),
@@ -3011,24 +3046,46 @@ const LINKS: [(&str, &str); 4] = [
     ("game/outside", "../../outside.txt"),
 ];
 
+/// What `game/outside` points at, put there before the run.
+const OUTSIDE: &[u8] = b"not the archive's\n";
+
+fn put_outside(tmp: &Path) {
+    fs::write(tmp.join("outside.txt"), OUTSIDE).unwrap();
+}
+
 /// The files byte for byte, every link with its target, and nothing else.
-/// The link out of the output folder is made as it is, as tar's are, and
-/// nothing is written where it points.
-#[cfg(unix)]
+/// A link is a symbolic link, or on Windows the text file holding its
+/// target that HatchZip writes there. The link out of the output folder is
+/// made as it is, as tar's are, and the file it points at is left as it
+/// was: read through the link, it is that file.
 fn assert_links(out: &Path) {
     let files = link_files();
     for (name, data) in &files {
         let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(got == *data, "{name} differs from the archive");
     }
+    let mut real = 0;
     for (link, target) in LINKS {
-        let got = fs::read_link(out.join(link)).unwrap_or_else(|e| panic!("{link}: {e}"));
-        assert_eq!(got, Path::new(target), "{link}");
+        let path = out.join(link);
+        let meta = fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("{link}: {e}"));
+        if meta.file_type().is_symlink() {
+            assert_eq!(fs::read_link(&path).unwrap(), Path::new(target), "{link}");
+            real += 1;
+        } else {
+            assert!(meta.is_file(), "{link} is neither a link nor a text link");
+            assert_eq!(fs::read(&path).unwrap(), target.as_bytes(), "{link}");
+        }
     }
-    assert_eq!(fs::read(out.join("game/to-file")).unwrap(), b"hello\n");
-    assert_eq!(fs::read(out.join("game/sub/up")).unwrap(), b"hello\n");
-    assert!(out.join("game/to-dir/b.txt").is_file());
-    assert!(!out.join("../outside.txt").exists());
+    let outside = out.parent().unwrap().join("outside.txt");
+    assert_eq!(fs::read(&outside).unwrap(), OUTSIDE, "outside.txt changed");
+    if real == LINKS.len() {
+        assert_eq!(fs::read(out.join("game/to-file")).unwrap(), b"hello\n");
+        assert_eq!(fs::read(out.join("game/sub/up")).unwrap(), b"hello\n");
+        assert!(out.join("game/to-dir/b.txt").is_file());
+        assert_eq!(fs::read(out.join("game/outside")).unwrap(), OUTSIDE);
+    } else {
+        assert_eq!(real, 0, "some links are links and some are text");
+    }
     let mut all = Vec::new();
     let mut dirs = vec![out.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -3037,7 +3094,8 @@ fn assert_links(out: &Path) {
             if fs::symlink_metadata(&p).unwrap().is_dir() {
                 dirs.push(p);
             } else {
-                all.push(p.strip_prefix(out).unwrap().to_string_lossy().into_owned());
+                let rel = p.strip_prefix(out).unwrap().to_string_lossy();
+                all.push(rel.replace('\\', "/"));
             }
         }
     }
@@ -3051,11 +3109,11 @@ fn assert_links(out: &Path) {
     assert_eq!(all, want);
 }
 
-#[cfg(unix)]
 #[test]
 fn symbolic_links_in_rar5_and_rar4_come_out_as_links() {
     for set in ["rar5-links", "rar4-links"] {
         let tmp = TempDir::new().unwrap();
+        put_outside(tmp.path());
         let archive = copy_set(set, tmp.path());
         let out = tmp.path().join("out");
         assert_ok(&extract(&archive, &out, &[]));
@@ -3067,13 +3125,13 @@ fn symbolic_links_in_rar5_and_rar4_come_out_as_links() {
 
 /// Killed around the commit of every file, the last one before the links
 /// are made included, then run again: the same files and links each time.
-#[cfg(unix)]
 #[test]
 fn a_crash_around_every_commit_resumes_past_the_links() {
     for set in ["rar5-links", "rar4-links"] {
         for point in ["after-extract", "after-journal"] {
             for after in 0u32.. {
                 let tmp = TempDir::new().unwrap();
+                put_outside(tmp.path());
                 let archive = copy_set(set, tmp.path());
                 let out = tmp.path().join("out");
                 let n = after.to_string();
@@ -3137,4 +3195,115 @@ fn a_rar_hard_link_is_still_refused_untouched() {
     );
     assert_unchanged(&before);
     refused_untouched(tmp.path(), &out);
+}
+
+/// A link written here: in RAR 4 a Unix file holding its target, in RAR 5
+/// a redirection record of `kind`.
+fn link_entry(v: Version, name: &str, kind: u64, target: &[u8]) -> Entry {
+    let data = match v {
+        Version::Four => target.to_vec(),
+        Version::Five => Vec::new(),
+    };
+    Entry {
+        link: Some((kind, target.to_vec())),
+        ..entry(name, data)
+    }
+}
+
+fn with_link(dir: &Path, v: Version, kind: u64, target: &[u8]) -> PathBuf {
+    let entries = [
+        entry("game/a.txt", b"hello\n".to_vec()),
+        link_entry(v, "game/link", kind, target),
+    ];
+    write_rar(dir, v, &entries, None, Naming::Old)
+}
+
+/// A target the link could not be made with at the end is refused when
+/// the archive is opened, as tar's are, not once the archive bytes it came
+/// from are gone. So is a Windows link to an absolute path.
+#[test]
+fn a_rar_link_that_cannot_be_made_is_refused_untouched() {
+    let long = vec![b'a'; 70_000];
+    let cases: [(Version, u64, &[u8], &str); 6] = [
+        (Version::Four, 1, b"abc\0def", "NUL byte"),
+        (Version::Four, 1, b"ab\xffc", "not valid UTF-8"),
+        (Version::Five, 1, b"abc\0def", "NUL byte"),
+        (Version::Five, 1, b"ab\xffc", "not valid UTF-8"),
+        (Version::Five, 1, &long, "70000 bytes long"),
+        (
+            Version::Five,
+            2,
+            b"\\??\\C:\\x",
+            "a Windows link to an absolute path",
+        ),
+    ];
+    for (v, kind, target, says) in cases {
+        let tmp = TempDir::new().unwrap();
+        let archive = with_link(tmp.path(), v, kind, target);
+        refused_as_unsupported(&archive, tmp.path(), says);
+        if !says.starts_with("a Windows") {
+            let out = extract(&archive, &tmp.path().join("out"), &[]);
+            assert!(
+                stderr(&out).contains("link' is a symbolic link that cannot be made"),
+                "{}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
+/// A Windows link (type 2) comes out with `/` for its `\`, and a RAR 4
+/// link written here the same as one RAR made.
+#[test]
+fn a_windows_rar5_link_and_a_written_rar4_link_come_out() {
+    for (v, kind, target) in [
+        (Version::Five, 2, &b"..\\game\\a.txt"[..]),
+        (Version::Four, 1, &b"../game/a.txt"[..]),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = with_link(tmp.path(), v, kind, target);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        let link = out.join("game/link");
+        let meta = fs::symlink_metadata(&link).unwrap();
+        if meta.file_type().is_symlink() {
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("../game/a.txt"));
+            assert_eq!(fs::read(&link).unwrap(), b"hello\n");
+        } else {
+            assert_eq!(fs::read(&link).unwrap(), b"../game/a.txt");
+        }
+        assert_consumed(&archive);
+    }
+}
+
+/// A RAR 4 link whose target fails its CRC-32 is damage: the run stops on
+/// it, and with --skip-damaged goes past it, leaving no link, as a damaged
+/// tar link leaves none.
+#[test]
+fn a_rar4_link_that_fails_its_checksum_is_damage() {
+    let build = |dir: &Path| {
+        let archive = with_link(dir, Version::Four, 1, b"a.txt");
+        let mut bytes = fs::read(&archive).unwrap();
+        let at = bytes.windows(5).rposition(|w| w == b"a.txt").unwrap();
+        bytes[at] = b'b';
+        fs::write(&archive, bytes).unwrap();
+        archive
+    };
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert!(text(&run).contains("game/link"), "{}", text(&run));
+
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let out = tmp.path().join("out");
+    let run = skip_with(&archive, &out, &[], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(said.contains("game/link"), "{said}");
+    assert!(fs::symlink_metadata(out.join("game/link")).is_err());
+    assert_eq!(fs::read(out.join("game/a.txt")).unwrap(), b"hello\n");
+    assert_consumed(&archive);
 }
