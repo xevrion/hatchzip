@@ -1140,6 +1140,9 @@ struct Chunk {
     aligned: usize,
     at: u64,
     len: usize,
+    /// Whether the read stopped at the end of the file, short of what it
+    /// asked for, so nothing lies past `len`.
+    eof: bool,
 }
 
 impl Uncached {
@@ -1190,9 +1193,14 @@ impl Uncached {
             return Ok(0);
         }
         let c = &self.chunk;
-        // A read that starts inside the chunk gets what the chunk holds from
-        // there, which may be less than asked, as `read_at` may return.
-        if offset < c.at || offset - c.at >= c.len as u64 {
+        // Only a read the chunk holds all of is answered from it, or the
+        // part up to the end of the file. A short read anywhere else would
+        // look like a volume that ended early to a caller comparing it with
+        // a read through the cache, as `Storage::cache_agrees` does.
+        let end = offset.saturating_add(buf.len() as u64);
+        let inside =
+            offset >= c.at && offset - c.at < c.len as u64 && (c.eof || end <= c.at + c.len as u64);
+        if !inside {
             if self.direct.is_none() {
                 self.direct = Some(reopen_unbuffered(file)?);
             }
@@ -1211,7 +1219,9 @@ impl Uncached {
             c.at = offset - skip as u64;
             c.len = 0;
             // At the end of the file the read stops there, wherever that is.
+            c.eof = false;
             c.len = direct.seek_read(&mut c.bounce[c.aligned..c.aligned + len], c.at)?;
+            c.eof = c.len < len;
             if c.len <= skip {
                 return Ok(0);
             }
@@ -2129,6 +2139,19 @@ mod tests {
                 assert_eq!(buf[..n], bytes[from..from + n], "{from} {len}");
                 assert!(n > 0 || from == bytes.len(), "{from} {len}");
             }
+            // A read that starts in the chunk and ends past it is read in
+            // full, not cut at the chunk's end: `Storage::cache_agrees`
+            // takes a short read for a volume that ended early.
+            let mut pass = super::Uncached::default();
+            let mut buf = vec![0; 10];
+            assert_eq!(pass.read_at(file, &mut buf, 0).unwrap(), (10, true));
+            let from = super::UNCACHED_CHUNK - 100;
+            let mut buf = vec![0xaa; 1000];
+            assert_eq!(
+                pass.read_at(file, &mut buf, from as u64).unwrap(),
+                (1000, true)
+            );
+            assert_eq!(buf, bytes[from..from + 1000]);
         }
     }
 
