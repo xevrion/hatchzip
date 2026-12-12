@@ -1862,6 +1862,67 @@ pub fn free_space(out: &Path) -> Result<u64> {
     fsutil::available_space(out)
 }
 
+/// How often free space is looked at while waiting for it.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How much more than at the stop to wait for when the stop did not say how
+/// much it was short.
+const WAIT_UNKNOWN: u64 = 64 << 20;
+
+/// How [`wait_for_space`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// Enough is free: running the extraction again resumes it.
+    Freed,
+    /// `stop` said to stop. The progress is saved, as after a pause.
+    Stopped,
+    /// The limit passed first.
+    GaveUp,
+}
+
+/// After a run stopped for want of space ([`crate::engine::no_room`]),
+/// waits until `more` bytes beyond what is free now are free on the disk
+/// holding `out`, or 64 MiB when the stop did not say. Every front end that
+/// waits goes through here, so they agree on what enough means. `stop` is
+/// looked at ten times a second; `missing` hears how much is still missing
+/// at the start and at every look at the disk. `limit`, if any, counts from
+/// the call, not from the start of the run.
+pub fn wait_for_space(
+    out: &Path,
+    more: Option<u64>,
+    limit: Option<std::time::Duration>,
+    stop: &dyn Fn() -> bool,
+    missing: &mut dyn FnMut(u64),
+) -> Result<Waited> {
+    use std::time::{Duration, Instant};
+    // Debug builds let a test poll fast.
+    let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(WAIT_POLL, Duration::from_millis);
+    let mut free = free_space(out)?;
+    let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
+    let started = Instant::now();
+    loop {
+        missing(want.saturating_sub(free));
+        let slept = Instant::now();
+        while slept.elapsed() < poll {
+            if stop() {
+                return Ok(Waited::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(100).min(poll));
+        }
+        free = free_space(out)?;
+        if free >= want {
+            return Ok(Waited::Freed);
+        }
+        if limit.is_some_and(|l| started.elapsed() >= l) {
+            return Ok(Waited::GaveUp);
+        }
+    }
+}
+
 /// The space plan for extracting `job` into `out`, keeping the archive or
 /// not. For a half-extracted archive, `keep_archive` must be what its
 /// journal says; see [`keeps_archive`].

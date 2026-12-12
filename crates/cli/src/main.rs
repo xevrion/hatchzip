@@ -27,7 +27,7 @@ use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::human;
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
-use hatchzip_core::session::{self, State, display_name, locate};
+use hatchzip_core::session::{self, State, Waited, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum};
 use hatchzip_core::writers::Writers;
 
@@ -2216,13 +2216,6 @@ enum Ended {
     },
 }
 
-/// How often free space is looked at while waiting for it.
-const WAIT_POLL: Duration = Duration::from_secs(5);
-
-/// How much more than at the stop to wait for when it did not say how much
-/// it was short.
-const WAIT_UNKNOWN: u64 = 64 << 20;
-
 /// [`extract`], and with `--wait-for-space` a loop around it: when it stops
 /// for want of space, wait until that much is free (Ctrl+C or the time limit
 /// end it, with the progress saved, as if the option was not given) and run
@@ -2233,12 +2226,6 @@ fn extract_waiting(
     secret: Secret,
     opts: &Options,
 ) -> Result<Ended> {
-    // Debug builds let a test poll fast.
-    let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|_| cfg!(debug_assertions))
-        .map_or(WAIT_POLL, Duration::from_millis);
     loop {
         let (code, more, out) = match extract(archive, output.clone(), secret.clone(), opts)? {
             Ended::Full { code, more, output } => (code, more, output),
@@ -2248,42 +2235,42 @@ fn extract_waiting(
         let Some(limit) = opts.wait_for_space else {
             return Ok(stopped);
         };
-        let free = session::free_space(&out)?;
-        let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
+        // Announced once the wait has read the free space it counts from,
+        // so space freed on seeing this line counts as freed.
+        let mut said = false;
+        let mut announce = |_| {
+            if std::mem::replace(&mut said, true) {
+                return;
+            }
+            match more {
+                Some(more) => eprintln!(
+                    "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
+                     can be resumed). Giving up in {}.",
+                    human(more),
+                    wait_time(limit)
+                ),
+                None => eprintln!(
+                    "Waiting for more free space on the destination (Ctrl+C to stop; the run can \
+                     be resumed). Giving up in {}.",
+                    wait_time(limit)
+                ),
+            }
+        };
+        let stop = || STOP.load(Ordering::Relaxed);
         // The limit is for this wait, not for the run: a long extraction
         // before the disk filled must not use it up.
-        let started = Instant::now();
-        match more {
-            Some(more) => eprintln!(
-                "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \
-                 can be resumed). Giving up in {}.",
-                human(more),
-                wait_time(limit)
-            ),
-            None => eprintln!(
-                "Waiting for more free space on the destination (Ctrl+C to stop; the run can be \
-                 resumed). Giving up in {}.",
-                wait_time(limit)
-            ),
-        }
-        loop {
-            let slept = Instant::now();
-            while slept.elapsed() < poll {
-                if STOP.load(Ordering::Relaxed) {
-                    if !opts.several {
-                        say!("Extraction paused. Run the same command to resume.");
-                    }
-                    return Ok(Ended::Stopped {
-                        code: EXIT_PAUSED,
-                        saved: true,
-                    });
+        match session::wait_for_space(&out, more, Some(limit), &stop, &mut announce)? {
+            Waited::Freed => {}
+            Waited::Stopped => {
+                if !opts.several {
+                    say!("Extraction paused. Run the same command to resume.");
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                return Ok(Ended::Stopped {
+                    code: EXIT_PAUSED,
+                    saved: true,
+                });
             }
-            if session::free_space(&out)? >= want {
-                break;
-            }
-            if started.elapsed() >= limit {
+            Waited::GaveUp => {
                 eprintln!(
                     "Gave up waiting for space. Progress is saved. Run the same command to resume."
                 );

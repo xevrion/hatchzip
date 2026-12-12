@@ -33,6 +33,7 @@ export global Messages {
     public function inside-count-remove(n: int, count: string) -> string { return @tr("Extract and remove {} archive inside" | "Extract and remove {} archives inside" % n, count); }
     public function inside-partial() -> string { return @tr("Only the files this run wrote were checked for archives."); }
     public function waiting-disk() -> string { return @tr("Waiting for disk"); }
+    public function waiting-space(more: string) -> string { return @tr("Waiting for free space: free {} more to continue. Progress is saved.", more); }
     public function drag-too-large(size: string) -> string { return @tr("Up to {} can be dragged out at once. Use Extract selected… for more.", size); }
     public function pack-folder-title() -> string { return @tr("Select a folder to pack"); }
     public function pack-save-title() -> string { return @tr("Save the archive as"); }

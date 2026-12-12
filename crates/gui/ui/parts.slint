@@ -12,6 +12,9 @@ export enum Phase {
     done,
     failed,
     no-space,
+    // The disk filled during the run: progress is saved and the run goes on
+    // by itself once enough is free.
+    waiting-space,
 }
 
 export struct PlanView {
@@ -470,15 +473,16 @@ export component TaskButtons inherits HorizontalLayout {
         }
     }
     // Checking and testing are safe to cut short, so they can be cancelled.
+    // So can waiting for space: closing pauses it, with the progress saved.
     if !root.asking && root.closable && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
-        text: root.task.phase == Phase.checking || root.task.phase == Phase.verifying ? @tr("Cancel") : @tr("Close");
+        text: root.task.phase == Phase.checking || root.task.phase == Phase.verifying || root.task.phase == Phase.waiting-space ? @tr("Cancel") : @tr("Close");
         clicked => {
             root.close();
         }
     }
-    if root.task.phase == Phase.working || root.task.phase == Phase.pausing: Button {
+    if root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.waiting-space: Button {
         text: root.task.phase == Phase.pausing ? @tr("Pausing…") : @tr("Pause");
-        enabled: root.task.phase == Phase.working;
+        enabled: root.task.phase == Phase.working || root.task.phase == Phase.waiting-space;
         clicked => {
             root.pause();
         }

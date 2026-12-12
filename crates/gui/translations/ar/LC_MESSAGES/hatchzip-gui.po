@@ -397,6 +397,9 @@ msgstr "المتبقي من الأرشيف: {}"
 msgid "Waiting for disk"
 msgstr "في انتظار القرص"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "في انتظار مساحة حرة: حرّر {} إضافية للمتابعة. تم حفظ التقدم."
+
 msgid "{}/s, {} remaining"
 msgstr "{0}/s، المتبقي {1}"
 

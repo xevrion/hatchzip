@@ -282,6 +282,9 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
             view.message = messages.invoke_verifying_message()
         }
         crate::Phase::Paused => view.message = messages.invoke_paused_message(),
+        crate::Phase::WaitingSpace => {
+            view.message = messages.invoke_waiting_space(human(task.space_missing).into());
+        }
         // The pane showed the plan from before the run; a stop for space
         // needs the amount the run found.
         crate::Phase::NoSpace => {
