@@ -61,7 +61,7 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         }
         // Nothing can fail after this, so the descriptor always reaches its owner.
         val fd = pfd.detachFd()
-        return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd))
+        return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd), sharedPath = sharedPath(fd))
     }
 
     /**

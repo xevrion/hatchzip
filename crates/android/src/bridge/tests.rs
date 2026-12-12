@@ -1075,10 +1075,12 @@ fn an_in_place_run_is_not_continued_read_only() {
     s.bridge.release(again.handle);
 }
 
-const TREE: &str = "content://com.android.externalstorage.documents/tree/primary%3ADownload";
+/// A folder inside Download: Android 11 and later never grant the root of
+/// Download through the folder picker.
+const TREE: &str = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FGame";
 
 fn part_uri(name: &str) -> String {
-    format!("{TREE}/document/primary%3ADownload%2F{name}")
+    format!("{TREE}/document/primary%3ADownload%2FGame%2F{name}")
 }
 
 /// The volumes `names` in `dir`, as the app hands them over after finding
@@ -1224,10 +1226,11 @@ fn extracts_a_three_part_7z_in_place_and_empties_every_part() {
     assert!(end.archive_emptied);
     assert_eq!(end.bytes_freed, bytes.len() as u64);
     assert_extracted(&out, &files);
-    // Every part is emptied through its descriptor; the later ones are
-    // named for the app to delete, the first by archive_inode as before.
+    // Every part is emptied through its descriptor, from the last; the
+    // later ones are named for the app to delete, the first by
+    // archive_inode as before.
     let emptied: Vec<_> = end.parts_emptied.iter().map(|p| p.uri.clone()).collect();
-    assert_eq!(emptied, vec![part_uri(&names[1]), part_uri(&names[2])]);
+    assert_eq!(emptied, vec![part_uri(&names[2]), part_uri(&names[1])]);
     for n in &names {
         assert_eq!(fs::metadata(folder.join(n)).unwrap().len(), 0, "{n}");
     }
@@ -1284,9 +1287,48 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].tree_uri.as_deref(), Some(TREE));
     assert_eq!(listed[0].part_names, names);
-    // Found again through the folder grant, without the deleted part.
-    let (first, later) = parts(&folder, &listed[0].part_names);
+    let (_, later) = parts(&folder, &listed[0].part_names);
     assert!(later[1].file.is_none());
+
+    // A part the run still needs, replaced by a copy (another file now),
+    // is refused before anything changes.
+    let original = folder.join("game.z02.original");
+    fs::rename(folder.join("game.z02"), &original).unwrap();
+    fs::copy(&original, folder.join("game.z02")).unwrap();
+    let (first, later) = parts(&folder, &names);
+    let replaced = bridge.open_set(first, later, TREE, true).unwrap();
+    let err = bridge.start(replaced.handle, &out, None).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Refused, "{err:?}");
+    assert!(
+        err.message
+            .contains("game.z02 is not the volume this extraction began on"),
+        "{err:?}"
+    );
+    bridge.release(replaced.handle);
+    fs::rename(&original, folder.join("game.z02")).unwrap();
+
+    // An empty file that took the emptied part's name is not the run's:
+    // it is not offered to the app for deletion.
+    fs::write(folder.join("game.zip"), b"").unwrap();
+    let (first, later) = parts(&folder, &names);
+    let empty = bridge.open_set(first, later, TREE, true).unwrap();
+    assert_eq!(bridge.start(empty.handle, &out, None).unwrap(), run);
+    bridge.cancel(&run);
+    let paused = wait(&bridge, &run);
+    assert_eq!(paused.state, RunState::Paused, "{:?}", paused.error);
+    assert!(
+        paused
+            .parts_emptied
+            .iter()
+            .all(|p| p.uri != part_uri("game.zip")),
+        "{paused:?}"
+    );
+    bridge.release(empty.handle);
+
+    // One with bytes in it is neither emptied nor listed, and the run
+    // finishes.
+    fs::write(folder.join("game.zip"), b"not part of the set").unwrap();
+    let (first, later) = parts(&folder, &names);
     let again = bridge.open_set(first, later, TREE, true).unwrap();
     assert_eq!(bridge.start(again.handle, &out, None).unwrap(), run);
     let end = wait(&bridge, &run);
@@ -1295,8 +1337,45 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
     assert_extracted(&out, &files);
     assert_eq!(fs::metadata(folder.join("game.z01")).unwrap().len(), 0);
     assert_eq!(fs::metadata(folder.join("game.z02")).unwrap().len(), 0);
+    assert_eq!(
+        fs::read(folder.join("game.zip")).unwrap(),
+        b"not part of the set"
+    );
+    let emptied: Vec<_> = end.parts_emptied.iter().map(|p| p.uri.clone()).collect();
+    assert_eq!(emptied, vec![part_uri("game.z02")]);
     bridge.finish(&run).unwrap();
     bridge.release(again.handle);
+}
+
+#[test]
+fn a_stray_part_past_the_end_of_a_set_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let (bytes, _) = sevenz_bytes(10);
+    let size = bytes.len().div_ceil(3);
+    for (i, chunk) in bytes.chunks(size).enumerate() {
+        fs::write(folder.join(format!("set.7z.{:03}", i + 1)), chunk).unwrap();
+    }
+    // Left over from another download: named as the set's next part.
+    fs::write(folder.join("set.7z.004"), b"another set's bytes").unwrap();
+    let names = volume_names("set.7z.001", &listing(&folder))
+        .unwrap()
+        .unwrap();
+    assert_eq!(names.len(), 4);
+    let bridge = Bridge::new(dir.path().join("state"));
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    let err = bridge
+        .plan(opened.handle, &dir.path().join("out"), None)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Refused, "{err:?}");
+    assert!(err.message.contains("set.7z.004"), "{err:?}");
+    assert_eq!(
+        fs::read(folder.join("set.7z.004")).unwrap(),
+        b"another set's bytes"
+    );
+    assert!(!bridge.state_dir.join(RUNS).exists());
 }
 
 #[test]

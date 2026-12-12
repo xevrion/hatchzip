@@ -65,6 +65,9 @@ pub struct Storage {
     later: Arc<[Option<File>]>,
     /// The claims on those volumes, as `_claim` is on the first.
     _later_claims: Vec<HeldClaim>,
+    /// The volumes after the first this storage has emptied: see
+    /// [`EmptiedVolumes`].
+    emptied: Arc<EmptiedVolumes>,
     /// The front end says the archive handed over open is on storage whose
     /// file numbers last, where the file system can't tell: see
     /// [`Self::vouch_file_numbers`].
@@ -76,6 +79,32 @@ pub struct Storage {
     /// another app shares a document. Such a run only ever keeps the
     /// archive: [`Self::release_held`] leaves it protected.
     read_only: bool,
+}
+
+/// The volumes after the first of a split set handed over open that a run
+/// emptied through descriptors the journal's identity check accepted, by
+/// index in the set and file number. Only these are the run's to delete:
+/// a descriptor the check turned away is never emptied or listed. Shared,
+/// so a front end can read it while the run owns the storage.
+#[derive(Debug, Default)]
+pub struct EmptiedVolumes(Mutex<Vec<(usize, u64)>>);
+
+impl EmptiedVolumes {
+    fn note(&self, index: usize, file: u64) {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list.contains(&(index, file)) {
+            list.push((index, file));
+        }
+    }
+
+    /// Each emptied volume's index in the set (1 for the second volume)
+    /// and file number, in the order they were emptied.
+    pub fn list(&self) -> Vec<(usize, u64)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// The files this process holds open for writing as handed-over archives,
@@ -323,6 +352,12 @@ impl Storage {
             .iter()
             .map(|f| f.as_ref().map(File::try_clone).transpose())
             .collect()
+    }
+
+    /// The volumes after the first this storage empties, for a front end
+    /// that deletes them ([`EmptiedVolumes`]).
+    pub fn emptied_volumes(&self) -> Arc<EmptiedVolumes> {
+        self.emptied.clone()
     }
 
     /// The descriptor of volume `i`, for a split set handed over open.
@@ -856,6 +891,7 @@ impl Storage {
             _claim: None,
             later: Arc::new([]),
             _later_claims: Vec::new(),
+            emptied: Arc::default(),
             numbers_vouched: AtomicBool::new(false),
             run_lock: Mutex::new(None),
             read_only: false,
@@ -1249,9 +1285,15 @@ impl Storage {
         // it over deletes the document (see `docs/android.md`).
         if let Some(file) = self.later_file(i) {
             return match file {
-                Ok(f) => platform::set_len_now(&f, 0)
-                    .and_then(|()| f.sync_all())
-                    .with_context(|| format!("emptying {}", part.path.display())),
+                Ok(f) => {
+                    platform::set_len_now(&f, 0)
+                        .and_then(|()| f.sync_all())
+                        .with_context(|| format!("emptying {}", part.path.display()))?;
+                    let id = platform::file_identity(&f)
+                        .with_context(|| format!("identifying {}", part.path.display()))?;
+                    self.emptied.note(i, id.file);
+                    Ok(())
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e).with_context(|| format!("emptying {}", part.path.display())),
             };

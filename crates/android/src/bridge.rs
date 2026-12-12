@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result};
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::storage::{EmptiedVolumes, Reads};
 use hatchzip_core::archive::{self, Kind};
 use hatchzip_core::engine::{self, Job, Outcome, Progress as EngineProgress, Run};
 use hatchzip_core::journal::{Journal, Paths};
@@ -356,15 +356,21 @@ impl Archive {
         )
     }
 
-    /// The volumes after the first that a run cutting this set has emptied.
-    fn emptied_parts(&self) -> Vec<EmptiedPart> {
-        let parts = self.set.iter().flat_map(|(_, parts)| parts);
-        parts
-            .filter_map(|p| {
-                let m = p.file.as_ref()?.metadata().ok()?;
-                (m.len() == 0).then(|| EmptiedPart {
-                    uri: p.uri.clone(),
-                    inode: std::os::unix::fs::MetadataExt::ino(&m),
+    /// The documents of the volumes the engine emptied, from its own list:
+    /// only volumes its identity check accepted are on it, so an empty file
+    /// that took a volume's name is never offered for deletion.
+    fn emptied_parts(&self, emptied: &EmptiedVolumes) -> Vec<EmptiedPart> {
+        let Some((_, parts)) = &self.set else {
+            return Vec::new();
+        };
+        emptied
+            .list()
+            .into_iter()
+            .filter_map(|(i, inode)| {
+                let part = parts.get(i.checked_sub(1)?)?;
+                Some(EmptiedPart {
+                    uri: part.uri.clone(),
+                    inode,
                 })
             })
             .collect()
@@ -429,6 +435,8 @@ struct Slot {
     /// forgotten, so the file number the app compares the document with
     /// can't be given to another file meanwhile.
     held: Arc<Archive>,
+    /// What the engine has emptied of a split set; see [`Archive::emptied_parts`].
+    emptied: Arc<EmptiedVolumes>,
     end: Mutex<(RunState, Option<BridgeError>, Ended)>,
 }
 
@@ -453,6 +461,7 @@ impl Slot {
             keep: journal.keep,
             units,
             held,
+            emptied: job.storage.emptied_volumes(),
             end: Mutex::new((RunState::Running, None, Ended::default())),
         }
     }
@@ -468,6 +477,7 @@ impl Slot {
             keep: journal.keep,
             units: Vec::new(),
             held,
+            emptied: Arc::default(),
             end: Mutex::new((RunState::Finished, None, ended)),
         }
     }
@@ -516,7 +526,7 @@ impl Slot {
             parts_emptied: if self.keep {
                 Vec::new()
             } else {
-                self.held.emptied_parts()
+                self.held.emptied_parts(&self.emptied)
             },
             error,
         }

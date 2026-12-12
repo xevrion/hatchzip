@@ -142,7 +142,7 @@ class RunController(
                 val r = engine.finish(run.run)
                 if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = Message.Failed(r.error)) else it }
                 // A split set's folder grant goes with the run.
-                grants.release(run.grantUri)
+                grants.releaseUnlessARunHolds(run.grantUri, engine)
                 scan(filesUnder(run.outputDir))
             }
             // A failed or paused run keeps its journal and its grant, so it

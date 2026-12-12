@@ -128,6 +128,18 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_openSet<'caller>(
         let parsed: Vec<PartArg> = match serde_json::from_str(&parts) {
             Ok(p) => p,
             Err(e) => {
+                // The descriptors are still ours: close every one the list
+                // names, as far as it reads at all.
+                let fds = serde_json::from_str::<Vec<serde_json::Value>>(&parts)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| v.get("fd")?.as_i64())
+                    .filter_map(|fd| i32::try_from(fd).ok().filter(|fd| *fd >= 0))
+                    .collect::<Vec<_>>();
+                for fd in fds {
+                    // SAFETY: the app handed this descriptor over to be owned here.
+                    drop(unsafe { File::from_raw_fd(fd) });
+                }
                 return Ok(answer::<()>(Err(BridgeError::new(
                     ErrorKind::Internal,
                     format!("the parts could not be read: {e}"),

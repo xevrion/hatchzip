@@ -142,7 +142,14 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     val nav: Navigation = viewModel { Navigation() }
     val home = nav.stack.first()
     val homeVm: HomeViewModel = viewModel(home) {
-        HomeViewModel(app.engine, app.grants, app.documents, app.orphanGrants, Dispatchers.IO) { app.runs.running }
+        HomeViewModel(
+            app.engine,
+            app.grants,
+            app.documents,
+            app.orphanGrants,
+            Dispatchers.IO,
+            treeRootsRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+        ) { app.runs.running }
     }
     val top = nav.stack.last()
 

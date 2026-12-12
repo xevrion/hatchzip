@@ -8,7 +8,11 @@ import dev.hatchzip.app.Grants
 import dev.hatchzip.app.Incoming
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.R
+import dev.hatchzip.app.OutputFolder
+import dev.hatchzip.app.folderThePickerRefuses
 import dev.hatchzip.app.isSplitSetPart
+import dev.hatchzip.app.releaseUnlessARunHolds
+import dev.hatchzip.app.splitNameProblem
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
@@ -48,6 +52,17 @@ data class HomeState(
     val askFolder: FolderAsk? = null,
 )
 
+/**
+ * What to do when a split set's folder is one the folder picker can't
+ * grant ([refused], as [folderThePickerRefuses] names it).
+ */
+internal fun movePartsMessage(name: String, refused: String): String {
+    val folder = OutputFolder.folderName(name.substringBeforeLast('.'))
+    return "Android does not let apps open $refused as a folder, and $name is one part of an archive " +
+        "that needs its folder. Move every part into a folder of its own inside Download, such as " +
+        "Download/$folder, and pick a part from there. Nothing was modified."
+}
+
 /** The picked volume [name] at [uri], where the folder picker starts. */
 data class FolderAsk(val name: String, val uri: String)
 
@@ -80,6 +95,12 @@ class HomeViewModel(
     private val documents: DocumentOpener,
     private val orphans: OrphanGrants,
     private val io: CoroutineDispatcher,
+    /**
+     * The folder picker grants no storage root, `Download` itself or
+     * `Android/data` (Android 11 and later), so a split set there is moved
+     * into a folder of its own first ([folderThePickerRefuses]).
+     */
+    private val treeRootsRefused: Boolean = false,
     /** The run the service is extracting now, which is not offered to continue or restore. */
     private val running: () -> RunId? = { null },
 ) : ViewModel() {
@@ -126,10 +147,18 @@ class HomeViewModel(
         openWith {
             if (set != null) return@openWith openFromFolder(set.treeUri!!, set.displayName, set.partNames, continuing = true)
             val picked = documents.open(uri, takeGrant, continuing)
+            if (!continuing) {
+                splitNameProblem(picked.displayName)?.let {
+                    documents.discard(picked)
+                    throw IllegalStateException(it)
+                }
+            }
             if (continuing || !isSplitSetPart(picked.displayName)) return@openWith picked
             // The volumes are opened through one grant on their folder, so
             // this one's own grant goes back at once.
             documents.discard(picked)
+            val refused = if (treeRootsRefused) folderThePickerRefuses(picked.sharedPath) else null
+            if (refused != null) throw IllegalStateException(movePartsMessage(picked.displayName, refused))
             _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
             null
         }
@@ -241,7 +270,7 @@ class HomeViewModel(
             when (val attempt = withContext(io) { restoreOpen(run) }) {
                 is RestoreAttempt.Done -> when (val result = attempt.result) {
                     is EngineResult.Ok -> {
-                        withContext(io) { grants.release(run.grantUri) }
+                        withContext(io) { grants.releaseUnlessARunHolds(run.grantUri, engine) }
                         val message = when (result.value) {
                             Restored.Rebuilt -> Message.Text(R.string.home_restored, listOf(run.displayName))
                             Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName))
@@ -280,7 +309,7 @@ class HomeViewModel(
         val result = withContext(io) { engine.forget(run.run) }
         val message = when (result) {
             is EngineResult.Ok -> {
-                withContext(io) { grants.release(run.grantUri) }
+                withContext(io) { grants.releaseUnlessARunHolds(run.grantUri, engine) }
                 if (why == null) {
                     Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
                 } else {
@@ -306,7 +335,7 @@ class HomeViewModel(
      */
     private fun settleFinished(run: UnfinishedRun): Boolean {
         if (engine.finish(run.run) is EngineResult.Err) return false
-        grants.release(run.grantUri)
+        grants.releaseUnlessARunHolds(run.grantUri, engine)
         if (!run.started) {
             _state.update {
                 it.copy(message = Message.Text(R.string.home_closed_before_start, listOf(run.displayName)))

@@ -97,6 +97,29 @@ class RunControllerTest {
     }
 
     @Test
+    fun aFolderGrantAnotherRunStillHoldsIsKept() {
+        val tree = "content://tree/Game"
+        val other = UnfinishedRun(
+            RunId("o"), "other.7z.001", "$tree/document/other.7z.001", "/out/other", 5, 10,
+            inPlace = true, treeUri = tree, partNames = listOf("other.7z.001", "other.7z.002"),
+        )
+        val set = run.copy(uri = "$tree/document/a.7z.001", grantUri = tree)
+        fun settle(engine: Finished): TestGrants {
+            val grants = TestGrants(tree)
+            val dispatcher = StandardTestDispatcher()
+            runTest(dispatcher) {
+                RunController(engine, grants, dispatcher, this).adopt(set)
+                advanceUntilIdle()
+            }
+            return grants
+        }
+        // Two sets in one folder share its grant: the one still paused keeps it.
+        assertEquals(setOf(tree), settle(Finished(listed = listOf(other))).held)
+        // Once no run names the folder, its grant goes.
+        assertTrue(settle(Finished()).held.isEmpty())
+    }
+
+    @Test
     fun anEmptiedArchiveIsDeletedWhileTheEngineStillHoldsIt() {
         val engine = Finished(emptied = true)
         val (deleted, runs) = settled(engine, Deletion.Deleted(null))

@@ -531,9 +531,13 @@ class ViewModelTest {
         for (name in listOf("game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02")) {
             assertTrue(name, isSplitSetPart(name))
         }
-        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.part2.rar")) {
+        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.part2.rar", "game.z001", "game.z00")) {
             assertFalse(name, isSplitSetPart(name))
         }
+        // Named like a split ZIP part no tool writes: said precisely.
+        assertTrue(splitNameProblem("game.z001").orEmpty().contains(".z01, .z02"))
+        assertNull(splitNameProblem("game.z01"))
+        assertNull(splitNameProblem("game.z100"))
 
         val grants = TestGrants()
         val documents = TestDocumentOpener(grants, descriptors)
@@ -555,6 +559,47 @@ class ViewModelTest {
         runCurrent()
         assertNull(home.state.value.askFolder)
         assertNotNull(home.takeOpened())
+    }
+
+    @Test
+    fun aSplitSetInTheRootOfDownloadIsMovedIntoAFolderFirst() = runTest(dispatcher) {
+        assertEquals("Download", folderThePickerRefuses("/storage/emulated/0/Download/game.7z.001"))
+        assertEquals("the phone's storage", folderThePickerRefuses("/storage/emulated/0/game.z01"))
+        assertEquals("Android/data/x", folderThePickerRefuses("/storage/emulated/0/Android/data/x/game.7z.001"))
+        assertNull(folderThePickerRefuses("/storage/emulated/0/Download/game/game.7z.001"))
+        assertNull(folderThePickerRefuses(null))
+
+        val grants = TestGrants()
+        val inner = TestDocumentOpener(grants, descriptors)
+        var at = "/storage/emulated/0/Download"
+        val documents = object : DocumentOpener by inner {
+            override fun open(uri: String, takeGrant: Boolean, continuing: Boolean) =
+                inner.open(uri, takeGrant, continuing).let { it.copy(sharedPath = "$at/${it.displayName}") }
+        }
+        val home = store.create {
+            HomeViewModel(engine, grants, documents, OrphanGrants(engine, grants), dispatcher, treeRootsRefused = true)
+        }
+        runCurrent()
+        home.open("content://docs/game.7z.001", takeGrant = true, continuing = false)
+        runCurrent()
+        // The picker would refuse Download itself: no dead end, the person
+        // is told where to move the parts, and nothing is held.
+        assertNull(home.state.value.askFolder)
+        assertEquals(
+            "Android does not let apps open Download as a folder, and game.7z.001 is one part of an archive " +
+                "that needs its folder. Move every part into a folder of its own inside Download, such as " +
+                "Download/game, and pick a part from there. Nothing was modified.",
+            home.state.value.message,
+        )
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/game.7z.001"), inner.discarded.map { it.uri })
+
+        // From a folder inside Download, the folder is asked for.
+        home.messageShown()
+        at = "/storage/emulated/0/Download/game"
+        home.open("content://docs/game.7z.001", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals("game.7z.001", home.state.value.askFolder?.name)
     }
 
     @Test

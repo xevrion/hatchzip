@@ -52,12 +52,42 @@ data class PickedArchive(
      * first volume's, and [grantModesTaken] the modes taken on the folder.
      */
     val set: PickedSet? = null,
+    /** Where the document is under /storage/emulated, when it is on shared storage ([sharedPath]). */
+    val sharedPath: String? = null,
 ) {
     /** The persisted grant this pick holds: the folder's for a split set. */
     val grantUri: String get() = set?.treeUri ?: uri
 }
 
 data class PickedSet(val treeUri: String, val later: List<SetPart>)
+
+/**
+ * Gives back the grant on [uri], a run's that has ended, unless a run the
+ * engine still records holds it too: two split sets in one folder share
+ * that folder's grant.
+ */
+fun Grants.releaseUnlessARunHolds(uri: String, engine: Engine) {
+    if (engine.listRuns().none { it.grantUri == uri }) release(uri)
+}
+
+/**
+ * Where the folder picker can't go: on Android 11 and later it grants
+ * neither the root of a storage volume nor its `Download` folder, nor
+ * `Android/data` and `Android/obb`. [path] is the picked document's
+ * (see [sharedPath]); null when it is not known, and the picker is tried.
+ * Gives the refused folder's name as the person knows it.
+ */
+fun folderThePickerRefuses(path: String?): String? {
+    val dir = path?.substringBeforeLast('/', "") ?: return null
+    val m = Regex("""^/storage/emulated/\d+(/.*)?$""").matchEntire(dir) ?: return null
+    val rel = m.groupValues[1].trimStart('/')
+    return when {
+        rel.isEmpty() -> "the phone's storage"
+        rel.equals("Download", ignoreCase = true) -> rel
+        Regex("""^Android/(data|obb)(/.*)?$""", RegexOption.IGNORE_CASE).matches(rel) -> rel
+        else -> null
+    }
+}
 
 /** Opens [picked] in the engine, as one file or as a split set. */
 fun Engine.openPicked(picked: PickedArchive): EngineResult<OpenedArchive> = when (val set = picked.set) {
@@ -77,7 +107,23 @@ fun isSplitSetPart(displayName: String): Boolean =
     NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName)
 
 private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
-private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ]\d{2,}""")
+// `.z01` to `.z99`, then `.z100` with no padding, as the core reads them.
+private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
+
+/**
+ * Why [displayName] is named like a split ZIP segment that no tool writes
+ * (`.z00`, `.z001`), or null. Split ZIP segments are `.z01`, `.z02`, ...,
+ * then `.z100` with no padding, and the set ends with its `.zip`.
+ */
+fun splitNameProblem(displayName: String): String? =
+    if (BAD_ZIP_SEGMENT.matches(displayName) && !ZIP_SEGMENT.matches(displayName)) {
+        "$displayName is not named like a part of a split ZIP, whose parts are .z01, .z02 and so on, " +
+            "ending with a .zip. Rename the parts that way and pick one again. Nothing was modified."
+    } else {
+        null
+    }
+
+private val BAD_ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ]0\d*""")
 
 /** Opens a document for the engine, and undoes that if nobody takes the result. */
 interface DocumentOpener {
