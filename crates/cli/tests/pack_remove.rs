@@ -742,31 +742,59 @@ fn restore_after_a_kill_returns_the_folder() {
 }
 
 /// On FAT and exFAT a file gets its name by first taking it with an empty
-/// file, then renaming over that. A run stopped in between leaves the empty
-/// file at the name. The restore takes it as its own, so the archive's file
-/// ends up under its name with nothing kept beside it.
+/// file, then renaming its finished part file over that. A run stopped in
+/// between leaves both. The restore takes them as its own, so the
+/// archive's file ends up under its name with nothing kept beside it. An
+/// empty file with no part file beside it may be another program's, and is
+/// kept.
 #[test]
 fn an_empty_file_left_at_a_name_is_taken_back_by_the_restore() {
-    // SHA-256 of no bytes.
-    const EMPTY: [u8; 32] = [
-        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
-        0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
-        0xb8, 0x55,
-    ];
-    let t = tree();
-    crashed(&t, "pack-after-remove", 3);
-    let gone = t
-        .before
-        .iter()
-        .find(|(rel, n)| {
-            matches!(n, Node::File { sha256, .. } if sha256[..] != EMPTY[..])
-                && !t.src.join(rel).exists()
-        })
-        .map(|(rel, _)| rel.clone())
-        .expect("the pack removed a file before it was killed");
-    fs::File::create(t.src.join(&gone)).unwrap();
-    assert_ok(&restore(&t, &[]));
-    assert_restored(&t, &format!("an empty file left at {gone}"));
+    for with_part in [true, false] {
+        // A restore stopped after it wrote a file in a batch it never
+        // committed: the first stop that leaves one of the files the pack
+        // removed back in the folder.
+        let (t, gone) = (0..)
+            .find_map(|after: u32| {
+                let t = tree();
+                crashed(&t, "pack-after-remove", 3);
+                let missing: Vec<String> = t
+                    .before
+                    .iter()
+                    .filter(|(rel, n)| matches!(n, Node::File { .. }) && !t.src.join(rel).exists())
+                    .map(|(rel, _)| rel.clone())
+                    .collect();
+                let killed = restore(
+                    &t,
+                    &[
+                        ("HATCHZIP_BATCH_ENTRIES", "1"),
+                        ("HATCHZIP_CRASH_AT", "after-extract"),
+                        ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+                    ],
+                );
+                assert!(!killed.status.success(), "no stop left a file to take");
+                let gone = missing
+                    .into_iter()
+                    .find(|r| fs::metadata(t.src.join(r)).is_ok_and(|m| m.len() > 0))?;
+                Some((t, gone))
+            })
+            .unwrap();
+        let gone = &gone;
+        // What a stop between taking the name and the rename leaves.
+        let mut part = t.src.join(gone).into_os_string();
+        part.push(".hatchzip-part");
+        if with_part {
+            fs::rename(t.src.join(gone), &part).unwrap();
+        } else {
+            fs::remove_file(t.src.join(gone)).unwrap();
+        }
+        fs::File::create(t.src.join(gone)).unwrap();
+        assert_ok(&restore(&t, &[]));
+        if with_part {
+            assert_restored(&t, &format!("an empty file left at {gone}"));
+        } else {
+            assert_eq!(fs::read(t.src.join(gone)).unwrap(), b"", "{gone}");
+        }
+    }
 }
 
 /// `--restore` itself killed at each of its steps, and at both commit

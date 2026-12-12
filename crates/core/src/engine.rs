@@ -5598,9 +5598,15 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     if let Ok(meta) = &existing {
         let target = out.join(&link.target);
         let target_len = fs::symlink_metadata(&target).map_or(0, |m| m.len());
-        if link.hard && empty_name_left(&path, meta, target_len) {
-            fs::remove_file(&path)
-                .with_context(|| format!("removing the empty file {}", path.display()))?;
+        let left = link.hard
+            && empty_name_left(&path, meta, target_len)
+            && holds_start_of(&part_path(&path), &target, true);
+        if left {
+            let id = platform::meta_identity(&path, meta)?;
+            let name: Vec<_> = link.path.iter().map(|c| c.to_string_lossy()).collect();
+            if !platform::remove_same(out, &name.join("/"), &id)? {
+                bail!("a file of yours is already there. Move it away, then run again");
+            }
         } else {
             let ours = if link.hard {
                 meta.is_file()
@@ -5658,9 +5664,9 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             }
             // FAT32 and exFAT have no hard links; a copy is the next best
             // thing. It is written under the part name and renamed without
-            // replacing a file that appeared meanwhile, so a crash or a
-            // race leaves nothing a resume could mistake for the person's
-            // file.
+            // replacing a file that appeared meanwhile, so a crash, or
+            // another program, leaves nothing a resume could mistake for the
+            // person's file.
             Err(_) => {
                 let part = part_path(&path);
                 // A copy a crashed run left: a file of its own that holds the
@@ -5725,13 +5731,15 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
 /// Whether the file at `path` is the empty one a rename that must not
 /// replace takes the name with first on FAT and exFAT
 /// ([`platform::rename_no_replace`]), left by a run that stopped before the
-/// rename, at the path of an entry of `entry_len` bytes. An empty file
-/// with one name holds nothing to lose, so it is taken as the run's own.
+/// rename, at the path of an entry of `entry_len` bytes. Only with that
+/// rename's source, the finished part file, still beside it: an empty file
+/// alone may be one another program has just made and is writing.
 pub(crate) fn empty_name_left(path: &Path, meta: &fs::Metadata, entry_len: u64) -> bool {
     entry_len > 0
         && meta.is_file()
         && meta.len() == 0
         && platform::names(path, meta).is_ok_and(|n| n <= 1)
+        && fs::symlink_metadata(part_path(path)).is_ok_and(|p| p.is_file() && p.len() == entry_len)
 }
 
 /// Lets the tests take the copy that FAT32 and exFAT get instead of a hard

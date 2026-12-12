@@ -1896,29 +1896,6 @@ pub(crate) fn reconcile(
         );
     }
     let mut found = crate::replace::found(job, &out);
-    // The empty file a rename on FAT or exFAT takes the name with first,
-    // left by a run that stopped before the rename. Compared with its
-    // entry it would pass for the person's file, which would leave it at
-    // the name and the archive's copy beside it.
-    if remove_same {
-        let files: std::collections::HashMap<&Path, u64> = job
-            .units
-            .iter()
-            .flat_map(|u| &u.items)
-            .filter(|i| i.kind == crate::archive::Kind::File)
-            .map(|i| (i.path.as_path(), i.size))
-            .collect();
-        found.retain(|rel| {
-            let path = out.join(rel);
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                return true;
-            };
-            let len = files.get(rel.as_path()).copied().unwrap_or(0);
-            !(crate::engine::empty_name_left(&path, &meta, len)
-                && crate::platform::meta_identity(&path, &meta)
-                    .is_ok_and(|id| removed_if_same(&out, rel, &id)))
-        });
-    }
     let mut differ = Vec::new();
     // A half-streamed entry cannot be decoded again from its start. Its
     // finished file under its real name, with no part file left, is what a
@@ -2217,6 +2194,21 @@ fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
     let mut listed = std::collections::HashMap::new();
     for (p, _) in &found {
         check_spelling(out, p, &mut listed)?;
+    }
+    // The empty file a rename on FAT or exFAT takes the name with first,
+    // left beside its part file by a run that stopped before the rename.
+    // It goes with the part, or it would pass for the person's file.
+    if job.shared() {
+        for item in job.units.iter().flat_map(|u| &u.items) {
+            let path = out.join(&item.path);
+            if item.kind == crate::archive::Kind::File
+                && let Ok(meta) = fs::symlink_metadata(&path)
+                && crate::engine::empty_name_left(&path, &meta, item.size)
+                && let Ok(id) = crate::platform::meta_identity(&path, &meta)
+            {
+                removed_if_same(out, &item.path, &id);
+            }
+        }
     }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
