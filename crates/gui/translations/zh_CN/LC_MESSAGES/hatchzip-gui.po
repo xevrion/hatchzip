@@ -549,6 +549,9 @@ msgstr "现有文件会被替换。旧副本会保留到解压完成，然后删
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "保留现有文件，不保留压缩包中的副本。"
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "保留现有文件，同时在旁边添加压缩包中的副本，并在其名称后加上编号。"
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "逐一显示目标位置中已有的文件，可选择替换、跳过或保留两者。"
 

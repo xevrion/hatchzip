@@ -589,6 +589,9 @@ msgstr "تُستبدل الملفات الموجودة. يُحتفظ بالنس�
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "يُحتفظ بالملفات الموجودة، ولا يُحتفظ بنسخ الأرشيف منها."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "يُحتفظ بالملفات الموجودة، وتُضاف نسخ الأرشيف بجانبها برقم بعد أسمائها."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "يُعرض كل ملف موجود في الوجهة، مع خيار استبداله أو تخطيه أو الاحتفاظ بكليهما."
 

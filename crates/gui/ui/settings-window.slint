@@ -254,7 +254,7 @@ export component SettingsWindow inherits Window {
     // Next to the archive, Always in a folder.
     in-out property <int> destination-index;
     in property <string> destination-folder;
-    // Ask, Replace, Skip.
+    // Ask, Replace, Skip, Keep both.
     in-out property <int> existing-index;
 
     // The right-click menu setting exists where hatchzip-shell supports it.
@@ -579,13 +579,13 @@ export component SettingsWindow inherits Window {
                         }
                         Field {
                             label: @tr("When a file already exists");
-                            note: root.existing-index == 1 ? @tr("Existing files are replaced. The old copies are kept until the extraction completes, then deleted.") : root.existing-index == 2 ? @tr("Existing files are kept, and the archive's copies of them are not.") : @tr("Each file already in the destination is shown, with the choice to replace it, skip it or keep both.");
+                            note: root.existing-index == 1 ? @tr("Existing files are replaced. The old copies are kept until the extraction completes, then deleted.") : root.existing-index == 2 ? @tr("Existing files are kept, and the archive's copies of them are not.") : root.existing-index == 3 ? @tr("Existing files are kept, and the archive's copies are added beside them with a number after their names.") : @tr("Each file already in the destination is shown, with the choice to replace it, skip it or keep both.");
                             HorizontalLayout {
                                 alignment: Theme.lead;
                                 ComboBox {
                                     min-width: 260px;
                                     accessible-label: @tr("When a file already exists");
-                                    model: [@tr("Ask"), @tr("Replace"), @tr("Skip")];
+                                    model: [@tr("Ask"), @tr("Replace"), @tr("Skip"), @tr("Keep both")];
                                     current-index <=> root.existing-index;
                                     selected => {
                                         root.choose-existing(self.current-index);
