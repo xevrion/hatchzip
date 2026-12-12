@@ -119,6 +119,26 @@ grep -q '"label":"app-private","suite":"dir","check":"cleanup","ok":true' "$resu
 # longer list or delete (a name ending in a dot). The shell user can.
 run_probe clean --dir /sdcard/Download/hatchzip-probe-app --keep-marker --label adb-sweep
 
+# ---- flush speed ---------------------------------------------------------------
+
+# At the sizes phones run, so the lines have the same shape; the emulator's
+# numbers are not a phone's.
+run_probe flush-bench --dir "$shared" --label adb-shell
+adb shell am force-stop "$package"
+adb logcat -c
+adb shell am start -W -n "$package/.MainActivity" --ez auto_flush true >/dev/null
+if ! wait_for_line '"check":"auto_done"' 900; then
+    echo "The app did not finish its flush bench." >&2
+    app_lines >>"$results"
+    exit 1
+fi
+app_lines | tee -a "$results"
+for label in adb-shell app-download app-private; do
+    grep -q "\"label\":\"$label\",\"suite\":\"flush\",\"check\":\"summary\"" "$results"
+    grep -q "\"label\":\"$label\",\"suite\":\"flush\",\"check\":\"cleanup\",\"ok\":true" "$results"
+done
+run_probe clean --dir /sdcard/Download/hatchzip-probe-app --keep-marker --label adb-sweep
+
 # ---- the picker, driven by taps (attempted) ----------------------------------
 
 # A file the app did not create: the shell makes it.

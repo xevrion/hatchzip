@@ -18,6 +18,79 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the open `file` is on the file system that holds `path`.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev(),
+        _ => false,
+    }
+}
+
+/// Every write to a file opened for appending lands at its end, whatever
+/// offset it names, which would put a cut or a rebuilt index in the wrong
+/// place.
+pub(crate) fn refuse_append(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & libc::O_APPEND != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it was opened for appending; open it for reading and writing",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `file` was opened for reading and writing, asked without writing
+/// anything: a write of nothing would still change its times.
+pub fn opened_for_writing(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & libc::O_ACCMODE == libc::O_RDWR)
+}
+
+/// Takes the lock [`open_exclusive`] takes, on an archive the caller already
+/// opened. `flock` itself rather than `File::try_lock`, which the standard
+/// library leaves unsupported on Android. A file system without locks
+/// answers `ENOSYS` or `EOPNOTSUPP`, which is passed on. A descriptor opened
+/// for appending is refused.
+#[cfg(not(target_os = "android"))]
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    use std::os::fd::AsRawFd;
+    refuse_append(&file)?;
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            // The caller's descriptor shares this lock and outlives the run.
+            return Ok(super::Exclusive::from(file).released_by(unlock));
+        }
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => Err(io::ErrorKind::WouldBlock.into()),
+            _ => Err(e),
+        };
+    }
+}
+
+/// Lets go of the `flock` on `file`'s open file, which every other copy of
+/// its descriptor shares, so the lock goes with the run and not with the
+/// last of them.
+pub(crate) fn unlock(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is. A failure
+    // leaves the lock to the closing of the last copy.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+}
+
 /// Opens the archive for writing and makes sure no other HatchZip run has it.
 /// The lock is advisory, so it never gets in the way of our own readers.
 #[cfg(not(target_os = "android"))]
@@ -326,6 +399,19 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, offset)
 }
 
+/// Reads at `offset` from the disk, past the system's cache, and says
+/// whether it did. A decoding that fails is done a second time before
+/// HatchZip calls the entry damaged, and a second read answered from the
+/// cache would return whatever wrong bytes a bad read left there. The
+/// range's pages are dropped right before the read, so it has to go to the
+/// disk. Where they can't be dropped (see [`super::drop_cached`]) the read
+/// is made through the cache and returns `false`, and the engine then takes
+/// nothing that read for proof of damage.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
+    let dropped = super::drop_cached(file, offset, buf.len() as u64).is_ok();
+    Ok((read_at(file, buf, offset)?, dropped))
+}
+
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
 }
@@ -414,6 +500,11 @@ pub fn android_name_problem(name: &str) -> Option<&'static str> {
 /// on Android cannot hold one.
 #[cfg(not(target_os = "android"))]
 pub const SYMLINKS: bool = true;
+
+/// A path as messages show it, which here is the path itself.
+pub fn shown_path(path: &Path) -> String {
+    path.display().to_string()
+}
 
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
 /// counts: bytes on Unix.
@@ -676,5 +767,132 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"kept");
         assert!(create_new_no_follow(&dir.join("new")).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Which pages of `file`'s first `len` bytes the system has cached.
+    fn cached_pages(file: &File, len: usize) -> Vec<bool> {
+        use std::os::fd::AsRawFd;
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let mut vec = vec![0u8; len.div_ceil(page)];
+        // SAFETY: a fresh read-only mapping that is never read through, and
+        // a vector with one byte for each of its pages.
+        unsafe {
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+            let got = libc::mincore(map, len, vec.as_mut_ptr().cast());
+            let e = io::Error::last_os_error();
+            libc::munmap(map, len);
+            assert_eq!(got, 0, "mincore: {e}");
+        }
+        vec.iter().map(|v| v & 1 == 1).collect()
+    }
+
+    /// The file system `dir` is on and the kernel, for a failure message.
+    fn where_(dir: &Path) -> String {
+        let c = c_path(dir).unwrap();
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        let kind = match unsafe { libc::statfs(c.as_ptr(), &mut st) } {
+            0 => format!("{:#x}", st.f_type as i64),
+            _ => io::Error::last_os_error().to_string(),
+        };
+        let kernel = match fs::read_to_string("/proc/version") {
+            Ok(v) => v.trim().to_string(),
+            Err(e) => format!("no /proc/version: {e}"),
+        };
+        format!("file system {kind} at {}, {kernel}", dir.display())
+    }
+
+    /// A folder for a file whose cached pages can be dropped: not tmpfs,
+    /// where the cache is the file and nothing is dropped, nor FUSE, an
+    /// overlay or a share, where [`super::super::drop_cached`] refuses (a
+    /// container's or a developer's `/tmp` can be any of them). The crate's
+    /// own folder is on the disk the source was checked out to.
+    fn disk_dir() -> tempfile::TempDir {
+        const TMPFS: i64 = 0x0102_1994;
+        let candidates = [
+            std::env::temp_dir(),
+            "/var/tmp".into(),
+            env!("CARGO_MANIFEST_DIR").into(),
+        ];
+        for dir in candidates {
+            let Ok(tmp) = tempfile::tempdir_in(&dir) else {
+                continue;
+            };
+            fs::write(tmp.path().join("probe"), [1; 4096]).unwrap();
+            let probe = File::open(tmp.path().join("probe")).unwrap();
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            let c = c_path(tmp.path()).unwrap();
+            let tmpfs =
+                unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0 && st.f_type as i64 == TMPFS;
+            if !tmpfs && super::super::drop_cached(&probe, 0, 1).is_ok() {
+                return tmp;
+            }
+        }
+        panic!("no folder here is on a file system whose cache can be dropped");
+    }
+
+    /// The second decoding of a damaged entry must read the archive from the
+    /// disk. `mincore` shows it does: dropping a range leaves none of its
+    /// pages cached, so a read that follows has to go to the disk, and the
+    /// read reports it went to the disk. Pages outside the range stay, so a
+    /// run's other reads are not slowed.
+    #[test]
+    fn an_uncached_read_goes_to_the_disk() {
+        let dir = disk_dir();
+        let path = dir.path().join("archive");
+        let bytes: Vec<u8> = (0..8u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        let file = File::open(&path).unwrap();
+        // Written back first: a dirty page is not dropped.
+        file.sync_all().unwrap();
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        // Starts and ends inside a page, which both have to go as well, and
+        // far enough from either end of the file that Linux's widening to
+        // 2 MiB folios (`linux::folio_bounds`) leaves pages outside it.
+        let (from, len) = ((3 << 20) + 7, 1 << 20);
+        let inside = from / page..(from + len).div_ceil(page);
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let cached = cached_pages(&file, bytes.len());
+        assert!(cached.iter().all(|&c| c), "the test file was not cached");
+
+        super::super::drop_cached(&file, from as u64, len as u64).unwrap();
+        let cached = cached_pages(&file, bytes.len());
+        let kept: Vec<usize> = inside.clone().filter(|&i| cached[i]).collect();
+        assert!(
+            kept.is_empty(),
+            "pages left: {kept:?} of {inside:?}, {}",
+            where_(dir.path())
+        );
+        assert!(
+            cached[0] && cached[cached.len() - 1],
+            "pages outside dropped"
+        );
+
+        // The read drops the same pages first, and says it did.
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut buf = vec![0; len];
+        let read = read_at_uncached(&file, &mut buf, from as u64).unwrap();
+        assert_eq!(read, (len, true));
+        assert_eq!(buf, bytes[from..from + len]);
+
+        // Past the end it reads what is there, as `read_at` does.
+        let mut buf = vec![0; 3 * page];
+        let end = bytes.len() - page;
+        let (n, past) = read_at_uncached(&file, &mut buf, end as u64).unwrap();
+        assert_eq!(buf[..n], bytes[end..]);
+        assert!(
+            past,
+            "a read that runs past the end was taken from the cache"
+        );
     }
 }

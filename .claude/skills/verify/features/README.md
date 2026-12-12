@@ -47,7 +47,10 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Extract a tar from standard input](./tar-stdin.md) covers `extract -` for every tar format, a run killed mid-file and its rerun, and a ZIP refused.
 - [Pack a folder from the app, interrupted and continued](./gui-pack-resume.md) covers the desktop app's Pack screen removing files, killed mid-run and continued. Built with `launch --gui`.
 - [Free space inside one 7z solid block](./7z-solid-single-block.md) covers a default 7-Zip archive of one LZMA2 block, streamed, killed after the first punched point, resumed.
+- [Go past a damaged file in a RAR](./rar-skip-damaged.md) covers `--skip-damaged` on a RAR 5 file and volume set the helper writes, stopped without the flag, and crashes before and at the damaged file's commit. Built with `launch --features rar`.
+- [Tar hard links made as copies, and a stray part after a split tar](./tar-links-and-stray-part.md) covers the copy a hard link becomes without hard links, next to a file at its part name, and a `.tar.001` set with an unrelated `.005`.
+- [Extract an archive held open](./held-extract.md) covers `session::open_held`: an archive renamed away right after opening, extracted through the open file and kept; a stopped run and an extraction in place refused with nothing touched. Built with `launch --held`.
 
 ## Not mapped yet
 
-In-place extraction of `.tar.gz` and the other compressed tars (`tar-stdin` reads them from a pipe, a different path), RAR (needs `--features rar`), split archives in one folder, `--only`, `--skip-damaged`, `--salvage`, `restore`, `pack --restore` and `--finish`, passwords, and the rest of the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.
+In-place extraction of `.tar.gz` and the other compressed tars (`tar-stdin` reads them from a pipe, a different path), RAR other than `rar-skip-damaged`, split archives in one folder, `--only`, `--skip-damaged` for ZIP and 7z, `--salvage`, `restore`, `pack --restore` and `--finish`, passwords, and the rest of the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.

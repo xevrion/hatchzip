@@ -10,13 +10,15 @@ pub(crate) use super::unix::file_link_count;
 
 pub use super::unix::{
     LINKS_COME_BACK, SYMLINKS, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, file_identity, flush_open, flush_renamed, foreign_owner, is_locked,
-    journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
-    name_problem, names, open_exclusive, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, others_can_read, path_identity, path_len, read_at,
+    create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open, flush_renamed,
+    foreign_owner, hold_exclusive, is_locked, journal_save_orders_renames, link_count, local_parts,
+    local_time, meta_identity, mode_hides, name_problem, names, open_exclusive,
+    open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
+    opened_for_writing, others_can_read, path_identity, path_len, read_at, read_at_uncached,
     read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
-    same_filesystem, set_len_now, set_mode_no_follow, symlink_is_ours, sync_dir, unlock_file,
-    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
+    same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir,
+    unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target,
+    zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -162,15 +164,19 @@ fn xattr_kind(name: &str) -> Option<&'static str> {
 
 /// The name of the file system `dir` is on, and whether it is local.
 fn file_system(dir: &Path) -> Option<(String, bool)> {
-    let f = File::open(dir).ok()?;
+    file_system_of(&File::open(dir).ok()?).ok()
+}
+
+/// The name of the file system `f` is on, and whether it is local.
+fn file_system_of(f: &File) -> io::Result<(String, bool)> {
     // SAFETY: all zeros is a valid `statfs`, which the call fills.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return None;
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: the kernel fills `f_fstypename` with a terminated name.
     let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
-    Some((
+    Ok((
         kind.to_string_lossy().into_owned(),
         st.f_flags & libc::MNT_LOCAL as u32 != 0,
     ))
@@ -258,6 +264,13 @@ pub const SYNC_EACH_FILE: bool = true;
 /// Each file is flushed or staged as it is finished.
 pub const DEFER_FILE_SYNC: bool = false;
 
+/// How many threads write the large files of a unit decoded on one, for
+/// output to `out`, unless the run says; see `crate::writers`. None: no
+/// measured gain here.
+pub fn parallel_writers(_out: &Path) -> Option<usize> {
+    None
+}
+
 /// Whether a file system of this name keeps what fcntl(2) says of
 /// `F_FULLFSYNC`: it "drains the entire queue of the device", so "data that
 /// had been fsync'd on the same device before is guaranteed to be persisted
@@ -339,9 +352,10 @@ pub const NORMALIZES_NAMES: bool = true;
 
 /// Whether `dir` is known to keep apart names that differ only in case. Only
 /// APFS and HFS+ are taken at their word: a network or FUSE volume reports
-/// what its server claims.
+/// what its server claims. A debug build told to apply Android's rules
+/// answers no, as Android does.
 pub fn case_sensitive(dir: &Path) -> bool {
-    dir_case_sensitive(dir) == Some(true)
+    !super::android_rules_forced() && dir_case_sensitive(dir) == Some(true)
 }
 
 /// Whether `dir` is known to ignore case. Unknown volumes answer false.
@@ -428,6 +442,57 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
             _ => return Err(e),
         }
     }
+}
+
+/// Drops the cached pages that hold `len` bytes at `offset`, so the next
+/// read of them goes to the disk (see [`super::read_at_uncached`]). macOS has
+/// no `posix_fadvise`, and `F_NOCACHE` only stops new pages being kept: one
+/// already cached still answers the read. `msync(MS_INVALIDATE)` on a
+/// mapping of the range drops them, without root. `MS_SYNC` writes any page
+/// that is dirty first, so nothing written to the file is lost. Refused,
+/// with `Unsupported`, on a network share, whose server keeps a cache this
+/// does not reach, and on a FUSE mount, whose own process may keep one.
+pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    match file_system_of(file)? {
+        (kind, local) if kind.contains("fuse") || !local => {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        _ => {}
+    }
+    // SAFETY: sysconf has no preconditions.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    let start = offset / page * page;
+    let (Ok(at), Ok(span)) = (
+        libc::off_t::try_from(start),
+        usize::try_from(offset.saturating_add(len) - start),
+    ) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: a fresh read-only mapping nothing else sees, which is only
+    // synced and then unmapped, never read through.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            span,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            at,
+        );
+        if map == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let synced = libc::msync(map, span, libc::MS_SYNC | libc::MS_INVALIDATE);
+        let e = io::Error::last_os_error();
+        libc::munmap(map, span);
+        if synced != 0 {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 /// APFS allocates 4 KiB blocks; 64 KiB leaves a margin for anything coarser.

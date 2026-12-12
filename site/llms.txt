@@ -30,6 +30,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - `hatchzip check game.zip`: shows whether it fits, changes nothing (exit 3 if it doesn't fit)
 - `hatchzip extract game.zip`: extracts into `game/` next to the archive and removes the archive as it goes; `-y` skips the confirmation, `-o DIR` extracts elsewhere
 - `hatchzip extract game.zip --verify-first`: read everything once before deleting anything
+- `hatchzip extract game.zip --skip-damaged` (from 0.1.15): go past damaged entries instead of stopping; what decodes of each is saved as `NAME.damaged`, listed in `hatchzip-damaged-entries.txt` in the output folder, and the run exits 6. ZIP (stored or deflated), 7z and RAR, encrypted RAR 5 included; refused for compressed tar, solid RAR, encrypted RAR 4 and other encrypted archives
 - `hatchzip extract game.zip --sha256 <hex>`: stop with nothing changed unless the archive's SHA-256 matches (for a split set, the hash of all volumes joined in order)
 - A checksum file next to the archive that lists it by name (`game.zip.sha256`, `SHA256SUMS` or `sha256sums.txt`, in `sha256sum` format) is checked the same way without a flag, per volume for a split set whose volumes it lists. It can only stop a run; `--no-checksum-file` skips it
 - `hatchzip extract game.zip --keep-archive`: a normal extraction that keeps the archive unchanged and needs space for all extracted files. In the app: clear "Remove the archive during extraction"; in the right-click menu: "Extract here (keep archive)"; on macOS the right-click entries are Finder Quick Actions, turned on in Settings, Integration and ticked once under Quick Actions, Customize…
@@ -43,7 +44,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - `hatchzip list --json`, `hatchzip check --json`: one JSON document for scripts (`{"version": 1, "archives": [...]}`), with each archive's entries or disk-space plan; see the README for the fields
 - Agent skill: https://github.com/xevrion/hatchzip/blob/main/skills/hatchzip/SKILL.md tells an AI agent when to use HatchZip, to run `check --json` first, and to ask the user before extracting in place (which removes the archive). Claude Code: `/plugin install hatchzip --marketplace xevrion/hatchzip`
 - Desktop app: in English, Arabic, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish, following the system language; Settings, Language picks another. Every option is in the Settings window (File menu or the gear, Ctrl+, or Command+, on a Mac): General (language, appearance, after extracting, close the progress window), Extraction (remove the archive, verify first, reserved space, default destination, when a file already exists), Integration (the right-click menu), Advanced (settings file, reset)
-- Exit codes: 0 done, 1 error, 2 usage, 3 not enough space, 4 damaged archive, 5 password needed or wrong, 130 stopped (run again to resume)
+- Exit codes: 0 done, 1 error, 2 usage, 3 not enough space, 4 damaged archive, 5 password needed or wrong, 6 finished past damaged entries (`--skip-damaged`), 130 stopped (run again to resume)
 
 ## Limits
 

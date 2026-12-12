@@ -61,6 +61,14 @@ Results are written to `android/probe/results/<model>-<android version>.jsonl` (
 
 By default the probe writes one 64 MB file and 2,000 small files per location and deletes them again; `--large-mb` and `--small-files` change that. It refuses to use the full sizes when the phone has too little free space.
 
+### Flush speed only
+
+```sh
+android/probe/run.sh --flush
+```
+
+No taps: it runs the flush bench over `adb shell`, then starts the app, which runs it again in its `Download/` folder and its private folder. Keep the phone unlocked with the app open; it takes several minutes and writes at most about 200 MB at a time, removed again. It ends with a block of result lines to copy into the pull request or [#117](https://github.com/xevrion/hatchzip/issues/117); every line is in `android/probe/results/<model>-<android version>-flush.jsonl`. With the app already installed and no computer at hand, open it, tap **6. Flush speed**, wait for `flush_bench_done`, and use **Copy log** or **Share log**.
+
 The command can be used on its own: `adb shell /data/local/tmp/hatchzip-probe help`.
 
 ## What it leaves alone
@@ -101,6 +109,21 @@ Folder checks (suite `dir`):
 | `delete_file`, `rmdir`, `cleanup` | Can everything be removed again? | Whether a failed run can clean up after itself. |
 
 Speed (suite `bench`): `small_files_fsync` and `small_files_no_fsync` time N small files with and without a flush per file, the case where flushing through FUSE costs most.
+
+Flush speed (suite `flush`, command `flush-bench`, `run.sh --flush`): the same files made durable six ways, to decide how the engine flushes and writes output on Android (`DEFER_FILE_SYNC` and the writer threads, [docs/android.md](../../docs/android.md#flushes-on-fuse)). Each runs on 2,000 files of 100 bytes (`small_*`) and on 200 files of 1 MiB (`large_*`):
+
+| Mode | What it does |
+|---|---|
+| `each` | Write a file, flush it, close it, then the next. What the engine does on Android now. |
+| `deferred` | Write and close every file, then reopen each by name and flush it, as `DEFER_FILE_SYNC` does at the end of a batch. |
+| `parallel` | As `deferred`, with the flushes spread over 4 threads (`--threads`). |
+| `parallel_each` | 4 threads, each writing and flushing its share one file at a time, like the engine's worker threads. |
+| `parallel_each_wide` | The same on 8 threads (`--wide`), as the engine's worker threads write a batch on a phone with 8 cores. Against `each`, whether many threads are slower than one for small files on FUSE. |
+| `end` | No flush per file, one `syncfs` at the end. Not durable through FUSE; the floor for the others. |
+
+Every mode ends with one flush of the folder. A line gives `files_per_s`, `ms`, `write_ms` (including per-file flushes in the `*each` modes) and `flush_ms`; the `summary` line has `files_per_s` for every mode on one line.
+
+Then one file of 64 MiB (`--one-size`, 0 leaves it out) is written in 1 MiB chunks and flushed once, two ways: `one_serial`, the chunks one after another on one thread, and `one_parallel`, each chunk written at its offset (`pwrite`) by one of 4 threads (`--threads`), thread `t` taking every 4th chunk. Their lines give `mb_per_s`, `write_ms` and `flush_ms`, and the `summary` line `one_serial_mb_per_s` and `one_parallel_mb_per_s`. This decides whether the engine should split a single large file between its writer threads. It runs as the shell user (`adb-shell` in shared storage, `adb-tmp` without FUSE) and in the app (`app-download`, `app-private`).
 
 App checks (suite `java`):
 

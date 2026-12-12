@@ -1148,6 +1148,98 @@ fn a_file_at_a_pending_links_part_name_is_refused() {
     assert_eq!(fs::read(&archive).unwrap(), before, "the archive changed");
 }
 
+/// A hard link that falls back to a copy, as on FAT32 and exFAT, writes it
+/// under `<name>.hatchzip-part`. A file that appears at that name after the
+/// run started, such as one another extraction into the same folder is
+/// writing, is that run's: it is left as it was and the link waits.
+#[test]
+fn a_link_copy_leaves_a_part_file_it_did_not_create() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let part = out.join("h.hatchzip-part");
+    fs::write(&part, b"bytes only the other run has").unwrap();
+
+    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
+    let run = extract(&archive, &out, &copy);
+    let stderr = String::from_utf8_lossy(&run.stderr).replace('\\', "/");
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("h.hatchzip-part is in the way"), "{stderr}");
+    assert_eq!(fs::read(&part).unwrap(), b"bytes only the other run has");
+    assert!(!out.join("h").exists());
+
+    // Once that file is gone, the same command makes the copy.
+    let kept = tmp.path().join("kept");
+    fs::rename(&part, &kept).unwrap();
+    assert_ok(&extract(&archive, &out, &copy));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!part.exists());
+    assert_eq!(fs::read(&kept).unwrap(), b"bytes only the other run has");
+}
+
+/// A run that stopped partway through the copy leaves the start of the
+/// target under the part name. That is the run's own, and the next run
+/// replaces it with a whole copy instead of stopping for good.
+#[test]
+fn an_unfinished_link_copy_is_made_again() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let part = out.join("h.hatchzip-part");
+    for written in [0, 70_000, linked_bytes().len()] {
+        fs::write(&part, &linked_bytes()[..written]).unwrap();
+        let copy = [
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_FAIL_LINK_FLUSH", "1"),
+        ];
+        // The flush knob stops the run after the copy, so each leftover
+        // is met by a run that has links still to make.
+        let run = extract(&archive, &out, &copy);
+        assert!(!run.status.success(), "{run:?}");
+        assert!(
+            !part.exists(),
+            "the leftover of {written} bytes was not taken"
+        );
+        assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+        fs::remove_file(out.join("h")).unwrap();
+    }
+    fs::write(&part, &linked_bytes()[..70_000]).unwrap();
+    assert_ok(&extract(&archive, &out, &[("HATCHZIP_NO_HARD_LINKS", "1")]));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!part.exists());
+    assert!(!archive.exists());
+}
+
+fn linked_bytes() -> Vec<u8> {
+    (0..200_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+/// A tar with `h` a hard link to `a.bin`, extracted until a crash after the
+/// first commit, so links are still to make.
+fn crashed_before_links(dir: &Path) -> (PathBuf, PathBuf) {
+    let data = linked_bytes();
+    let archive = write(
+        dir,
+        "links.tar",
+        tar_bytes(&[
+            Tar::File("a.bin", &data),
+            Tar::File("b.txt", b"b\n"),
+            Tar::HardLink("h", "a.bin"),
+        ]),
+    );
+    let out = dir.join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success(), "{crashed:?}");
+    assert!(side_files(&archive)[0].exists());
+    (archive, out)
+}
+
 /// One name past 255 bytes, counting the `.hatchzip-part` it is written
 /// under first, can't be created anywhere.
 #[test]
@@ -1401,6 +1493,44 @@ fn android_refuses_names_its_storage_cannot_create() {
         let bytes = tar_bytes(&[Tar::File(name, b"x\n")]);
         let archive = write(tmp.path(), "names.tar", bytes);
         assert_refused_as_on_android(&archive, "cannot be created at this location");
+    }
+}
+
+/// Samsung's `Download` folder makes one file of `Makefile` and `makefile`,
+/// so Android counts every folder as one that may, and refuses the pair as
+/// the desktop does on a folder not known to keep them apart. Without the
+/// Android rules, Linux CI's ext4 keeps them apart and extracts both.
+#[cfg(unix)]
+#[test]
+fn android_refuses_names_differing_only_in_case() {
+    for (name, build) in case_builders() {
+        if !matches!(name, "zip" | "tar") {
+            continue;
+        }
+        eprintln!("{name}");
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &case_files());
+        assert_refused_as_on_android(&archive, "is not known to keep such names apart");
+    }
+}
+
+/// The Android rules refuse only the pair: an archive without one extracts
+/// under them byte for byte.
+#[cfg(unix)]
+#[test]
+fn android_extracts_names_that_do_not_differ_only_in_case() {
+    let mut files = case_files();
+    files.remove("game/makefile");
+    for build in [
+        |d: &Path, f: &Files| zip_of(d, "plain.zip", f),
+        |d: &Path, f: &Files| tar_of(d, "plain.tar", f),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[("HATCHZIP_ANDROID_RULES", "1")]));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
     }
 }
 

@@ -1,6 +1,6 @@
 //! ZIP compresses every entry on its own, so each entry is a unit.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -69,6 +69,18 @@ where
     }
 }
 
+/// The zip crate reads the central directory in small, consecutive pieces.
+/// Drop the buffer before checking local headers: those seeks can skip
+/// entire files, and filling a window at each one would read their data.
+fn open_index<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<ZipArchive<R>> {
+    let zip = open_archive(|| BufReader::with_capacity(64 * 1024, make()))?;
+    let meta = zip.metadata();
+    let reader = zip.into_inner().into_inner();
+    // Safety: this is the very reader the metadata was parsed from. The
+    // zip crate seeks to each local header before reading it.
+    Ok(unsafe { ZipArchive::unsafe_new_with_metadata(reader, meta) })
+}
+
 /// `names` is how names that are not UTF-8 are read: detected when `None`.
 pub fn open(
     storage: &Arc<Storage>,
@@ -80,7 +92,11 @@ pub fn open(
         refuse_lone_segment(storage)?;
     }
     let resuming = tail.clone();
-    let mut zip = open_archive(move || storage.reader(tail.clone()))?;
+    let mut zip = if tail.is_none() && storage.parts().len() == 1 {
+        open_index(|| storage.reader(None))?
+    } else {
+        open_archive(move || storage.reader(tail.clone()))?
+    };
     let (tail_start, refusal) = match resuming {
         Some(t) => (t.start, None),
         None => {
@@ -465,8 +481,6 @@ fn right_password<R: Read + Seek>(
 /// one file has only that one, and a split ZIP's records reach the crate
 /// rewritten to it (see [`open_split`]).
 fn check_records(reader: Reader, dir_start: u64) -> Result<()> {
-    use std::io::BufReader;
-
     let mut r = BufReader::with_capacity(1 << 20, reader);
     r.seek(SeekFrom::Start(dir_start))?;
     let mut seen = std::collections::HashSet::new();
@@ -1608,12 +1622,14 @@ mod tests {
     struct CountingReader<R> {
         inner: R,
         read: Arc<AtomicUsize>,
+        calls: usize,
     }
 
     impl<R: Read> Read for CountingReader<R> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             let n = self.inner.read(buf)?;
             self.read.fetch_add(n, Ordering::Relaxed);
+            self.calls += 1;
             Ok(n)
         }
     }
@@ -1788,13 +1804,33 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_index_batches_reads_across_entries() {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..1024 {
+            w.start_file(format!("file-{i}"), SimpleFileOptions::default())
+                .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        let zip = open_index(|| CountingReader {
+            inner: Cursor::new(&bytes),
+            read: Arc::default(),
+            calls: 0,
+        })
+        .unwrap();
+        let entries = zip.len();
+        let calls = zip.into_inner().calls;
+        assert!(calls < entries, "{calls} reads for {entries} entries");
+    }
+
+    #[test]
     fn opening_a_zip_does_not_read_the_entry_data() {
         const LEN: usize = 1 << 20;
         let bytes = stored_zip(LEN);
         let read = Arc::new(AtomicUsize::new(0));
-        let mut zip = open_archive(|| CountingReader {
+        let mut zip = open_index(|| CountingReader {
             inner: Cursor::new(bytes.clone()),
             read: read.clone(),
+            calls: 0,
         })
         .unwrap();
 
@@ -1803,6 +1839,9 @@ mod tests {
             at_open < LEN / 2,
             "opening read {at_open} bytes for a {LEN} byte entry"
         );
+        assert!(!zip.has_overlapping_entries().unwrap());
+        let local = read.load(Ordering::Relaxed) - at_open;
+        assert!(local < 512, "checking a local header read {local} bytes");
 
         let mut out = Vec::new();
         zip.by_index(0).unwrap().read_to_end(&mut out).unwrap();
@@ -1814,9 +1853,10 @@ mod tests {
         let mut bytes = vec![0x90; 8192];
         bytes.extend(stored_zip(4096));
         let read = Arc::new(AtomicUsize::new(0));
-        let mut zip = open_archive(|| CountingReader {
+        let mut zip = open_index(|| CountingReader {
             inner: Cursor::new(bytes.clone()),
             read: read.clone(),
+            calls: 0,
         })
         .unwrap();
 

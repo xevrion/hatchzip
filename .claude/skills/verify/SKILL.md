@@ -26,6 +26,7 @@ export CARGO_TARGET_DIR=<scratch dir outside the repo>/hz-target   # keeps targe
 - The machine is often heavily loaded. `-j2` is the default and stays. Do not build the GUI crate just to verify engine work.
 - Teardown: see Cleanup. `launch --dry-run` shows the command and paths without building.
 - The desktop app: `launch --gui` builds `crates/gui/examples/pack_drive.rs` instead, which runs the real main window on Slint's testing backend, so no window opens. The `gui-*` features drive it; the CLI binary is not needed for them.
+- An archive handed over open: `launch --held` builds `crates/core/examples/held_drive.rs`, which the `held-*` features drive in place of the CLI.
 
 ## Doctor
 
@@ -53,9 +54,12 @@ Features (recipes in `features/`, index in `features/README.md`):
 | `resume-after-crash` | Process aborted after the journal write, same command resumes, output identical |
 | `pack-remove-sources` | `pack --remove-sources` removes the folder's files only after they are in a ZIP that independent readers accept |
 | `split-across-dirs` | `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive (a disk image on macOS) are extracted, every part freed on its own drive, the space check counts only the destination's drive; a crash resumes; a missing part leaves every part untouched |
-| `tar-stdin` | `cat a.tar.gz \| hatchzip extract -` (and .tar, .tar.bz2, .tar.xz, .tar.zst) output identical; a run killed mid-file is rerun and touches no file that was there; a piped ZIP is refused with nothing written |
+| `tar-stdin` | `cat a.tar.gz \| hatchzip extract -` (and .tar, .tar.bz2, .tar.xz, .tar.zst) output identical; a run killed mid-file is rerun and touches no file that was there; a piped ZIP is refused with nothing written; a long-name or pax record over 1 MiB is refused before it is read, with a small peak RSS |
 | `gui-pack-resume` | The desktop app's Pack screen, removing files: killed after a batch is journaled, opened again, continued into a ZIP that `unzip -t` reads with every byte matching. Needs `launch --gui` |
+| `rar-skip-damaged` | `--skip-damaged` on a RAR 5 file and volume set the helper writes: the damaged file saved as `.damaged` and listed, the rest byte for byte, exit 6, a stopped run continued with the flag, and crashes before and at the damaged file's commit resumed. Needs `launch --features rar` |
 | `7z-solid-single-block` | A default `7zz -mmt4` archive of one LZMA2 block is streamed: killed after the first punched point, the journal, the freed space and the untouched rest are checked, then the same command resumes and every byte is compared |
+| `tar-links-and-stray-part` | A tar hard link made as a copy (`HATCHZIP_NO_HARD_LINKS=1`, the FAT32 and exFAT path) leaves a file already at its `.hatchzip-part` name as it was and stops; replaces an unfinished copy there and makes the link once that file is moved; a `.tar.001` set with an unrelated `.005` is refused untouched, then extracted without it |
+| `held-extract` | An archive opened, renamed away at once and extracted through the open file (`session::open_held`, as Android does), kept byte for byte; a run killed mid-way refused when run again with nothing touched and a decoy at the old name; in place refused. Needs `launch --held` |
 
 What every drive does: creates `<scratch>/runs/<feature>-<stamp>-<pid>/` (marker file inside), generates a deterministic source tree (text, random bytes, zeros, an empty file, nested folders, 16 files, about 3.5 MB) and an archive from it, runs the real binary on that archive, compares every output file with its source using `filecmp` (not hashes alone), and checks the archive and its `.hatchzip*` progress files are gone. Runs set `HATCHZIP_STATE_DIR` into the run dir so your real profile record is never touched.
 
@@ -107,7 +111,7 @@ Run the narrowest tests that cover the change, always with `-p <crate>` and `-j2
 | Change area | Run |
 |---|---|
 | `crates/core/src/archive/{zip,sevenz,tar,targz,...}.rs`, a format | `cargo test -p hatchzip-core -j2 archive::`, then `cargo test -p hatchzip -j2 --test formats` (and `--test targz`, `--test tarxz`, `--test tarbz2`, `--test tarzst` for those formats, `--test sevenz_stream` for `sevenz.rs`, `sevenz_walk.rs` and `lzma2.rs`). Then `drive` the matching feature. |
-| `engine.rs`, `journal.rs`, `session.rs`, `restore.rs`, `archive/storage.rs` (crash safety) | `cargo test -p hatchzip -j2 --test extract` (must keep `resumes_after_a_crash_at_any_point` passing), `--test streaming`, `--test restore`, `--test journal`, `--test keep`. Then `drive resume-after-crash`. A new step needs a new crash point. |
+| `engine.rs`, `journal.rs`, `session.rs`, `restore.rs`, `archive/storage.rs` (crash safety) | `cargo test -p hatchzip -j2 --test extract` (must keep `resumes_after_a_crash_at_any_point` passing), `--test streaming`, `--test restore`, `--test journal`, `--test keep`, and `cargo test -p hatchzip-core -j2 --test held` for an archive handed over open. Then `drive resume-after-crash`, and `drive held-extract` after `launch --held`. A new step needs a new crash point. |
 | `crates/core/src/pack/` (including `remove.rs`) | `cargo test -p hatchzip -j2 --test pack --test pack_remove`. Then `drive pack-remove-sources`. |
 | `crates/core/src/stream.rs` (`extract -`) | `cargo test -p hatchzip-core -j2 stream::`, then `cargo test -p hatchzip -j2 --test stdin`. Then `drive tar-stdin`. |
 | `crates/core/src/platform/` | `cargo test -p hatchzip-core -j2 platform::` on this OS only. The other OSes are CI's. No `cfg(target_os)` outside this folder. |

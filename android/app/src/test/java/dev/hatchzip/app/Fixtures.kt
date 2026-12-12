@@ -1,0 +1,69 @@
+package dev.hatchzip.app
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import dev.hatchzip.app.engine.FakeEngine
+
+/** Descriptors as numbers with sizes; remembers which were closed. */
+class TestDescriptors : FakeEngine.Descriptors {
+    val sizes = mutableMapOf<Int, Long>()
+    val closed = mutableListOf<Int>()
+
+    override fun size(fd: Int): Long = sizes.getValue(fd)
+
+    override fun close(fd: Int) {
+        closed += fd
+    }
+}
+
+class TestGrants(vararg held: String) : Grants {
+    val held = held.toMutableSet()
+
+    override fun release(uri: String, modes: Int) {
+        if (modes != 0) held -= uri
+    }
+
+    override fun keepOnly(uris: Set<String>) {
+        held.retainAll(uris)
+    }
+}
+
+/** Opens documents as numbered descriptors; a grant taken is added to [grants]. */
+class TestDocumentOpener(private val grants: TestGrants, private val descriptors: TestDescriptors) : DocumentOpener {
+    private var nextFd = 100
+    val discarded = mutableListOf<PickedArchive>()
+
+    override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+        val fd = nextFd++
+        descriptors.sizes[fd] = 100 * MB
+        val taken = if (takeGrant && uri !in grants.held) GRANT_READ_WRITE else 0
+        if (takeGrant) grants.held += uri
+        return PickedArchive(fd, uri, uri.substringAfterLast('/'), continuing, taken)
+    }
+
+    override fun discard(picked: PickedArchive) {
+        discarded += picked
+        descriptors.close(picked.fd)
+        grants.release(picked.uri, picked.grantModesTaken)
+    }
+}
+
+var created = 0
+
+/**
+ * Creates a view model inside this store, so clearing the store runs its
+ * onCleared. Each gets its own key: a test may hold two of one class.
+ */
+inline fun <reified T : ViewModel> ViewModelStore.create(crossinline make: () -> T): T =
+    ViewModelProvider(
+        this,
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <V : ViewModel> create(modelClass: Class<V>): V = make() as V
+        },
+    )["vm-${created++}", T::class.java]
+
+const val MB = 1_000_000L
+const val GB = 1_000 * MB
+const val PARENT = "/storage/emulated/0/Download/HatchZip"

@@ -121,6 +121,8 @@ The output goes to `Download/HatchZip/<archive name>/`, created by path. Keeping
 
 The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, never a hard-coded `/sdcard`.
 
+The app chooses the folder (`OutputFolder.kt`) and passes it to the engine's `plan` and `start`, which check it as `session` checks a folder the desktop was given. An unfinished run's folder counts as taken for other archives even before it exists, compared without case.
+
 To be confirmed on a phone in milestone 1: whether files created by path show up in other apps without a `MediaScannerConnection.scanFile`.
 
 ### Deleting the emptied archive
@@ -221,6 +223,7 @@ The probe showed about 3 ms per small file on shared storage on the S25 with or 
 - `platform::android::SYNC_EACH_FILE` stays true: `syncfs` does not reach the disk through FUSE.
 - Files are flushed at the end of each batch rather than as each is written (`DEFER_FILE_SYNC`, as on Windows), so the engine's worker threads overlap FUSE round trips. Whether FUSE serves them in parallel is measured on both phones before this is turned on.
 - Each output folder is flushed once per batch, not once per file.
+- Files of 1 MiB or more that one decoder hands over in turn (a solid 7z block) are written by 4 threads, each creating, writing, flushing and naming its own files, when the output is on the primary shared storage (`/storage/emulated`, FUSE; SD cards and USB drives were not measured) ([Several writers](how-it-works.md#several-writers)). The flush bench measured four threads at 325 files of 1 MiB a second against 168 on one on the OnePlus 15, and 472 against 210 on the S25; with 100 byte files four threads were slower on both, so smaller files stay on the decoder's thread. Compressed tar, streamed the whole way, does not use them yet.
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
 - Batches keep the engine's limits (512 units or 2 GiB).
 
@@ -258,7 +261,7 @@ Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZI
 ### Signing and distribution
 
 - Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.
-- The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: CI builds the unsigned release APK, the maintainer signs it with `apksigner` offline, and the signed APK and its checksum are attached to the release.
+- The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: `android-release.yml` builds the release APK unsigned, the maintainer signs it with `apksigner` offline, and attaches the signed APK and its checksum to the release. The only key CI may hold is the Play upload key, in the `android-signing` environment that only `v*` tags can use; with it CI signs the AAB. Pull requests sign both files with a throwaway key made in the job. The tag build is off until the app runs the real engine. [packaging/play/signing.md](../packaging/play/signing.md) has the steps.
 - **Google Play** later: Play App Signing with an upload key. The app needs no restricted permission, so no All files access review. The `dataSync` foreground service needs a declaration in the Play Console, and the Data safety form states that no data is collected.
 - **F-Droid** later: without RAR the app has no non-free dependency. The build is made reproducible, so F-Droid rebuilds it, checks it matches the maintainer-signed APK, and ships that signature. The GitHub and F-Droid APKs then carry the same signature and update each other. The Play build is signed by Play App Signing, so moving between it and the others still needs an uninstall.
 
@@ -305,7 +308,7 @@ Phones for milestone 1: the maintainer's phone, and the OnePlus 15 and Samsung S
 The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/app/verify/`. Same rules: it only works on archives it generates, every subcommand prints one JSON object, and evidence goes to `.verify-artifacts/`. It drives a phone or emulator over `adb`:
 
 1. **generate**: makes ZIP, 7z (default and `-ms=<size>`) and tar archives on the host from random files, with the same generators as `hatchzip-ctl`, and pushes them to `Download/hatchzip-verify/`.
-2. **open**: hands the archive to the debug build through the real SAF path. The intended route is an `ACTION_VIEW` intent with a `content://` URI for the pushed file and the grant flags; if the shell user cannot grant one on a given Android version, the driver picks the file in the system picker through UiAutomator instead. The driver pull request establishes which works on API 30, API 36 and the test phones.
+2. **open**: hands the archive to the debug build through the real SAF path: the driver picks the file in the system picker through UiAutomator (the instrumented `WalkTest`). On the API 30 and API 36 emulators (`GrantRoutesTest`, run by `android.yml`), the shell cannot hand the app a grant on a shared file: `am start` with the grant flags fails with "UID 2000 does not have permission", and the same through `su 0` is refused by the system ("cannot issue a Uri permission grant"). A documents provider in the test APK can grant its own private files, which is no use for archives in `Download`. The picker returns a `com.android.providers.downloads.documents` URI when the file is reached through Downloads. Not yet checked on the test phones.
 3. **extract**: confirms the Check screen and starts the run.
 4. **kill**: kills the app process mid-run, either at a random time or at a chosen point through the engine's crash knobs (`HATCHZIP_CRASH_AT`, `HATCHZIP_CRASH_AFTER`), which the debug build passes to the engine from an intent extra.
 5. **resume**: starts the app, taps "Continue", repeats kill and resume a given number of times.

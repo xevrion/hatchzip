@@ -44,9 +44,12 @@ jobs:
       # on X11, a virtual X server to open windows on, and fonts
       # for Hindi (Devanagari, in fonts-noto-core) and Simplified Chinese
       # (fonts-noto-cjk), which the runner image lacks. macOS and Windows
-      # ship fonts for both.
+      # ship fonts for both. The runner's Microsoft package source answers
+      # 403 at times, which fails `apt-get update`, and nothing here comes
+      # from it.
       - if: runner.os == 'Linux'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-0 xvfb fonts-noto-core fonts-noto-cjk
           fc-list :lang=hi family | sort -u | head -5

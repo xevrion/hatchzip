@@ -5,6 +5,8 @@
 #   ./run.sh                  first run: command checks, then the app
 #   ./run.sh --after-reboot   run again after restarting the phone, and
 #                             compare with the first run
+#   ./run.sh --flush          only time ways to flush many files (no taps,
+#                             several minutes)
 #   ./run.sh --clean          remove everything the probe left on the phone
 #
 # Nothing is built here. The probe comes from the latest successful run of
@@ -29,7 +31,7 @@ download=1
 branch=
 
 usage() {
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     cat <<EOF
 
 Options:
@@ -44,6 +46,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --after-reboot) mode=after ;;
         --clean) mode=clean ;;
+        --flush) mode=flush ;;
         --large-mb) large=${2:?--large-mb needs a number}; shift ;;
         --small-files) small=${2:?--small-files needs a number}; shift ;;
         --branch) branch=${2:?--branch needs a name}; shift ;;
@@ -142,7 +145,9 @@ release=$(prop ro.build.version.release)
 name=$(printf '%s-%s' "$model" "$release" | tr ' /' '--' | tr -cd 'A-Za-z0-9._-')
 mkdir -p "$here/results"
 first="$here/results/$name.jsonl"
-if [ "$mode" = after ]; then
+if [ "$mode" = flush ]; then
+    results="$here/results/$name-flush.jsonl"
+elif [ "$mode" = after ]; then
     results="$here/results/$name-after-reboot.jsonl"
     if [ ! -f "$first" ]; then
         echo "No first run for this phone ($first). Run without --after-reboot first." >&2
@@ -196,6 +201,49 @@ until adb shell "echo ready > $ready && rm $ready" >/dev/null 2>&1; do
     sleep 2
     waited=$((waited + 2))
 done
+
+if [ "$mode" = flush ]; then
+    # The same files flushed six ways, and one large file written by one
+    # thread and by several, as the shell user and then as the app, in
+    # shared storage (FUSE) and next to it without FUSE.
+    run_probe flush-bench --dir "$shared" --label adb-shell
+    run_probe flush-bench --dir "$plain" --label adb-tmp
+
+    echo
+    echo "== The probe app (no taps needed) =="
+    # Builds are signed with a key of their own, so an older copy has to go.
+    if ! adb install -r "$art/hatchzip-probe.apk" >/dev/null 2>&1; then
+        adb uninstall "$package" >/dev/null 2>&1 || true
+        adb install "$art/hatchzip-probe.apk" >/dev/null
+    fi
+    since="$(adb shell date +%s | tr -d '\r').000"
+    adb shell am force-stop "$package"
+    adb shell am start -n "$package/.MainActivity" --ez auto_flush true >/dev/null
+    echo "Running in the app. Keep the phone unlocked with the app open."
+    waited=0
+    until adb logcat -d -v raw -s "$tag:I" -T "$since" | grep -q '"check":"auto_done"'; do
+        if [ "$waited" -ge 1800 ]; then
+            echo "The app did not finish within 30 minutes. Use \"Share log\" in the app instead." >&2
+            break
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    adb logcat -d -v raw -s "$tag:I" -T "$since" | tr -d '\r' | grep '^{' >>"$results" || true
+    run_probe clean --dir "$app_folder" --keep-marker --label adb-sweep >/dev/null
+
+    echo
+    echo "== Flush speed: files per second, and MB per second for one large file (copy from here) =="
+    echo '```'
+    grep '"suite":"env","check":"device"' "$results" | head -n 1
+    grep '"suite":"flush","check":"summary"' "$results"
+    grep '"suite":"flush"' "$results" | grep '"ok":false' || true
+    echo '```'
+    echo
+    echo "Every line: $results"
+    echo "Post the block above (or the whole file) on the pull request or #117."
+    exit 0
+fi
 
 # Shared storage goes through Android's FUSE layer; /data/local/tmp is the
 # plain filesystem under it, as a baseline.

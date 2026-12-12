@@ -658,32 +658,831 @@ fn rar4_volumes_made_by_rar() {
     extracts(|d| copy_set("rar4", d), &sample());
 }
 
-/// Saving damaged entries is not available for RAR: the flag is refused
-/// with every volume as it was, and without it the set extracts as always.
+// -- Damaged data (--skip-damaged) ---------------------------------------------
+
+/// What `extract --skip-damaged` exits with once it went past damage.
+const SKIPPED: i32 = 6;
+
+/// The list such a run leaves in the output folder.
+const LIST: &str = "hatchzip-damaged-entries.txt";
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace('\\', "/")
+}
+
+fn skip_with(archive: &Path, out: &Path, more: &[&str], env: &[(&str, &str)]) -> Output {
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+    args.push("--skip-damaged");
+    args.extend(more);
+    hatchzip(&args, env)
+}
+
+/// Flips one byte `after` bytes past the first time `name` appears in the
+/// volume `vol`: in a file's data, for the offsets the tests use.
+fn damage_after_name(vol: &Path, name: &[u8], after: usize) -> usize {
+    let mut bytes = fs::read(vol).unwrap();
+    let at = bytes
+        .windows(name.len())
+        .position(|w| w == name)
+        .unwrap_or_else(|| panic!("{} does not name the file", vol.display()))
+        + name.len()
+        + after;
+    bytes[at] ^= 0x55;
+    fs::write(vol, bytes).unwrap();
+    at
+}
+
+/// Flips the byte `at` of `data` where it is stored in `dir`'s volumes,
+/// which hold it as it is. Returns the data as it now reads.
+fn damage_stored(dir: &Path, data: &[u8], at: usize) -> Vec<u8> {
+    // Long enough to be found once only.
+    let probe = &data[at..at + 64];
+    let mut hits = 0;
+    for v in volumes(dir) {
+        let path = dir.join(v);
+        let mut bytes = fs::read(&path).unwrap();
+        if let Some(i) = bytes.windows(probe.len()).position(|w| w == probe) {
+            bytes[i] ^= 0x55;
+            fs::write(&path, bytes).unwrap();
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 1, "the stored data was not found once");
+    let mut damaged = data.to_vec();
+    damaged[at] ^= 0x55;
+    damaged
+}
+
+/// A finished run past damage: exit 6, every file of `files` but `damaged`
+/// byte for byte, `damaged` only under its `.damaged` name and listed, and
+/// every volume gone. `saved` is what the `.damaged` file must hold, where
+/// the test knows it.
+fn assert_skipped(
+    run: &Output,
+    archive: &Path,
+    out: &Path,
+    files: &Files,
+    damaged: &str,
+    saved: Option<&[u8]>,
+) {
+    let said = text(run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(
+        said.contains("1 entry is damaged in the archive")
+            && said.contains(&format!("{damaged}: ")),
+        "{said}"
+    );
+    let kept = out.join(format!("{damaged}.damaged"));
+    assert!(
+        !out.join(damaged).exists(),
+        "{damaged} is there under its own name"
+    );
+    let got = fs::read(&kept).unwrap_or_else(|e| panic!("{}: {e}", kept.display()));
+    assert!(!got.is_empty());
+    if let Some(saved) = saved {
+        assert!(got == saved, "{damaged}.damaged holds other bytes");
+    }
+    let list = fs::read_to_string(out.join(LIST))
+        .unwrap()
+        .replace('\\', "/");
+    assert!(list.contains(&format!("\n{damaged}: ")), "{list}");
+    assert_eq!(list.lines().skip(4).count(), 1, "{list}");
+    let mut rest = files.clone();
+    rest.remove(damaged);
+    for (name, data) in &rest {
+        let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(got == *data, "{name} differs from the archive");
+    }
+    let mut expected: Vec<String> = rest.keys().cloned().collect();
+    expected.extend([format!("{damaged}.damaged"), LIST.to_string()]);
+    expected.sort();
+    assert_eq!(
+        files_under(out, out),
+        expected,
+        "what is in the output folder"
+    );
+    assert_consumed(archive);
+    assert!(
+        volumes(archive.parent().unwrap()).is_empty(),
+        "no volume should be left"
+    );
+}
+
+/// Every file under `dir`, relative to `out`, with `/` separators, sorted.
+fn files_under(dir: &Path, out: &Path) -> Vec<String> {
+    let mut all = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            all.extend(files_under(&p, out));
+        } else {
+            all.push(
+                p.strip_prefix(out)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    all.sort();
+    all
+}
+
+/// Makes an archive in the folder it is given and returns its first volume.
+type Build<'a> = dyn Fn(&Path) -> PathBuf + 'a;
+
+/// A RAR 5 set made by RAR with a byte flipped in `name`, `after` bytes
+/// past its name in the volume `vol`.
+fn damaged_set(set: &str, vol: &str, name: &str, after: usize) -> impl Fn(&Path) -> PathBuf {
+    let (set, vol, name) = (set.to_string(), vol.to_string(), name.to_string());
+    move |d: &Path| {
+        let first = copy_set(&set, d);
+        damage_after_name(&d.join(&vol), name.as_bytes(), after);
+        first
+    }
+}
+
+/// Compressed files of a set made by RAR, one within a volume and one that
+/// spans four: with the flag each is saved as `.damaged`, listed, its
+/// volumes freed like the rest, every other file comes out byte for byte,
+/// and the run exits 6. Without it, damage stops the run with the file
+/// still in the archive.
 #[test]
-fn skip_damaged_is_refused_for_rar() {
+fn a_damaged_file_in_a_rar_set_is_saved_and_the_rest_come_out() {
+    for (vol, name) in [
+        ("set.part1.rar", "game/d.pak"),
+        ("set.part3.rar", "game/c.pak"),
+    ] {
+        let build = damaged_set("rar5", vol, name, 500);
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let out = tmp.path().join("out");
+
+        let stopped = extract_with(&archive, &out, None);
+        let said = text(&stopped);
+        assert_eq!(stopped.status.code(), Some(1), "{said}");
+        assert!(
+            said.contains(name) && said.contains("--skip-damaged"),
+            "{said}"
+        );
+        assert!(!out.join(name).exists());
+        assert!(!volumes(tmp.path()).is_empty());
+
+        let run = skip_with(&archive, &out, &[], &[]);
+        assert_skipped(&run, &archive, &out, &sample(), name, None);
+    }
+}
+
+/// The archive offset of the byte `after` bytes past the first time `name`
+/// appears in the volume `vol` of the set in `dir`, whose volumes follow
+/// one another in name order.
+fn offset_after_name(dir: &Path, vol: &str, name: &[u8], after: usize) -> u64 {
+    let before: u64 = volumes(dir)
+        .iter()
+        .take_while(|v| *v != vol)
+        .map(|v| fs::metadata(dir.join(v)).unwrap().len())
+        .sum();
+    let bytes = fs::read(dir.join(vol)).unwrap();
+    let at = bytes
+        .windows(name.len())
+        .position(|w| w == name)
+        .unwrap_or_else(|| panic!("{vol} does not name the file"));
+    before + (at + name.len() + after) as u64
+}
+
+/// The system's cache holding a wrong byte of a compressed file, which
+/// UnRAR reads the volumes through: the file fails to decode the same way
+/// twice, but read past the cache its data differs from what the cache
+/// holds, so the second decoding proves nothing. The run stops with
+/// nothing saved as damaged, and the next one, reading the byte as it is,
+/// extracts every file.
+#[test]
+fn a_misread_the_cache_keeps_in_a_compressed_file_is_not_taken_for_damage() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5", tmp.path());
+    let name = "game/c.pak";
+    let misread = offset_after_name(tmp.path(), "set.part3.rar", name.as_bytes(), 500);
+    let misread = misread.to_string();
+    let out = tmp.path().join("out");
+
+    let run = skip_with(
+        &archive,
+        &out,
+        &[],
+        &[("HATCHZIP_MISREAD_CACHED", &misread)],
+    );
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("could not be read past the system's cache") && said.contains(name),
+        "{said}"
+    );
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(!out.join(name).exists());
+
+    let run = skip_with(&archive, &out, &[], &[]);
+    assert_ok(&run);
+    assert_tree(&out, &sample());
+    assert_consumed(&archive);
+    assert!(volumes(tmp.path()).is_empty(), "no volume should be left");
+}
+
+/// Stored files in one volume and in a set written here, RAR 4 and RAR 5:
+/// the `.damaged` file holds every byte, the one that was flipped included,
+/// since UnRAR hands out the whole file before its checksum fails.
+#[test]
+fn a_damaged_stored_file_is_saved_whole_in_one_volume_and_in_a_set() {
+    const NAME: &str = "game/b.pak";
+    let files = sample();
+    for v in [Version::Five, Version::Four] {
+        for cap in [None, Some(16_384)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = write_rar(tmp.path(), v, &entries_of(&files), cap, Naming::Part);
+            let saved = damage_stored(tmp.path(), &files[NAME], 10_000);
+            let out = tmp.path().join("out");
+            let run = skip_with(&archive, &out, &[], &[]);
+            assert_skipped(&run, &archive, &out, &files, NAME, Some(&saved));
+        }
+    }
+}
+
+/// Killed around the commit of every file, then run again with the flag:
+/// the same output each time, the damaged file listed by the last run even
+/// when an earlier one committed it.
+#[test]
+fn a_crash_around_every_commit_resumes_to_the_same_result() {
+    let set = damaged_set("rar5", "set.part3.rar", "game/c.pak", 500);
+    let files = sample();
+    let single = |d: &Path| {
+        let archive = write_rar(d, Version::Five, &entries_of(&files), None, Naming::Old);
+        damage_stored(d, &files["game/b.pak"], 10_000);
+        archive
+    };
+    let cases: [(&Build<'_>, &str); 2] = [(&set, "game/c.pak"), (&single, "game/b.pak")];
+    for (build, name) in cases {
+        for point in ["after-extract", "after-journal"] {
+            for after in 0u32.. {
+                let tmp = TempDir::new().unwrap();
+                let archive = build(tmp.path());
+                let out = tmp.path().join("out");
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = skip_with(&archive, &out, &[], &crash);
+                if crashed.status.code() == Some(SKIPPED) {
+                    assert!(after > 0, "{point} never crashed");
+                    break;
+                }
+                assert!(!crashed.status.success(), "{}", text(&crashed));
+                let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+                assert_skipped(&run, &archive, &out, &files, name, None);
+            }
+        }
+    }
+}
+
+/// Encrypted RAR 5 proves the password for every file by its headers, so
+/// data that fails its checksum with that password is damage: saved and
+/// gone past like any other. A wrong password is still exit 5 with nothing
+/// touched.
+#[test]
+fn a_damaged_file_in_an_encrypted_rar5_set_is_saved_and_the_rest_come_out() {
+    let build = damaged_set("rar5-pw", "set.part1.rar", "game/d.pak", 500);
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let wrong = skip_with(&archive, &out, &["--password", "wrong"], &[]);
+    assert_eq!(wrong.status.code(), Some(5), "{}", text(&wrong));
+    assert_eq!(snapshot_dir(tmp.path()), before);
+    refused_untouched(tmp.path(), &wrong);
+
+    let run = skip_with(&archive, &out, &["--password", PW], &[]);
+    assert_skipped(&run, &archive, &out, &small(), "game/d.pak", None);
+}
+
+/// RAR 4 has no check value for the password, so in an encrypted file a
+/// wrong one cannot be told from damage: the flag is refused, saying so,
+/// with every volume as it was. Without it the archive extracts as always.
+#[test]
+fn skip_damaged_is_refused_for_encrypted_rar4() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar4-pw", tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    for keep in [&[][..], &["--keep-archive"][..]] {
+        let mut more = vec!["--password", PW];
+        more.extend(keep);
+        let run = skip_with(&archive, &out, &more, &[]);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(1), "{said}");
+        assert!(
+            said.contains("RAR 4") && said.contains("Nothing was modified"),
+            "{said}"
+        );
+        assert_eq!(snapshot_dir(tmp.path()), before);
+        refused_untouched(tmp.path(), &run);
+    }
+    assert_ok(&extract_with(&archive, &out, Some(PW)));
+    assert_tree(&out, &small());
+}
+
+/// The run stopped with nothing taken for damage: no `.damaged` file, no
+/// list, and the archive still there with its progress saved.
+fn assert_stopped_not_damaged(run: &Output, archive: &Path, out: &Path) {
+    let said = text(run);
+    assert!(
+        !run.status.success() && run.status.code() != Some(SKIPPED),
+        "{said}"
+    );
+    assert!(!said.contains("damaged in the archive and was"), "{said}");
+    if out.exists() {
+        let files = files_under(out, out);
+        assert!(
+            !files.iter().any(|n| n.ends_with(".damaged") || n == LIST),
+            "{files:?}"
+        );
+    }
+    assert!(archive.exists(), "the archive was removed");
+}
+
+/// A RAR 5 file whose data ends before its recorded size, as a volume cut
+/// short during the run leaves it, without a CRC-32 or with one that
+/// matches what is left: UnRAR has no checksum to fail and hands out the
+/// short data without an error. That is never taken for damage.
+#[test]
+fn a_file_that_ends_early_without_an_error_is_never_damage() {
+    for crc in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let data = noise(2_000, 3);
+        // A file header as `file_piece` writes it, with a recorded size
+        // larger than the data stored.
+        let mut body = Vec::new();
+        vint(2, &mut body); // file header
+        vint(0x02, &mut body); // with data
+        vint(data.len() as u64, &mut body);
+        vint(if crc { 0x04 } else { 0 }, &mut body);
+        vint(data.len() as u64 + 1_000, &mut body);
+        vint(0x20, &mut body);
+        if crc {
+            body.extend(crc32fast::hash(&data).to_le_bytes());
+        }
+        vint(0, &mut body); // stored
+        vint(0, &mut body); // Windows
+        vint(5, &mut body);
+        body.extend(b"b.bin");
+        let mut file = b"Rar!\x1A\x07\x01\x00".to_vec();
+        file.extend(block5(&[1, 0, 0]));
+        let a = noise(3_000, 1);
+        file.extend(file_piece(
+            Version::Five,
+            &entry("a.bin", a.clone()),
+            &a,
+            false,
+            false,
+        ));
+        file.extend(block5(&body));
+        file.extend(&data);
+        file.extend(block5(&[5, 0, 0]));
+        let archive = tmp.path().join("set.rar");
+        fs::write(&archive, &file).unwrap();
+        let out = tmp.path().join("out");
+        let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+        assert_stopped_not_damaged(&run, &archive, &out);
+        assert!(
+            text(&run).contains("b.bin") && text(&run).contains("without an error"),
+            "crc {crc}: {}",
+            text(&run)
+        );
+    }
+}
+
+/// Reads a RAR 5 number in a test, as `vint` writes it.
+fn read_vint(b: &[u8], at: &mut usize) -> u64 {
+    let mut v = 0;
+    for shift in (0..).step_by(7) {
+        let byte = b[*at];
+        *at += 1;
+        v |= u64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return v;
+        }
+    }
+    unreachable!()
+}
+
+/// Where the CRC-32 field of the RAR 5 file header at `at` is, and where
+/// the header ends, as `file_piece` writes it: no extra area, no time.
+fn crc_field5(vol: &[u8], at: usize) -> (Option<usize>, usize) {
+    let mut p = at + 4;
+    let size = read_vint(vol, &mut p);
+    let end = p + size as usize;
+    read_vint(vol, &mut p); // type
+    read_vint(vol, &mut p); // flags
+    read_vint(vol, &mut p); // data size
+    let flags = read_vint(vol, &mut p);
+    read_vint(vol, &mut p); // unpacked size
+    read_vint(vol, &mut p); // attributes
+    ((flags & 0x04 != 0).then_some(p), end)
+}
+
+/// `a.bin` in the first volume, `b.bin` from there into the second, whose
+/// only header, after the signature and the main header, is `b.bin`'s.
+fn spanning_set(dir: &Path) -> (Files, PathBuf) {
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(dir, Version::Five, &entries, Some(16_384), Naming::Part);
+    assert_eq!(volumes(dir).len(), 2);
+    (files, archive)
+}
+
+/// Where `b.bin`'s continuation header begins in the second volume.
+const CONTINUATION: usize = 17;
+
+/// The RAR 5 file header at `at` in `vol`, as `file_piece` writes it,
+/// written anew with `more` added to the size it records and, unless
+/// `crc`, without its CRC-32. Returns the volume.
+fn rewrite_header5(vol: &[u8], at: usize, more: u64, crc: bool) -> Vec<u8> {
+    let (crc_at, end) = crc_field5(vol, at);
+    let mut p = at + 4;
+    read_vint(vol, &mut p);
+    let mut fields = Vec::new();
+    for _ in 0..6 {
+        let from = p;
+        let v = read_vint(vol, &mut p);
+        fields.push((from, v));
+    }
+    let mut body = Vec::new();
+    vint(fields[0].1, &mut body); // type
+    vint(fields[1].1, &mut body); // flags
+    vint(fields[2].1, &mut body); // data size
+    vint(
+        if crc {
+            fields[3].1
+        } else {
+            fields[3].1 & !0x04
+        },
+        &mut body,
+    );
+    vint(fields[4].1 + more, &mut body); // unpacked size
+    vint(fields[5].1, &mut body); // attributes
+    let rest = match crc_at {
+        Some(c) if crc => c,
+        Some(c) => c + 4,
+        None => p,
+    };
+    body.extend(&vol[rest..end]);
+    let mut out = vol[..at].to_vec();
+    out.extend(block5(&body));
+    out.extend(&vol[end..]);
+    out
+}
+
+/// A file split over two volumes whose data ends before the size its
+/// headers record, with a CRC-32 on its first piece and none on its last:
+/// UnRAR checks no checksum that is not there and hands out the short data
+/// without an error. That is never taken for damage.
+#[test]
+fn a_split_file_that_ends_early_without_an_error_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = spanning_set(tmp.path());
+    let first = fs::read(&archive).unwrap();
+    // After the signature and the main header, all of `a.bin`.
+    let a = &files["a.bin"];
+    let start =
+        CONTINUATION + file_piece(Version::Five, &entry("a.bin", a.clone()), a, false, false).len();
+    let (_, end) = crc_field5(&first, start);
+    assert_eq!(&first[end - 5..end], b"b.bin", "b.bin's header");
+    fs::write(&archive, rewrite_header5(&first, start, 1_000, true)).unwrap();
+    let second = tmp.path().join("set.part2.rar");
+    let vol = fs::read(&second).unwrap();
+    fs::write(&second, rewrite_header5(&vol, CONTINUATION, 1_000, false)).unwrap();
+    let out = tmp.path().join("out");
+    let run = skip_with(&archive, &out, &[], &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(
+        text(&run).contains("b.bin") && text(&run).contains("without an error"),
+        "{}",
+        text(&run)
+    );
+}
+
+/// The first volume renamed over during the run, by a copy in which an
+/// encrypted file's header holds another AES IV: UnRAR opens the new file
+/// by its name and decrypts data that is fine to something else, while the
+/// handle the run holds on the first volume still reads the old one, whose
+/// headers are as they were. The name no longer names the file the run
+/// opened, so that is never taken for damage.
+#[test]
+fn a_first_volume_renamed_over_during_the_run_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-pw", tmp.path());
+    let vol = fs::read(&archive).unwrap();
+    let name = vol.windows(10).position(|w| w == b"game/d.pak").unwrap();
+    let (header, extra, end) = header_around5(&vol, name);
+    let mut at = record5(&vol, extra, end, 1);
+    read_vint(&vol, &mut at);
+    read_vint(&vol, &mut at);
+    let iv = at + 1 + 16;
+    let out = tmp.path().join("out");
+    let knob = format!("set.part1.rar:{iv}:{header}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+        ("HATCHZIP_RAR_FLIP_RENAME", "1"),
+    ];
+    let run = skip_with(&archive, &out, &["--password", PW], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(fs::read(&archive).unwrap(), vol, "the knob changed nothing");
+}
+
+/// A volume replaced by a copy with the same bytes after the set's headers
+/// were read and before UnRAR checks the set. The headers were read from
+/// the file that was there, so the open is refused with nothing changed.
+#[test]
+fn a_volume_replaced_while_the_set_is_opened_is_refused_untouched() {
     let tmp = TempDir::new().unwrap();
     let archive = copy_set("rar5", tmp.path());
     let before = snapshot_dir(tmp.path());
     let out = tmp.path().join("out");
     let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
-    for keep in [&[][..], &["--keep-archive"][..]] {
-        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
-        args.push("--skip-damaged");
-        args.extend(keep);
-        let run = hatchzip(&args, &[]);
-        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-        assert!(
-            stderr(&run).contains("not available for RAR archives")
-                && stderr(&run).contains("Nothing was modified"),
-            "{}",
-            stderr(&run)
-        );
-        assert_eq!(snapshot_dir(tmp.path()), before);
-        refused_untouched(tmp.path(), &run);
+    let args = ["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+    let run = hatchzip(&args, &[("HATCHZIP_RAR_SWAP", "set.part2.rar")]);
+    let said = text(&run);
+    assert!(!run.status.success(), "{said}");
+    assert!(
+        said.contains("was replaced while it was being read")
+            && said.contains("Nothing was modified"),
+        "{said}"
+    );
+    refused_untouched(tmp.path(), &run);
+    assert_eq!(snapshot_dir(tmp.path()), before);
+}
+
+/// Commands that only read the archive take it through a link: the name
+/// leads to the file the run holds open, so it is not taken for a volume
+/// that was replaced.
+#[cfg(unix)]
+#[test]
+fn a_rar_read_through_a_link_is_not_taken_for_a_replaced_volume() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample();
+    let archive = write_rar(
+        tmp.path(),
+        Version::Five,
+        &entries_of(&files),
+        None,
+        Naming::Old,
+    );
+    let link = tmp.path().join("link.rar");
+    std::os::unix::fs::symlink(&archive, &link).unwrap();
+    let before = snapshot_dir(tmp.path());
+    for command in ["check", "list", "test"] {
+        let run = hatchzip(&[command, link.to_str().unwrap()], &[]);
+        assert_ok(&run);
+        assert!(!text(&run).contains("was replaced"), "{}", text(&run));
     }
-    assert_ok(&extract(&archive, &out, &[]));
-    assert_tree(&out, &sample());
+    assert_eq!(snapshot_dir(tmp.path()), before);
+}
+
+/// The test knob that changes a volume after it was checked never touches
+/// an archive the extraction keeps.
+#[test]
+fn the_flip_knob_never_touches_a_kept_archive() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = spanning_set(tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let knob = [("HATCHZIP_RAR_FLIP", "set.part2.rar:23")];
+    let run = skip_with(&archive, &out, &["--keep-archive"], &knob);
+    assert_ok(&run);
+    assert_eq!(snapshot_dir(tmp.path()), before);
+    for (name, data) in &files {
+        assert!(fs::read(out.join(name)).unwrap() == *data, "{name}");
+    }
+}
+
+/// The RAR 5 header holding the byte at `pos` of `vol`: where it begins,
+/// where its extra area begins, and where it ends. Found by its checksum.
+fn header_around5(vol: &[u8], pos: usize) -> (usize, usize, usize) {
+    for h in (8..pos).rev() {
+        let mut p = h + 4;
+        if p >= vol.len() {
+            continue;
+        }
+        let size = read_vint(vol, &mut p) as usize;
+        let end = p + size;
+        if end <= pos || end > vol.len() || size == 0 {
+            continue;
+        }
+        if crc32fast::hash(&vol[h + 4..end]).to_le_bytes() != vol[h..h + 4] {
+            continue;
+        }
+        read_vint(vol, &mut p); // type
+        let flags = read_vint(vol, &mut p);
+        let extra = if flags & 1 != 0 {
+            read_vint(vol, &mut p) as usize
+        } else {
+            0
+        };
+        return (h, end - extra, end);
+    }
+    panic!("no header holds byte {pos}");
+}
+
+/// Where the record of `kind` begins its content in the extra area from
+/// `from` to `end` of `vol`.
+fn record5(vol: &[u8], from: usize, end: usize, kind: u64) -> usize {
+    let mut e = from;
+    while e < end {
+        let size = read_vint(vol, &mut e) as usize;
+        let next = e + size;
+        if read_vint(vol, &mut e) == kind {
+            return e;
+        }
+        e = next;
+    }
+    panic!("no record of kind {kind}");
+}
+
+/// An encrypted file's header that still reads once the run is under way
+/// but holds another AES IV: UnRAR decrypts the data that is fine to
+/// something else and fails it. The header no longer says what it said when
+/// the archive was checked, so that is never taken for damage. (UnRAR takes
+/// a split file's IV from its first header; the one in a continuation does
+/// not change what it decrypts.)
+#[test]
+fn a_changed_iv_in_a_file_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-pw", tmp.path());
+    // `game/d.pak` begins in the first volume and runs into the third.
+    let vol = fs::read(&archive).unwrap();
+    let name = vol.windows(10).position(|w| w == b"game/d.pak").unwrap();
+    let (header, extra, end) = header_around5(&vol, name);
+    let crypt = record5(&vol, extra, end, 1);
+    // Version, flags, the iteration count and the salt come before the IV.
+    let mut at = crypt;
+    read_vint(&vol, &mut at);
+    read_vint(&vol, &mut at);
+    let iv = at + 1 + 16;
+    let out = tmp.path().join("out");
+    let knob = format!("set.part1.rar:{iv}:{header}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &["--password", PW], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(text(&run).contains("game/d.pak"), "{}", text(&run));
+}
+
+/// A continuation header that still reads once the run is under way but
+/// now holds a BLAKE2 hash record: UnRAR checks the file against a hash it
+/// did not have when the archive was checked, and fails data that is fine.
+/// That is never taken for damage. The record was there all along as one
+/// of a kind nobody reads (0x57), and one changed byte makes it a hash
+/// record (kind 2), so nothing else in the volume moves.
+#[test]
+fn a_hash_record_that_appears_in_a_continuation_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let (_, archive) = spanning_set(tmp.path());
+    let second = tmp.path().join("set.part2.rar");
+    let vol = fs::read(&second).unwrap();
+    let (_, end) = crc_field5(&vol, CONTINUATION);
+    let mut p = CONTINUATION + 4;
+    read_vint(&vol, &mut p);
+    let mut fields = Vec::new();
+    for _ in 0..2 {
+        fields.push(read_vint(&vol, &mut p));
+    }
+    let rest = vol[p..end].to_vec();
+    // The record: its size, its kind, then BLAKE2 (0) and 32 bytes.
+    let mut record = Vec::new();
+    let mut content = vec![0x57, 0];
+    content.extend(noise(32, 9));
+    vint(content.len() as u64, &mut record);
+    record.extend(content);
+    let mut body = Vec::new();
+    vint(fields[0], &mut body); // type
+    vint(fields[1] | 0x01, &mut body); // flags, with an extra area
+    vint(record.len() as u64, &mut body);
+    body.extend(&rest);
+    let kind_in_body = body.len() + 1;
+    body.extend(&record);
+    let mut rewritten = vol[..CONTINUATION].to_vec();
+    let header = block5(&body);
+    let kind_at = CONTINUATION + header.len() - body.len() + kind_in_body;
+    rewritten.extend(header);
+    rewritten.extend(&vol[end..]);
+    assert_eq!(rewritten[kind_at], 0x57);
+    fs::write(&second, &rewritten).unwrap();
+    let out = tmp.path().join("out");
+    let knob = format!("set.part2.rar:{kind_at}:{CONTINUATION}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_eq!(
+        fs::read(&second).unwrap()[kind_at],
+        2,
+        "the knob did not make it a hash record"
+    );
+}
+
+/// A continuation header that still reads once the run is under way but
+/// records another CRC-32, its own checksum written anew: UnRAR fails data
+/// that is fine against it. The headers no longer say what they said when
+/// the archive was checked, so that is never taken for damage.
+#[test]
+fn a_changed_continuation_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let (_, archive) = spanning_set(tmp.path());
+    let second = tmp.path().join("set.part2.rar");
+    let vol = fs::read(&second).unwrap();
+    let (Some(crc), _) = crc_field5(&vol, CONTINUATION) else {
+        panic!("the continuation records no CRC-32");
+    };
+    let out = tmp.path().join("out");
+    let knob = format!("set.part2.rar:{crc}:{CONTINUATION}");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(fs::read(&second).unwrap(), vol, "the knob changed nothing");
+}
+
+/// A continuation header that no longer reads once the run is under way:
+/// UnRAR goes on without it, and the file that spans into that volume fails
+/// its checksum with every byte of its data still readable. That is never
+/// taken for damage.
+#[test]
+fn an_unreadable_continuation_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(
+        tmp.path(),
+        Version::Five,
+        &entries,
+        Some(16_384),
+        Naming::Part,
+    );
+    // Only `b.bin`'s end is in the second volume, its header right after
+    // the signature and the main header.
+    assert_eq!(volumes(tmp.path()).len(), 2);
+    let second = fs::read(tmp.path().join("set.part2.rar")).unwrap();
+    let out = tmp.path().join("out");
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", "set.part2.rar:23"),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(
+        fs::read(tmp.path().join("set.part2.rar")).unwrap(),
+        second,
+        "the knob changed nothing"
+    );
+}
+
+/// An undamaged set extracts with the flag as it does without it, exit 0
+/// and no list.
+#[test]
+fn an_undamaged_set_extracts_as_usual_with_the_flag() {
+    for set in ["rar5", "rar4"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        assert_ok(&skip_with(&archive, &out, &[], &[]));
+        assert_tree(&out, &sample());
+        assert_consumed(&archive);
+    }
+    // Encrypted RAR 5, file names too, takes it with the password.
+    for set in ["rar5-pw", "rar5-hp", "rar5-hp-set"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        assert_ok(&skip_with(&archive, &out, &["--password", PW], &[]));
+        assert_tree(&out, &small());
+        assert_consumed(&archive);
+    }
 }
 
 #[test]
@@ -1037,6 +1836,45 @@ fn a_big_stored_file_frees_space_as_it_goes() {
             assert_tree(&out, &files);
             assert_consumed(&archive);
         }
+    }
+}
+
+/// A big stored file in one volume is streamed by the engine, not decoded
+/// by UnRAR, and its CRC-32 checked as it goes. Damaged past its first
+/// resume points, it is saved whole as `.damaged` with the flag, as a
+/// streamed ZIP entry is, and a crash inside it resumes to the same result.
+#[test]
+fn a_damaged_big_stored_file_is_saved_while_it_is_streamed() {
+    const NAME: &str = "game/huge.bin";
+    let mut files = small();
+    files.insert(NAME.into(), noise(8_000_000, 11));
+    let env = [
+        ("HATCHZIP_STREAM_STEP", "1048576"),
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+    ];
+    for crash in [None, Some(("stream-after-punch", "2"))] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_rar(
+            tmp.path(),
+            Version::Five,
+            &entries_of(&files),
+            None,
+            Naming::Old,
+        );
+        let saved = damage_stored(tmp.path(), &files[NAME], 6_000_000);
+        let out = tmp.path().join("out");
+        if let Some((point, after)) = crash {
+            let mut knobs = env.to_vec();
+            knobs.extend([
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ]);
+            let crashed = skip_with(&archive, &out, &[], &knobs);
+            assert!(!crashed.status.success(), "{}", text(&crashed));
+            assert_ne!(crashed.status.code(), Some(SKIPPED), "{}", text(&crashed));
+        }
+        let run = skip_with(&archive, &out, &[], &env);
+        assert_skipped(&run, &archive, &out, &files, NAME, Some(&saved));
     }
 }
 
@@ -1893,4 +2731,111 @@ fn an_interrupted_restore_can_be_run_again() {
     assert_ok(&extract(&archive, &out, &[]));
     assert_tree(&out, &sample());
     assert_consumed(&archive);
+}
+
+/// Stored files of 1.1 to 2.3 MB and small ones between them.
+fn writers_files() -> Files {
+    let mut files = Files::new();
+    for i in 0..5u64 {
+        let len = 1_100_000 + i as usize * 300_000;
+        files.insert(format!("game/big{i}.bin"), noise(len, 70 + i));
+        files.insert(format!("game/small{i}.txt"), format!("small {i}\n").into());
+    }
+    files
+}
+
+/// One RAR 5 file and RAR 4 volumes of 1 MB, of [`writers_files`].
+fn writers_builds(files: &Files) -> [(&'static str, Box<Build<'_>>); 2] {
+    [
+        (
+            "one rar 5 file",
+            Box::new(move |d: &Path| {
+                write_rar(d, Version::Five, &entries_of(files), None, Naming::Old)
+            }),
+        ),
+        (
+            "rar 4 volumes of 1 MB",
+            Box::new(move |d: &Path| {
+                write_rar(
+                    d,
+                    Version::Four,
+                    &entries_of(files),
+                    Some(1_000_000),
+                    Naming::Part,
+                )
+            }),
+        ),
+    ]
+}
+
+/// A RAR is decoded on one thread, so with `--writers` its files of 1 MiB
+/// or more are written by writer threads (`crates/core/src/writers.rs`).
+/// Extracted whole, and killed as one of them is finished with others in
+/// flight, a resumed run gives the same files, in one file and across
+/// volumes. `rar` writes solid archives of compressed files only, which are
+/// not extracted in place; these are of stored files, written here, which
+/// take the same path through the writers.
+#[test]
+fn writers_killed_in_flight_resume_to_the_same_result() {
+    let files = writers_files();
+    for (what, build) in writers_builds(&files) {
+        for after in [None, Some(0), Some(1), Some(2), Some(4)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path());
+            let out = tmp.path().join("out");
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let args = [
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--writers",
+                "4",
+            ];
+            if let Some(after) = after {
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_CRASH_AT", "writers-in-flight"),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = hatchzip(&args, &crash);
+                assert!(aborted(&crashed), "{what} #{after}: {}", text(&crashed));
+            }
+            assert_ok(&hatchzip(&args, &[]));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A stored file that fails its checksum, among files written by writers:
+/// saved whole with the one flipped byte as `.damaged`, every other file
+/// byte for byte, also when killed with files in flight and resumed.
+#[test]
+fn writers_go_past_a_damaged_file() {
+    let files = writers_files();
+    let name = "game/big2.bin";
+    for (what, build) in writers_builds(&files) {
+        for after in [None, Some(0), Some(1), Some(3)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path());
+            let saved = damage_stored(tmp.path(), &files[name], 700_000);
+            let out = tmp.path().join("out");
+            let more = ["--writers", "4"];
+            if let Some(after) = after {
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_CRASH_AT", "writers-in-flight"),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = skip_with(&archive, &out, &more, &crash);
+                assert!(aborted(&crashed), "{what} #{after}: {}", text(&crashed));
+            }
+            let run = skip_with(&archive, &out, &more, &[]);
+            assert_skipped(&run, &archive, &out, &files, name, Some(&saved));
+        }
+    }
 }

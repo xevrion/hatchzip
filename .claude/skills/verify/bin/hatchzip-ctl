@@ -24,6 +24,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
@@ -39,9 +40,14 @@ FEATURES = [
     "tar-stdin",
     "gui-pack-resume",
     "7z-solid-single-block",
+    "rar-skip-damaged",
+    "tar-links-and-stray-part",
+    "held-extract",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
 GUI_FEATURES = {"gui-pack-resume"}
+# Driven through crates/core/examples/held_drive.rs, an archive handed over open.
+HELD_FEATURES = {"held-extract"}
 
 
 def scratch_root() -> Path:
@@ -63,6 +69,12 @@ def binary() -> Path:
 def gui_driver() -> Path:
     """crates/gui/examples/pack_drive.rs: the main window on Slint's testing backend."""
     name = "pack_drive.exe" if os.name == "nt" else "pack_drive"
+    return target_dir() / "debug" / "examples" / name
+
+
+def held_driver() -> Path:
+    """crates/core/examples/held_drive.rs: extracts an archive it holds open after renaming it away."""
+    name = "held_drive.exe" if os.name == "nt" else "held_drive"
     return target_dir() / "debug" / "examples" / name
 
 
@@ -137,8 +149,13 @@ def cmd_launch(args) -> None:
     if args.gui:
         cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", f"-j{args.jobs}"]
         built = gui_driver()
+    elif args.held:
+        cmd = ["cargo", "build", "-p", "hatchzip-core", "--example", "held_drive", f"-j{args.jobs}"]
+        built = held_driver()
     else:
         cmd = ["cargo", "build", "-p", "hatchzip", f"-j{args.jobs}"]
+        if args.features:
+            cmd += ["--features", args.features]
         built = binary()
     env = dict(pinned_env(), CARGO_TARGET_DIR=str(target_dir()))
     plan = {"cmd": cmd, "cwd": str(REPO), "CARGO_TARGET_DIR": str(target_dir()), "binary": str(built)}
@@ -161,7 +178,7 @@ def cmd_launch(args) -> None:
         {
             "ok": True,
             "binary": str(built),
-            "version": None if args.gui else tool_version([str(binary()), "--version"]),
+            "version": None if args.gui or args.held else tool_version([str(binary()), "--version"]),
             "rustc": tool_version(["rustc", "--version"]),
             "profile": "debug (crash and batch knobs only exist in debug builds)",
             "build_seconds": round(time.time() - started, 1),
@@ -414,6 +431,14 @@ def require_binary() -> None:
         fail(f"no binary at {b}", "run: hatchzip-ctl launch")
     if b.stat().st_mtime < newest_source_mtime():
         fail(f"{b} is older than the sources", "run: hatchzip-ctl launch (or doctor to see why)")
+
+
+def require_held_driver() -> None:
+    d = held_driver()
+    if not d.exists():
+        fail(f"no held-file driver at {d}", "run: hatchzip-ctl launch --held")
+    if d.stat().st_mtime < newest_source_mtime():
+        fail(f"{d} is older than the sources", "run: hatchzip-ctl launch --held")
 
 
 def require_gui_driver() -> None:
@@ -924,6 +949,52 @@ def make_tar_packed(src: Path, archive: Path, mode: str) -> str:
     return f"python tarfile {mode}"
 
 
+def oversized_record_stream(kind: bytes, size: int):
+    """A tar whose first record (`L`, `K` or `x`) claims `size` bytes of data,
+    then a file f.txt, yielded in 1 MiB pieces so it is never on disk."""
+    info = tarfile.TarInfo("././@LongLink")
+    info.type = kind
+    info.size = size
+    yield info.tobuf(tarfile.GNU_FORMAT)
+    piece = b"a" * (1 << 20)
+    left = size
+    while left > 0:
+        n = min(left, len(piece))
+        yield piece[:n]
+        left -= n
+    yield b"\0" * (-size % 512)
+    f = tarfile.TarInfo("f.txt")
+    f.size = 5
+    yield f.tobuf(tarfile.GNU_FORMAT) + b"hello" + b"\0" * 507 + b"\0" * 1024
+
+
+def feed_measured(r: Run, argv: list, chunks) -> dict:
+    """Runs `argv` with `chunks` on its standard input and returns its exit,
+    output, the bytes it took before closing the pipe, and its peak RSS from
+    wait4, which counts only this process."""
+    env = dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))
+    started = time.time()
+    errfile = r.dir / "measured-stderr.txt"
+    with open(errfile, "wb") as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=r.work)
+        fed = 0
+        try:
+            for c in chunks:
+                proc.stdin.write(c)
+                fed += len(c)
+        except BrokenPipeError:
+            pass
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+    # ru_maxrss is in bytes on macOS and in KiB on Linux.
+    rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+    return {"exit": proc.returncode, "stderr": errfile.read_text(errors="replace"), "fed": fed, "peak_rss": rss, "seconds": round(time.time() - started, 2)}
+
+
 def drive_tar_stdin(r: Run) -> dict:
     hz = str(binary())
     make_tree(r.src)
@@ -1022,7 +1093,35 @@ def drive_tar_stdin(r: Run) -> dict:
     refused = r.run("cat sample.zip | hatchzip extract - (refused)", ["sh", "-c", pipeline, "sh", zarchive, hz, zout], expect=(1,))
     r.check("the refusal says why and what to do", "ZIP archive" in refused.stderr and "Save it to a file first" in refused.stderr, refused.stderr.strip())
     r.check("nothing was written for the ZIP", not zout.exists())
-    return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}}
+
+    # 4. A long-name, long-link or pax record that claims 1 GiB is refused
+    # before its data is read, so the run's memory stays small.
+    oversized = {}
+    claimed = 1 << 30
+    for kind, label in [(tarfile.GNUTYPE_LONGNAME, "long-name"), (tarfile.GNUTYPE_LONGLINK, "long-link"), (tarfile.XHDTYPE, "pax")]:
+        oout = r.dir / f"out-oversized-{label}"
+        argv = [hz, "extract", "-", "-o", str(oout), "--keep-free", "1MB"]
+        m = feed_measured(r, argv, oversized_record_stream(kind, claimed))
+        r.commands.append(
+            {
+                "step": f"a {label} record claiming {claimed} bytes | hatchzip extract - (refused)",
+                "argv": argv,
+                "env": {},
+                "stdin": f"generated: a {label} record of {claimed} bytes, then f.txt; {m['fed']} bytes written before the pipe closed",
+                "exit": m["exit"],
+                "expected_exit": [1],
+                "seconds": m["seconds"],
+                "stdout": "",
+                "stderr": m["stderr"],
+                "peak_rss_bytes": m["peak_rss"],
+            }
+        )
+        r.check(f"{label}: refused with exit 1 and a message naming the 1 MiB limit", m["exit"] == 1 and "exceed 1 MiB" in m["stderr"], m["stderr"].strip())
+        r.check(f"{label}: peak RSS under 64 MiB", m["peak_rss"] < 64 << 20, m["peak_rss"])
+        r.check(f"{label}: stopped reading within the first 16 MiB of the record", m["fed"] < 16 << 20, m["fed"])
+        r.check(f"{label}: nothing written", not (oout / "f.txt").exists() and pipe_parts(oout) == [])
+        oversized[label] = {"peak_rss_bytes": m["peak_rss"], "fed_bytes": m["fed"]}
+    return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}, "oversized_records": oversized}
 
 
 def drive_gui_pack(r: Run) -> dict:
@@ -1073,7 +1172,339 @@ def drive_gui_pack(r: Run) -> dict:
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
 
+# ---------------------------------------------------------------- rar
+
+
+def rar_vint(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = v & 0x7F
+        v >>= 7
+        if v == 0:
+            out.append(byte)
+            return bytes(out)
+        out.append(byte | 0x80)
+
+
+def rar_block(body: bytes) -> bytes:
+    """A RAR 5 header: CRC-32 of the size and body, the size, the body."""
+    sized = rar_vint(len(body)) + body
+    return zlib.crc32(sized).to_bytes(4, "little") + sized
+
+
+def rar_piece(name: str, data: bytes, chunk: bytes, before: bool, after: bool) -> bytes:
+    """One piece of a stored file: its header, then `chunk` of `data`."""
+    raw = name.encode()
+    body = rar_vint(2)  # file header
+    body += rar_vint(0x02 | int(before) << 3 | int(after) << 4)  # has data, split flags
+    body += rar_vint(len(chunk))
+    body += rar_vint(0x04)  # CRC-32 present
+    body += rar_vint(len(data))
+    body += rar_vint(0x20)  # attributes
+    body += zlib.crc32(data).to_bytes(4, "little")
+    body += rar_vint(0)  # RAR 5's algorithm, stored
+    body += rar_vint(0)  # Windows
+    body += rar_vint(len(raw)) + raw
+    return rar_block(body) + chunk
+
+
+def make_rar5(src: Path, folder: Path, stem: str, cap: int | None) -> list:
+    """Stored RAR 5, written here: no `rar` is needed. Volumes of at most
+    `cap` bytes named `<stem>.partN.rar`, files running from one into the
+    next as RAR splits them, or one `<stem>.rar` without a cap. UnRAR reads
+    these like any other and checks the real CRC-32s. Returns the volumes."""
+    files = sorted(p for p in src.rglob("*") if p.is_file())
+    limit = cap or (1 << 62)
+    overhead = 8 + 16 + 8
+    volumes = [bytearray()]
+    for p in files:
+        name = p.relative_to(src).as_posix()
+        data = p.read_bytes()
+        header = len(rar_piece(name, data, b"", False, False)) + 2
+        at, first = 0, True
+        while True:
+            if limit - overhead - len(volumes[-1]) < header + 1:
+                volumes.append(bytearray())
+            room = limit - overhead - len(volumes[-1]) - header
+            take = min(len(data) - at, room)
+            last = at + take == len(data)
+            volumes[-1] += rar_piece(name, data, data[at : at + take], not first, not last)
+            at += take
+            first = False
+            if last:
+                break
+            volumes.append(bytearray())
+    multi = len(volumes) > 1
+    paths = []
+    for i, body in enumerate(volumes):
+        main = rar_vint(1) + rar_vint(0)
+        main += rar_vint(0x01 | 0x02) + rar_vint(i) if multi else rar_vint(0)
+        end = rar_vint(5) + rar_vint(0) + rar_vint(int(i + 1 < len(volumes)))
+        path = folder / (f"{stem}.part{i + 1}.rar" if multi else f"{stem}.rar")
+        path.write_bytes(b"Rar!\x1a\x07\x01\x00" + rar_block(main) + bytes(body) + rar_block(end))
+        paths.append(path)
+    return paths
+
+
+def damage_stored(volumes: list, data: bytes, at: int) -> dict:
+    """Flips the byte `at` of `data` where the volumes store it. The 64 bytes
+    from there must be found exactly once, so random data is used."""
+    probe = data[at : at + 64]
+    hits = []
+    for v in volumes:
+        b = bytearray(v.read_bytes())
+        i = b.find(probe)
+        if i >= 0 and b.find(probe, i + 1) < 0:
+            b[i] ^= 0x55
+            v.write_bytes(bytes(b))
+            hits.append({"volume": v.name, "offset": i})
+    if len(hits) != 1:
+        raise RuntimeError(f"the damaged bytes were found {len(hits)} times, expected once")
+    return hits[0]
+
+
+def expected_after_damage(src: Path, to: Path, damaged: str, at: int) -> None:
+    """The output a run past the damage must leave: the source, with the
+    damaged file only as `<name>.damaged` holding every byte, the flipped one
+    included (UnRAR hands out a stored file whole before its CRC-32 fails)."""
+    shutil.copytree(src, to)
+    data = bytearray((to / damaged).read_bytes())
+    data[at] ^= 0x55
+    (to / damaged).unlink()
+    (to / f"{damaged}.damaged").write_bytes(bytes(data))
+
+
+def drive_rar_skip_damaged(r: Run) -> dict:
+    hz = str(binary())
+    damaged, at = "data/random1.bin", 1000
+    list_name = "hatchzip-damaged-entries.txt"
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    expected = r.dir / "expected"
+    expected_after_damage(r.src, expected, damaged, at)
+    r.save("expected-manifest.txt", manifest(expected))
+    results = {}
+
+    def check_done(label: str, out: Path, volumes: list) -> dict:
+        left = [v.name for v in volumes if v.exists()]
+        r.check(f"{label}: every volume is gone", left == [], left)
+        r.check(f"{label}: no progress files left", progress_files(volumes[0]) == [], progress_files(volumes[0]))
+        cmp = compare_trees(expected, out)
+        same = not cmp["missing"] and not cmp["differ"] and cmp["extra"] == [list_name]
+        r.check(
+            f"{label}: every other file byte for byte, {damaged}.damaged holds the decoded bytes, the list is there",
+            same,
+            {k: cmp[k] for k in ("missing", "extra", "differ")},
+        )
+        listing = (out / list_name).read_text() if (out / list_name).exists() else ""
+        r.check(f"{label}: the list names {damaged} and only it", f"\n{damaged}: " in listing and len(listing.splitlines()) == 5, listing)
+        r.save(f"{label}-output-manifest.txt", manifest(out))
+        return cmp
+
+    # One volume, no crash.
+    single_dir = r.work / "single"
+    single_dir.mkdir()
+    single = make_rar5(r.src, single_dir, "sample", None)
+    probe = r.run("list (does this build read RAR?)", [hz, "list", single[0]], expect=(0, 1))
+    if "does not include RAR support" in probe.stdout + probe.stderr:
+        raise Blocked("the binary was built without RAR support: run hatchzip-ctl launch --features rar")
+    hit = damage_stored(single, (r.src / damaged).read_bytes(), at)
+    r.notes.append(f"single volume: flipped byte {at} of {damaged} at {hit}")
+    out1 = r.work / "out-single"
+    run = r.run("extract --skip-damaged, one volume", [hz, "extract", single[0], "-o", out1, "-y", "--keep-free", "1MB", "--skip-damaged"], expect=(6,))
+    r.check("the summary names the damaged file", f"{damaged}: all " in run.stdout + run.stderr, (run.stdout + run.stderr)[-600:])
+    results["single"] = check_done("single", out1, single)
+
+    # Sets of 1 MB volumes. Files are written in name order and extracted
+    # from the last, one to a batch, so the damaged file, first by name, is
+    # the last batch.
+    batches = len(list(p for p in r.src.rglob("*") if p.is_file()))
+    batch = {"HATCHZIP_BATCH_ENTRIES": "1"}
+
+    def fresh_set(label: str) -> tuple:
+        folder = r.work / label
+        folder.mkdir()
+        volumes = make_rar5(r.src, folder, "sample", 1 << 20)
+        hit = damage_stored(volumes, (r.src / damaged).read_bytes(), at)
+        r.notes.append(f"{label}: {len(volumes)} volumes, flipped byte {at} of {damaged} at {hit}")
+        out = r.work / f"out-{label}"
+        return volumes, out, [hz, "extract", volumes[0], "-o", out, "-y", "--keep-free", "1MB"]
+
+    # Without the flag the run stops at the damage; given the flag again,
+    # the same extraction goes past it.
+    volumes, out, cmd = fresh_set("set-stopped")
+    stopped = r.run("set: extract without the flag stops at the damage", cmd, env_extra=batch, expect=(1,))
+    said = stopped.stdout + stopped.stderr
+    r.check("the message names the file and offers --skip-damaged", damaged in said and "--skip-damaged" in said, said[-600:])
+    r.check("nothing of the damaged file is on disk", not (out / damaged).exists() and not (out / f"{damaged}.damaged").exists())
+    r.check("its volume is still there", volumes[0].exists())
+    r.run("set: the same command with --skip-damaged", cmd + ["--skip-damaged"], env_extra=batch, expect=(6,))
+    results["set-stopped"] = check_done("set-stopped", out, volumes)
+
+    # Killed after the second journal write, and at the damaged file's own
+    # batch after it was extracted, before its commit; each resumed with the
+    # same command.
+    for label, point, after in [
+        ("set-crash-early", "after-journal", 1),
+        ("set-crash-at-damage", "after-extract", batches - 1),
+    ]:
+        volumes, out, cmd = fresh_set(label)
+        crash = dict(batch, HATCHZIP_CRASH_AT=point, HATCHZIP_CRASH_AFTER=str(after))
+        r.run(f"{label}: extract --skip-damaged, killed at {point} #{after}", cmd + ["--skip-damaged"], env_extra=crash, expect="nonzero")
+        journal = volumes[0].parent / f"{volumes[0].name}.hatchzip"
+        r.check(f"{label}: the journal and the first volume survive the crash", journal.exists() and volumes[0].exists())
+        if journal.exists():
+            r.save(f"{label}-journal-after-crash.json", journal.read_text())
+        run = r.run(f"{label}: resume, the same command", cmd + ["--skip-damaged"], env_extra=batch, expect=(6,))
+        r.check(f"{label}: the summary names the damaged file", f"{damaged}: all " in run.stdout + run.stderr, (run.stdout + run.stderr)[-600:])
+        results[label] = check_done(label, out, volumes)
+    return {"batches": batches, "comparison": results}
+
+
+def drive_tar_links_and_stray_part(r: Run) -> dict:
+    """A hard link made as a copy (the FAT32 and exFAT path) next to a file of
+    another run's at its part name, then a `.tar.001` set with a stray part."""
+    hz = str(binary())
+    make_tree(r.src)
+    # tarfile stores the second name of an inode as a hard link to the first.
+    os.link(r.src / "data/random2.bin", r.src / "data/random2.copy.bin")
+    link = "data/random2.copy.bin"
+    archive = r.work / "links.tar"
+    how = make_tar(r.src, archive)
+    with tarfile.open(archive) as t:
+        kinds = {m.name: m.type for m in t.getmembers()}
+    r.check("the tar holds the second name as a hard link", kinds.get(link) == tarfile.LNKTYPE, {link: str(kinds.get(link))})
+    r.notes.append(f"archive written by {how}: {archive.stat().st_size} bytes")
+    r.save("source-manifest.txt", manifest(r.src))
+    cmd = [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"]
+    crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "1"}
+    r.run("extract, killed after the 2nd journal write", cmd, env_extra=crash, expect="nonzero")
+    r.check("archive and journal survive the crash", archive.exists() and f"{archive.name}.hatchzip" in progress_files(archive), progress_files(archive))
+    # What another extraction into the same folder would have there while
+    # it writes a file of that name: its only copy of bytes it cut.
+    part = r.out / (link + ".hatchzip-part")
+    theirs = b"bytes another run already cut from its archive\n"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(theirs)
+    copy = {"HATCHZIP_NO_HARD_LINKS": "1"}
+    run = r.run("resume with no hard links, the part name taken", cmd, env_extra=copy, expect=(1,))
+    r.check("the run names the file at the part name", f"{Path(link).name}.hatchzip-part is in the way" in run.stderr, run.stderr[-600:])
+    r.check("the file at the part name is unchanged", part.exists() and part.read_bytes() == theirs)
+    r.check("the link was not made", not (r.out / link).exists())
+    kept = r.work / "theirs.bin"
+    part.rename(kept)
+    # What a run stopped partway through the copy leaves: the start of the
+    # target. That one is the run's own and is replaced.
+    part.write_bytes((r.src / "data/random2.bin").read_bytes()[:300_000])
+    r.run("resume with no hard links, the part name free", cmd, env_extra=copy)
+    r.check("archive is gone after the resume", not archive.exists())
+    r.check("no progress files left", progress_files(archive) == [], progress_files(archive))
+    r.check("the other file was never touched", kept.read_bytes() == theirs)
+    out_link, out_target = r.out / link, r.out / "data/random2.bin"
+    r.check("the link was made as a copy, not a hard link", out_link.exists() and out_link.stat().st_ino != out_target.stat().st_ino)
+    r.check("no part file left: the unfinished copy was replaced", not part.exists())
+    links = compare_trees(r.src, r.out)
+    r.check("output equals the generating files byte for byte", links["identical"], {k: links[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+
+    # A `.tar.001` set, then a file named like a fifth part that is not one.
+    sets = r.work / "set"
+    sets.mkdir()
+    whole = r.work / "game.tar"
+    make_tar(r.src, whole)
+    data = whole.read_bytes()
+    whole.unlink()
+    size = -(-len(data) // 4)
+    parts = []
+    for i in range(4):
+        p = sets / f"game.tar.{i + 1:03}"
+        p.write_bytes(data[i * size:(i + 1) * size])
+        parts.append(p)
+    stray = sets / "game.tar.005"
+    stray.write_bytes(b"stale-data")
+    before = {p.name: sha256_file(p) for p in parts + [stray]}
+    out2 = r.dir / "out-set"
+    first = parts[0]
+    for name, argv in [
+        ("check the set with a stray fifth part", [hz, "check", first, "-o", out2]),
+        ("extract the set with a stray fifth part", [hz, "extract", first, "-o", out2, "-y", "--keep-free", "1MB"]),
+    ]:
+        run = r.run(name, argv, expect=(1,))
+        r.check(f"{name}: refused, naming the stray part", "game.tar.005 is named as a part" in run.stderr and "holds data after the tar's end" in run.stderr and "Nothing was modified" in run.stderr, run.stderr[-600:])
+    after = {p.name: sha256_file(p) for p in parts + [stray] if p.exists()}
+    r.check("every part and the stray file are unchanged", after == before, after)
+    r.check("nothing was extracted", not out2.exists())
+    stray.rename(r.work / "stray-kept")
+    r.run("extract the set once the stray file is moved", [hz, "extract", first, "-o", out2, "-y", "--keep-free", "1MB"])
+    r.check("every part is gone", not any(p.exists() for p in parts))
+    r.check("the moved stray file is untouched", (r.work / "stray-kept").read_bytes() == b"stale-data")
+    split = compare_trees(r.src, out2)
+    r.check("set output equals the generating files byte for byte", split["identical"], {k: split[k] for k in ("missing", "extra", "differ")})
+    return {"links": links, "split_set": split}
+
+
+def drive_held_extract(r: Run) -> dict:
+    """An archive opened and renamed away at once, then extracted through the
+    open handle while it is kept. A run killed mid-way is refused when run
+    again, with nothing touched and a stranger's file at the old name; an
+    extraction in place is refused. Nothing may read or delete by the name."""
+    drv = str(held_driver())
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+
+    def setup(tag: str):
+        archive = r.work / f"sample-{tag}.zip"
+        how = make_zip(r.src, archive)
+        moved = r.work / f"moved-away-{tag}.bin"
+        progress = r.dir / f"progress-{tag}"
+        out = r.dir / f"out-{tag}"
+        return archive, moved, progress, out, how, sha256_file(archive)
+
+    def side_files(archive: Path) -> list:
+        return progress_files(archive)
+
+    # A clean run, keeping the archive.
+    archive, moved, progress, out, how, sha = setup("clean")
+    r.notes.append(f"archives written by {how}")
+    r.run("open, rename away, extract held, keep it", [drv, archive, moved, progress, out], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+    r.check("nothing recreated the archive's old name", not archive.exists())
+    r.check("the held archive is kept byte for byte", moved.exists() and sha256_file(moved) == sha)
+    r.check("no progress files left, none next to the name", not (progress / "journal").exists() and side_files(archive) == [], side_files(archive))
+    cmp = compare_trees(r.src, out)
+    r.check("output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(out))
+
+    # Killed mid-way, then run again with a decoy at the old name.
+    archive, moved, progress, out, _, sha = setup("crash")
+    crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "2"}
+    first = r.run("held run killed after the 3rd journal write", [drv, archive, moved, progress, out], env_extra=crash, expect="nonzero")
+    r.check("the run was killed, not finished", first.returncode != 0, first.returncode)
+    r.check("the journal is in the run's own progress folder", (progress / "journal").exists())
+    r.check("nothing next to the old name", side_files(archive) == [], side_files(archive))
+    r.check("the held archive is unchanged after the crash", sha256_file(moved) == sha)
+    if (progress / "journal").exists():
+        r.save("journal-after-crash.json", (progress / "journal").read_text())
+    decoy = b"a stranger's file at the archive's old name\n"
+    archive.write_bytes(decoy)
+    before = {p: sha256_file(p) for p in (moved, archive, progress / "journal", progress / "tail") if p.exists()}
+    before_out = manifest(out) if out.exists() else ""
+    second = r.run("run again: refused, a held run is not continued yet", [drv, archive, moved, progress, out], expect="nonzero")
+    r.check("the refusal says why", "cannot yet continue" in second.stdout, second.stdout.strip()[-300:])
+    after = {p: sha256_file(p) for p in before}
+    r.check("the refusal touched nothing: archive, decoy, journal", after == before)
+    r.check("the refusal touched no output", (manifest(out) if out.exists() else "") == before_out)
+
+    # In place is refused before anything is written.
+    archive, moved, progress, out, _, sha = setup("in-place")
+    third = r.run("ask for an extraction in place: refused", [drv, archive, moved, progress, out, "--in-place"], expect="nonzero")
+    r.check("the refusal says why", "while keeping it" in third.stdout, third.stdout.strip()[-300:])
+    r.check("the held archive is unchanged", sha256_file(moved) == sha)
+    r.check("no journal was written", not (progress / "journal").exists())
+    return {"comparison": cmp}
+
+
 DRIVERS = {
+    "held-extract": drive_held_extract,
     "split-across-dirs": drive_split_across_dirs,
     "gui-pack-resume": drive_gui_pack,
     "zip-extract": drive_zip,
@@ -1083,6 +1514,8 @@ DRIVERS = {
     "pack-remove-sources": drive_pack,
     "tar-stdin": drive_tar_stdin,
     "7z-solid-single-block": drive_7z_single_block,
+    "rar-skip-damaged": drive_rar_skip_damaged,
+    "tar-links-and-stray-part": drive_tar_links_and_stray_part,
 }
 
 
@@ -1103,6 +1536,8 @@ def cmd_drive(args) -> None:
         )
     if args.feature in GUI_FEATURES:
         require_gui_driver()
+    elif args.feature in HELD_FEATURES:
+        require_held_driver()
     else:
         require_binary()
     log(f"driving {args.feature}")
@@ -1200,6 +1635,8 @@ def main() -> None:
     s = sub.add_parser("launch", help="build the CLI once into a scratch target dir (cargo build -p hatchzip -j2)")
     s.add_argument("--jobs", type=int, default=2, help="cargo -j value (default 2; the machine is shared)")
     s.add_argument("--gui", action="store_true", help="build the desktop app's headless pack driver instead (for gui-* features)")
+    s.add_argument("--features", help="cargo features for the CLI, such as rar (needs a C++ compiler; for rar-* features)")
+    s.add_argument("--held", action="store_true", help="build the core's held-file driver instead (for held-* features)")
     s.add_argument("--dry-run", action="store_true", help="print the build command and paths, build nothing")
     s.set_defaults(fn=cmd_launch)
 
