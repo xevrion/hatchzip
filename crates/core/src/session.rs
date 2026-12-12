@@ -1926,6 +1926,38 @@ pub fn wait_for_space(
 /// The space plan for extracting `job` into `out`, keeping the archive or
 /// not. For a half-extracted archive, `keep_archive` must be what its
 /// journal says; see [`keeps_archive`].
+/// Most file systems take names of up to 255 bytes (UTF-16 units on
+/// Windows), and the progress files are the archive's name plus a suffix,
+/// written first under that plus `.tmp`. A name with no room for them only
+/// failed once the run had started saving them, leaving the saved tail
+/// behind, and `check` never saw it.
+fn check_archive_name_length(job: &Job, out: &Path) -> Result<()> {
+    // An archive handed over open keeps its progress files under short
+    // names in a folder of the front end's own.
+    if job.storage.is_held() {
+        return Ok(());
+    }
+    let primary = job.storage.primary();
+    let Some(name) = primary.file_name() else {
+        return Ok(());
+    };
+    // The folder list is only saved when the run creates folders.
+    let longest = if crate::folders::of(&job.units, out).is_empty() {
+        ".hatchzip-tail.tmp"
+    } else {
+        ".hatchzip-folders.tmp"
+    };
+    let len = crate::platform::path_len(Path::new(name));
+    let most = 255 - longest.len();
+    if len > most {
+        bail!(
+            "the archive's name is {len} bytes; HatchZip needs room for its progress files next \
+             to it, so rename it to at most {most} bytes. Nothing was modified"
+        );
+    }
+    Ok(())
+}
+
 pub fn plan(
     job: &Job,
     out: &Path,
@@ -1943,6 +1975,9 @@ pub fn plan(
     }
     job.check_case(out)?;
     check_destination(out, resuming)?;
+    if !resuming {
+        check_archive_name_length(job, out)?;
+    }
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
