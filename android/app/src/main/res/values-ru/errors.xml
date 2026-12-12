@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_not_in_place">HatchZip не может изменить этот файл там, где он находится. Сначала скопируйте архив на этот телефон.</string>
+    <string name="error_refused">HatchZip не может сделать это с этим архивом.</string>
+    <string name="error_no_space">Недостаточно свободного места.</string>
+    <string name="error_no_space_more">Недостаточно свободного места: нужно ещё %1$s.</string>
+    <string name="error_mismatch">Этот файл больше не тот архив, с которого началось извлечение.</string>
+    <string name="error_io">Не удалось прочитать или записать файл.</string>
+    <string name="error_internal">Внутри HatchZip что-то пошло не так.</string>
+    <string name="error_password_needed">Этот архив защищён паролем.</string>
+    <string name="error_wrong_password">Неверный пароль.</string>
+    <string name="error_missing_part">Нет %1$s. Положите все тома архива в одну папку и повторите попытку.</string>
+    <string name="error_damaged">Этот файл повреждён или не является архивом.</string>
+    <string name="error_refused_name">Одно из имён в этом архиве нельзя использовать здесь.</string>
+    <string name="error_unsupported">Этот архив использует то, что HatchZip не может извлечь.</string>
+    <string name="open_failed">Не удалось открыть архив.</string>
+    <string name="open_read_only">Это приложение не может изменить этот файл. Сначала скопируйте архив на этот телефон.</string>
+    <string name="home_restored">%1$s снова обычный архив</string>
+    <string name="home_only_progress_dropped">Сброшен только прогресс %1$s; извлечённая папка остаётся в Download/HatchZip</string>
+    <string name="home_progress_dropped">Прогресс %1$s сброшен; извлечённая папка остаётся в Download/HatchZip</string>
+    <string name="home_closed_before_start">HatchZip был закрыт до начала извлечения %1$s. Ничего не изменено.</string>
+    <string name="home_finished_while_closed">Извлечение %1$s завершилось до закрытия HatchZip. Если в Download всё ещё есть пустой %1$s, удалите его сами.</string>
+    <string name="home_try_again_kept">Повторите попытку; извлечение сохранено.</string>
+    <string name="run_emptied_not_deleted">%1$s теперь пуст, но удалить его не удалось. Удалите его сами.</string>
+    <string name="run_emptied_left">Опустевший %1$s оставлен в Download. Удалите его сами.</string>
+    <string name="run_archive_left">%1$s извлечён, но в нём остались байты, которые HatchZip не может отличить от другого файла, поэтому он оставлен. Удалите его сами.</string>
+    <string name="forget_title">Невозможно восстановить %1$s</string>
+    <string name="forget_text">Он извлекался на месте, поэтому часть его уже удалена, и найти его в том виде, в каком он остался, не удаётся. Забыть извлечение нельзя отменить: оставшуюся часть архива уже не удастся вернуть. Уже извлечённые файлы остаются в Download/HatchZip. Если вы переместили архив, верните его на место и затем восстановите.</string>
+    <string name="action_forget">Забыть</string>
+    <string name="action_keep">Оставить</string>
+</resources>

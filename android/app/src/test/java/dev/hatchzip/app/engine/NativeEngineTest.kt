@@ -133,7 +133,7 @@ class NativeEngineTest {
         )
         val plan = engine.plan(ArchiveHandle(1), "/d") as EngineResult.Err
         assertEquals(ErrorKind.Internal, plan.error.kind)
-        assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m")), engine.restore(RunId("r")))
+        assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m", ErrorDetail.UnknownKind)), engine.restore(RunId("r")))
         val p = engine.progress(RunId("r"))
         assertTrue(p.error == null)
     }

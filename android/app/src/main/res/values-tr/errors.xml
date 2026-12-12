@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_not_in_place">HatchZip bu dosyayı bulunduğu yerde değiştiremiyor. Önce arşivi bu telefona kopyalayın.</string>
+    <string name="error_refused">HatchZip bu arşivle bunu yapamıyor.</string>
+    <string name="error_no_space">Yeterli boş alan yok.</string>
+    <string name="error_no_space_more">Yeterli boş alan yok: %1$s daha gerekiyor.</string>
+    <string name="error_mismatch">Bu dosya artık çıkarmanın başladığı arşiv değil.</string>
+    <string name="error_io">Bir dosya okunamadı veya yazılamadı.</string>
+    <string name="error_internal">HatchZip içinde bir şeyler ters gitti.</string>
+    <string name="error_password_needed">Bu arşiv şifre korumalı.</string>
+    <string name="error_wrong_password">Yanlış şifre.</string>
+    <string name="error_missing_part">%1$s eksik. Arşivin tüm parçalarını bir klasöre koyup yeniden deneyin.</string>
+    <string name="error_damaged">Bu dosya hasarlı veya bir arşiv değil.</string>
+    <string name="error_refused_name">Bu arşivdeki bir ad burada kullanılamıyor.</string>
+    <string name="error_unsupported">Bu arşiv, HatchZip\'in çıkaramadığı bir şey kullanıyor.</string>
+    <string name="open_failed">Arşiv açılamadı.</string>
+    <string name="open_read_only">Bu uygulama o dosyayı değiştiremiyor. Önce arşivi bu telefona kopyalayın.</string>
+    <string name="home_restored">%1$s yeniden normal bir arşiv</string>
+    <string name="home_only_progress_dropped">Yalnızca %1$s ilerlemesi silindi; çıkarılan klasör Download/HatchZip içinde kalıyor</string>
+    <string name="home_progress_dropped">%1$s ilerlemesi silindi; çıkarılan klasör Download/HatchZip içinde kalıyor</string>
+    <string name="home_closed_before_start">HatchZip, %1$s çıkarılmaya başlamadan önce kapatıldı. Hiçbir şey değiştirilmedi.</string>
+    <string name="home_finished_while_closed">%1$s, HatchZip kapanmadan önce tamamlandı. Download içinde hâlâ boş bir %1$s varsa kendiniz silin.</string>
+    <string name="home_try_again_kept">Yeniden deneyin; çıkarma işlemi korunuyor.</string>
+    <string name="run_emptied_not_deleted">%1$s artık boş ama silinemedi. Kendiniz silin.</string>
+    <string name="run_emptied_left">Boşaltılan %1$s Download içinde bırakıldı. Kendiniz silin.</string>
+    <string name="run_archive_left">%1$s çıkarıldı, ancak HatchZip\'in başka bir dosyadan ayırt edemediği baytlar hâlâ içinde, bu yüzden bırakıldı. Kendiniz silin.</string>
+    <string name="forget_title">%1$s geri yüklenemiyor</string>
+    <string name="forget_text">Yerinde çıkarılıyordu, bu yüzden bir kısmı zaten gitti ve bırakıldığı hâliyle bulunamıyor. Çıkarmayı unutmak geri alınamaz: arşivden kalanlar artık kurtarılamaz. Zaten çıkarılmış dosyalar Download/HatchZip içinde kalır. Arşivi taşıdıysanız bunun yerine geri koyun ve ardından geri yükleyin.</string>
+    <string name="action_forget">Unut</string>
+    <string name="action_keep">Tut</string>
+</resources>

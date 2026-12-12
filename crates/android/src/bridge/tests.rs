@@ -275,6 +275,44 @@ fn one_document_is_one_run() {
 }
 
 #[test]
+fn typed_core_errors_carry_a_detail_code() {
+    use hatchzip_core::archive::{NameRefused, PasswordNeeded};
+    let e = anyhow::Error::new(PasswordNeeded).context("opening photos.zip");
+    let b = BridgeError::from_core(&e);
+    assert_eq!(b.detail, Some(Detail::PasswordNeeded));
+    assert_eq!(
+        b.message,
+        "opening photos.zip: this archive is password protected"
+    );
+    let e = anyhow::Error::new(NameRefused(anyhow::anyhow!("a:b"), None));
+    assert_eq!(BridgeError::from_core(&e).detail, Some(Detail::RefusedName));
+    assert_eq!(
+        BridgeError::from_core(&anyhow::anyhow!("other")).detail,
+        None
+    );
+
+    let short = fits(session::SpacePlan {
+        needed: 10,
+        free: 4,
+        keep_free: 0,
+        fits: false,
+        free_after: 0,
+        keep_archive: false,
+        normal_needs: 10,
+        in_place_needs: 10,
+        either: true,
+        reclaims: true,
+        solid_block_bound: false,
+        archive_kept_whole: false,
+    })
+    .unwrap_err();
+    assert_eq!(
+        crate::jni_api::answer::<()>(Err(short)),
+        r#"{"err":{"detail":{"code":"noSpace","more":6},"kind":"NotEnoughSpace","message":"the extraction needs 10 bytes free and 4 are. Nothing was modified"}}"#
+    );
+}
+
+#[test]
 fn answers_in_the_shape_the_app_reads() {
     let ok = crate::jni_api::answer(Ok(Opened { handle: 3, size: 9 }));
     assert_eq!(ok, r#"{"ok":{"handle":3,"size":9}}"#);

@@ -13,8 +13,10 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import dev.hatchzip.app.engine.RunState
+import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.formatBytes
 import dev.hatchzip.app.ui.formatPercent
+import dev.hatchzip.app.ui.text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -202,7 +204,7 @@ class ExtractionService : Service() {
             val text = when (a.progress.state) {
                 RunState.Finished -> context.getString(R.string.progress_finished)
                 RunState.Paused -> context.getString(R.string.notification_paused)
-                RunState.Failed -> a.progress.error?.message ?: context.getString(R.string.progress_stopped)
+                RunState.Failed -> a.progress.error?.let { Message.Failed(it).text(context.resources) } ?: context.getString(R.string.progress_stopped)
                 RunState.Running -> return
             }
             ensureChannel(context)

@@ -53,6 +53,69 @@ pub enum ErrorKind {
 pub struct BridgeError {
     pub kind: ErrorKind,
     pub message: String,
+    /// Set when the core's error is one of its typed ones, so the app can
+    /// say it in its own language; `message` stays the core's English.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Detail>,
+}
+
+/// The typed errors the app has its own text for. Sent as
+/// `{"code": "noSpace", "more": 123}` and so on, read by `NativeEngine`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "code", rename_all = "camelCase")]
+pub enum Detail {
+    /// `more`: the bytes missing, when the stop knows.
+    NoSpace {
+        more: Option<u64>,
+    },
+    PasswordNeeded,
+    WrongPassword,
+    /// `name`: the file name of the part that is not there.
+    MissingPart {
+        name: String,
+    },
+    /// Damaged, or not an archive at all: a file of another kind is read
+    /// as a ZIP and fails as a damaged one.
+    Damaged,
+    RefusedName,
+    Unsupported,
+}
+
+/// `T` as a context layer or anywhere in the error's source chain.
+fn find<T: std::error::Error + Send + Sync + 'static>(e: &anyhow::Error) -> Option<&T> {
+    e.downcast_ref::<T>()
+        .or_else(|| e.chain().find_map(|c| c.downcast_ref::<T>()))
+}
+
+impl Detail {
+    fn of(e: &anyhow::Error) -> Option<Self> {
+        use hatchzip_core::archive;
+        if let Some(n) = find::<hatchzip_core::engine::NoRoom>(e) {
+            return Some(Self::NoSpace { more: n.more });
+        }
+        if find::<archive::PasswordNeeded>(e).is_some() {
+            return Some(Self::PasswordNeeded);
+        }
+        if find::<archive::WrongPassword>(e).is_some() {
+            return Some(Self::WrongPassword);
+        }
+        if let Some(m) = find::<archive::MissingVolume>(e) {
+            let name = m.expected.file_name().unwrap_or(m.expected.as_os_str());
+            return Some(Self::MissingPart {
+                name: name.to_string_lossy().into_owned(),
+            });
+        }
+        if find::<archive::NameRefused>(e).is_some() {
+            return Some(Self::RefusedName);
+        }
+        if find::<archive::Unsupported>(e).is_some() {
+            return Some(Self::Unsupported);
+        }
+        if find::<archive::Damaged>(e).is_some() {
+            return Some(Self::Damaged);
+        }
+        None
+    }
 }
 
 impl BridgeError {
@@ -60,6 +123,7 @@ impl BridgeError {
         Self {
             kind,
             message: message.into(),
+            detail: None,
         }
     }
 
@@ -80,7 +144,10 @@ impl BridgeError {
         } else {
             ErrorKind::Refused
         };
-        Self::new(kind, format!("{e:#}"))
+        Self {
+            detail: Detail::of(e),
+            ..Self::new(kind, format!("{e:#}"))
+        }
     }
 }
 
@@ -887,13 +954,18 @@ fn fits(plan: session::SpacePlan) -> BridgeResult<()> {
     if plan.fits {
         return Ok(());
     }
-    Err(BridgeError::new(
-        ErrorKind::NotEnoughSpace,
-        format!(
-            "the extraction needs {} bytes free and {} are. Nothing was modified",
-            plan.needed, plan.free
-        ),
-    ))
+    Err(BridgeError {
+        detail: Some(Detail::NoSpace {
+            more: Some(plan.needed.saturating_sub(plan.free)),
+        }),
+        ..BridgeError::new(
+            ErrorKind::NotEnoughSpace,
+            format!(
+                "the extraction needs {} bytes free and {} are. Nothing was modified",
+                plan.needed, plan.free
+            ),
+        )
+    })
 }
 
 fn remove_dir(dir: &Path) -> BridgeResult<()> {

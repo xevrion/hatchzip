@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
+import dev.hatchzip.app.ui.OpenFailed
 import java.io.FileNotFoundException
 import java.io.File
 
@@ -44,18 +45,18 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             try {
                 resolver.takePersistableUriPermission(parsed, GRANT_READ_WRITE)
             } catch (e: SecurityException) {
-                throw IllegalStateException("This app can't change that file. Copy the archive to this phone first.", e)
+                throw OpenFailed(R.string.open_read_only, e)
             }
         }
         val pfd = try {
             resolver.openFileDescriptor(parsed, "rw")
         } catch (e: Exception) {
             if (taken != 0) grants.release(uri, taken)
-            throw IllegalStateException("The archive could not be opened.", e)
+            throw OpenFailed(R.string.open_failed, e)
         }
         if (pfd == null) {
             if (taken != 0) grants.release(uri, taken)
-            throw IllegalStateException("The archive could not be opened.")
+            throw OpenFailed(R.string.open_failed)
         }
         // Nothing can fail after this, so the descriptor always reaches its owner.
         val fd = pfd.detachFd()

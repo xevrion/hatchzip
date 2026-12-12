@@ -359,7 +359,7 @@ In:
 - Pause, and continue after the app is killed or the phone restarts.
 - Restore a half-extracted archive.
 - Deleting the emptied archive and releasing the grant.
-- The screens and notifications in English, Spanish, Hindi, Russian, Swedish, Turkish and Simplified Chinese (`android/app/src/main/res/values-*`), in the desktop catalogs' terms. `StringsTest` fails if a language misses a string or changes a placeholder. Errors from the engine and the Start screen's messages are still English.
+- The screens and notifications in English, Spanish, Hindi, Russian, Swedish, Turkish and Simplified Chinese (`android/app/src/main/res/values-*`), in the desktop catalogs' terms. `StringsTest` fails if a language misses a string or changes a placeholder. Engine errors are shown in the app's language from their kind and, for the core's typed errors (no space, password, missing part, damaged, refused name, unsupported), a detail code the bridge adds; the core's English message goes on a line under them (`ui/Messages.kt`).
 - `arm64-v8a` and `x86_64`.
 - A signed test APK in a GitHub release.
 
