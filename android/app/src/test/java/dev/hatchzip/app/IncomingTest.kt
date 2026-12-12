@@ -131,9 +131,10 @@ class IncomingTest {
         assertTrue(Incoming.TYPES.intersect(Incoming.STREAM_TYPES).isEmpty())
 
         // PatternMatcher's .* stops at the first '.', so each name comes with
-        // up to two more dots in front of it.
+        // up to two more dots in front of it. It is also case-sensitive, so each
+        // name is listed in lower and upper case.
         val patterns = data.mapNotNull { it.getAttributeNS(android, "pathPattern").ifEmpty { null } }
-        val expected = Incoming.SUFFIXES.flatMap { suffix ->
+        val expected = (Incoming.SUFFIXES + Incoming.SUFFIXES.map { it.uppercase() }).flatMap { suffix ->
             val escaped = suffix.replace(".", "\\\\.")
             listOf(".*", ".*\\\\..*", ".*\\\\..*\\\\..*").map { it + escaped }
         }

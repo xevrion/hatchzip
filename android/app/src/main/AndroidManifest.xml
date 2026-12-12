@@ -105,6 +105,44 @@
                 <data android:pathPattern=".*\\.tzst" />
                 <data android:pathPattern=".*\\..*\\.tzst" />
                 <data android:pathPattern=".*\\..*\\..*\\.tzst" />
+                <!-- PatternMatcher is case-sensitive: the same names in upper case, as
+                     files from Windows often are. Mixed case (.Zip) would need its own lines. -->
+                <data android:pathPattern=".*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\.7Z" />
+                <data android:pathPattern=".*\\..*\\.7Z" />
+                <data android:pathPattern=".*\\..*\\..*\\.7Z" />
+                <data android:pathPattern=".*\\.TAR" />
+                <data android:pathPattern=".*\\..*\\.TAR" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR" />
+                <data android:pathPattern=".*\\.TAR\\.GZ" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.GZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.GZ" />
+                <data android:pathPattern=".*\\.TGZ" />
+                <data android:pathPattern=".*\\..*\\.TGZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TGZ" />
+                <data android:pathPattern=".*\\.TAR\\.BZ2" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.BZ2" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.BZ2" />
+                <data android:pathPattern=".*\\.TBZ2" />
+                <data android:pathPattern=".*\\..*\\.TBZ2" />
+                <data android:pathPattern=".*\\..*\\..*\\.TBZ2" />
+                <data android:pathPattern=".*\\.TBZ" />
+                <data android:pathPattern=".*\\..*\\.TBZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TBZ" />
+                <data android:pathPattern=".*\\.TAR\\.XZ" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.XZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.XZ" />
+                <data android:pathPattern=".*\\.TXZ" />
+                <data android:pathPattern=".*\\..*\\.TXZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.TXZ" />
+                <data android:pathPattern=".*\\.TAR\\.ZST" />
+                <data android:pathPattern=".*\\..*\\.TAR\\.ZST" />
+                <data android:pathPattern=".*\\..*\\..*\\.TAR\\.ZST" />
+                <data android:pathPattern=".*\\.TZST" />
+                <data android:pathPattern=".*\\..*\\.TZST" />
+                <data android:pathPattern=".*\\..*\\..*\\.TZST" />
             </intent-filter>
         </activity>
 
