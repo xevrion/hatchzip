@@ -101,6 +101,72 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.1.14" date="2026-12-05">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.14</url>
+      <description>
+        <ul>
+          <li>hatchzip pack writes a folder into a new ZIP that extracts in place later</li>
+          <li>SFV checksum lists cover native split ZIPs and four-digit parts</li>
+          <li>Numbered split sets inside an archive extract with --nested</li>
+          <li>Give back restores the archive shown on screen</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.13" date="2026-12-03">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.13</url>
+      <description>
+        <ul>
+          <li>The app is translated into Swedish</li>
+          <li>Archives are recognised by their own file name, not their folder</li>
+          <li>Resuming works when the archive's path is typed in another case on folders that ignore case</li>
+          <li>Clicking empty space in the contents list clears the selection</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.12" date="2026-11-29">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.12</url>
+      <description>
+        <ul>
+          <li>The app is translated into Russian</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.11" date="2026-11-28" urgency="high">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.11</url>
+      <description>
+        <p>Fixes a security issue, GHSA-4cc7-h3c8-3xm8: progress files HatchZip didn't write are no longer trusted.</p>
+        <ul>
+          <li>A Settings window with every option in one place</li>
+          <li>The app is translated into Simplified Chinese and Turkish</li>
+          <li>Extract only the files or folders you select</li>
+          <li>Archives inside an archive can be extracted when the run finishes</li>
+          <li>Native split ZIPs, .tar.zst and .tar.bz2 extract in place</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.10" date="2026-11-10" urgency="high">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.10</url>
+      <description>
+        <p>Fixes a security issue, GHSA-rrfc-2x66-j7xh: names a filesystem treats as one file are compared the way filesystems fold them.</p>
+        <ul>
+          <li>LZ4 and Brotli in 7z archives</li>
+          <li>Folders get their stored permissions and modified times back</li>
+          <li>The app is translated into Spanish</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.9" date="2026-11-05" urgency="high">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.9</url>
+      <description>
+        <p>Fixes security issues GHSA-rhvf-79m9-6j2g and GHSA-wvr2-58h7-r4f2: an archive named only with dots gets a folder of its own.</p>
+        <ul>
+          <li>.tar.xz extracts in place</li>
+          <li>Browse an archive as a folder tree</li>
+          <li>The app is translated into Hindi</li>
+          <li>Correct file times for ZIP archives made with 7-Zip and Windows</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.8" date="2026-10-28">
       <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.8</url>
       <description>

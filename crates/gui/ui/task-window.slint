@@ -59,16 +59,22 @@ export component TaskWindow inherits Window {
             }
             if root.task.step != "": Text {
                 text: root.task.step;
+                accessible-role: text;
+                accessible-label: self.text;
                 color: Theme.muted;
                 overflow: elide;
             }
             if root.task.rest != "": Text {
                 text: root.task.rest;
+                accessible-role: text;
+                accessible-label: self.text;
                 color: Theme.muted;
                 wrap: word-wrap;
             }
             if root.task.space != "": Text {
                 text: root.task.space;
+                accessible-role: text;
+                accessible-label: self.text;
                 color: Theme.muted;
                 overflow: elide;
             }
@@ -91,6 +97,8 @@ export component TaskWindow inherits Window {
                     : @tr("The reserve is all that stands in the way: {} is needed and {} is available, so it can run with {} reserved, with {} left once it finishes.", root.plan.needed, root.plan.free, root.task.reserve-amount, root.plan.left);
             color: Theme.muted;
             wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
         }
         if root.task.phase != Phase.no-space: Outcome {
             task: root.task;

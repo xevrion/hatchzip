@@ -148,7 +148,10 @@ pub fn open(
     })?;
 
     if archive.files.iter().any(|f| f.is_anti_item()) {
-        bail!("this 7z archive contains deletion records (anti-items), which are not supported");
+        bail!(
+            "this 7z archive contains deletion records (anti-items), which HatchZip cannot \
+             extract. The archive was not modified; 7-Zip can extract it"
+        );
     }
 
     // Decoding finds an unknown method only when its block is reached, after
@@ -441,7 +444,10 @@ impl Read for Checked<'_> {
 }
 
 fn inconsistent() -> anyhow::Error {
-    anyhow!("this 7z archive's header is inconsistent")
+    anyhow!(
+        "this 7z archive's header is inconsistent, so the archive is damaged. Copy or download \
+         it again; 7-Zip may still extract the entries it can read"
+    )
 }
 
 /// Refuses a coder this build cannot decode, naming it. `fresh` says the

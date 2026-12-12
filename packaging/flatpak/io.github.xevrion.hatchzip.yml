@@ -80,8 +80,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/xevrion/hatchzip.git
-        tag: v0.1.8
-        commit: c99cb5e997685e82a30b47928020d0a1bd315aa8
+        tag: v0.1.14
+        commit: 0c87ba6830d55229cf300e3d823fea6ff560aa3b
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
