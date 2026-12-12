@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The preview directory belongs to this user and the file is read-only.
@@ -108,9 +109,16 @@ pub fn shown_path(path: &Path) -> String {
 
 /// `$XDG_CONFIG_HOME/hatchzip`, or `~/.config/hatchzip`.
 pub fn config_dir() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(d) => PathBuf::from(d),
-        None => std::env::home_dir()?.join(".config"),
+    config_dir_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir())
+}
+
+/// The XDG base directory spec says a relative `XDG_CONFIG_HOME` is invalid
+/// and must be ignored. Taken as is, it would put the settings under
+/// whatever folder the app was started from.
+fn config_dir_from(var: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let base = match var.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(d) => d,
+        None => home?.join(".config"),
     };
     Some(base.join("hatchzip"))
 }
@@ -166,6 +174,28 @@ mod tests {
 
         assert!(!runs_from_appimage(None, Some(mount), Some(inside)));
         assert!(!runs_from_appimage(Some(appimage), Some(mount), None));
+    }
+
+    #[test]
+    fn only_an_absolute_xdg_config_home_counts() {
+        let home = Some(PathBuf::from("/home/sam"));
+        let fallback = Some(PathBuf::from("/home/sam/.config/hatchzip"));
+        assert_eq!(
+            config_dir_from(Some("/srv/conf".into()), home.clone()),
+            Some(PathBuf::from("/srv/conf/hatchzip"))
+        );
+        assert_eq!(config_dir_from(Some("conf".into()), home.clone()), fallback);
+        assert_eq!(
+            config_dir_from(Some("./conf".into()), home.clone()),
+            fallback
+        );
+        assert_eq!(config_dir_from(Some("".into()), home.clone()), fallback);
+        assert_eq!(config_dir_from(None, home), fallback);
+        assert_eq!(config_dir_from(Some("conf".into()), None), None);
+        assert_eq!(
+            config_dir_from(Some("/srv/conf".into()), None),
+            Some(PathBuf::from("/srv/conf/hatchzip"))
+        );
     }
 
     #[test]
