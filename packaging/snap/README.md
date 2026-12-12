@@ -58,15 +58,16 @@ store requests once the snap is registered, with the reasons above.
 
 Needs [snapcraft](https://snapcraft.io/snapcraft) and LXD (or Multipass),
 which snapcraft builds in. The snap file is named
-`hatchzip_<version>_<arch>.snap` after `version` in `snapcraft.yaml`, 0.1.14
-at the time of writing; the commands below use that version:
+`hatchzip_<version>_<arch>.snap` after `version` in `snapcraft.yaml`;
+`sh packaging/check-versions.sh` shows the version it is at. The commands
+below write that version as `<version>`:
 
 ```sh
 sudo snap install snapcraft --classic
 sudo snap install lxd && sudo lxd init --auto
 cd packaging/snap
 snapcraft pack
-sudo snap install --dangerous ./hatchzip_0.1.14_amd64.snap
+sudo snap install --dangerous ./hatchzip_<version>_amd64.snap
 sudo snap connect hatchzip:removable-media
 hatchzip --version
 hatchzip.gui
@@ -82,7 +83,7 @@ on a USB drive, resuming an extraction stopped halfway, a split 7z
 (`.7z.001`), the file dialogs in the app, the app on Wayland and on X11, and
 that a RAR archive is refused with nothing changed. `snapcraft pack` runs
 snapcraft's linter on the result; `review-tools` (`sudo snap install
-review-tools`, then `review-tools.snap-review hatchzip_0.1.14_amd64.snap`)
+review-tools`, then `review-tools.snap-review hatchzip_<version>_amd64.snap`)
 runs the store's automated review locally.
 
 ## Publish
@@ -96,8 +97,8 @@ runs the store's automated review locally.
 4. Upload and release to a channel:
 
    ```sh
-   snapcraft upload --release=edge hatchzip_0.1.14_amd64.snap
-   snapcraft upload --release=edge hatchzip_0.1.14_arm64.snap
+   snapcraft upload --release=edge hatchzip_<version>_amd64.snap
+   snapcraft upload --release=edge hatchzip_<version>_arm64.snap
    ```
 
    Then, after trying the edge build, promote it:
