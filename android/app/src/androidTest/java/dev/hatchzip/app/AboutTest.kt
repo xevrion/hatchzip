@@ -2,6 +2,7 @@ package dev.hatchzip.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -34,6 +35,10 @@ class AboutTest {
         compose.onNodeWithText("androidx.compose.ui").performScrollTo().assertIsDisplayed()
 
         compose.onNodeWithText(text(R.string.about_license_texts)).performScrollTo().performClick()
+        // The texts load off the main thread; a spinner shows until then.
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithText("== adler2", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("== adler2", substring = true).assertIsDisplayed()
         compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
