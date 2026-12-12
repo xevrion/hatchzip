@@ -43,7 +43,7 @@ Ticked when it is merged and tested, not when it is started.
 - [ ] File-manager menus: Windows 11 top-level menu, COSMIC Files (Thunar done)
 - [ ] Antivirus false positives: signed Windows builds (unsigned builds get flagged by VirusTotal engines), and an FAQ until then. The macOS app is signed and notarized
 - [ ] Android (several requests); iOS is out of reach for in-place work
-- [ ] `.dmg` disk images (requested): read-only UDIF images (zlib, bzip2, LZFSE, LZMA chunks) holding HFS+ or APFS; extracting the files means reading the file system inside, so first check whether a Rust reader exists
+- [ ] `.dmg` disk images (requested): read-only UDIF images (zlib, bzip2, LZFSE, LZMA chunks) holding HFS+ or APFS; extracting the files means reading the file system inside. Pure Rust readers exist; in place is possible only partly, per 1 MiB chunk by hole punching, so the plan is keep-archive first ([research](docs/dmg.md))
 
 ## GUI, like WinRAR and 7-Zip
 
