@@ -6972,7 +6972,7 @@ fn is_interrupt(e: &anyhow::Error) -> bool {
 /// bytes it came from are gone. A symlink cannot point at an empty path or
 /// one with a NUL byte in it on any system that has them, nor at one longer
 /// than the system's own limit ([`platform::MAX_LINK_TARGET`]).
-fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
+pub(crate) fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
     let target = String::from_utf8(link.unwrap_or_default())
         .map_err(|_| anyhow!("the link target is not valid UTF-8"))?;
     if target.is_empty() {
