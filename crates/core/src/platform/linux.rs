@@ -195,7 +195,7 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     const MSDOS: u32 = 0x4D44;
     const EXFAT: u32 = 0x2011_BAB0;
     // From the kernel's magic.h, and bcachefs and ZFS's own.
-    const KEEPS: [u32; 9] = [
+    const KEEPS: [u32; 10] = [
         0xEF53,      // ext2, ext3, ext4
         0x5846_5342, // XFS
         0x9123_683E, // Btrfs
@@ -205,6 +205,7 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
         0x2FC1_2FC1, // ZFS
         0xCA45_1A4E, // bcachefs
         0x3153_464A, // JFS
+        0x7366_746E, // ntfs3
     ];
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid `statfs` for the call to fill.
