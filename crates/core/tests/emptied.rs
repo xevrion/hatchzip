@@ -362,6 +362,35 @@ fn a_resume_does_not_empty_a_file_with_another_name() {
     assert!(journal_json(root).get("emptied").is_none());
 }
 
+/// Killed after the last commit, then another file put at the archive's
+/// name while the front end still holds the archive open, as an app holding
+/// a descriptor does: the name is never what gets emptied.
+#[test]
+fn a_resume_empties_the_file_held_open_not_the_one_at_its_name() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "after-journal");
+    let held = root.join("held.zip");
+    fs::rename(archive(root), &held).unwrap();
+    fs::write(archive(root), b"the person's own file").unwrap();
+    let said = fails(&spawn(root, "reopen-by-name", None));
+    assert!(said.contains("holds open"), "{said}");
+    assert_eq!(fs::read(archive(root)).unwrap(), b"the person's own file");
+    assert!(journal_json(root).get("emptied").is_none());
+    succeeds(root, "reopen-held");
+    assert_eq!(fs::read(archive(root)).unwrap(), b"the person's own file");
+    assert_eq!(fs::metadata(&held).unwrap().len(), 0);
+    assert_eq!(journal_json(root)["emptied"], true);
+    assert_eq!(extracted(&output(root)), sources(root));
+    // Nor is the other file taken for the deleted archive.
+    let said = fails(&spawn(root, "finish", None));
+    assert!(said.contains("is still there"), "{said}");
+    fs::remove_file(&held).unwrap();
+    fs::remove_file(archive(root)).unwrap();
+    succeeds(root, "finish");
+    no_progress_files(root);
+}
+
 /// Killed while the folders and links are made at the end, which a resume
 /// does again before it empties the archive.
 #[test]
@@ -450,9 +479,15 @@ fn a_set_of_volumes_is_not_left_to_the_front_end() {
 
 /// Nothing in the profile records a run that never began.
 fn no_record(root: &Path) {
-    let records: Vec<_> = fs::read_dir(root.join("state"))
-        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
-        .unwrap_or_default();
+    let state = root.join("state");
+    // No folder is no record; anything else must be readable.
+    if !state.exists() {
+        return;
+    }
+    let records: Vec<_> = fs::read_dir(state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert!(records.is_empty(), "recorded: {records:?}");
 }
 
@@ -652,7 +687,10 @@ fn child() {
             (job, journal)
         }
         State::Orphan(mut journal) => {
-            assert_eq!(action, "reopen");
+            assert!(
+                matches!(action.as_str(), "reopen" | "reopen-held" | "reopen-by-name"),
+                "{action}"
+            );
             if journal.emptied {
                 // The front end's part: anything else that opens it, as the
                 // command line and the desktop app do, is told whose it is
@@ -663,7 +701,24 @@ fn child() {
                 assert!(format!("{err:#}").contains("left for the app"), "{err:#}");
                 return;
             }
-            engine::finish_orphaned(&mut journal, &paths).unwrap_or_else(|e| refused(e));
+            if action == "reopen-by-name" {
+                engine::finish_orphaned(&mut journal, &paths).unwrap_or_else(|e| refused(e));
+                panic!("a run left to its front end is not finished by name");
+            }
+            // The archive as the front end holds it open, which is what a
+            // run killed after its last commit empties.
+            let held = if action == "reopen-held" {
+                root.join("held.zip")
+            } else {
+                archive(&root)
+            };
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(held)
+                .unwrap();
+            engine::finish_orphaned_leaving(&mut journal, &paths, &file)
+                .unwrap_or_else(|e| refused(e));
             assert!(journal.emptied);
             return;
         }
