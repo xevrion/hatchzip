@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::sha256::Sha256Sum;
@@ -437,7 +437,7 @@ pub enum Command {
     #[command(visible_alias = "l", after_long_help = LIST_EXAMPLES)]
     List {
         /// The archive, or any part of a split archive. Several can be given
-        #[arg(required = true, value_name = "ARCHIVE")]
+        #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
@@ -449,7 +449,7 @@ pub enum Command {
     #[command(visible_alias = "t", after_long_help = TEST_EXAMPLES)]
     Test {
         /// The archive, or any part of a split archive. Several can be given
-        #[arg(required = true, value_name = "ARCHIVE")]
+        #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
@@ -472,10 +472,11 @@ pub enum Command {
     )]
     Restore {
         /// The partially extracted archive, or any part of a split archive
+        #[arg(value_hint = ValueHint::FilePath)]
         archive: PathBuf,
         /// The destination folder the extraction was started with, if it was
         /// not the default one
-        #[arg(short, long, value_name = "DIR")]
+        #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
         output: Option<PathBuf>,
         /// Password of a RAR archive with encrypted file names. If omitted,
         /// HatchZip prompts for it with hidden input, which is preferred: this
@@ -490,7 +491,7 @@ pub enum Command {
         password: Option<String>,
         /// Read the password from the first line of this file. On Linux and
         /// macOS a file that every user can read is refused (chmod 600 it)
-        #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, conflicts_with = "password_stdin")]
         password_file: Option<PathBuf>,
         /// Read the password from the first line of standard input. HatchZip
         /// then never prompts for one, so a wrong password ends the run with
@@ -585,10 +586,10 @@ pub enum Command {
     Pack {
         /// The folder to pack. With --restore or --finish, the archive of
         /// the pack to stop
-        #[arg(value_name = "FOLDER")]
+        #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
         /// The archive to create [default: the folder's name plus .zip, next to it]
-        #[arg(short, long, value_name = "ARCHIVE")]
+        #[arg(short, long, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=9))]
@@ -638,7 +639,7 @@ pub enum Command {
         /// starting: the folder to put the files back into. With --finish,
         /// for a pack whose folder was moved: where that folder is now,
         /// which is only looked at
-        #[arg(long, value_name = "FOLDER", requires = "restore_or_finish")]
+        #[arg(long, value_name = "FOLDER", value_hint = ValueHint::DirPath, requires = "restore_or_finish")]
         into: Option<PathBuf>,
         /// Stop a pack that removes its sources where it is: the archive
         /// becomes a normal ZIP of the files packed so far, and nothing
@@ -666,11 +667,11 @@ pub enum Command {
 pub struct Target {
     /// The archive, or any part of a split archive. Several can be given.
     /// For extract, - reads a tar or compressed tar from standard input
-    #[arg(required = true, value_name = "ARCHIVE")]
+    #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
     pub archives: Vec<PathBuf>,
     /// Destination folder [default: a folder named after the archive, next to it].
     /// With several archives, each one is extracted into this folder
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
     /// The ARCHIVE arguments are the parts of one split archive, kept in
     /// different folders or on different drives, in any order. Parts not
@@ -718,7 +719,7 @@ pub struct Secret {
     pub password: Option<String>,
     /// Read the password from the first line of this file. On Linux and
     /// macOS a file that every user can read is refused (chmod 600 it)
-    #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, conflicts_with = "password_stdin")]
     pub password_file: Option<PathBuf>,
     /// Read the password from the first line of standard input. HatchZip
     /// then never prompts for one, so a wrong password ends the run with
