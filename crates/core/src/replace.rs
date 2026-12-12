@@ -297,8 +297,13 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 /// Moves `from` to a name next to `to` that nothing has, replacing nothing,
 /// and returns that name.
 fn move_beside(from: &Path, to: &Path) -> Result<PathBuf> {
+    move_beside_avoiding(from, to, |_| false)
+}
+
+/// [`move_beside`] to no name `avoid` holds.
+fn move_beside_avoiding(from: &Path, to: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
     for _ in 0..16 {
-        let beside = free_name(to);
+        let beside = free_name_avoiding(to, &avoid);
         match platform::rename_no_replace(from, &beside) {
             Ok(()) => return Ok(beside),
             // Taken since it was looked for.
@@ -452,6 +457,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
     }
     let mut files = Vec::new();
     walk(&aside, &aside, &mut files)?;
+    let mut names = Names::default();
     let mut stay = 0;
     for rel in &files {
         let from = aside.join(rel);
@@ -467,7 +473,20 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
                         .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
                 }
             }
-            Ok(m) if over && !m.is_dir() => {}
+            Ok(m) if over && !m.is_dir() => {
+                // The file waits under its own name, and what was extracted
+                // at its path may be spelt otherwise: `B.TXT` over the
+                // archive's `b.txt`. A rename over it would keep `b.txt` on
+                // APFS, so the extracted copy, which the archive still
+                // holds, goes first. The person's file is still in the
+                // folder until the rename below, so a crash between loses
+                // nothing.
+                if Some(names.on_disk(&to).as_os_str()) != to.file_name() {
+                    fs::remove_file(&to)
+                        .with_context(|| format!("removing {}", platform::shown_path(&to)))?;
+                    engine::crash_point("put-back");
+                }
+            }
             _ => {
                 stay += 1;
                 continue;
@@ -480,6 +499,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
                 platform::shown_path(&to)
             )
         })?;
+        engine::crash_point("put-back");
     }
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     flush(out, &rels)?;
@@ -487,6 +507,59 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
         remove(out)?;
     }
     Ok(stay)
+}
+
+/// For a restore that leaves what was extracted where it is: puts back each
+/// file the person chose to keep ("Skip" or "Keep both") whose path a file
+/// extracted holds, after moving that file beside it under a free name, as
+/// a completed "Keep both" does. What was extracted may be the only copy of
+/// its entry, so nothing is removed. `left` says whether a path, relative to
+/// `out`, is an entry still in the archive: a later run extracts it there,
+/// so no copy is moved to it. Each step is a rename a rerun finds done or
+/// not. A file that can't go back this way is left for [`put_back`].
+///
+/// Returns where each copy went.
+pub(crate) fn put_back_chosen(
+    out: &Path,
+    r: &Replace,
+    left: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<Beside>> {
+    let aside = folder(out);
+    let mut names = Names::default();
+    let mut done: Vec<&Path> = Vec::new();
+    let mut moved = Vec::new();
+    for rel in r.keep.iter().chain(&r.both) {
+        let from = aside.join(rel);
+        let entry = out.join(rel);
+        if fs::symlink_metadata(&from).is_err()
+            || engine::link_on_the_way(out, rel).is_some()
+            || !fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir())
+        {
+            continue;
+        }
+        // Under the name it had, which may differ in case from the entry's.
+        let to = entry.with_file_name(names.on_disk(&from));
+        let beside = move_beside_avoiding(&entry, &entry, |p| p.strip_prefix(out).is_ok_and(left))?;
+        moved.push(beside_of(out, rel, &beside));
+        engine::crash_point("put-back");
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => done.push(rel),
+            // Taken since: it stays in the folder, and [`put_back`] counts it.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "moving {} back to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
+                });
+            }
+        }
+        engine::crash_point("put-back");
+    }
+    flush(out, &done)?;
+    Ok(moved)
 }
 
 /// Once every entry is extracted, puts back the existing files the person
@@ -633,6 +706,11 @@ impl Names {
 /// part, `backup (2).tar.gz` and `game (2).7z.001`, since `backup.tar (2).gz`
 /// would be read as a plain gzip file.
 fn free_name(path: &Path) -> PathBuf {
+    free_name_avoiding(path, |_| false)
+}
+
+/// [`free_name`], also passing over the names `avoid` holds.
+fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> PathBuf {
     let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
     let mut n = 2u64;
     loop {
@@ -640,7 +718,7 @@ fn free_name(path: &Path) -> PathBuf {
         name.push(format!(" ({n})"));
         name.push(&ext);
         let candidate = path.with_file_name(name);
-        if fs::symlink_metadata(&candidate).is_err() {
+        if fs::symlink_metadata(&candidate).is_err() && !avoid(&candidate) {
             return candidate;
         }
         n += 1;
