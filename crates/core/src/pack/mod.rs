@@ -934,9 +934,14 @@ fn verify_index(file: &fs::File, expected: &[(&str, ArchiveKind)]) -> Result<()>
         match unit.items.as_slice() {
             [item] if item.path == path && item.kind == *kind => {}
             [item] => {
+                let what = match &item.kind {
+                    ArchiveKind::File => "a file".to_owned(),
+                    ArchiveKind::Dir => "a folder".to_owned(),
+                    ArchiveKind::Symlink => "a symbolic link".to_owned(),
+                    ArchiveKind::HardLink(to) => format!("a hard link to '{}'", to.display()),
+                };
                 return Err(bad(anyhow!(
-                    "'{name}' would be extracted as {:?} at {}",
-                    item.kind,
+                    "'{name}' would be extracted as {what} at '{}'",
                     item.path.display()
                 )));
             }
