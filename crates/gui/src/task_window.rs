@@ -238,19 +238,12 @@ fn build_in(
             {
                 crate::main_window::open_folder_or_parent(&out);
             }
-            // The list of damaged entries is what the person has to read, so
-            // a run that went past damage stays open. Hiding the only window
-            // ends the app, as the close button does.
-            let damaged = r.upgrade().is_some_and(|r| {
-                r.task
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|t| !t.damaged.is_empty())
-            });
-            if close
-                && !damaged
-                && let Some(ui) = weak.upgrade()
-            {
+            // Hiding the only window ends the app, as the close button does.
+            let closes = match r.upgrade() {
+                Some(r) => closes_when_done(close, r.task.borrow().as_ref()),
+                None => close,
+            };
+            if closes && let Some(ui) = weak.upgrade() {
                 let _ = ui.hide();
             }
         });
@@ -339,6 +332,14 @@ fn build_in(
     Ok((ui, move || runner.start_queue(jobs)))
 }
 
+/// Whether "close when done" hides the window after a finished run. A run
+/// that left something to read (the damaged entries, a warning) or to act on
+/// (the "Extract inside" offer) stays open, or nobody would ever see it.
+fn closes_when_done(close_when_done: bool, task: Option<&Task>) -> bool {
+    close_when_done
+        && task.is_none_or(|t| t.damaged.is_empty() && t.warning.is_none() && t.nested.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +408,20 @@ mod tests {
             missing_destination(&TaskKind::ExtractTo, &Settings::default()),
             None
         );
+    }
+
+    #[test]
+    fn close_when_done_waits_for_what_the_person_has_to_see() {
+        let clean = Task::extract("game.zip", Some(Path::new("/games")), false);
+        assert!(closes_when_done(true, Some(&clean)));
+        assert!(!closes_when_done(false, Some(&clean)));
+
+        let mut warned = Task::extract("game.zip", Some(Path::new("/games")), false);
+        warned.warning = Some("could not keep the dates".into());
+        assert!(!closes_when_done(true, Some(&warned)));
+
+        let mut nested = Task::extract("game.zip", Some(Path::new("/games")), false);
+        nested.nested = vec![PathBuf::from("/games/data.zip")];
+        assert!(!closes_when_done(true, Some(&nested)));
     }
 }
