@@ -86,7 +86,7 @@
 <ul>
 <li>Windows：“There is not enough space on the disk.”（中文版 Windows 显示为“磁盘空间不足。”）这是系统为错误 112 提供的文本，<a href="https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-">见 Microsoft 的列表（英文）</a>；直接转述 Windows 错误的程序都会显示这条信息。</li>
 <li>WinRAR：“Not enough disk space for”后接文件名，或者“Write error in the file”。这两条都是 WinRAR 7.13 中的提示。</li>
-<li>Linux 和 macOS 上的 unzip：“write error (disk full?)”。</li>
+<li>Linux 和 macOS 上的 unzip：“write error (disk full?)”。<a href="unzip-disk-full.html" hreflang="en">unzip 和 tar 指南（英文）</a>列出了完整的提示信息，以及它们留下的文件。</li>
 <li>Linux 上的 7-Zip：“No space left on device”。</li>
 </ul>
 <p>如果要解压到的磁盘明明有足够空间，或者这个错误看起来是随机出现的，那么满的是另一块磁盘，或者是该磁盘拒绝写入大文件。这些情况各有专门的指南：<a href="zh-winrar-not-enough-space.html">WinRAR 提示磁盘空间不足，但空间明明够用</a>和<a href="zh-7zip-not-enough-space.html">7-Zip 提示磁盘空间不足</a>，后者也解释了 7-Zip 的<a href="zh-7zip-not-enough-space.html#set-length">“Cannot set length for output file”</a>。</p>
@@ -179,6 +179,7 @@ game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries
 <ul>
 <li><a href="zh-winrar-not-enough-space.html">WinRAR 提示磁盘空间不足，但空间明明够用：原因分析</a></li>
 <li><a href="zh-7zip-not-enough-space.html">7-Zip 提示磁盘空间不足：原因分析</a></li>
+<li><a href="unzip-disk-full.html" hreflang="en">unzip 提示“write error (disk full?)”：原因和解决方法（英文）</a></li>
 <li><a href="zh.html#download">下载 HatchZip</a>，支持 Windows、macOS 和 Linux</li>
 </ul>
 </section>
