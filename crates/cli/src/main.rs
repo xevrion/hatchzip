@@ -1303,8 +1303,12 @@ fn check_sha256(storage: &Storage, expected: &Sha256Sum) -> Result<()> {
 
 /// The same check against a checksum file found next to the archive. Says
 /// which file before the read starts, since nobody asked for it, and gives
-/// back what matched.
-fn check_checksum_file(storage: &Storage, file: &ChecksumFile) -> Result<String> {
+/// back the algorithm, when one hash covers the whole archive, and what
+/// matched.
+fn check_checksum_file(
+    storage: &Storage,
+    file: &ChecksumFile,
+) -> Result<(Option<&'static str>, String)> {
     let name = file.path().file_name().unwrap_or_default();
     let name = name.to_string_lossy();
     say!("Found {name}: checking the archive against it (--no-checksum-file skips this).");
@@ -1321,11 +1325,19 @@ fn check_checksum_file(storage: &Storage, file: &ChecksumFile) -> Result<String>
     }
     result?;
     Ok(match file.whole() {
-        Some(sum) => format!("the archive is {sum}, as {name} lists it."),
-        None => format!(
-            "{} of {} volumes checked against {name}.",
-            file.volumes(),
-            storage.parts().len()
+        Some(sum) => (
+            Some(sum.algorithm()),
+            format!("the archive is {sum}, as {name} lists it."),
+        ),
+        // Each volume has a hash of its own, so there may be more than one
+        // algorithm.
+        None => (
+            None,
+            format!(
+                "{} of {} volumes checked against {name}.",
+                file.volumes(),
+                storage.parts().len()
+            ),
         ),
     })
 }
@@ -2779,7 +2791,7 @@ fn extract(
             let hashed = if let Some(expected) = &opts.sha256 {
                 Some(
                     check_sha256(&job.storage, expected)
-                        .map(|()| format!("the archive is {expected}.")),
+                        .map(|()| (Some("SHA-256"), format!("the archive is {expected}."))),
                 )
             } else if opts.no_checksum_file {
                 None
@@ -2788,7 +2800,10 @@ fn extract(
                     .map(|file| check_checksum_file(&job.storage, &file))
             };
             match hashed {
-                Some(Ok(what)) => say!("{GOOD}SHA-256 matches:{GOOD:#} {what}"),
+                Some(Ok((algorithm, what))) => {
+                    let algorithm = algorithm.unwrap_or("Checksum");
+                    say!("{GOOD}{algorithm} matches:{GOOD:#} {what}");
+                }
                 Some(Err(e)) => {
                     eprintln!("{ERROR}error:{ERROR:#} {e:#}");
                     return Ok(Ended::Stopped {
