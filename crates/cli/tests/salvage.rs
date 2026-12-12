@@ -531,6 +531,12 @@ fn a_cut_zip_without_salvage_says_salvage_may_help() {
     );
     assert!(!o.status.success());
     assert!(text(&o).contains("--salvage"), "{}", text(&o));
+    // The plain explanation is the whole message, without the zip crate's.
+    assert!(
+        text(&o).contains("without modifying it\n") && !text(&o).contains("EOCD"),
+        "{}",
+        text(&o)
+    );
     assert_eq!(fs::read(&archive).unwrap(), &full[..full.len() / 2]);
 }
 

@@ -81,12 +81,16 @@ fn name_state_dir() {
 
 /// Prints an error and returns the exit status it calls for.
 fn fail(e: &anyhow::Error) -> u8 {
-    eprintln!("{ERROR}error:{ERROR:#} {e:#}");
     if e.is::<WrongPassword>() {
         // Saying how to pass one would repeat what the person just did.
-        eprintln!("The password given does not open this archive. Check it and run again.");
-        EXIT_PASSWORD
-    } else if e.is::<PasswordNeeded>() {
+        eprintln!(
+            "{ERROR}error:{ERROR:#} {e:#}. The password given does not open this archive. \
+             Check it and run again."
+        );
+        return EXIT_PASSWORD;
+    }
+    eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+    if e.is::<PasswordNeeded>() {
         if !io::stdin().is_terminal() {
             eprintln!(
                 "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
@@ -199,7 +203,9 @@ fn open(
             if trying_earlier {
                 trying_earlier = false;
                 eprintln!("The password typed for an earlier archive does not open this one.");
-            } else if wrong {
+            } else if wrong && can_prompt && tries < 3 {
+                // Only before asking again: otherwise the error that ends
+                // the run says it.
                 eprintln!("{ERROR}Incorrect password.{ERROR:#}");
             }
             if let Some(p) = earlier.take() {
@@ -2294,7 +2300,21 @@ fn report_damaged(done: &engine::Finished, keep: bool) {
     list_damaged(damaged);
     let saved = damaged.iter().filter(|d| d.saved > 0).count();
     if keep {
-        eprintln!("The archive was kept and still holds them as they are.");
+        eprintln!(
+            "The archive was kept and still holds {} as {} {}.",
+            if damaged.len() == 1 { "it" } else { "them" },
+            if damaged.len() == 1 { "it" } else { "they" },
+            if damaged.len() == 1 { "is" } else { "are" }
+        );
+    } else if damaged.len() == 1 && saved == 0 {
+        eprintln!(
+            "Its data was removed from the archive with the rest, and nothing of it was saved."
+        );
+    } else if damaged.len() == 1 {
+        eprintln!(
+            "Its data was removed from the archive with the rest, so the .damaged file is all \
+             that is left of it."
+        );
     } else if saved == 0 {
         eprintln!(
             "Their data was removed from the archive with the rest, and nothing of them was saved."
