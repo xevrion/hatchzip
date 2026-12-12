@@ -1,5 +1,6 @@
 //! Several threads writing the large files that one decoder hands over in
-//! order: the files of a solid 7z block, or of a batch of RAR files.
+//! order: the files of a solid 7z block, of a batch of RAR files, or of a
+//! stream (a compressed tar, a streamed 7z block).
 //!
 //! A decoder of those can only go front to back on one thread, and every
 //! file it hands over costs a create, a flush and a rename besides its
@@ -22,19 +23,21 @@
 //! Nothing here changes what a commit finds: [`run`] returns only once every
 //! writer has finished every file it was given, so a batch's files are all
 //! written, flushed where the system flushes each file, and named before the
-//! batch can be flushed, read back and journaled.
+//! batch can be flushed, read back and journaled. A stream's resume point
+//! waits the same way, with [`Handle::sync`] and [`Finished::wait`].
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
 use anyhow::{Context, Result, anyhow};
 
 use crate::archive::Item;
-use crate::engine::{self, Job};
+use crate::engine::{self, Unflushed};
 use crate::platform;
 
 /// Files smaller than this are written by the decoder's own thread. The
@@ -108,6 +111,9 @@ enum Msg {
     /// closes the file under its part name and says so on `held`, and the
     /// decoder's thread then deals with it as with a file it wrote itself.
     Hold,
+    /// A resume point lies inside the file: write what was sent, flush the
+    /// file to disk, answer, and go on writing it.
+    Sync(SyncSender<io::Result<()>>),
 }
 
 /// A file handed to a writer.
@@ -118,8 +124,13 @@ struct Task {
     out: PathBuf,
     shared: bool,
     flush: bool,
+    /// Leave the part file whatever happens. In a stream, a part file can
+    /// hold bytes a resume point claims, whose archive bytes are freed.
+    keep_part: bool,
     chunks: Receiver<Msg>,
     held: SyncSender<()>,
+    /// Told once the writer is done with the file, however it went.
+    finished: SyncSender<()>,
 }
 
 /// What the writers failed at.
@@ -142,16 +153,32 @@ fn failures(failed: &Failure) -> std::sync::MutexGuard<'_, Failures> {
 pub(crate) struct Pool<'a> {
     tasks: SyncSender<Task>,
     failed: &'a Failure,
+    /// Bytes handed to writers and not written yet.
+    queued: &'a AtomicU64,
 }
 
 /// The decoder's side of one file being written.
 pub(crate) struct Handle<'a> {
     chunks: SyncSender<Msg>,
     held: Receiver<()>,
+    finished: Receiver<()>,
+    queued: &'a AtomicU64,
     failed: &'a Failure,
     path: PathBuf,
     /// The writer stopped and dropped the file.
     gone: bool,
+}
+
+/// A file handed over whole, whose writer may still be finishing it.
+pub(crate) struct Finished(Receiver<()>);
+
+impl Finished {
+    /// Waits until the writer is done with the file. Whether that went well
+    /// is for [`Pool::check`] or [`run`] to say.
+    pub(crate) fn wait(self) {
+        // A writer that went away is done with it as well.
+        let _ = self.0.recv();
+    }
 }
 
 /// Runs `body` with `width` writer threads, then waits for every one of
@@ -159,20 +186,26 @@ pub(crate) struct Handle<'a> {
 /// of whatever `body` returned, since it is what stopped the batch.
 pub(crate) fn run<R>(
     width: usize,
-    job: &Job,
+    unflushed: Unflushed,
     on_bytes: &(dyn Fn(u64) + Sync),
     body: impl FnOnce(&Pool) -> Result<R>,
 ) -> Result<R> {
     let (tasks, queue) = mpsc::sync_channel::<Task>(0);
     let queue = Mutex::new(queue);
     let failed: Failure = Mutex::default();
+    let queued = AtomicU64::new(0);
     let (result, panicked) = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..width)
-            .map(|_| scope.spawn(|| writer(&queue, &failed, job, on_bytes)))
+            .map(|_| {
+                let unflushed = unflushed.clone();
+                let (queue, failed, queued) = (&queue, &failed, &queued);
+                scope.spawn(move || writer(queue, failed, &unflushed, on_bytes, queued))
+            })
             .collect();
         let pool = Pool {
             tasks,
             failed: &failed,
+            queued: &queued,
         };
         let result = body(&pool);
         // No more files: each writer ends once it has finished its own.
@@ -185,20 +218,32 @@ pub(crate) fn run<R>(
         (result, panicked)
     });
     let left = failed.into_inner().unwrap_or_else(|e| e.into_inner()).list;
-    if let Some((path, e)) = left.into_iter().next() {
-        return Err(e.context(format!("extracting '{}'", path.display())));
-    }
-    if panicked {
-        return Err(anyhow!(
+    let failure = left
+        .into_iter()
+        .next()
+        .map(|(path, e)| e.context(format!("extracting '{}'", path.display())));
+    match (result, failure) {
+        // An error that only stands in for a writer's gives way to it.
+        (Err(e), Some(failure)) if stands_in(&e) => Err(failure),
+        // Any other error of the body's is what stopped it. A writer's
+        // failure met after it belongs to the same batch or stretch, which
+        // nothing claims, and the next run writes those files again and
+        // meets it then. So a stream that stopped for space keeps its
+        // NoRoom, which says how much more it needs, even over an EIO a
+        // writer met after it.
+        (Err(e), _) => Err(e),
+        (Ok(_), Some(failure)) => Err(failure),
+        (Ok(_), None) if panicked => Err(anyhow!(
             "a thread writing the extracted files stopped unexpectedly"
-        ));
+        )),
+        (done, None) => done,
     }
-    result
 }
 
 impl Pool<'_> {
     /// Hands `item`, to be written at `dest` through `part`, to the next
-    /// writer that is free, waiting for one.
+    /// writer that is free, waiting for one. `keep_part`: see [`Task`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         &self,
         item: &Item,
@@ -207,6 +252,7 @@ impl Pool<'_> {
         out: &Path,
         shared: bool,
         flush: bool,
+        keep_part: bool,
     ) -> Result<Handle<'_>> {
         // A file whose writer failed stops the batch anyway; nothing more
         // is started behind it. The failure itself is left for its own
@@ -216,6 +262,7 @@ impl Pool<'_> {
         }
         let (chunks, rx) = mpsc::sync_channel(DEPTH);
         let (held, held_rx) = mpsc::sync_channel(1);
+        let (finished, finished_rx) = mpsc::sync_channel(1);
         let task = Task {
             item: item.clone(),
             dest: dest.to_path_buf(),
@@ -223,8 +270,10 @@ impl Pool<'_> {
             out: out.to_path_buf(),
             shared,
             flush,
+            keep_part,
             chunks: rx,
             held,
+            finished,
         };
         self.tasks
             .send(task)
@@ -232,10 +281,29 @@ impl Pool<'_> {
         Ok(Handle {
             chunks,
             held: held_rx,
+            finished: finished_rx,
+            queued: self.queued,
             failed: self.failed,
             path: item.path.clone(),
             gone: false,
         })
+    }
+
+    /// Bytes handed to writers that are not on disk yet, and so not in the
+    /// free space the system reports either.
+    pub(crate) fn in_flight(&self) -> u64 {
+        self.queued.load(Ordering::Relaxed)
+    }
+
+    /// A writer's failure, if one failed, taken so that it is returned once.
+    /// The caller has waited for the files it needs to be [`Finished`].
+    pub(crate) fn check(&self) -> Result<()> {
+        let mut f = failures(self.failed);
+        if f.list.is_empty() {
+            return Ok(());
+        }
+        let (path, e) = f.list.remove(0);
+        Err(e.context(format!("extracting '{}'", path.display())))
     }
 
     /// Whether a writer failed, and the kind of its error if it was one of
@@ -246,13 +314,35 @@ impl Pool<'_> {
     }
 }
 
-/// An error standing in for a writer's failure that another file returns.
-fn earlier(kind: Option<io::ErrorKind>) -> anyhow::Error {
-    const WHAT: &str = "an earlier file of this batch could not be written";
-    match kind {
-        Some(kind) => io::Error::new(kind, WHAT).into(),
-        None => anyhow!(WHAT),
+/// Stands in for a writer's failure in the error of another file.
+#[derive(Debug)]
+struct Earlier;
+
+impl std::fmt::Display for Earlier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an earlier file of this batch could not be written")
     }
+}
+
+impl std::error::Error for Earlier {}
+
+/// An error standing in for a writer's failure that another file returns,
+/// with the kind of that failure, so a full disk still reads as one.
+fn earlier(kind: Option<io::ErrorKind>) -> anyhow::Error {
+    match kind {
+        Some(kind) => io::Error::new(kind, Earlier).into(),
+        None => anyhow::Error::new(Earlier),
+    }
+}
+
+/// Whether `e` is only [`earlier`]'s stand-in.
+fn stands_in(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.is::<Earlier>()
+            || c.downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+                .is_some_and(|inner| inner.is::<Earlier>())
+    })
 }
 
 /// The failure of the writer of `path`, taken so that it is returned once,
@@ -269,7 +359,10 @@ impl Handle<'_> {
     /// Hands `data` to the file's writer, waiting while it is [`DEPTH`]
     /// chunks behind. An error is the writer's failure.
     pub(crate) fn send(&mut self, data: Vec<u8>) -> Result<()> {
+        let len = data.len() as u64;
+        self.queued.fetch_add(len, Ordering::Relaxed);
         if self.chunks.send(Msg::Data(data)).is_err() {
+            self.queued.fetch_sub(len, Ordering::Relaxed);
             self.gone = true;
             return Err(take_failure(self.failed, &self.path));
         }
@@ -277,13 +370,30 @@ impl Handle<'_> {
     }
 
     /// Every byte is sent. The writer finishes and names the file on its
-    /// own; a failure there is returned by [`run`].
-    pub(crate) fn done(mut self) -> Result<()> {
+    /// own; a failure there is returned by [`Pool::check`] or [`run`].
+    pub(crate) fn done(mut self) -> Result<Finished> {
         if self.chunks.send(Msg::Done).is_err() {
             self.gone = true;
             return Err(take_failure(self.failed, &self.path));
         }
-        Ok(())
+        Ok(Finished(self.finished))
+    }
+
+    /// Waits until the writer has written everything sent so far and
+    /// flushed the file to disk. The writer then goes on with the file.
+    pub(crate) fn sync(&mut self) -> Result<()> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        if self.chunks.send(Msg::Sync(reply)).is_err() {
+            self.gone = true;
+            return Err(take_failure(self.failed, &self.path));
+        }
+        match answer.recv() {
+            Ok(flushed) => Ok(flushed?),
+            Err(_) => {
+                self.gone = true;
+                Err(take_failure(self.failed, &self.path))
+            }
+        }
     }
 
     /// Waits until the writer has written everything sent and closed the
@@ -317,8 +427,9 @@ enum Ended {
 fn writer(
     queue: &Mutex<Receiver<Task>>,
     failed: &Failure,
-    job: &Job,
+    unflushed: &Unflushed,
     on_bytes: &(dyn Fn(u64) + Sync),
+    queued: &AtomicU64,
 ) {
     loop {
         // One writer waits on the queue at a time; the others wait for it.
@@ -340,8 +451,9 @@ fn writer(
         // one, once every writer had: the file fails instead, and the
         // writer takes the next. Its channels close with the task, which
         // stops a decoder sending to it.
-        let written =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&task, job, on_bytes)));
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write(&task, unflushed, on_bytes, queued)
+        }));
         let ended = written.unwrap_or_else(|_| {
             Ended::Failed(anyhow!(
                 "a thread writing the extracted files stopped unexpectedly"
@@ -353,10 +465,12 @@ fn writer(
             Ended::Held => {
                 let _ = task.held.send(());
             }
-            Ended::Dropped => {
-                let _ = fs::remove_file(&task.part);
-            }
+            // Whatever made the decoder go has its own error. The part file
+            // is left: a resume deletes it, or in a stream cuts it back to
+            // the point that claims its start.
+            Ended::Dropped => {}
         }
+        let _ = task.finished.send(());
     }
 }
 
@@ -364,7 +478,12 @@ fn writer(
 /// decoder's thread: create the part file, write, set the time and mode,
 /// flush where each file is flushed, then name it. Only a part file this
 /// created is removed when it fails.
-fn write(task: &Task, job: &Job, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
+fn write(
+    task: &Task,
+    unflushed: &Unflushed,
+    on_bytes: &(dyn Fn(u64) + Sync),
+    queued: &AtomicU64,
+) -> Ended {
     part_appears_for_test(task);
     let created = task
         .dest
@@ -377,25 +496,36 @@ fn write(task: &Task, job: &Job, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
         Err(e) => return Ended::Failed(e),
     };
     let lost = |e: anyhow::Error| {
-        let _ = fs::remove_file(&task.part);
+        if !task.keep_part {
+            let _ = fs::remove_file(&task.part);
+        }
         e
     };
+    let mut chunks = 0;
     for msg in task.chunks.iter() {
         match msg {
             Msg::Data(data) => {
-                if let Some(e) = full_for_test(task) {
-                    return Ended::Failed(lost(e.into()));
-                }
-                if let Err(e) = file.write_all(&data) {
+                drag_for_test(task);
+                let written = match full_for_test(task, chunks) {
+                    Some(e) => Err(e),
+                    None => file.write_all(&data),
+                };
+                // Written or failed, these bytes no longer wait for a writer.
+                queued.fetch_sub(data.len() as u64, Ordering::Relaxed);
+                if let Err(e) = written {
                     return Ended::Failed(lost(e.into()));
                 }
                 on_bytes(data.len() as u64);
+                chunks += 1;
             }
             Msg::Hold => {
                 drop(file);
                 return Ended::Held;
             }
-            Msg::Done => return Ended::Done(finish(file, task, job).map_err(lost)),
+            Msg::Sync(reply) => {
+                let _ = reply.send(file.sync_all());
+            }
+            Msg::Done => return Ended::Done(finish(file, task, unflushed).map_err(lost)),
         }
     }
     drop(file);
@@ -432,6 +562,20 @@ fn part_appears_for_test(task: &Task) {
     }
 }
 
+/// Lets the test suite slow the writer of the file named
+/// `HATCHZIP_WRITER_DRAG` by 20 ms a chunk, so that it is still several
+/// chunks behind its decoder at a resume point. Debug builds only.
+fn drag_for_test(task: &Task) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(name) = std::env::var_os("HATCHZIP_WRITER_DRAG")
+        && task.dest.file_name() == Some(&name)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Lets the test suite hold a writer back for 300 ms before it names the
 /// file named `HATCHZIP_WRITER_SLOW`, so that a batch that did not wait for
 /// its writers would reach its commit first. Debug builds only.
@@ -447,16 +591,23 @@ fn slow_for_test(task: &Task) {
 }
 
 /// Lets the test suite fail a writer as a full disk would, at the file
-/// named `HATCHZIP_WRITER_FULL`. Debug builds only.
-fn full_for_test(task: &Task) -> Option<io::Error> {
+/// named `HATCHZIP_WRITER_FULL`, once it has written as many chunks of it
+/// as `HATCHZIP_WRITER_FULL_AFTER` says (none by default). Debug builds
+/// only.
+fn full_for_test(task: &Task, chunks: usize) -> Option<io::Error> {
     if !cfg!(debug_assertions) {
         return None;
     }
     let name = std::env::var_os("HATCHZIP_WRITER_FULL")?;
-    (task.dest.file_name() == Some(&name)).then(|| io::ErrorKind::StorageFull.into())
+    let after = std::env::var("HATCHZIP_WRITER_FULL_AFTER")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    (task.dest.file_name() == Some(&name) && chunks >= after)
+        .then(|| io::ErrorKind::StorageFull.into())
 }
 
-fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
+fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
     engine::crash_point("writers-in-flight");
     // Once the decoder has handed over the whole file and gone on.
     panic_for_test(task);
@@ -480,7 +631,7 @@ fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
         task.flush && !platform::DEFER_FILE_SYNC,
     )?;
     if platform::DEFER_FILE_SYNC {
-        job.defer_flush(&task.item, &task.dest);
+        engine::defer_flush(unflushed, &task.item, &task.dest);
     }
     Ok(())
 }
@@ -488,6 +639,20 @@ fn finish(file: File, task: &Task, job: &Job) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stand_in_keeps_the_kind_and_gives_way() {
+        let full = earlier(Some(io::ErrorKind::StorageFull));
+        assert!(stands_in(&full));
+        let kind = full
+            .chain()
+            .find_map(|c| c.downcast_ref::<io::Error>())
+            .map(io::Error::kind);
+        assert_eq!(kind, Some(io::ErrorKind::StorageFull));
+        assert!(stands_in(&earlier(None).context("extracting 'b'")));
+        let own = anyhow::Error::from(io::Error::from(io::ErrorKind::StorageFull));
+        assert!(!stands_in(&own));
+    }
 
     #[test]
     fn writers_parse_from_the_command_line() {
