@@ -218,17 +218,15 @@ class ExtractionService : Service() {
          * onTimeout included, when the service is already gone.
          */
         fun showEnd(context: Context, a: ActiveRun) {
-            val text = when (a.progress.state) {
-                RunState.Finished -> context.getString(R.string.progress_finished)
-                RunState.Paused -> context.getString(R.string.notification_paused)
-                RunState.Failed -> a.progress.error?.let { Message.Failed(it).text(context.resources) } ?: context.getString(R.string.progress_stopped)
-                RunState.Running -> return
-            }
+            val text = endMessage(a)?.text(context.resources) ?: return
             ensureChannel(context)
             val n = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_hatchzip)
                 .setContentTitle(a.run.displayName)
                 .setContentText(text)
+                // The end message can be two sentences, and the engine's
+                // English under it.
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .setContentIntent(openApp(context))
                 .build()
@@ -248,4 +246,17 @@ class ExtractionService : Service() {
             manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
         }
     }
+}
+
+/**
+ * What the end notification says for [a]: for a finished run, the end
+ * message RunController said, if any (an emptied archive left behind, a
+ * part not deleted), since the person may have left the Progress screen
+ * that shows it. Null while the run is still going.
+ */
+internal fun endMessage(a: ActiveRun): Message? = when (a.progress.state) {
+    RunState.Finished -> a.message ?: Message.Text(R.string.progress_finished)
+    RunState.Paused -> Message.Text(R.string.notification_paused)
+    RunState.Failed -> a.progress.error?.let { Message.Failed(it) } ?: Message.Text(R.string.progress_stopped)
+    RunState.Running -> null
 }
