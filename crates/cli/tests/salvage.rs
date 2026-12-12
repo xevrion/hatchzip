@@ -553,3 +553,111 @@ fn salvage_takes_no_flag_that_would_change_or_select_entries() {
         assert_eq!(o.status.code(), Some(2), "{other:?}\n{}", text(&o));
     }
 }
+
+/// A ZIP as macOS's `ditto` and Info-ZIP write one: Unix modes in the
+/// central directory, a symbolic link stored as its target. Returns its
+/// bytes and where each central directory record starts.
+fn unix_zip(link_target: &str) -> (Vec<u8>, Vec<u64>) {
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default().compression_method(STORED);
+    w.start_file("sub/t.txt", opts.unix_permissions(0o644))
+        .unwrap();
+    w.write_all(b"the target").unwrap();
+    w.add_symlink("link", link_target, opts).unwrap();
+    w.start_file("run.sh", opts.unix_permissions(0o755))
+        .unwrap();
+    w.write_all(b"#!/bin/sh\necho hi\n").unwrap();
+    w.start_file("plain.txt", opts.unix_permissions(0o600))
+        .unwrap();
+    w.write_all(b"plain").unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+    let (_, cd) = layout(&bytes);
+    let records = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(i, b)| *i as u64 >= cd && *b == b"PK\x01\x02")
+        .map(|(i, _)| i as u64)
+        .collect();
+    (bytes, records)
+}
+
+/// The permission bits of `path`, or `None` where the system has none.
+fn mode(path: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::metadata(path).unwrap().permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// What reads as the link's target: the link itself on Unix, the text file
+/// that stands for it on Windows.
+fn link_text(path: &Path) -> String {
+    match fs::read_link(path) {
+        Ok(t) => t.to_string_lossy().into_owned(),
+        Err(_) => fs::read_to_string(path).unwrap(),
+    }
+}
+
+#[test]
+fn links_and_modes_come_from_the_index_where_it_is_there() {
+    let tmp = TempDir::new().unwrap();
+    let (full, records) = unix_zip("sub/t.txt");
+    assert_eq!(records.len(), 4);
+
+    let (o, out) = run(tmp.path(), "whole.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("Salvaged 3 files"), "{t}");
+    assert!(t.contains("Made 1 symbolic link"), "{t}");
+    assert_eq!(link_text(&out.join("link")), "sub/t.txt");
+    if mode(&out.join("run.sh")).is_some() {
+        assert!(fs::symlink_metadata(out.join("link")).unwrap().is_symlink());
+        assert_eq!(fs::read(out.join("link")).unwrap(), b"the target");
+        assert_eq!(mode(&out.join("run.sh")), Some(0o755));
+        assert_eq!(mode(&out.join("plain.txt")), Some(0o600));
+    }
+
+    // Cut inside the index after the link's record: what the records
+    // there say is applied, the rest keeps what the system gives.
+    let cut = &full[..records[2] as usize + 10];
+    let (o, out) = run(tmp.path(), "part.zip", cut);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(link_text(&out.join("link")), "sub/t.txt");
+    if mode(&out.join("run.sh")).is_some() {
+        assert!(fs::symlink_metadata(out.join("link")).unwrap().is_symlink());
+        assert_ne!(mode(&out.join("run.sh")), Some(0o755));
+    }
+
+    // Without the index nothing says it is a link: a small file holding
+    // the target, as the docs say, and the run is not complete.
+    let (_, cd) = layout(&full);
+    let (o, out) = run(tmp.path(), "cut.zip", &full[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert!(fs::symlink_metadata(out.join("link")).unwrap().is_file());
+    assert_eq!(fs::read(out.join("link")).unwrap(), b"sub/t.txt");
+}
+
+#[test]
+fn a_link_extraction_would_refuse_is_listed_not_written() {
+    let tmp = TempDir::new().unwrap();
+    let (full, _) = unix_zip("bad\0target");
+    let (o, out) = run(tmp.path(), "bad.zip", &full);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    let t = text(&o);
+    assert!(
+        t.contains("link (at byte") && t.contains("it is a symbolic link, and"),
+        "{t}"
+    );
+    assert!(fs::symlink_metadata(out.join("link")).is_err(), "{t}");
+    assert!(t.contains("Salvaged 3 files"), "{t}");
+    assert_eq!(
+        fs::read(out.join("run.sh")).unwrap(),
+        b"#!/bin/sh\necho hi\n"
+    );
+}

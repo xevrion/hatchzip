@@ -45,6 +45,9 @@ pub enum Loss {
     Name(&'static str),
     /// Something is already at the entry's path, which is never replaced.
     Exists,
+    /// The index records the entry as a symbolic link whose target this
+    /// system cannot make a link to, and why.
+    Link(String),
     /// Bytes that are not an entry header, skipped to the next one found.
     Unreadable {
         len: u64,
@@ -65,6 +68,7 @@ impl Loss {
             Loss::Exists => "something is already at its path in the output folder, and \
                              salvage never replaces anything"
                 .into(),
+            Loss::Link(why) => format!("it is a symbolic link, and {why}"),
             Loss::Unreadable { len } => {
                 format!("{len} bytes that are not an entry header were skipped")
             }
@@ -95,6 +99,9 @@ pub struct Salvaged {
     pub files: u64,
     pub bytes: u64,
     pub folders: u64,
+    /// Symbolic links, made where the central directory records an entry
+    /// as one.
+    pub links: u64,
     pub lost: Vec<Lost>,
     /// Whether the scan ended at the central directory, so every entry the
     /// archive was written with was looked at. When it did not, entries
@@ -162,11 +169,15 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         files: 0,
         bytes: 0,
         folders: 0,
+        links: 0,
         lost: Vec::new(),
         index_reached: false,
         archive_len: len,
         list: None,
     };
+    let mut written = Vec::new();
+    // Where the central directory starts, once the scan gets there.
+    let mut index_at = None;
     let mut at = first;
     loop {
         let mut sig = [0; 4];
@@ -177,6 +188,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
             LOCAL => {}
             CENTRAL | END | END64 => {
                 done.index_reached = true;
+                index_at = Some(at);
                 break;
             }
             _ => {
@@ -194,6 +206,9 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
                     why: Loss::Unreadable { len: stop - at },
                 });
                 done.index_reached = index;
+                if index {
+                    index_at = Some(stop);
+                }
                 match next {
                     Some(n) => {
                         at = n;
@@ -214,17 +229,23 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
                 break;
             }
         };
-        match salvage_one(&mut src, &header, &out, keep_free, &mut done)? {
+        match salvage_one(&mut src, &header, &out, keep_free, &mut done, &mut written)? {
             Next::At(n) => at = n,
             Next::Search => match next_entry(&mut src, header.data_start)? {
                 Some(n) => at = n,
                 None => {
-                    done.index_reached = find_index(&mut src, header.data_start)?.is_some();
+                    index_at = find_index(&mut src, header.data_start)?;
+                    done.index_reached = index_at.is_some();
                     break;
                 }
             },
             Next::Stop => break,
         }
+    }
+
+    if let Some(index) = index_at {
+        let records = central_records(&mut src, index)?;
+        apply_records(&records, written, &mut done)?;
     }
 
     if !done.complete() {
@@ -276,6 +297,7 @@ fn salvage_one(
     out: &Path,
     keep_free: u64,
     done: &mut Salvaged,
+    written: &mut Vec<Written>,
 ) -> Result<Next> {
     let lose = |done: &mut Salvaged, why: Loss| {
         done.lost.push(Lost {
@@ -363,15 +385,15 @@ fn salvage_one(
             return Err(e);
         }
     };
-    let (next, failed, size) = match result {
-        Ok((end, size)) => (Next::At(end), None, size),
+    let (next, failed, size, crc) = match result {
+        Ok((end, size, crc)) => (Next::At(end), None, size, crc),
         Err(Fail { why, end }) => {
             let next = match (&why, end) {
                 (Loss::Cut, _) => Next::Stop,
                 (_, Some(end)) => Next::At(end),
                 (_, None) => Next::Search,
             };
-            (next, Some(why), 0)
+            (next, Some(why), 0, 0)
         }
     };
 
@@ -407,6 +429,13 @@ fn salvage_one(
                 Ok(()) => {
                     done.files += 1;
                     done.bytes += size;
+                    written.push(Written {
+                        name: h.name.clone(),
+                        at: h.at,
+                        path,
+                        size,
+                        crc,
+                    });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     discard(&p, made.as_deref());
@@ -420,6 +449,125 @@ fn salvage_one(
         }
     }
     Ok(next)
+}
+
+/// A file this run salvaged, as its local header and data gave it.
+struct Written {
+    name: String,
+    at: u64,
+    path: PathBuf,
+    size: u64,
+    crc: u32,
+}
+
+/// What a central directory record says of an entry that its local header
+/// does not: the Unix mode, when a Unix or macOS writer recorded one.
+struct Record {
+    name: String,
+    crc: u32,
+    size: u64,
+    mode: Option<u32>,
+}
+
+const S_IFMT: u32 = 0o170_000;
+const S_IFREG: u32 = 0o100_000;
+const S_IFLNK: u32 = 0o120_000;
+
+/// The central directory records from `at` on that are all in the file.
+/// A cut directory gives the ones before the cut.
+fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
+    let mut records = Vec::new();
+    loop {
+        let mut fixed = [0; 46];
+        if src.read_at(at, &mut fixed)? < 46 || !fixed.starts_with(&CENTRAL) {
+            return Ok(records);
+        }
+        let u16_ = |o: usize| usize::from(u16::from_le_bytes([fixed[o], fixed[o + 1]]));
+        let u32_ = |o| u32_at(&fixed, o).expect("in the fixed record");
+        let (name_len, extra_len, comment_len) = (u16_(28), u16_(30), u16_(32));
+        let mut var = vec![0; name_len + extra_len];
+        if src.read_at(at + 46, &mut var)? < var.len() {
+            return Ok(records);
+        }
+        let mut size = u64::from(u32_(24));
+        if size == 0xFFFF_FFFF {
+            // The ZIP64 field starts with the uncompressed size when the
+            // 32-bit one overflowed.
+            let mut extra = &var[name_len..];
+            while extra.len() >= 4 {
+                let id = u16::from_le_bytes([extra[0], extra[1]]);
+                let len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+                let Some(field) = extra.get(4..4 + len) else {
+                    break;
+                };
+                if id == 0x0001
+                    && let Some(v) = u64_at(field, 0)
+                {
+                    size = v;
+                }
+                extra = &extra[4 + len..];
+            }
+        }
+        // The high byte of "version made by" is the system: 3 is Unix,
+        // 19 is macOS, whose mode sits in the high half of the external
+        // attributes.
+        let host = fixed[5];
+        let mode = u32_(38) >> 16;
+        records.push(Record {
+            name: decode_name(&var[..name_len], u16_(8) as u16),
+            crc: u32_(16),
+            size,
+            mode: (matches!(host, 3 | 19) && mode != 0).then_some(mode),
+        });
+        at += (46 + name_len + extra_len + comment_len) as u64;
+    }
+}
+
+/// Gives the files this run wrote what the central directory records of
+/// them: a symbolic link is made in place of the file that holds its
+/// target, under the rules extraction follows, and a regular file gets its
+/// permission bits. A record applies to a file only with the same name,
+/// CRC-32 and size, so a damaged or foreign record changes nothing.
+fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged) -> Result<()> {
+    for w in written {
+        let Some(mode) = records
+            .iter()
+            .find(|r| r.name == w.name && r.crc == w.crc && r.size == w.size)
+            .and_then(|r| r.mode)
+        else {
+            continue;
+        };
+        match mode & S_IFMT {
+            S_IFLNK => {
+                let target = fs::read(&w.path)
+                    .with_context(|| format!("reading {}", w.path.display()))
+                    .and_then(|bytes| engine::link_target(Some(bytes)));
+                // The file holds the link's target, not the entry: it is
+                // taken away whether the link can be made or not.
+                fs::remove_file(&w.path)
+                    .with_context(|| format!("removing {}", w.path.display()))?;
+                done.files -= 1;
+                done.bytes -= w.size;
+                let made = target.and_then(|t| {
+                    platform::create_symlink_new(&w.path, &t)
+                        .and_then(|()| platform::flush_renamed(&w.path))
+                        .with_context(|| format!("creating the link {}", w.path.display()))
+                });
+                match made {
+                    Ok(()) => done.links += 1,
+                    Err(e) => done.lost.push(Lost {
+                        name: w.name,
+                        at: w.at,
+                        why: Loss::Link(format!("{e:#}")),
+                    }),
+                }
+            }
+            S_IFREG | 0 => platform::set_mode_no_follow(&w.path, mode & 0o777)
+                .with_context(|| format!("setting the permissions of {}", w.path.display()))?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Removes a part file, and the folders up to `made` that were created for
@@ -487,14 +635,15 @@ struct Fail {
 }
 
 /// Decodes `h`'s data into `sink`, checking its CRC-32 and sizes. Returns
-/// where the next header should start and the entry's size. The outer error
+/// where the next header should start, the entry's size and its CRC-32.
+/// The outer error
 /// is a failed read or write, which stops the run.
 fn decode(
     src: &mut Source,
     h: &Header,
     sized: bool,
     sink: Option<&File>,
-) -> Result<Result<(u64, u64), Fail>> {
+) -> Result<Result<(u64, u64, u32), Fail>> {
     let got = match (h.method, sized) {
         (0, true) => stored(src, h.data_start, h.csize, sink)?,
         (0, false) => return stored_to_descriptor(src, h, sink),
@@ -551,7 +700,7 @@ fn decode(
             end: Some(next),
         }));
     }
-    Ok(Ok((next, got.usize)))
+    Ok(Ok((next, got.usize, got.crc)))
 }
 
 /// What came out of an entry's data.
@@ -606,7 +755,7 @@ fn stored_to_descriptor(
     src: &mut Source,
     h: &Header,
     sink: Option<&File>,
-) -> Result<Result<(u64, u64), Fail>> {
+) -> Result<Result<(u64, u64, u32), Fail>> {
     const AHEAD: usize = 24;
     let start = h.data_start;
     let mut crc = crc32fast::Hasher::new();
@@ -633,7 +782,7 @@ fn stored_to_descriptor(
             };
             let fields = &buf[i + 4..n];
             if let Some(len) = descriptor_fields(fields, &got, h.zip64) {
-                return Ok(Ok((start + size + 4 + len as u64, size)));
+                return Ok(Ok((start + size + 4 + len as u64, size, got.crc)));
             }
             if sized_only.is_none()
                 && let Some(stored) = u32_at(fields, 0)
