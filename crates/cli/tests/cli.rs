@@ -609,6 +609,109 @@ fn list_json_reports_only_remaining_entries_when_resuming() {
     assert!(result["error"].is_null());
 }
 
+/// Six files of incompressible data, so each format's cut lands between them.
+fn six_files() -> Files {
+    (1..=6u64)
+        .map(|i| (format!("f{i}.bin"), noise(400_000, i)))
+        .collect()
+}
+
+/// Kills an extraction of `archive` part way, then returns what `list` and
+/// `check` print about what is left of it.
+fn after_crash(archive: &Path, env: &[(&str, &str)]) -> (String, String) {
+    let out = archive.parent().unwrap().join("out");
+    let crashed = extract(archive, &out, env);
+    assert!(
+        !crashed.status.success(),
+        "expected the extraction to crash"
+    );
+    let list = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+    assert_ok(&list);
+    let check = hatchzip(
+        &["check", archive.to_str().unwrap(), "--keep-free", "0"],
+        &[],
+    );
+    assert_ok(&check);
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    (text(&list), text(&check))
+}
+
+/// The header of `check` and the footer of `list` count the same remaining
+/// entries and size, and `list` says the rest is in the output.
+fn assert_partly_extracted(list: &str, check: &str) {
+    let rows: Vec<&str> = list
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .collect();
+    let footer = list.lines().nth(rows.len() + 1).unwrap();
+    let remaining = format!("{} entries remaining, ", rows.len());
+    assert!(footer.starts_with(&remaining), "footer: {footer}\n{list}");
+    assert!(
+        list.contains("partly extracted: the other entries are already in")
+            && list.contains("`hatchzip extract`")
+            && list.contains("`hatchzip restore`"),
+        "{list}"
+    );
+
+    let resuming = check
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("resuming: "))
+        .unwrap();
+    let left = resuming.split(" of ").next().unwrap();
+    let header = check.lines().next().unwrap();
+    assert!(
+        header.ends_with(&format!(
+            ", {left} uncompressed in {} entries remaining",
+            rows.len()
+        )),
+        "header: {header}\n{check}"
+    );
+    assert!(
+        footer.contains(&format!(", {left} uncompressed, ")),
+        "footer: {footer}\n{check}"
+    );
+}
+
+#[test]
+fn list_and_check_say_a_zip_is_partly_extracted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of_stored(tmp.path(), "p.zip", &six_files());
+    let (list, check) = after_crash(
+        &archive,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    assert_partly_extracted(&list, &check);
+    // Three 400 KB files were extracted and cut off the end of the archive.
+    assert!(
+        list.contains("1.2 MB uncompressed, 1.6 MB zip archive (2.4 MB originally)"),
+        "{list}"
+    );
+    assert!(
+        check.contains("1.6 MB zip (2.4 MB originally), 1.2 MB uncompressed in "),
+        "{check}"
+    );
+}
+
+#[test]
+fn list_and_check_say_a_tar_gz_is_partly_extracted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = targz_of(tmp.path(), "p.tar.gz", &six_files());
+    let (list, check) = after_crash(
+        &archive,
+        &[
+            ("HATCHZIP_STREAM_STEP", "524288"),
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    assert_partly_extracted(&list, &check);
+}
+
 #[test]
 fn check_json_reports_resumed_in_place_plan() {
     let tmp = TempDir::new().unwrap();

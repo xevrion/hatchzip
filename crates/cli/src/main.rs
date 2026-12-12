@@ -606,12 +606,12 @@ fn report_short(
         .saturating_sub(plan.free);
 
     say!(
-        "{BOLD}{}{BOLD:#}  {} {}, {} uncompressed in {}",
+        "{BOLD}{}{BOLD:#}  {}, {} uncompressed in {}{}",
         display_name(job),
-        human(job.storage.original_len()),
-        job.format_name,
-        human(journal.map_or(left, |j| j.total_size)),
-        entries(job.item_count())
+        archive_size(job, journal.is_some(), job.format_name),
+        human(left),
+        entries(job.item_count()),
+        if journal.is_some() { " remaining" } else { "" }
     );
     if let Some(j) = journal {
         say!(
@@ -1090,6 +1090,19 @@ fn check(
     Ok(if fits { 0 } else { EXIT_NO_SPACE })
 }
 
+/// The archive's size and `what` it is, for a summary line. Once extraction
+/// has begun, the file on disk may be shorter than the archive was, so both
+/// sizes are given.
+fn archive_size(job: &Job, resuming: bool, what: &str) -> String {
+    let original = job.storage.original_len();
+    match job.storage.current_len() {
+        Ok(now) if resuming && now != original => {
+            format!("{} {what} ({} originally)", human(now), human(original))
+        }
+        _ => format!("{} {what}", human(original)),
+    }
+}
+
 /// What names the archive does not mark as UTF-8 are read as, when that is
 /// not CP437, what every ZIP tool reads them as without being told.
 fn say_names(job: &Job) {
@@ -1136,8 +1149,9 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
 }
 
 fn list(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, None, false, secret, Default::default())?.0 {
-        State::Fresh(job, _) | State::Resume(job, _) => job,
+    let (job, journal) = match open(archive, None, None, false, secret, Default::default())?.0 {
+        State::Fresh(job, _) => (job, None),
+        State::Resume(job, journal) => (job, Some(journal)),
         State::Orphan(_) => bail!("no entries remain in this archive"),
     };
     println!("{BOLD}{:>10}  Name{BOLD:#}", "Size");
@@ -1153,12 +1167,23 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
         }
     }
     say!(
-        "{DIM}{}, {} uncompressed, {} {} archive{DIM:#}",
+        "{DIM}{}{}, {} uncompressed, {}{DIM:#}",
         entries(job.item_count()),
+        if journal.is_some() { " remaining" } else { "" },
         human(job.remaining_size()),
-        human(job.storage.original_len()),
-        job.format_name
+        archive_size(
+            &job,
+            journal.is_some(),
+            &format!("{} archive", job.format_name)
+        )
     );
+    if let Some(j) = &journal {
+        say!(
+            "{DIM}partly extracted: the other entries are already in {}. Run `hatchzip extract` \
+             to finish, or `hatchzip restore` to stop.{DIM:#}",
+            j.output.display()
+        );
+    }
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("{DIM}names read as {names}{DIM:#}");
     }
