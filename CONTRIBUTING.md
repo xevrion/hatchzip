@@ -53,7 +53,7 @@ git config core.hooksPath .githooks
 
 ### Test knobs
 
-Debug builds read these environment variables. Release builds ignore them.
+Debug builds read these environment variables. Release builds ignore them. `HATCHZIP_PASSWORD` and `HATCHZIP_NO_SUPPORT` are user settings, described in the README (`HATCHZIP_PASSWORD` also in `hatchzip --help`).
 
 | Variable | Effect |
 |---|---|
@@ -85,6 +85,55 @@ Debug builds read these environment variables. Release builds ignore them.
 | `HATCHZIP_SWAP_BEFORE_TAKE=<file name>` | Rename `<file name>.theirs` from the same folder over that entry's file after `pack --restore` compared it with the archive and before it takes the file back to go on streaming it |
 | `HATCHZIP_ASK_ANYWAY=1` | Let `pack --remove-sources` ask its question without a terminal |
 | `HATCHZIP_PACK_ZIP64=1` | Write every ZIP64 field whether needed or not |
+| `HATCHZIP_PACK_CRASH_AFTER=<n>` | Abort `pack` (without `--remove-sources`) before it writes entry `n` |
+| `HATCHZIP_STATE_DIR=<dir>` | Keep the extraction record and the support line's record in that folder instead of the user profile. The `verify` skill sets it for every run |
+| `HATCHZIP_CORES=<n>` | Plan decoder threads as if the machine had `n` cores, as the CI machines do |
+| `HATCHZIP_FREE=<bytes>` | Report that much free space, and a disk of that size, for every folder |
+| `HATCHZIP_FULL_ABOVE=<n>` | Fail a batch of more than `n` units with a full disk once its files are written |
+| `HATCHZIP_JOURNAL_FULL_ABOVE=<n>` | Fail the journal save after a batch of more than `n` units with a full disk |
+| `HATCHZIP_JOURNAL_FULL_AT=create` or `held` | With `HATCHZIP_JOURNAL_FULL_ABOVE`, fail when the temporary journal is created instead of at the rename, or only the record of an archive handed over open |
+| `HATCHZIP_MAX_TAIL=<bytes>` | Lower the most an archive may hold after its last unit from 1,000,000,000 bytes |
+| `HATCHZIP_RESTART_READS=<n>` | End the search for 7z block restart points after `n` reads instead of at its time limit |
+| `HATCHZIP_NO_HARD_LINKS=1` | Act as if the drive had no hard links, as on FAT32 and exFAT, so link entries are copied |
+| `HATCHZIP_FAIL_LINK_FLUSH=1`, `HATCHZIP_FAIL_LINK_FOLDER_FLUSH=1` or `HATCHZIP_FAIL_OUTPUT_FOLDER_FLUSH=1` | Fail the flush of a link's name, of the folders holding links, or of the output folders created |
+| `HATCHZIP_ANDROID_RULES=1` | Apply Android's name and symbolic link rules on this system |
+| `HATCHZIP_MISREAD_CACHED=<offset>` | Have the system's cache hold a changed byte at that archive offset, so only a read that goes to the disk sees the real one |
+| `HATCHZIP_CACHE_KEPT=1` | With `HATCHZIP_MISREAD_CACHED`, let no read go past the cache, as on a network share |
+| `HATCHZIP_HELD_FILE_NUMBERS=lost` or `unknown` | Act as if the file system of an archive handed over open lost file numbers, or could not say |
+| `HATCHZIP_HELD_CUT_FAILS=1` | Act as if what serves an archive handed over open refused to cut it |
+| `HATCHZIP_HELD_CHANGE_AFTER_CHECK=<offset>` or `journal` | Between the checks before and after a held archive is locked, turn over the byte at that offset, or move the journal's cut on by one byte |
+| `HATCHZIP_RAR_FLIP=<volume file name>:<offset>[:<header>]` | Change one byte of a RAR volume once the archive is opened and checked; with `<header>`, write that RAR 5 header's CRC-32 anew |
+| `HATCHZIP_RAR_FLIP_RENAME=1` | With `HATCHZIP_RAR_FLIP`, rename a changed copy over the volume instead of writing it in place |
+| `HATCHZIP_RAR_SWAP=<volume file name>` | Replace that RAR volume with a copy of the same bytes after its headers are parsed |
+| `HATCHZIP_WRITERS_AUTO=<n>` | Give `--writers auto` `n` writers on a system where it has none |
+| `HATCHZIP_WRITER_PANIC=<prefix>` | Make a writer panic at every file whose name starts with that prefix |
+| `HATCHZIP_WRITER_DRAG=<file name>` | Slow the writer of that file by 20 ms a chunk |
+| `HATCHZIP_WRITER_SLOW=<file name>` | Hold the writer of that file back for 300 ms before it names it |
+| `HATCHZIP_WRITER_FULL=<file name>` and `HATCHZIP_WRITER_FULL_AFTER=<n>` | Fail the writer of that file with a full disk after `n` chunks, 0 by default |
+| `HATCHZIP_PART_APPEARS=<file name>` | Put another program's file at that file's part name just before its writer creates it |
+| `HATCHZIP_PIPE_UNSUPPORTED=1` | Linux, extraction from a pipe: act as if unnamed files could not be made in the output |
+| `HATCHZIP_PIPE_UNSUPPORTED_BELOW=<path>` | Linux, from a pipe: treat that folder as a mount below the output that takes no unnamed files |
+| `HATCHZIP_PIPE_FAIL_FSYNC=1` | From a pipe: fail the flush of each finished file |
+| `HATCHZIP_PIPE_LINK_ERRNO=<errno>` | Linux, from a pipe: fail giving a finished file its name with that error number |
+| `HATCHZIP_PIPE_LINK_COPY=1` | Linux, from a pipe: copy hard link entries instead of linking them |
+| `HATCHZIP_PIPE_TOUCH_SOURCE=<path>` or `HATCHZIP_PIPE_FIFO_SOURCE=<path>` | Linux, from a pipe: add a byte to the file at that output path, or put a FIFO in its place, before links to it are made |
+| `HATCHZIP_PIPE_WRITE_DURING_COPY=1` | Linux, from a pipe: write to a link's source while it is copied |
+| `HATCHZIP_PIPE_REPLACE_EVICTED=<path>` | Linux, from a pipe: once that output folder is let go, move it aside and make an empty one in its place |
+| `HATCHZIP_PIPE_NO_BTIME=1` | Linux, from a pipe: act as if the file system had no birth times |
+| `HATCHZIP_SUPPORT_MIN=<bytes>` | Lower the space a run must free before the CLI prints its support line from 5 GB |
+| `HATCHZIP_TEST_STDERR_IS_TERMINAL=1` | Let the CLI treat standard error as a terminal for the support line |
+
+`HATCHZIP_NO_READ_BACK=1` is the one switch release builds honour. It turns off the read back of extracted files before the archive is cut, leaving only a check that each file is there with its length, and the CLI warns on every run while it is set. It is for finding out whether the read back is what stops or slows a run, not an option, so no front end offers it. When a file changes on disk after it was written and cannot be put back, the engine's error names it as the way to finish the entry with the changed bytes left in it. [docs/how-it-works.md](docs/how-it-works.md) describes the read back.
+
+The tests themselves read a few more, set by hand or by a test for the child process it starts:
+
+| Variable | Effect |
+|---|---|
+| `HATCHZIP_EXPECT_PUNCH=1` | Fail the unit tests if the temporary folder cannot punch holes or keep names apart by case, instead of skipping. CI sets it |
+| `HATCHZIP_GUI_SHOTS=<dir>` | Save every state the GUI tests pass through as a PNG, in light and dark |
+| `HATCHZIP_TRANSLATION_SHOT=<file>`, `HATCHZIP_TRANSLATION_EMPTY_SHOT=<file>` or `HATCHZIP_TRANSLATION_SHOTS=<dir>` | Save the translation tests' windows as PNGs |
+| `HATCHZIP_RAR_SAMPLE_DIR=<empty folder>` | Where the ignored test `write_sample_trees` in `crates/cli/tests/rar.rs` writes the trees the RAR fixtures are made from |
+| `HATCHZIP_RAR_TEST_OTHER_FILESYSTEM=<dir>` | Run the kept RAR volume tests with a folder on another file system there |
 
 ### Testing against a nearly full disk
 
