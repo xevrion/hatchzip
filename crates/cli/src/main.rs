@@ -1559,14 +1559,23 @@ fn pack_folder(
         )
     };
     say!(
-        "{GOOD}Packed{GOOD:#} {}, {} and {} into {} ({}{ratio}). The folder was not changed.",
-        count(plan.files, "file", "files"),
-        count(plan.folders, "folder", "folders"),
-        count(plan.links, "link", "links"),
+        "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The folder was not changed.",
+        packed_counts(plan.files, plan.folders, plan.links),
         shown_path(&plan.archive),
         human(size),
     );
     Ok(0)
+}
+
+/// What a pack put in the archive, worded the same with and without
+/// --remove-sources.
+fn packed_counts(files: u64, folders: u64, links: u64) -> String {
+    format!(
+        "{}, {} and {}",
+        count(files, "file", "files"),
+        count(folders, "folder", "folders"),
+        count(links, "link", "links"),
+    )
 }
 
 /// Links stored whose targets the archive does not hold.
@@ -1784,7 +1793,7 @@ fn pack_remove(
     };
     say!(
         "{GOOD}Packed{GOOD:#} {} into {} ({}). Free space went from {} to {}.",
-        count(report.packed, "file or link", "files and links"),
+        packed_counts(report.files, report.folders, report.links),
         shown_path(&report.archive),
         human(report.size),
         human(report.free_before),
