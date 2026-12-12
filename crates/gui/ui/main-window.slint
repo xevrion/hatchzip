@@ -654,13 +654,19 @@ export component MainWindow inherits Window {
                 vertical-alignment: center;
                 accessible-role: none;
             }
+            // Browsing the list, with the arrow keys too, only moves the
+            // pick; Retry opens the archive with it, so the list stays here
+            // and keeps its focus until then.
             ComboBox {
                 min-width: 240px;
                 accessible-label: @tr("File name encoding");
                 model: root.name-encodings;
                 current-index <=> root.names-index;
-                selected => {
-                    root.names-chosen(self.current-index);
+            }
+            Button {
+                text: @tr("Retry");
+                clicked => {
+                    root.names-chosen(root.names-index);
                 }
             }
         }
