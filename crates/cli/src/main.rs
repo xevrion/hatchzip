@@ -2215,6 +2215,8 @@ fn extract_waiting(
         let Some(limit) = opts.wait_for_space else {
             return Ok(stopped);
         };
+        // A free space that cannot be read fails before the wait is announced.
+        session::free_space(&out)?;
         match more {
             Some(more) => eprintln!(
                 "Waiting for {} more free space on the destination (Ctrl+C to stop; the run \

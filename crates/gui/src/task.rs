@@ -262,6 +262,13 @@ impl Task {
     }
 
     pub fn apply(&mut self, update: Update) {
+        // The wait reports once more after a pause was asked for; going back
+        // to waiting would offer Pause again.
+        if matches!(update, Update::WaitingForSpace(_))
+            && matches!(self.view.phase, Phase::Pausing | Phase::Paused)
+        {
+            return;
+        }
         let v = &mut self.view;
         v.message = "".into();
         v.can_retry = false;
@@ -571,6 +578,8 @@ mod tests {
 
         assert!(t.request_pause());
         assert_eq!(t.view.phase, Phase::Pausing);
+        t.apply(Update::WaitingForSpace(400_000_000));
+        assert_eq!(t.view.phase, Phase::Pausing, "a late report is ignored");
         t.apply(Update::Paused);
         assert_eq!(t.view.phase, Phase::Paused);
         assert!(t.view.can_give_back);

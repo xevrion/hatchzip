@@ -134,15 +134,23 @@ fn until_waiting(archive: &Path, out: &Path) -> TaskWindow {
     let task = ui.get_task();
     assert_eq!(task.phase, Phase::WaitingSpace, "{}", task.message);
     // At least the first entry's size is missing; nothing is free.
-    let more = task
-        .message
-        .strip_prefix("Waiting for free space: free ")
-        .and_then(|m| m.strip_suffix(" more to continue. Progress is saved."))
-        .unwrap_or_else(|| panic!("{}", task.message));
-    assert!(more.ends_with(" KB"), "{more}");
-    assert!(more.trim_end_matches(" KB").parse::<f64>().unwrap() >= 300.0);
+    assert!(missing_kb(&task.message) >= 300.0, "{}", task.message);
     assert!(archive.exists(), "nothing is lost while it waits");
     ui
+}
+
+/// The amount a waiting message asks for, in KB.
+fn missing_kb(message: &str) -> f64 {
+    let more = message
+        .strip_prefix("Waiting for free space: free ")
+        .and_then(|m| m.strip_suffix(" more to continue. Progress is saved."))
+        .unwrap_or_else(|| panic!("{message}"));
+    match more.strip_suffix(" KB") {
+        Some(kb) => kb.parse().unwrap(),
+        None => more
+            .strip_suffix(" B")
+            .map_or(f64::MAX, |b| b.parse::<f64>().unwrap() / 1000.0),
+    }
 }
 
 fn assert_extracted(archive: &Path, out: &Path) {
@@ -179,6 +187,20 @@ fn a_full_disk_waits_and_resumes_by_itself() {
     started(&archive, &out);
     let ui = until_waiting(&archive, &out);
     shot(ui.window(), "waiting-for-space");
+    // Enough for the first entry, which is what the wait asked for, but
+    // less than the resumed run's plan needs, as when something else takes
+    // part of the space freed: it goes back to waiting, for the rest only.
+    let job = Job::open(&archive, false, None, Default::default()).unwrap();
+    let needed = session::plan(&job, &out, true, 0, false).unwrap().needed;
+    drop(job);
+    let some = SIZE as u64 + 8192;
+    assert!(some < needed, "{some} {needed}");
+    std::fs::write(&free, some.to_string()).unwrap();
+    let w = ui.as_weak();
+    wait_until("the second wait", move || {
+        let task = w.unwrap().get_task();
+        task.phase == Phase::WaitingSpace && missing_kb(&task.message) < 100.0
+    });
     std::fs::write(&free, "1000000000000").unwrap();
     let w = ui.as_weak();
     wait_until("the extraction", move || {
@@ -225,5 +247,25 @@ fn a_full_disk_waits_and_resumes_by_itself() {
         ui.get_task().message
     );
     assert_extracted(&archive, &out);
+    ui.hide().unwrap();
+
+    // Cancelled while it waits: the window stops the wait through a pause,
+    // so the archive and the progress are still there to resume.
+    std::fs::write(&free, "0").unwrap();
+    let (three, out) = (dir.path().join("three"), dir.path().join("three-out"));
+    std::fs::create_dir(&three).unwrap();
+    let archive = make_zip(&three);
+    started(&archive, &out);
+    let ui = until_waiting(&archive, &out);
+    ui.invoke_dismiss();
+    let w = ui.as_weak();
+    wait_until("the cancel", move || {
+        w.unwrap().get_task().phase == Phase::Paused
+    });
+    assert!(archive.exists());
+    assert!(
+        session::locate(&archive).unwrap().1.exists(),
+        "progress kept"
+    );
     ui.hide().unwrap();
 }
