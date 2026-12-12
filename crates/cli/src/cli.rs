@@ -442,7 +442,10 @@ pub enum Command {
             already extracted remain in the destination folder. If restore is interrupted, run \
             it again, or run extract to resume the extraction instead.\n\n\
             An extraction started with --keep-archive never modified the archive, so restore \
-            only discards its progress."
+            only discards its progress.\n\n\
+            A RAR archive made with encrypted file names needs its password, taken as extract \
+            takes it, to list what is left and to encrypt the new end header like its other \
+            headers. The password is checked before anything is written and is never stored."
     )]
     Restore {
         /// The partially extracted archive, or any part of a split archive
@@ -451,6 +454,26 @@ pub enum Command {
         /// not the default one
         #[arg(short, long, value_name = "DIR")]
         output: Option<PathBuf>,
+        /// Password of a RAR archive with encrypted file names. If omitted,
+        /// HatchZip prompts for it with hidden input, which is preferred: this
+        /// value is visible to other programs. The HATCHZIP_PASSWORD
+        /// environment variable is read when no password option is given
+        #[arg(
+            short,
+            long,
+            value_name = "PASSWORD",
+            conflicts_with_all = ["password_file", "password_stdin"]
+        )]
+        password: Option<String>,
+        /// Read the password from the first line of this file. On Linux and
+        /// macOS a file that every user can read is refused (chmod 600 it)
+        #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+        password_file: Option<PathBuf>,
+        /// Read the password from the first line of standard input. HatchZip
+        /// then never prompts for one, so a wrong password ends the run with
+        /// status 5
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
     #[command(

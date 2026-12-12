@@ -2148,48 +2148,93 @@ fn volumes_that_disagree_on_encrypted_names_are_refused_untouched() {
     refused_untouched(tmp.path(), &out);
 }
 
-/// Restore takes no password, which an archive with encrypted file names
-/// needs to be listed and closed again, so it is refused and the
-/// extraction can still be completed.
+/// An archive with encrypted file names can only be listed, and closed
+/// again, with the password. Without one restore is refused with a hint,
+/// a wrong one changes nothing, and with the right one the set is closed
+/// by an encrypted end header: what is left reads back, with UnRAR's
+/// `unrar t` where it is installed and with HatchZip itself, and the
+/// password is written nowhere. A restore stopped after its append is
+/// undone and run again.
 #[test]
-fn restore_refuses_encrypted_file_names_and_extract_completes() {
-    for set in ["rar5-hp-set", "rar4-hp-set"] {
-        let tmp = TempDir::new().unwrap();
-        let archive = copy_set(set, tmp.path());
-        let out = tmp.path().join("out");
-        let crashed = extract(
-            &archive,
-            &out,
-            &[
-                ("HATCHZIP_PASSWORD", PW),
-                ("HATCHZIP_BATCH_ENTRIES", "1"),
-                ("HATCHZIP_CRASH_AT", "after-extract"),
-                ("HATCHZIP_CRASH_AFTER", "3"),
-            ],
-        );
-        assert!(!crashed.status.success());
-        let before = snapshot_dir(tmp.path());
-        let r = hatchzip(
-            &[
-                "restore",
-                archive.to_str().unwrap(),
-                "-o",
-                out.to_str().unwrap(),
-            ],
-            &WITH_PW,
-        );
-        assert_eq!(r.status.code(), Some(1), "{set}: {}", stderr(&r));
-        assert!(
-            stderr(&r).contains("encrypted file names"),
-            "{}",
-            stderr(&r)
-        );
-        assert_unchanged(&before);
-        assert!(side_files(&archive)[0].exists(), "the progress was lost");
+fn restore_with_the_password_closes_encrypted_file_names() {
+    for set in HP_SETS {
+        for stop in [None, Some("restore-appended")] {
+            let tmp = TempDir::new().unwrap();
+            let archive = copy_set(set, tmp.path());
+            let out = tmp.path().join("out");
+            let crashed = extract(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_PASSWORD", PW),
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", "after-extract"),
+                    ("HATCHZIP_CRASH_AFTER", "3"),
+                ],
+            );
+            assert!(aborted(&crashed), "{set}: {}", stderr(&crashed));
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let args = ["restore", a, "-o", o];
 
-        assert_ok(&extract_with(&archive, &out, Some(PW)));
-        assert_tree(&out, &small());
-        assert_consumed(&archive);
+            let before = snapshot_dir(tmp.path());
+            let none = hatchzip(&args, &[]);
+            assert_eq!(none.status.code(), Some(5), "{set}: {}", stderr(&none));
+            assert!(
+                stderr(&none).contains("encrypted file names"),
+                "{}",
+                stderr(&none)
+            );
+            assert!(stderr(&none).contains("--password"), "{}", stderr(&none));
+            for wrong in ["wrong", "Secret"] {
+                let r = hatchzip(&[&args[..], &["--password", wrong]].concat(), &[]);
+                assert_eq!(r.status.code(), Some(5), "{set}: {}", stderr(&r));
+                assert!(stderr(&r).contains("incorrect password"), "{}", stderr(&r));
+            }
+            assert_unchanged(&before);
+            assert!(side_files(&archive)[0].exists(), "the progress was lost");
+
+            if let Some(point) = stop {
+                let r = hatchzip_input(
+                    &[&args[..], &["--password-stdin"]].concat(),
+                    &[("HATCHZIP_CRASH_AT", point)],
+                    &format!("{PW}\n"),
+                );
+                assert!(aborted(&r), "{set}: {}", stderr(&r));
+            }
+            let pw_file = tmp.path().join("pw.txt");
+            fs::write(&pw_file, format!("{PW}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let restored = hatchzip(
+                &[&args[..], &["--password-file", pw_file.to_str().unwrap()]].concat(),
+                &[],
+            );
+            assert_ok(&restored);
+            assert_no_side_files(&archive);
+            for (path, bytes) in snapshot_dir(tmp.path()) {
+                assert!(
+                    !bytes.windows(PW.len()).any(|w| w == PW.as_bytes()),
+                    "{} holds the password",
+                    path.display()
+                );
+            }
+            // The last volume left ends with an end header encrypted like
+            // the others, so nothing can be read without the password.
+            let listed = hatchzip(&["list", a], &[]);
+            assert_eq!(listed.status.code(), Some(5), "{set}: {}", stderr(&listed));
+            if let Ok(unrar) = std::process::Command::new("unrar")
+                .args(["t", "-idq", &format!("-p{PW}"), a])
+                .output()
+            {
+                assert!(unrar.status.success(), "unrar t {set}: {}", stderr(&unrar));
+            }
+            assert_ok(&extract_with(&archive, &out, Some(PW)));
+            assert_tree(&out, &small());
+            assert_consumed(&archive);
+        }
     }
 }
 

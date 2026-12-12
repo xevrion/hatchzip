@@ -810,9 +810,13 @@ impl Job {
     }
 
     /// [`Self::open_as_is`] for an archive handed over open, read only.
-    pub(crate) fn open_held_as_is(file: &fs::File, name: &Path) -> Result<Self> {
+    pub(crate) fn open_held_as_is(
+        file: &fs::File,
+        name: &Path,
+        password: Option<&str>,
+    ) -> Result<Self> {
         let storage = Storage::open_held(file, name, false)?;
-        Self::open_storage(storage, None, None, Arc::default())
+        Self::open_storage(storage, password, None, Arc::default())
     }
 
     pub(crate) fn open_selected_volumes(
@@ -856,6 +860,7 @@ impl Job {
         &self,
         committed: u64,
         new_last: Option<&Path>,
+        password: Option<&str>,
     ) -> Result<Self> {
         let paths = self
             .storage
@@ -866,7 +871,7 @@ impl Job {
             .chain(new_last.map(Path::to_path_buf))
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_volume_selection();
-        Self::open_storage(storage, None, None, Default::default())
+        Self::open_storage(storage, password, None, Default::default())
     }
 
     fn open_storage(

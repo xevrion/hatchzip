@@ -1474,7 +1474,12 @@ fn decode_name(raw: &[u8]) -> String {
 /// What ends a restored set: an end of archive header, in the format of the
 /// volume `keep` falls in, saying no volume follows. Everything below `keep`
 /// is untouched files with their headers.
-pub fn closing(storage: &Storage, keep: u64) -> Result<Vec<u8>> {
+///
+/// A volume made with "Encrypt file names" gets its end header encrypted
+/// the way every other header of it is, so it needs `password`, which the
+/// caller has already proven by reading the headers with it. It is only
+/// used here, and never written anywhere.
+pub fn closing(storage: &Storage, keep: u64, password: Option<&str>) -> Result<Vec<u8>> {
     let part = storage
         .parts()
         .iter()
@@ -1488,36 +1493,93 @@ pub fn closing(storage: &Storage, keep: u64) -> Result<Vec<u8>> {
     r.seek(SeekFrom::Start(part.start))?;
     r.read_exact(&mut head)?;
     let sig = &head[..8];
-    // The end header would have to be encrypted with a key derived from the
-    // password, which restore does not take, and the restored set could not
-    // be checked without it either.
     let encrypted = if sig.starts_with(SIG5) {
         let mut at = 12;
         vint(&head, &mut at).and_then(|_| vint(&head, &mut at))? == 4
     } else {
         sig.starts_with(SIG4) && u16le(&head, 10)? & 0x80 != 0
     };
-    if encrypted {
-        bail!(
-            "{} has encrypted file names, and restore cannot rebuild such an archive. Run \
-             extract with the password to complete the extraction instead",
-            part.path.display()
-        );
-    }
+    let password = match (encrypted, password) {
+        (false, _) => None,
+        (true, Some(p)) => Some(p),
+        (true, None) => return Err(PasswordNeeded.into()),
+    };
     if sig.starts_with(SIG5) {
         // Size 3: type 5, no header flags, no end flags.
         let body = [3u8, 5, 0, 0];
         let mut out = crc32fast::hash(&body).to_le_bytes().to_vec();
         out.extend(body);
-        Ok(out)
+        let Some(password) = password else {
+            return Ok(out);
+        };
+        let mut vol = Volume {
+            r: &mut r,
+            start: part.start,
+            len: part.len,
+            live: (keep - part.start).min(part.len),
+        };
+        let (salt, count) = archive_key5(&mut vol, password)?;
+        let key = crypt::key5(&rar_password(password), &salt, count);
+        let iv: [u8; 16] = random()?;
+        out.resize(crypt::BLOCK as usize, 0);
+        crypt::encrypt5(&key, &iv, &mut out);
+        Ok([&iv[..], &out].concat())
     } else if sig.starts_with(SIG4) {
         let mut b = vec![0, 0, 0x7B, 0x00, 0x40, 7, 0];
         let crc = (crc32fast::hash(&b[2..]) & 0xFFFF) as u16;
         b[..2].copy_from_slice(&crc.to_le_bytes());
-        Ok(b)
+        let Some(password) = password else {
+            return Ok(b);
+        };
+        let salt: [u8; 8] = random()?;
+        let (key, iv) = crypt::key4(&utf16_raw(password), &salt);
+        b.resize(crypt::BLOCK as usize, 0);
+        crypt::encrypt4(&key, &iv, &mut b);
+        Ok([&salt[..], &b].concat())
     } else {
         bail!("{} is not a RAR volume", part.path.display())
     }
+}
+
+/// The salt and iteration count of the header key in the archive encryption
+/// header of a RAR 5 volume, right after its signature, with `password`
+/// checked against its check value where it has one.
+fn archive_key5(vol: &mut Volume, password: &str) -> Result<([u8; 16], u8)> {
+    let (block, at, _) = read5(vol, 8, None)?;
+    let body = &block[at..];
+    let mut p = 0;
+    let kind = vint(body, &mut p)?;
+    let flags = vint(body, &mut p)?;
+    let extra = if flags & 1 != 0 {
+        vint(body, &mut p)?
+    } else {
+        0
+    };
+    if flags & 2 != 0 {
+        vint(body, &mut p)?;
+    }
+    let extra_at = usize::try_from(extra)
+        .ok()
+        .and_then(|e| body.len().checked_sub(e))
+        .filter(|&e| e >= p)
+        .ok_or_else(|| anyhow!("a header's extra area is larger than the header"))?;
+    if kind != 4 {
+        bail!("the volume has no archive encryption header");
+    }
+    let (salt, count, check) = archive_crypt5(&body[p..extra_at])?;
+    if check.is_some_and(|c| !c.matches(password)) {
+        return Err(WrongPassword.into());
+    }
+    Ok((salt, count))
+}
+
+/// Bytes from the system's random source, for the IV or salt in front of a
+/// header restore encrypts. RAR itself puts fresh ones in front of every
+/// header.
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).map_err(|e| anyhow!("reading random bytes from the system: {e}"))?;
+    Ok(b)
 }
 
 // -- Decoding -------------------------------------------------------------

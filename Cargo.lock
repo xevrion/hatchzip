@@ -2045,6 +2045,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "fs4",
+ "getrandom 0.4.3",
  "libc",
  "libz-rs-sys",
  "lzma-rust2 0.26.0",
