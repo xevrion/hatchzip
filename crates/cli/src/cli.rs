@@ -613,19 +613,23 @@ pub enum Command {
         /// while --restore extracts
         #[arg(long, value_name = "SIZE", default_value = "2GB", value_parser = parse_size)]
         keep_free: u64,
+        // `requires` alone lets these through with --keep-source: clap
+        // counts a missing argument as fine when it conflicts with one
+        // that is present, and --keep-source conflicts with
+        // --remove-sources. The conflict has to be named on its own.
         /// With --remove-sources: pack files that have other hard links,
         /// and keep them in the folder
-        #[arg(long, requires = "remove_sources")]
+        #[arg(long, requires = "remove_sources", conflicts_with = "keep_source")]
         keep_hard_links: bool,
         /// With --remove-sources: pack items whose extended attributes,
         /// access control lists, flags or alternate data streams a ZIP
         /// does not hold, losing those. What is lost is counted by kind
         /// before anything is removed
-        #[arg(long, requires = "remove_sources")]
+        #[arg(long, requires = "remove_sources", conflicts_with = "keep_source")]
         drop_metadata: bool,
         /// With --remove-sources: pack files that take much less room on
         /// disk than they hold, which extract back in full
-        #[arg(long, requires = "remove_sources")]
+        #[arg(long, requires = "remove_sources", conflicts_with = "keep_source")]
         allow_sparse: bool,
         /// Stop a pack that removes its sources for good and put the files
         /// back in the folder. Takes the archive's name

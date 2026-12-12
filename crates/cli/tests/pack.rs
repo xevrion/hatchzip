@@ -458,3 +458,47 @@ fn old_times_survive() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(170_000_000)
     );
 }
+
+/// `--allow-sparse`, `--drop-metadata` and `--keep-hard-links` only change
+/// what a pack that removes its sources refuses. With `--keep-source` they
+/// would do nothing, so clap refuses them, with its own error and exit
+/// code 2, and nothing is written.
+fn refused_with_keep_source(flag: &str, prepare: impl Fn(&Path)) {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    prepare(&src);
+    let archive = tmp.path().join("flag.zip");
+    let before = listing(tmp.path());
+    let out = pack(&[s(&src), "-o", s(&archive), flag], &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{flag}: {out:?}");
+    assert!(err.contains("cannot be used with"), "{flag}: {err}");
+    assert!(err.contains(flag) && err.contains("--keep-source"), "{err}");
+    assert!(!archive.exists(), "{flag}: an archive was written");
+    assert_eq!(
+        listing(tmp.path()),
+        before,
+        "{flag}: a refusal wrote something"
+    );
+}
+
+#[test]
+fn allow_sparse_is_refused_with_keep_source() {
+    refused_with_keep_source("--allow-sparse", |src| {
+        let f = fs::File::create(src.join("disk.img")).unwrap();
+        f.set_len(8 << 20).unwrap();
+    });
+}
+
+#[test]
+fn drop_metadata_is_refused_with_keep_source() {
+    refused_with_keep_source("--drop-metadata", |_| {});
+}
+
+#[test]
+fn keep_hard_links_is_refused_with_keep_source() {
+    refused_with_keep_source("--keep-hard-links", |src| {
+        fs::write(src.join("one.txt"), b"one file under two names").unwrap();
+        fs::hard_link(src.join("one.txt"), src.join("twin.txt")).unwrap();
+    });
+}
