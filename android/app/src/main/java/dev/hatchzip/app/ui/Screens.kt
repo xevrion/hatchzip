@@ -32,8 +32,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.UnfinishedRun
@@ -69,7 +72,7 @@ fun HomeScreen(
             onMessageShown()
         }
     }
-    Page("HatchZip", actions = { TextButton(onClick = onAbout) { Text("About") } }, snackbar = snackbar) { padding ->
+    Page(stringResource(R.string.app_name), actions = { TextButton(onClick = onAbout) { Text(stringResource(R.string.home_about)) } }, snackbar = snackbar) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
@@ -77,17 +80,17 @@ fun HomeScreen(
         ) {
             item {
                 Text(
-                    "Extract an archive in place: it shrinks as the files come out, so you only need space for the files.",
+                    stringResource(R.string.home_intro),
                     style = MaterialTheme.typography.bodyLarge,
                 )
             }
             item {
-                Button(onClick = onPick, modifier = Modifier.fillMaxWidth()) { Text("Pick an archive") }
+                Button(onClick = onPick, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.home_pick)) }
             }
             if (state.runs.isNotEmpty()) {
                 item {
                     Text(
-                        "Unfinished",
+                        stringResource(R.string.home_unfinished),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(top = 12.dp),
                     )
@@ -107,12 +110,12 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
             Text(run.displayName, style = MaterialTheme.typography.titleMedium)
             val fraction = if (run.bytesTotal > 0) run.bytesDone.toFloat() / run.bytesTotal else 0f
             Text(
-                "${formatBytes(run.bytesDone)} of ${formatBytes(run.bytesTotal)} out (${formatPercent(fraction)})",
+                stringResource(R.string.run_out, formatBytes(run.bytesDone), formatBytes(run.bytesTotal), formatPercent(fraction)),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                Button(onClick = onContinue) { Text("Continue") }
-                OutlinedButton(onClick = onRestore) { Text("Restore") }
+                Button(onClick = onContinue) { Text(stringResource(R.string.action_continue)) }
+                OutlinedButton(onClick = onRestore) { Text(stringResource(R.string.action_restore)) }
             }
         }
     }
@@ -120,7 +123,7 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
 
 @Composable
 fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit) {
-    Page("Check") { padding ->
+    Page(stringResource(R.string.check_title)) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -131,38 +134,38 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit) {
                     Text(state.name, style = MaterialTheme.typography.titleLarge)
                     Text(state.error.message, style = MaterialTheme.typography.bodyLarge)
                     if (state.error.kind == ErrorKind.Refused || state.error.kind == ErrorKind.NotInPlace) {
-                        Text("Nothing was changed.", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.check_nothing_changed), style = MaterialTheme.typography.bodyMedium)
                     }
-                    OutlinedButton(onClick = onBack) { Text("Back") }
+                    OutlinedButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
                 }
                 is CheckState.Ready -> {
                     val plan = state.plan
                     Text(state.archive.displayName, style = MaterialTheme.typography.titleLarge)
-                    Fact("Size", formatBytes(state.archive.sizeBytes))
-                    Fact("Output", plan.outputDir)
-                    Fact("Space needed", formatBytes(plan.neededBytes))
-                    Fact("Free", formatBytes(plan.freeBytes))
+                    Fact(stringResource(R.string.check_size), formatBytes(state.archive.sizeBytes))
+                    Fact(stringResource(R.string.check_output), plan.outputDir)
+                    Fact(stringResource(R.string.check_needed), formatBytes(plan.neededBytes))
+                    Fact(stringResource(R.string.check_free), formatBytes(plan.freeBytes))
                     Verdict(plan.fits, plan.shortBy)
                     if (plan.refusedNames.isNotEmpty()) {
-                        Text("Android refuses these names, so nothing was changed:", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.check_refused_names), style = MaterialTheme.typography.bodyMedium)
                         plan.refusedNames.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                     if (plan.solidBlockBound) {
                         Text(
-                            "One large block in this archive can only be freed once it is fully out.",
+                            stringResource(R.string.check_solid_block),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                     if (plan.archiveKeptWhole) {
-                        Text("This archive stays whole until the end.", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.check_kept_whole), style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onExtract,
                         enabled = plan.fits && !state.starting,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Extract") }
-                    OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+                    ) { Text(stringResource(R.string.action_extract)) }
+                    OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_back)) }
                 }
             }
         }
@@ -185,11 +188,11 @@ private fun Fact(label: String, value: String) {
 @Composable
 private fun Verdict(fits: Boolean, shortBy: Long) {
     val (text, color) = if (fits) {
-        "Fits" to MaterialTheme.colorScheme.primary
+        stringResource(R.string.check_fits) to MaterialTheme.colorScheme.primary
     } else if (shortBy > 0) {
-        "Needs ${formatBytes(shortBy)} more" to MaterialTheme.colorScheme.error
+        stringResource(R.string.check_needs_more, formatBytes(shortBy)) to MaterialTheme.colorScheme.error
     } else {
-        "Can't be extracted" to MaterialTheme.colorScheme.error
+        stringResource(R.string.check_cannot) to MaterialTheme.colorScheme.error
     }
     Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
 }
@@ -197,7 +200,7 @@ private fun Verdict(fits: Boolean, shortBy: Long) {
 @Composable
 fun ProgressScreen(state: ProgressState, onPause: () -> Unit, onDone: () -> Unit) {
     val p = state.progress
-    Page("Extracting") { padding ->
+    Page(stringResource(R.string.progress_title)) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -205,72 +208,93 @@ fun ProgressScreen(state: ProgressState, onPause: () -> Unit, onDone: () -> Unit
             Text(state.displayName, style = MaterialTheme.typography.titleLarge)
             LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth())
             Text(
-                "${formatPercent(p.fraction)}, ${formatBytes(p.bytesDone)} of ${formatBytes(p.bytesTotal)}",
+                stringResource(R.string.progress_bytes, formatPercent(p.fraction), formatBytes(p.bytesDone), formatBytes(p.bytesTotal)),
                 style = MaterialTheme.typography.bodyLarge,
             )
-            Text("${p.filesDone} of ${p.filesTotal} files", style = MaterialTheme.typography.bodyMedium)
-            Text("${formatBytes(p.bytesFreed)} freed", style = MaterialTheme.typography.bodyMedium)
-            Text("Into ${state.outputDir}", style = MaterialTheme.typography.bodySmall)
+            Text(pluralStringResource(R.plurals.progress_files, p.filesTotal.toPluralCount(), p.filesDone, p.filesTotal), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.progress_freed, formatBytes(p.bytesFreed)), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.progress_into, state.outputDir), style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             when (p.state) {
                 RunState.Running -> OutlinedButton(
                     onClick = onPause,
                     enabled = !state.pausing,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (state.pausing) "Pausing" else "Pause") }
+                ) { Text(stringResource(if (state.pausing) R.string.action_pausing else R.string.action_pause)) }
                 RunState.Paused -> {
                     Text(
-                        "Paused. Continue it from the start screen. Uninstalling the app now would lose the record of this run.",
+                        stringResource(R.string.progress_paused),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+                    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_done)) }
                 }
                 RunState.Finished -> {
-                    Text("Finished", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.progress_finished), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+                    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_done)) }
                 }
                 RunState.Failed -> {
-                    Text("Stopped", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.progress_stopped), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                     p.error?.let { Text(it.message, style = MaterialTheme.typography.bodyLarge) }
                     Text(
-                        "What is already out is kept. Continue or restore the archive from the start screen.",
+                        stringResource(R.string.progress_failed_hint),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+                    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_done)) }
                 }
             }
         }
     }
 }
 
+/** A plural form needs an Int; a count past it takes the same form as the largest Int. */
+private fun Long.toPluralCount(): Int = coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+const val REPO_URL = "https://github.com/xevrion/hatchzip"
+const val HATCH_URL = "https://github.com/Xnick417x/hatchzip-android"
+
+/** Who ported HatchZip to Android first and ran the phone probes (docs/android.md). */
+const val HATCH_AUTHOR = "@Xnick417x"
+
 @Composable
 fun AboutScreen(version: String, onBack: () -> Unit) {
     val uri = LocalUriHandler.current
-    Page("About") { padding ->
+    Page(stringResource(R.string.about_title)) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("HatchZip $version", style = MaterialTheme.typography.titleLarge)
-            Text(
-                "Extracts archives in place. No storage permission, no network access.",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            TextButton(onClick = { uri.openUri("https://github.com/xevrion/hatchzip") }) {
-                Text("github.com/xevrion/hatchzip")
-            }
-            Text("Thanks", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Hatch, an unofficial Android port of HatchZip by Xnick417x, showed early that the engine runs on " +
-                    "Android. Xnick417x also ran the storage measurements this app is designed on.",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            TextButton(onClick = { uri.openUri("https://github.com/Xnick417x/hatchzip-android") }) {
-                Text("github.com/Xnick417x/hatchzip-android")
-            }
-            Text("Licensed under MIT or Apache-2.0.", style = MaterialTheme.typography.bodyMedium)
-            OutlinedButton(onClick = onBack) { Text("Back") }
+            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.about_version, version), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.about_summary), style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(R.string.about_permissions), style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(R.string.about_license), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { uri.openUri(REPO_URL) }) { Text(REPO_URL.removePrefix("https://")) }
+
+            Text(stringResource(R.string.about_thanks), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.about_credits, HATCH_AUTHOR), style = MaterialTheme.typography.bodyLarge)
+            TextButton(onClick = { uri.openUri(HATCH_URL) }) { Text(HATCH_URL.removePrefix("https://")) }
+
+            Text(stringResource(R.string.about_licenses), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.about_licenses_intro), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.about_rust), style = MaterialTheme.typography.titleSmall)
+            RUST_CRATES.forEach { NoticeRow(it) }
+            Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall)
+            JAVA_LIBRARIES.forEach { NoticeRow(it) }
+
+            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
         }
+    }
+}
+
+@Composable
+private fun NoticeRow(notice: Notice) {
+    Column {
+        Text(notice.name, style = MaterialTheme.typography.bodyMedium)
+        Text(notice.license, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

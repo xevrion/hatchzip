@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="home_intro">原地解压压缩包：文件解压出来的同时，压缩包随之缩小，因此只需为文件预留空间。</string>
+    <string name="home_pick">选择压缩包</string>
+    <string name="home_about">关于</string>
+    <string name="home_unfinished">未完成</string>
+    <string name="run_out">已解压 %1$s / %2$s（%3$s）</string>
+    <string name="action_continue">继续</string>
+    <string name="action_restore">恢复</string>
+    <string name="check_title">检查</string>
+    <string name="check_nothing_changed">未做任何更改。</string>
+    <string name="action_back">返回</string>
+    <string name="check_size">大小</string>
+    <string name="check_output">解压到</string>
+    <string name="check_needed">所需空间</string>
+    <string name="check_free">可用</string>
+    <string name="check_refused_names">Android 不接受这些名称，因此未做任何更改：</string>
+    <string name="check_solid_block">此压缩包中有一个大块，只有将其完全解压后才能释放。</string>
+    <string name="check_kept_whole">此压缩包会保持完整，直到解压结束。</string>
+    <string name="action_extract">解压</string>
+    <string name="check_fits">空间足够</string>
+    <string name="check_needs_more">还需要 %1$s</string>
+    <string name="check_cannot">无法解压</string>
+    <string name="progress_title">正在解压</string>
+    <string name="progress_bytes">%1$s，%2$s / %3$s</string>
+    <plurals name="progress_files">
+        <item quantity="other">%1$d / %2$d 个文件</item>
+    </plurals>
+    <string name="progress_freed">已释放 %1$s</string>
+    <string name="progress_into">解压到 %1$s</string>
+    <string name="action_pausing">正在暂停</string>
+    <string name="action_pause">暂停</string>
+    <string name="progress_paused">已暂停。请在开始界面继续。现在卸载应用会丢失此次解压的记录。</string>
+    <string name="action_done">完成</string>
+    <string name="progress_finished">已完成</string>
+    <string name="progress_stopped">已停止</string>
+    <string name="progress_failed_hint">已解压的内容会保留。请在开始界面继续解压或恢复压缩包。</string>
+    <string name="notification_paused">已暂停。打开 HatchZip 以继续。</string>
+    <string name="notification_channel">解压</string>
+    <string name="about_title">关于</string>
+    <string name="about_version">版本 %1$s</string>
+    <string name="about_summary">原地解压压缩包。</string>
+    <string name="about_permissions">无网络权限，无存储权限。</string>
+    <string name="about_license">使用 MIT 或 Apache-2.0 许可证授权。</string>
+    <string name="about_thanks">致谢</string>
+    <string name="about_credits">Hatch 是 %1$s 制作的非官方 HatchZip Android 移植版，它很早就证明了引擎可以在 Android 上运行。%1$s 还在两部手机上运行了存储测试，本应用正是基于这些测试设计的。</string>
+    <string name="about_licenses">开源许可证</string>
+    <string name="about_licenses_intro">本应用包含以下库，各自按所示许可证使用。</string>
+    <string name="about_rust">Rust crate</string>
+    <string name="about_android_libs">Android 和 Kotlin 库</string>
+</resources>

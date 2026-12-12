@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="home_intro">Извлекайте архив на месте: он уменьшается по мере извлечения файлов, поэтому место нужно только для файлов.</string>
+    <string name="home_pick">Выбрать архив</string>
+    <string name="home_about">О программе</string>
+    <string name="home_unfinished">Незавершённые</string>
+    <string name="run_out">Извлечено %1$s из %2$s (%3$s)</string>
+    <string name="action_continue">Продолжить</string>
+    <string name="action_restore">Восстановить</string>
+    <string name="check_title">Проверка</string>
+    <string name="check_nothing_changed">Ничего не изменено.</string>
+    <string name="action_back">Назад</string>
+    <string name="check_size">Размер</string>
+    <string name="check_output">Папка назначения</string>
+    <string name="check_needed">Нужно места</string>
+    <string name="check_free">Доступно</string>
+    <string name="check_refused_names">Android не допускает эти имена, поэтому ничего не изменено:</string>
+    <string name="check_solid_block">Один большой блок этого архива можно освободить только после его полного извлечения.</string>
+    <string name="check_kept_whole">Этот архив остаётся целым до конца.</string>
+    <string name="action_extract">Извлечь</string>
+    <string name="check_fits">Места хватает</string>
+    <string name="check_needs_more">Нужно ещё %1$s</string>
+    <string name="check_cannot">Невозможно извлечь</string>
+    <string name="progress_title">Извлечение</string>
+    <string name="progress_bytes">%1$s, %2$s из %3$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d из %2$d файла</item>
+        <item quantity="few">%1$d из %2$d файлов</item>
+        <item quantity="many">%1$d из %2$d файлов</item>
+        <item quantity="other">%1$d из %2$d файла</item>
+    </plurals>
+    <string name="progress_freed">Освобождено %1$s</string>
+    <string name="progress_into">В %1$s</string>
+    <string name="action_pausing">Приостановка</string>
+    <string name="action_pause">Пауза</string>
+    <string name="progress_paused">Приостановлено. Продолжите с начального экрана. Если удалить приложение сейчас, запись об этом извлечении будет потеряна.</string>
+    <string name="action_done">Готово</string>
+    <string name="progress_finished">Завершено</string>
+    <string name="progress_stopped">Остановлено</string>
+    <string name="progress_failed_hint">Уже извлечённое сохраняется. Продолжите извлечение или восстановите архив с начального экрана.</string>
+    <string name="notification_paused">Приостановлено. Откройте HatchZip, чтобы продолжить.</string>
+    <string name="notification_channel">Извлечение</string>
+    <string name="about_title">О программе</string>
+    <string name="about_version">Версия %1$s</string>
+    <string name="about_summary">Извлекает архивы на месте.</string>
+    <string name="about_permissions">Без разрешения на доступ к интернету и без разрешения на доступ к хранилищу.</string>
+    <string name="about_license">Лицензия MIT или Apache-2.0.</string>
+    <string name="about_thanks">Благодарности</string>
+    <string name="about_credits">Hatch, неофициальный порт HatchZip для Android от %1$s, рано показал, что движок работает на Android. %1$s также провёл на двух телефонах проверки хранилища, на которых основано это приложение.</string>
+    <string name="about_licenses">Лицензии открытого ПО</string>
+    <string name="about_licenses_intro">Приложение включает эти библиотеки, каждая распространяется под указанной лицензией.</string>
+    <string name="about_rust">Крейты Rust</string>
+    <string name="about_android_libs">Библиотеки Android и Kotlin</string>
+</resources>

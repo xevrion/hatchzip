@@ -51,6 +51,7 @@ instrument() {
 status=0
 
 instrument LaunchTest launch || status=1
+instrument AboutTest about || status=1
 
 adb logcat -c
 instrument GrantRoutesTest grant-routes || status=1
