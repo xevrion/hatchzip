@@ -131,6 +131,66 @@ typed at the prompt is tried first on each next encrypted archive, and the promp
 back only if it does not open one. It is kept in memory only and never stored, so \
 resuming an interrupted extraction prompts again.";
 
+// Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
+// the command, then what it does from column 40, or on the next line when
+// the command is longer.
+const EXTRACT_EXAMPLES: &str = "\
+Examples:
+  hatchzip extract game.zip            Extract to ./game, removing game.zip during extraction
+  hatchzip extract game.zip -o Games --keep-archive
+                                       Extract into Games and keep game.zip unchanged
+  hatchzip extract game.zip --yes --wait-for-space=30m
+                                       Do not ask, and if the disk fills, wait up to 30
+                                       minutes for space before giving up";
+
+const CHECK_EXAMPLES: &str = "\
+Examples:
+  hatchzip check game.zip              Show the space plan without modifying anything
+  hatchzip check game.zip --keep-archive
+                                       Show whether a standard extraction fits
+  hatchzip check game.zip --json --keep-free 500MB
+                                       Print the plan as JSON, keeping 500 MB free";
+
+const LIST_EXAMPLES: &str = "\
+Examples:
+  hatchzip list game.zip               List the entries, with their sizes
+  hatchzip list game.zip --json        Print the entries as JSON
+  hatchzip list old.zip --name-encoding cp932
+                                       Read names not marked as UTF-8 as Shift-JIS";
+
+const TEST_EXAMPLES: &str = "\
+Examples:
+  hatchzip test game.7z                Verify every entry without writing files
+  hatchzip test a.zip b.7z c.tar.gz    Verify several archives, one after another
+  hatchzip test secret.zip --password-file pw.txt
+                                       Take the password from the first line of pw.txt";
+
+const RESTORE_EXAMPLES: &str = "\
+Examples:
+  hatchzip restore game.zip            Make a partially extracted game.zip a standard
+                                       archive again
+  hatchzip restore game.zip -o Games   The same, for an extraction started with -o Games";
+
+const PACK_EXAMPLES: &str = "\
+Examples:
+  hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
+  hatchzip pack old-site --keep-source --level 9 -o site.zip
+                                       Pack it into site.zip, compressing as much as possible
+  hatchzip pack old-site --remove-sources --check
+                                       Show what packing in place would do and need";
+
+const COMPLETIONS_EXAMPLES: &str = "\
+Examples:
+  hatchzip completions zsh > _hatchzip Write the zsh completion script to _hatchzip
+  hatchzip completions bash > hatchzip.bash
+                                       Write the bash completion script to hatchzip.bash";
+
+const MAN_EXAMPLES: &str = "\
+Examples:
+  hatchzip man > hatchzip.1            Write the man page to hatchzip.1
+  hatchzip man > ~/.local/share/man/man1/hatchzip.1
+                                       Install it for the current user";
+
 #[derive(Parser)]
 #[command(
     name = "hatchzip",
@@ -154,6 +214,7 @@ pub enum Command {
     /// Extract an archive, removing it progressively
     #[command(
         visible_alias = "x",
+        after_long_help = EXTRACT_EXAMPLES,
         long_about = "Extract an archive, removing it progressively.\n\n\
             Prints the space plan and asks for confirmation before starting. After an \
             interruption by Ctrl+C, a crash or a full disk, run the same command to resume.\n\n\
@@ -335,7 +396,7 @@ pub enum Command {
         writers: Option<Writers>,
     },
     /// Show the space plan for an archive without modifying it
-    #[command(visible_alias = "c")]
+    #[command(visible_alias = "c", after_long_help = CHECK_EXAMPLES)]
     Check {
         #[command(flatten)]
         target: Target,
@@ -350,7 +411,7 @@ pub enum Command {
         json: bool,
     },
     /// List the entries of an archive
-    #[command(visible_alias = "l")]
+    #[command(visible_alias = "l", after_long_help = LIST_EXAMPLES)]
     List {
         /// The archive, or any part of a split archive. Several can be given
         #[arg(required = true, value_name = "ARCHIVE")]
@@ -362,7 +423,7 @@ pub enum Command {
         json: bool,
     },
     /// Verify every entry of an archive without writing files
-    #[command(visible_alias = "t")]
+    #[command(visible_alias = "t", after_long_help = TEST_EXAMPLES)]
     Test {
         /// The archive, or any part of a split archive. Several can be given
         #[arg(required = true, value_name = "ARCHIVE")]
@@ -372,6 +433,7 @@ pub enum Command {
     },
     /// Restore a partially extracted archive to a standard archive
     #[command(
+        after_long_help = RESTORE_EXAMPLES,
         long_about = "Restore a partially extracted archive to a standard archive.\n\n\
             An interrupted extraction leaves the archive containing only the entries not yet \
             extracted, with its index saved alongside, so only HatchZip can open it. restore \
@@ -380,7 +442,10 @@ pub enum Command {
             already extracted remain in the destination folder. If restore is interrupted, run \
             it again, or run extract to resume the extraction instead.\n\n\
             An extraction started with --keep-archive never modified the archive, so restore \
-            only discards its progress."
+            only discards its progress.\n\n\
+            A RAR archive made with encrypted file names needs its password, taken as extract \
+            takes it, to list what is left and to encrypt the new end header like its other \
+            headers. The password is checked before anything is written and is never stored."
     )]
     Restore {
         /// The partially extracted archive, or any part of a split archive
@@ -389,9 +454,30 @@ pub enum Command {
         /// not the default one
         #[arg(short, long, value_name = "DIR")]
         output: Option<PathBuf>,
+        /// Password of a RAR archive with encrypted file names. If omitted,
+        /// HatchZip prompts for it with hidden input, which is preferred: this
+        /// value is visible to other programs. The HATCHZIP_PASSWORD
+        /// environment variable is read when no password option is given
+        #[arg(
+            short,
+            long,
+            value_name = "PASSWORD",
+            conflicts_with_all = ["password_file", "password_stdin"]
+        )]
+        password: Option<String>,
+        /// Read the password from the first line of this file. On Linux and
+        /// macOS a file that every user can read is refused (chmod 600 it)
+        #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+        password_file: Option<PathBuf>,
+        /// Read the password from the first line of standard input. HatchZip
+        /// then never prompts for one, so a wrong password ends the run with
+        /// status 5
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
     #[command(
+        after_long_help = PACK_EXAMPLES,
         group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
         long_about = "Pack a folder into a new ZIP archive. One of --keep-source and \
             --remove-sources is required.\n\n\
@@ -541,14 +627,14 @@ pub enum Command {
         finish: bool,
     },
     /// Print a shell completion script
-    #[command(long_about = "Print a shell completion script.\n\n\
+    #[command(after_long_help = COMPLETIONS_EXAMPLES, long_about = "Print a shell completion script.\n\n\
         bash:        hatchzip completions bash > ~/.local/share/bash-completion/completions/hatchzip\n\
         zsh:         hatchzip completions zsh > \"${fpath[1]}/_hatchzip\"\n\
         fish:        hatchzip completions fish > ~/.config/fish/completions/hatchzip.fish\n\
         PowerShell:  hatchzip completions powershell >> $PROFILE")]
     Completions { shell: Shell },
     /// Print the man page (roff)
-    #[command(long_about = "Print the man page in roff format.\n\n\
+    #[command(after_long_help = MAN_EXAMPLES, long_about = "Print the man page in roff format.\n\n\
         hatchzip man > ~/.local/share/man/man1/hatchzip.1")]
     Man,
 }

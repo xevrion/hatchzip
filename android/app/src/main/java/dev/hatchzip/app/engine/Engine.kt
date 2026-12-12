@@ -30,14 +30,21 @@ interface Engine {
      * The space plan for extracting [archive] into [outputDir]. The app
      * chooses the folder (OutputFolder); the engine checks it, as session
      * checks a folder the desktop was given.
+     *
+     * An encrypted archive answers [ErrorKind.PasswordNeeded] without a
+     * [password] and [ErrorKind.WrongPassword] with one that doesn't open it;
+     * the plan proves the password, so a wrong one is caught here.
      */
-    fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan>
+    fun plan(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<SpacePlan>
 
     /**
      * Starts extracting in place into [outputDir] on the engine's own thread,
      * or continues an unfinished run, which keeps the folder it started in.
+     * [password] is proved again before anything is written. The engine
+     * never writes it down, so continuing a run after the app was killed
+     * needs it again.
      */
-    fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId>
+    fun start(archive: ArchiveHandle, outputDir: String, password: String? = null): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */
     fun progress(run: RunId): Progress
@@ -77,8 +84,27 @@ sealed interface EngineResult<out T> {
     data class Err(val error: EngineError) : EngineResult<Nothing>
 }
 
-/** The core's English message, with a kind the app can act on without reading it. */
-data class EngineError(val kind: ErrorKind, val message: String)
+/**
+ * The core's English message, with a kind the app can act on without reading
+ * it, and for some errors a [detail] the app says in its own language.
+ */
+data class EngineError(val kind: ErrorKind, val message: String, val detail: ErrorDetail? = null)
+
+/** The bridge's typed detail codes (`Detail` in crates/android). */
+sealed interface ErrorDetail {
+    /** [more]: the bytes missing, when known. */
+    data class NoSpace(val more: Long?) : ErrorDetail
+    data object PasswordNeeded : ErrorDetail
+    data object WrongPassword : ErrorDetail
+    /** [name]: the file name of the part that is not there. */
+    data class MissingPart(val name: String) : ErrorDetail
+    /** Damaged, or not an archive at all. */
+    data object Damaged : ErrorDetail
+    data object RefusedName : ErrorDetail
+    data object Unsupported : ErrorDetail
+    /** The bridge sent a kind this app doesn't know: its English is shown alone. */
+    data object UnknownKind : ErrorDetail
+}
 
 enum class ErrorKind {
     /** A pipe, a cached copy or a read-only document: "Copy the archive to this phone first". */
@@ -90,6 +116,10 @@ enum class ErrorKind {
     Mismatch,
     Io,
     Internal,
+    /** The archive is encrypted and no password was given. */
+    PasswordNeeded,
+    /** The password given doesn't open the archive. */
+    WrongPassword,
 }
 
 data class OpenedArchive(

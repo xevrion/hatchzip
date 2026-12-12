@@ -388,6 +388,20 @@ fn damaged_entries_are_saved_and_the_run_goes_on() {
     assert!(said.contains("removed from the archive"), "{said}");
 }
 
+/// A batch that fills the disk, or whose journal the disk cannot hold, is
+/// taken back with the `.damaged` files it saved and the damage it found,
+/// and the entries go one at a time to the same result (#424).
+#[test]
+fn a_damaged_batch_taken_back_for_space_ends_the_same() {
+    for knob in ["HATCHZIP_FULL_ABOVE", "HATCHZIP_JOURNAL_FULL_ABOVE"] {
+        let case = damaged_zip();
+        let run = skip(&case.archive, &case.out, &[(knob, "1")]);
+        assert_summary(&run, &case);
+        assert_saved(&case.out, &case.files, &case.damaged());
+        assert_consumed(&case.archive);
+    }
+}
+
 /// The same with one entry per batch, and with the flag given to a run
 /// that had stopped at the damage without it.
 #[test]

@@ -25,6 +25,8 @@ export component AboutWindow inherits Window {
                 source: @image-url("../../../assets/icon/png/hatchzip-48.png");
                 width: 48px;
                 height: 48px;
+                // The name sits right beside it, so a screen reader skips it.
+                accessible-role: none;
             }
             VerticalLayout {
                 alignment: center;
@@ -55,9 +57,34 @@ export component AboutWindow inherits Window {
             color: Theme.muted;
             wrap: word-wrap;
         }
-        link := Text {
-            text: "github.com/xevrion/hatchzip";
-            color: Palette.accent-background;
+        // Tab reaches it and Enter or Space opens it, like a link on a page.
+        // Slint 1.18 has no link role; button is what the support link uses.
+        link := FocusScope {
+            accessible-role: button;
+            accessible-label: label.text;
+            accessible-action-default => {
+                root.open-link();
+            }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    root.open-link();
+                    return accept;
+                }
+                reject
+            }
+            HorizontalLayout {
+                alignment: start;
+                label := Text {
+                    text: "github.com/xevrion/hatchzip";
+                    color: Palette.accent-background;
+                    accessible-role: none;
+                    Rectangle {
+                        y: parent.height;
+                        height: 1px;
+                        background: link.has-focus ? Palette.accent-background : transparent;
+                    }
+                }
+            }
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => {

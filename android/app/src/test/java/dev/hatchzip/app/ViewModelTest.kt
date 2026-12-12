@@ -14,6 +14,7 @@ import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HomeViewModel
+import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +52,7 @@ class ViewModelTest {
         clock = { dispatcher.scheduler.currentTime },
         bytesPerMilli = 40_000,
         failingNames = setOf("broken.zip"),
+        passwords = mapOf("secret.zip" to SECRET),
     )
 
     @Before
@@ -113,6 +115,55 @@ class ViewModelTest {
         runCurrent()
         assertFalse(started)
         assertTrue(engine.listRuns().isEmpty())
+    }
+
+    @Test
+    fun checkAsksForThePasswordAgainAfterAWrongOneAndStartsWithTheRightOne() = runTest(dispatcher) {
+        val vm = check(picked(3, "secret.zip", 100 * MB), TestGrants())
+        runCurrent()
+        assertFalse((vm.state.value as CheckState.NeedsPassword).wrong)
+
+        vm.submitPassword("not it")
+        assertTrue((vm.state.value as CheckState.NeedsPassword).checking)
+        runCurrent()
+        val wrong = vm.state.value as CheckState.NeedsPassword
+        assertTrue(wrong.wrong)
+        assertFalse(wrong.checking)
+        assertTrue(engine.listRuns().isEmpty())
+
+        vm.submitPassword(SECRET)
+        runCurrent()
+        assertTrue((vm.state.value as CheckState.Ready).plan.fits)
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertNotNull("the run did not start: ${vm.state.value}", started)
+    }
+
+    @Test
+    fun aRunContinuedAfterTheProcessDiedAsksForThePasswordAgain() = runTest(dispatcher) {
+        val records = kotlin.io.path.createTempFile("runs", ".tsv").toFile().apply { delete() }
+        val passwords = mapOf("secret.zip" to SECRET)
+        val before = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records, passwords = passwords)
+        descriptors.sizes[3] = 100 * MB
+        val opened = (before.open(3, "content://docs/secret.zip", "secret.zip") as EngineResult.Ok).value
+        val run = (before.start(opened.handle, PARENT, SECRET) as EngineResult.Ok).value
+        advanceTimeBy(1_000)
+        // The process dies here.
+
+        val after = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records, passwords = passwords)
+        val again = picked(4, "secret.zip", 100 * MB, continuing = true)
+        val vm = store.create { CheckViewModel(after, TestGrants(again.uri), dispatcher, again, outputs) }
+        runCurrent()
+        assertFalse((vm.state.value as CheckState.NeedsPassword).wrong)
+
+        vm.submitPassword(SECRET)
+        runCurrent()
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertEquals(run, started?.run)
+        records.delete()
     }
 
     @Test
@@ -377,7 +428,7 @@ class ViewModelTest {
 
         assertTrue(home.state.value.runs.isEmpty())
         assertTrue(grants.held.isEmpty())
-        assertEquals("photos.zip is a normal archive again", home.state.value.message)
+        assertEquals(Message.Text(R.string.home_restored, listOf("photos.zip")), home.state.value.message)
         home.messageShown()
         assertNull(home.state.value.message)
     }
@@ -631,7 +682,7 @@ class ViewModelTest {
         advanceUntilIdle()
 
         assertTrue(home.state.value.runs.isEmpty())
-        assertEquals("HatchZip was closed before extracting photos.zip began. Nothing was changed.", home.state.value.message)
+        assertEquals(Message.Text(R.string.home_closed_before_start, listOf("photos.zip")), home.state.value.message)
         assertTrue(grants.held.isEmpty())
     }
 
@@ -653,7 +704,10 @@ class ViewModelTest {
         advanceUntilIdle()
         assertNull(home.state.value.forgetting)
         assertEquals(listOf(run), home.state.value.runs)
-        assertEquals("reading the archive: busy. Try again; the extraction is kept.", home.state.value.message)
+        assertEquals(
+            Message.Failed(EngineError(ErrorKind.Io, "reading the archive: busy"), then = R.string.home_try_again_kept),
+            home.state.value.message,
+        )
         assertEquals(setOf("content://docs/photos.zip"), grants.held)
 
         kind = ErrorKind.NotInPlace

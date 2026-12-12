@@ -12,10 +12,10 @@ class NativeEngineTest {
     private open class Canned : NativeEngine.Calls {
         override fun init(stateDir: String) = """{"ok":null}"""
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) = """{"ok":{"handle":3,"size":9}}"""
-        override fun plan(handle: Long, outputParent: String) =
+        override fun plan(handle: Long, outputParent: String, password: String) =
             """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
                 """"archiveKeptWhole":false,"refusedNames":["CON"]}}"""
-        override fun start(handle: Long, outputParent: String) = """{"ok":"00ff00ff00ff00ff"}"""
+        override fun start(handle: Long, outputParent: String, password: String) = """{"ok":"00ff00ff00ff00ff"}"""
         override fun progress(run: String) =
             """{"ok":{"state":"Paused","bytesDone":1,"bytesTotal":2,"filesDone":3,"filesTotal":4,""" +
                 """"bytesFreed":5,"error":null}}"""
@@ -54,6 +54,26 @@ class NativeEngineTest {
             engine.finish(RunId("r")),
         )
         assertEquals(EngineResult.Err(EngineError(ErrorKind.Refused, "no")), engine.restore(RunId("r")))
+    }
+
+    @Test
+    fun passesThePasswordAndReadsWhatItSaysAboutIt() {
+        val seen = mutableListOf<String>()
+        val engine = NativeEngine(object : Canned() {
+            override fun plan(handle: Long, outputParent: String, password: String): String {
+                seen += password
+                return """{"err":{"kind":"PasswordNeeded","message":"this archive is password protected"}}"""
+            }
+
+            override fun start(handle: Long, outputParent: String, password: String): String {
+                seen += password
+                return """{"err":{"kind":"WrongPassword","message":"incorrect password"}}"""
+            }
+        })
+        assertEquals(ErrorKind.PasswordNeeded, (engine.plan(ArchiveHandle(1), "/d") as EngineResult.Err).error.kind)
+        assertEquals(ErrorKind.WrongPassword, (engine.start(ArchiveHandle(1), "/d", "pw") as EngineResult.Err).error.kind)
+        // No password goes over as "", which the bridge reads as none.
+        assertEquals(listOf("", "pw"), seen)
     }
 
     @Test
@@ -104,7 +124,7 @@ class NativeEngineTest {
         val engine = NativeEngine(object : Canned() {
             override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String =
                 throw RuntimeException("panicked")
-            override fun plan(handle: Long, outputParent: String) = "not json"
+            override fun plan(handle: Long, outputParent: String, password: String) = "not json"
             override fun restore(run: String) = """{"err":{"kind":"SomethingNew","message":"m"}}"""
         })
         assertEquals(
@@ -113,7 +133,7 @@ class NativeEngineTest {
         )
         val plan = engine.plan(ArchiveHandle(1), "/d") as EngineResult.Err
         assertEquals(ErrorKind.Internal, plan.error.kind)
-        assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m")), engine.restore(RunId("r")))
+        assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m", ErrorDetail.UnknownKind)), engine.restore(RunId("r")))
         val p = engine.progress(RunId("r"))
         assertTrue(p.error == null)
     }
@@ -137,7 +157,7 @@ class NativeEngineTest {
     @Test
     fun anUnexpectedShapeOrStateIsNotACrash() {
         val engine = NativeEngine(object : Canned() {
-            override fun start(handle: Long, outputParent: String) = """{"ok":{"not":"a string"}}"""
+            override fun start(handle: Long, outputParent: String, password: String) = """{"ok":{"not":"a string"}}"""
             override fun progress(run: String) =
                 """{"ok":{"state":"Exploded","bytesDone":1,"bytesTotal":2,"filesDone":0,"filesTotal":4,""" +
                     """"bytesFreed":0,"error":null}}"""

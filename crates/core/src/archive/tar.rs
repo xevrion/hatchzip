@@ -16,6 +16,11 @@ use super::targz::{Group, MAX_HEADER, group};
 use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
 use crate::fsutil;
 
+/// Ends the refusal of a sparse entry. It is refused while the headers are
+/// read, before anything is extracted or cut from the archive.
+const SPARSE: &str =
+    ", which HatchZip cannot extract. The archive was not modified; GNU tar can extract it";
+
 struct Entry {
     data_start: u64,
     size: u64,
@@ -41,7 +46,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         if last.entry_type().is_gnu_sparse() {
             let name = last.path_bytes();
             bail!(
-                "'{}' is a sparse file, which is not supported",
+                "'{}' is a sparse file{SPARSE}",
                 String::from_utf8_lossy(&name)
             );
         }
@@ -203,12 +208,12 @@ pub(crate) fn describe<R: Read>(
         }
         EntryType::XGlobalHeader => return Ok(None),
         EntryType::GNUSparse => {
-            bail!("'{name}' is a sparse file, which is not supported")
+            bail!("'{name}' is a sparse file{SPARSE}")
         }
         other => bail!("'{name}' is a {other:?} entry, which cannot be created"),
     };
     if pax_sparse {
-        bail!("'{name}' is a sparse file, which is not supported");
+        bail!("'{name}' is a sparse file{SPARSE}");
     }
     let Some(path) = safe_path(&name) else {
         // "./" at the top of many tarballs names the output folder itself.

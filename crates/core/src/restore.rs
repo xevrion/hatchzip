@@ -78,10 +78,38 @@ pub struct Restored {
     pub damaged_list: Option<std::path::PathBuf>,
 }
 
+/// What restore is given for a RAR with encrypted file names, which can
+/// only be listed, and closed again, with the password.
+#[derive(Clone, Copy)]
+enum Password<'a> {
+    /// The front end has no way to take one.
+    NotTaken,
+    /// The front end takes one, and this is what it was given. A missing
+    /// one is refused with [`archive::PasswordNeeded`], so it can ask.
+    Given(Option<&'a str>),
+}
+
 /// Restores the half-extracted archive `archive` names (any volume of a
 /// split set works). `output`, if given, must be the folder the extraction
 /// was started with (see [`session::check_output`]).
 pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
+    restore_named(archive, output, Password::NotTaken)
+}
+
+/// [`restore`] for a front end that takes a password. It is only used for
+/// a RAR with encrypted file names: to read what is left, and to encrypt
+/// the new end header as the archive's other headers are. A wrong one is
+/// refused with [`archive::WrongPassword`] before anything is written, and
+/// it is never stored.
+pub fn restore_with_password(
+    archive: &Path,
+    output: Option<&Path>,
+    password: Option<&str>,
+) -> Result<Restored> {
+    restore_named(archive, output, Password::Given(password))
+}
+
+fn restore_named(archive: &Path, output: Option<&Path>, password: Password) -> Result<Restored> {
     let (primary, paths) = session::locate(archive)?;
     if !paths.exists() {
         bail!(
@@ -113,7 +141,7 @@ pub fn restore(archive: &Path, output: Option<&Path>) -> Result<Restored> {
         session::Output::Named(o.to_path_buf())
     });
     session::check_output(&journal, &primary, &given)?;
-    restore_loaded(journal, tail, &paths, primary)
+    restore_loaded(journal, tail, &paths, primary, password)
 }
 
 /// [`restore`] for an archive handed over open as `file`, called `name`,
@@ -130,7 +158,7 @@ pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Resto
     }
     let run = paths.lock_run()?;
     let (journal, tail) = session::load_held(file, name, paths, Some(run))?;
-    restore_loaded(journal, tail, paths, name.to_path_buf())
+    restore_loaded(journal, tail, paths, name.to_path_buf(), Password::NotTaken)
 }
 
 fn restore_loaded(
@@ -138,10 +166,11 @@ fn restore_loaded(
     tail: Arc<Tail>,
     paths: &Paths,
     primary: PathBuf,
+    password: Password,
 ) -> Result<Restored> {
     session::check_recorded_case(&journal)?;
     if journal.keep {
-        return discard(&mut journal, tail, paths);
+        return discard(&mut journal, tail, paths, password);
     }
     // The final commit was journaled: every entry is extracted and the
     // archive only waits to be removed. Truncating it back would leave a
@@ -180,13 +209,8 @@ fn restore_loaded(
         );
     }
     recover(&mut journal, paths)?;
-    // Restoring rewrites the index only and never decrypts file data, so no
-    // password is needed. An archive whose file names are encrypted (a 7z
-    // with an encrypted header, a RAR made with "Encrypt file names") can't
-    // even be listed without one, and a new index for it would have to be
-    // encrypted too, so it is refused.
-    let job = Job::resume(&journal, tail.clone(), true, None, Default::default())
-        .map_err(|e| names_encrypted(e, &primary, "restored"))?;
+    let given = password_for(&journal, password);
+    let job = open_left(&journal, tail.clone(), password, &primary, "restored")?;
     if job.units.is_empty() {
         if !journal.links.is_empty() {
             bail!(
@@ -240,6 +264,7 @@ fn restore_loaded(
             tail,
             keep,
             &hard,
+            given,
         )?)
     };
 
@@ -325,8 +350,8 @@ fn restore_loaded(
         engine::crash_point("restore-written");
 
         let found = match &journal.held {
-            Some(held) => reopen_held(&held.file, &primary),
-            None => reopen(&primary, &job, keep, new_last.as_deref()),
+            Some(held) => reopen_held(&held.file, &primary, given),
+            None => reopen(&primary, &job, keep, new_last.as_deref(), given),
         };
         if !matches!(&found, Ok(f) if *f == expected) {
             drop(job);
@@ -379,7 +404,12 @@ fn restore_loaded(
 /// is deleted, and the progress files go. Committed files stay, except
 /// where they replaced a file: the archive still holds them, so the
 /// replaced file goes back.
-fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Restored> {
+fn discard(
+    journal: &mut Journal,
+    tail: Arc<Tail>,
+    paths: &Paths,
+    password: Password,
+) -> Result<Restored> {
     let primary = journal.active_parts()[0].0.clone();
     let mut restored = Restored {
         archive: primary.clone(),
@@ -395,8 +425,7 @@ fn discard(journal: &mut Journal, tail: Arc<Tail>, paths: &Paths) -> Result<Rest
     // and nothing else is left to do.
     let present = journal.archive_present();
     if present {
-        let job = Job::resume(journal, tail, true, None, Default::default())
-            .map_err(|e| names_encrypted(e, &primary, "discarded"))?;
+        let job = open_left(journal, tail, password, &primary, "discarded")?;
         session::clear_discarded(&job, &journal.output)?;
         restored.format = job.format_name;
         restored.entries = job.item_count();
@@ -439,17 +468,53 @@ fn put_back(journal: &mut Journal, paths: &Paths, over: bool) -> Result<usize> {
     replace::put_back(&journal.output, over)
 }
 
-/// Restore takes no password, so an archive that can't be read without one
-/// is refused with what to do instead, rather than asked for a password the
-/// command has no way to take.
-fn names_encrypted(e: anyhow::Error, primary: &Path, what: &str) -> anyhow::Error {
-    if !e.is::<archive::PasswordNeeded>() {
-        return e;
+/// The password restore uses: only a RAR's. Restoring rewrites the index
+/// only and never decrypts file data, so it needs none, except where the
+/// file names are encrypted too. A RAR's new end header can be encrypted
+/// like the rest of its headers; a 7z with an encrypted header would get a
+/// new header that is not, so it is refused even with the password.
+fn password_for<'a>(journal: &Journal, password: Password<'a>) -> Option<&'a str> {
+    match password {
+        Password::Given(p) if journal.format == archive::RAR => p,
+        _ => None,
     }
+}
+
+/// What is left of the archive, opened as a resume does it.
+fn open_left(
+    journal: &Journal,
+    tail: Arc<Tail>,
+    password: Password,
+    primary: &Path,
+    what: &str,
+) -> Result<Job> {
+    let given = password_for(journal, password);
+    Job::resume(journal, tail, true, given, Default::default()).map_err(|e| {
+        if !e.is::<archive::PasswordNeeded>() {
+            e
+        } else if matches!(password, Password::Given(_)) && journal.format == archive::RAR {
+            e.context(format!(
+                "{} has encrypted file names, so it can only be {what} with the password",
+                primary.display()
+            ))
+        } else {
+            names_encrypted(primary, what, journal.format == archive::RAR)
+        }
+    })
+}
+
+/// An archive that can't be read without a password the front end has no
+/// way to take, or a 7z whose new header restore could not encrypt, is
+/// refused with what to do instead.
+fn names_encrypted(primary: &Path, what: &str, rar: bool) -> anyhow::Error {
+    let why = if rar {
+        "that needs the password, which restore does not take here"
+    } else {
+        "restore cannot write an encrypted header for a 7z archive"
+    };
     anyhow::anyhow!(
-        "{} has encrypted file names, so this extraction cannot be {what}: that needs the \
-         password, which restore does not take. Run extract with the password to complete \
-         the extraction instead",
+        "{} has encrypted file names, so this extraction cannot be {what}: {why}. Run extract \
+         with the password to complete the extraction instead",
         primary.display()
     )
 }
@@ -461,11 +526,12 @@ fn reopen(
     original: &Job,
     keep: u64,
     new_last: Option<&Path>,
+    password: Option<&str>,
 ) -> Result<Vec<(PathBuf, Kind, u64)>> {
     let job = if original.storage.selected_volumes() {
-        original.reopen_volume_prefix(keep, new_last)?
+        original.reopen_volume_prefix(keep, new_last, password)?
     } else {
-        Job::open_as_is(primary, false, None, Default::default())?
+        Job::open_as_is(primary, false, password, Default::default())?
     };
     let mut found: Vec<_> = job
         .units
@@ -478,8 +544,12 @@ fn reopen(
 }
 
 /// [`reopen`] for an archive handed over open, which is one file.
-fn reopen_held(file: &fs::File, name: &Path) -> Result<Vec<(PathBuf, Kind, u64)>> {
-    let job = Job::open_held_as_is(file, name)?;
+fn reopen_held(
+    file: &fs::File,
+    name: &Path,
+    password: Option<&str>,
+) -> Result<Vec<(PathBuf, Kind, u64)>> {
+    let job = Job::open_held_as_is(file, name, password)?;
     let mut found: Vec<_> = job
         .units
         .iter()

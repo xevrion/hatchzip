@@ -5,6 +5,7 @@ import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.Progress
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.RunState
+import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +25,7 @@ data class ActiveRun(
     val run: StartedRun,
     val progress: Progress,
     val pausing: Boolean = false,
-    val message: String? = null,
+    val message: Message? = null,
 ) {
     val running: Boolean get() = progress.state == RunState.Running
 }
@@ -114,25 +115,21 @@ class RunController(
                 if (p.archiveEmptied) {
                     when (val d = deleteEmptied(run.uri, p.archiveInode)) {
                         Deletion.Failed ->
-                            say(run, "${run.displayName} is empty now but could not be deleted. Delete it yourself.")
+                            say(run, Message.Text(R.string.run_emptied_not_deleted, listOf(run.displayName)))
                         // MediaStore drops its row for the deleted archive.
                         is Deletion.Deleted -> d.path?.let { scan(listOf(it)) }
                         // Nothing deleted: the document is not the emptied
                         // file as far as the check can tell, and the person
                         // is the one who can.
                         Deletion.NotTheArchive ->
-                            say(run, "The emptied ${run.displayName} was left in Download. Delete it yourself.")
+                            say(run, Message.Text(R.string.run_emptied_left, listOf(run.displayName)))
                     }
                 } else if (p.archiveLeft) {
-                    say(
-                        run,
-                        "${run.displayName} was extracted, but it still holds bytes HatchZip could not " +
-                            "tell apart from another file, so it was left. Delete it yourself.",
-                    )
+                    say(run, Message.Text(R.string.run_archive_left, listOf(run.displayName)))
                 }
                 engine.release(run.archive)
                 val r = engine.finish(run.run)
-                if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = r.error.message) else it }
+                if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = Message.Failed(r.error)) else it }
                 grants.release(run.uri)
                 scan(filesUnder(run.outputDir))
             }
@@ -156,7 +153,7 @@ class RunController(
         engine.cancel(current.run.run)
     }
 
-    private fun say(run: StartedRun, message: String) =
+    private fun say(run: StartedRun, message: Message) =
         _state.update { if (it?.run == run) it.copy(message = message) else it }
 
     fun messageShown() = _state.update { it?.copy(message = null) }

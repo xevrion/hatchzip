@@ -399,7 +399,22 @@ fn run(mut command: Command) -> Result<u8> {
             }
             Ok(code)
         }
-        Command::Restore { archive, output } => restore(&archive, output.as_deref()),
+        Command::Restore {
+            archive,
+            output,
+            password,
+            password_file,
+            password_stdin,
+        } => {
+            let secret = Secret {
+                password,
+                password_file,
+                password_stdin,
+                typed: Default::default(),
+                name_encoding: None,
+            };
+            restore(&archive, output.as_deref(), secret)
+        }
         Command::Pack {
             folder,
             output,
@@ -1844,9 +1859,57 @@ fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
     )
 }
 
-fn restore(archive: &Path, output: Option<&Path>) -> Result<u8> {
-    let r = hatchzip_core::restore::restore(archive, output)?;
+/// Restores `archive`, asking for the password of a RAR with encrypted file
+/// names as extract does: when none was given, and again (up to three
+/// times) when one was wrong. Nothing is written until it is proven.
+///
+/// A password given is only handed over once the archive asks for one, so
+/// restore can tell when it went unused. That is a warning, not a refusal:
+/// extract never refuses a password an archive does not need either, since
+/// one password serves every archive of a command.
+fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<u8> {
+    let flagged =
+        secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin;
+    resolve(&mut secret)?;
+    let can_prompt = can_prompt(&secret);
+    let mut given = secret.password.take();
+    let mut password = None;
+    let mut tries = 0;
+    let r = loop {
+        let e = match hatchzip_core::restore::restore_with_password(
+            archive,
+            output,
+            password.as_deref(),
+        ) {
+            Ok(r) => break r,
+            Err(e) => e,
+        };
+        let wrong = e.is::<WrongPassword>();
+        if e.is::<PasswordNeeded>()
+            && let Some(p) = given.take()
+        {
+            password = Some(p);
+            continue;
+        }
+        if !(wrong || e.is::<PasswordNeeded>()) || !can_prompt || tries == 3 {
+            return Err(e);
+        }
+        if wrong {
+            eprintln!("{ERROR}Incorrect password.{ERROR:#}");
+        }
+        tries += 1;
+        match prompt_password() {
+            Some(p) => password = Some(p),
+            None => return Err(e),
+        }
+    };
     let name = r.archive.file_name().unwrap_or_default().to_string_lossy();
+    if flagged && given.is_some() {
+        eprintln!(
+            "warning: the password was not used. {name} has no encrypted file names, and restore \
+             only needs the password of a RAR archive whose file names are encrypted."
+        );
+    }
     if r.kept {
         say!("{GOOD}Extraction progress discarded.{GOOD:#} {name} was kept and was not modified.");
     } else {

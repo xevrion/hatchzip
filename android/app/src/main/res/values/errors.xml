@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Errors and messages, kept typed in the app until shown (ui/Messages.kt).
+  The engine's English goes on a line under them. StringsTest reads this
+  file with strings.xml.
+-->
+<resources>
+    <string name="error_not_in_place">HatchZip can\'t change this file where it is. Copy the archive to this phone first.</string>
+    <string name="error_refused">HatchZip can\'t do this with this archive.</string>
+    <string name="error_no_space">There isn\'t enough free space.</string>
+    <string name="error_no_space_more">There isn\'t enough free space: %1$s more is needed.</string>
+    <string name="error_mismatch">This file is no longer the archive the extraction started on.</string>
+    <string name="error_io">Reading or writing a file failed.</string>
+    <string name="error_internal">Something went wrong inside HatchZip.</string>
+    <string name="error_password_needed">This archive is password protected.</string>
+    <string name="error_wrong_password">Incorrect password.</string>
+    <string name="error_missing_part">%1$s is missing. Put every part of the archive in one folder and try again.</string>
+    <string name="error_damaged">This file is damaged, or it is not an archive.</string>
+    <string name="error_refused_name">A name in this archive can\'t be used here.</string>
+    <string name="error_unsupported">This archive uses something HatchZip can\'t extract.</string>
+    <string name="open_failed">The archive could not be opened.</string>
+    <string name="open_read_only">This app can\'t change that file. Copy the archive to this phone first.</string>
+    <string name="home_restored">%1$s is a normal archive again</string>
+    <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in Download/HatchZip</string>
+    <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in Download/HatchZip</string>
+    <string name="home_closed_before_start">HatchZip was closed before extracting %1$s began. Nothing was changed.</string>
+    <string name="home_finished_while_closed">%1$s finished before HatchZip was closed. If an empty %1$s is still in Download, delete it yourself.</string>
+    <string name="home_try_again_kept">Try again; the extraction is kept.</string>
+    <string name="run_emptied_not_deleted">%1$s is empty now but could not be deleted. Delete it yourself.</string>
+    <string name="run_emptied_left">The emptied %1$s was left in Download. Delete it yourself.</string>
+    <string name="run_archive_left">%1$s was extracted, but it still holds bytes HatchZip could not tell apart from another file, so it was left. Delete it yourself.</string>
+    <string name="forget_title">%1$s can\'t be restored</string>
+    <string name="forget_text">It was being extracted in place, so part of it is already gone, and it can\'t be found as it was left. Forgetting the extraction can\'t be undone: what is left of the archive can no longer be recovered. The files already extracted stay in Download/HatchZip. If you moved the archive, put it back instead, and then restore it.</string>
+    <string name="action_forget">Forget</string>
+    <string name="action_keep">Keep</string>
+</resources>

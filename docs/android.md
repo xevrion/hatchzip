@@ -184,6 +184,16 @@ The Check screen lists the first refused names and says that nothing was changed
 
 Shared storage is treated as case-insensitive on every phone, since Samsung's `Download` is and others may be. Two entries that differ only in case are handled the way the desktop handles them on a case-insensitive folder (`session::case_sensitive` answers false). Milestone 1 makes `platform::android::case_sensitive` answer false for shared storage instead of relying on the ext4 casefold check in `linux.rs`, which cannot see through FUSE.
 
+## Encrypted archives
+
+Password-protected ZIP (ZipCrypto and AES) and 7z archives, including 7z with encrypted names, open as on the desktop. RAR stays out with the rest of RAR.
+
+- `plan` and `start` take the password; `Native` passes `""` for none. Without one the bridge answers `PasswordNeeded`, and with one that doesn't open the archive `WrongPassword`. Both come from the core's `PasswordNeeded` and `WrongPassword` errors, not from the message.
+- The bridge proves the password with `Job::check_password` in both `plan` and `start`, before the record or the journal is written and before anything is cut, so a wrong password never leaves a run behind.
+- The Check screen shows a password field on either error and asks again on a wrong one. The field's text lives in a `remember`, never a `rememberSaveable`, and the ViewModel keeps the password in memory only until `start` succeeds.
+- The password is never written down: not in `record.json`, not in the journal, not in `SharedPreferences` or the saved instance state, and never logged. Only the run's thread holds it, inside the core's `Job`. A run continued after the app was killed or the phone restarted goes through the Check screen again, whose plan asks for the password again.
+- Restore takes no password, as on the desktop: a 7z with encrypted names can be continued, not restored, after a partial extraction.
+
 ## RAR: out of milestone 1
 
 UnRAR opens archives only by path. A SAF document has no path the app may open, and `/proc/self/fd/N` cannot be reopened (`EACCES` on both phones). Possible routes after milestone 1, each needing its own measurement and decision:
@@ -343,12 +353,13 @@ In:
 
 - Pick one archive through the system picker.
 - ZIP, 7z and tar, plus the compressed tars the engine already extracts in place.
+- Password-protected ZIP and 7z archives (see [Encrypted archives](#encrypted-archives)).
 - Space check screen.
 - In-place extraction into `Download/HatchZip/<archive name>/`.
 - Pause, and continue after the app is killed or the phone restarts.
 - Restore a half-extracted archive.
 - Deleting the emptied archive and releasing the grant.
-- The screens and notifications in English, Spanish, Hindi, Russian, Swedish, Turkish and Simplified Chinese (`android/app/src/main/res/values-*`), in the desktop catalogs' terms. `StringsTest` fails if a language misses a string or changes a placeholder. Errors from the engine and the Start screen's messages are still English.
+- The screens and notifications in English, Spanish, Hindi, Russian, Swedish, Turkish and Simplified Chinese (`android/app/src/main/res/values-*`), in the desktop catalogs' terms. `StringsTest` fails if a language misses a string or changes a placeholder. Engine errors are shown in the app's language from their kind and, for the core's typed errors (no space, password, missing part, damaged, refused name, unsupported), a detail code the bridge adds; the core's English message goes on a line under them (`ui/Messages.kt`).
 - `arm64-v8a` and `x86_64`.
 - A signed test APK in a GitHub release.
 
@@ -356,7 +367,6 @@ Out:
 
 - RAR.
 - Split archives. Each volume picked on its own would need its own grant, against the 512 grant cap; one `ACTION_OPEN_DOCUMENT_TREE` grant on the folder covers every volume, so a split set costs one grant.
-- Encrypted archives.
 - "Open with" and the share sheet (milestone 2). Most URIs other apps hand over (chat apps, mail attachments, browsers) are read only, so those archives can only be extracted while kept. URIs from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) can usually be resolved to the real file.
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.

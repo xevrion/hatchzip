@@ -9,6 +9,7 @@ import dev.hatchzip.app.engine.ArchiveHandle
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineError
 import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.OpenedArchive
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.SpacePlan
@@ -27,6 +28,16 @@ sealed interface CheckState {
     data class Ready(val archive: OpenedArchive, val plan: SpacePlan, val starting: Boolean = false) : CheckState
 
     data class Failed(val name: String, val error: EngineError) : CheckState
+
+    /**
+     * The archive is encrypted and the plan needs its password. [wrong]: the
+     * last one given didn't open it. [checking]: the engine is proving one.
+     */
+    data class NeedsPassword(
+        val archive: OpenedArchive,
+        val wrong: Boolean = false,
+        val checking: Boolean = false,
+    ) : CheckState
 }
 
 /** What the Progress screen needs once a run has started. */
@@ -57,6 +68,10 @@ class CheckViewModel(
     private var cleared = false
     private var startedRun: RunId? = null
     @Volatile private var outputDir = ""
+
+    // Only ever in memory, for as long as this screen is: never saved, so a
+    // run continued after the app was killed asks for it again.
+    @Volatile private var password: String? = null
 
     private enum class Phase { Opening, Open, Starting, Started, Handed }
 
@@ -91,9 +106,33 @@ class CheckViewModel(
             phase = Phase.Open
         }
         outputDir = outputs.choose(picked.uri, opened.displayName, engine.listRuns())
-        _state.value = when (val r = engine.plan(opened.handle, outputDir)) {
+        _state.value = planned(opened)
+    }
+
+    private fun planned(opened: OpenedArchive): CheckState =
+        when (val r = engine.plan(opened.handle, outputDir, password)) {
             is EngineResult.Ok -> CheckState.Ready(opened, r.value)
-            is EngineResult.Err -> CheckState.Failed(picked.displayName, r.error)
+            is EngineResult.Err -> askAgain(opened, r.error) ?: CheckState.Failed(picked.displayName, r.error)
+        }
+
+    /** Asks for the password when the engine needs one, or a better one; null for any other error. */
+    private fun askAgain(opened: OpenedArchive, error: EngineError): CheckState? {
+        if (error.kind != ErrorKind.PasswordNeeded && error.kind != ErrorKind.WrongPassword) return null
+        password = null
+        return CheckState.NeedsPassword(opened, wrong = error.kind == ErrorKind.WrongPassword)
+    }
+
+    /** Plans again with [entered], which the engine proves before the plan is shown. */
+    fun submitPassword(entered: String) {
+        val asking = _state.value as? CheckState.NeedsPassword ?: return
+        if (asking.checking || entered.isEmpty()) return
+        synchronized(lock) {
+            if (cleared || phase != Phase.Open) return
+        }
+        password = entered
+        _state.value = asking.copy(checking = true)
+        viewModelScope.launch {
+            _state.value = withContext(io) { planned(asking.archive) }
         }
     }
 
@@ -117,7 +156,9 @@ class CheckViewModel(
 
     /** Starts the run; null when it failed or the person already left (then it is paused again). */
     private fun start(ready: CheckState.Ready): StartedRun? {
-        val r = engine.start(ready.archive.handle, outputDir)
+        val r = engine.start(ready.archive.handle, outputDir, password)
+        // The run's thread holds it from here; nothing else needs it.
+        if (r is EngineResult.Ok) password = null
         synchronized(lock) {
             if (cleared) {
                 // Nobody is left to watch it: pause it and keep the grant,
@@ -133,7 +174,7 @@ class CheckViewModel(
         return when (r) {
             is EngineResult.Ok -> StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir)
             is EngineResult.Err -> {
-                _state.value = CheckState.Failed(ready.archive.displayName, r.error)
+                _state.value = askAgain(ready.archive, r.error) ?: CheckState.Failed(ready.archive.displayName, r.error)
                 null
             }
         }

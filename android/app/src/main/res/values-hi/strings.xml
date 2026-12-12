@@ -22,6 +22,9 @@
     <string name="check_fits">जगह पर्याप्त है</string>
     <string name="check_needs_more">%1$s और चाहिए</string>
     <string name="check_cannot">एक्सट्रैक्ट नहीं किया जा सकता</string>
+    <string name="check_password">पासवर्ड</string>
+    <string name="check_password_needed">पासवर्ड आवश्यक है</string>
+    <string name="check_password_wrong">पासवर्ड गलत है।</string>
     <string name="progress_title">एक्सट्रैक्ट हो रहा है</string>
     <string name="progress_bytes">%1$s, %3$s में से %2$s</string>
     <plurals name="progress_files">

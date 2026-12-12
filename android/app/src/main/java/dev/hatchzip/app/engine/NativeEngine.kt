@@ -23,8 +23,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
     internal interface Calls {
         fun init(stateDir: String): String
         fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
-        fun plan(handle: Long, outputDir: String): String
-        fun start(handle: Long, outputDir: String): String
+        fun plan(handle: Long, outputDir: String, password: String): String
+        fun start(handle: Long, outputDir: String, password: String): String
         fun progress(run: String): String
         fun cancel(run: String): String
         fun finish(run: String): String
@@ -41,8 +41,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun init(stateDir: String) = Native.init(stateDir)
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
             Native.open(fd, documentUri, displayName, onPrimaryStorage)
-        override fun plan(handle: Long, outputDir: String) = Native.plan(handle, outputDir)
-        override fun start(handle: Long, outputDir: String) = Native.start(handle, outputDir)
+        override fun plan(handle: Long, outputDir: String, password: String) = Native.plan(handle, outputDir, password)
+        override fun start(handle: Long, outputDir: String, password: String) = Native.start(handle, outputDir, password)
         override fun progress(run: String) = Native.progress(run)
         override fun cancel(run: String) = Native.cancel(run)
         override fun finish(run: String) = Native.finish(run)
@@ -72,8 +72,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             OpenedArchive(ArchiveHandle(o.getLong("handle")), displayName, o.getLong("size"))
         }
 
-    override fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan> =
-        call({ calls.plan(archive.id, outputDir) }) { ok ->
+    override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> =
+        call({ calls.plan(archive.id, outputDir, password.orEmpty()) }) { ok ->
             val o = ok as JSONObject
             SpacePlan(
                 outputDir = o.getString("outputDir"),
@@ -85,8 +85,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             )
         }
 
-    override fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId> =
-        call({ calls.start(archive.id, outputDir) }) { ok -> RunId(ok as String) }
+    override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> =
+        call({ calls.start(archive.id, outputDir, password.orEmpty()) }) { ok -> RunId(ok as String) }
 
     override fun progress(run: RunId): Progress =
         when (val r = call({ calls.progress(run.id) }) { ok -> progressOf(ok as JSONObject) }) {
@@ -132,8 +132,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         return try {
             val o = JSONObject(text)
             if (o.has("err")) {
-                val e = o.getJSONObject("err")
-                EngineResult.Err(EngineError(kindOf(e.getString("kind")), e.getString("message")))
+                EngineResult.Err(errorOf(o.getJSONObject("err")))
             } else {
                 EngineResult.Ok(read(o.get("ok")))
             }
@@ -147,8 +146,24 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
 
     private fun kindOf(name: String) = ErrorKind.entries.firstOrNull { it.name == name } ?: ErrorKind.Internal
 
-    private fun errorOf(o: JSONObject?) =
-        o?.let { EngineError(kindOf(it.getString("kind")), it.getString("message")) }
+    private fun errorOf(o: JSONObject) =
+        o.getString("kind").let { kind ->
+            val known = ErrorKind.entries.any { it.name == kind }
+            val detail = if (known) o.optJSONObject("detail")?.let(::detailOf) else ErrorDetail.UnknownKind
+            EngineError(kindOf(kind), o.getString("message"), detail)
+        }
+
+    /** A code this app doesn't know gives no detail: the English message is shown alone. */
+    private fun detailOf(o: JSONObject): ErrorDetail? = when (o.optString("code")) {
+        "noSpace" -> ErrorDetail.NoSpace(if (o.isNull("more")) null else o.getLong("more"))
+        "passwordNeeded" -> ErrorDetail.PasswordNeeded
+        "wrongPassword" -> ErrorDetail.WrongPassword
+        "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
+        "damaged" -> ErrorDetail.Damaged
+        "refusedName" -> ErrorDetail.RefusedName
+        "unsupported" -> ErrorDetail.Unsupported
+        else -> null
+    }
 
     private fun progressOf(o: JSONObject) = Progress(
         // A state this app doesn't know is treated as an end it can't use.
