@@ -58,6 +58,13 @@ pub struct Storage {
     held: bool,
     /// For an archive handed over open for writing: see [`HeldClaim`].
     _claim: Option<HeldClaim>,
+    /// The front end says the archive handed over open is on storage whose
+    /// file numbers last, where the file system can't tell: see
+    /// [`Self::vouch_file_numbers`].
+    numbers_vouched: AtomicBool,
+    /// For a fresh run on an archive handed over open, the lock on its
+    /// progress folder (`Paths::lock_run`), held for as long as the run.
+    run_lock: Mutex<Option<platform::Exclusive>>,
 }
 
 /// The files this process holds open for writing as handed-over archives,
@@ -221,10 +228,104 @@ impl Storage {
     /// run by path takes; split sets are only opened by path.
     pub fn open_held(file: &File, name: &Path, writable: bool) -> Result<Self> {
         held_len(file, name)?;
-        Self::held(file, name, writable)
+        Self::held(file, name, writable, None)
     }
 
-    fn held(file: &File, name: &Path, writable: bool) -> Result<Self> {
+    /// [`Self::open_held`] for an extraction that already began on `file`,
+    /// whose length was `original` then. The caller has checked that it is
+    /// the same file ([`crate::journal::HeldIdentity`]).
+    pub(crate) fn reopen_held(
+        file: &File,
+        name: &Path,
+        writable: bool,
+        original: u64,
+    ) -> Result<Self> {
+        held_len(file, name)?;
+        Self::held(file, name, writable, Some(original))
+    }
+
+    /// What tells this file from another later: its file and volume
+    /// numbers and a binding of its first bytes. Taken before anything is
+    /// cut.
+    pub(crate) fn held_identity(&self) -> Result<(platform::Identity, VolumeBinding)> {
+        let first = self.first();
+        let id = platform::file_identity(&first)
+            .and_then(|id| Ok((id, VolumeBinding::capture(&first)?)))
+            .with_context(|| format!("identifying {}", self.primary().display()))?;
+        Ok(id)
+    }
+
+    /// Reads `buf.len()` bytes of the first volume at `offset`, as they are
+    /// on disk, with no saved tail in the way.
+    pub(crate) fn read_first_at(&self, buf: &mut [u8], offset: u64) -> Result<()> {
+        platform::read_exact_at(&self.first(), buf, offset)
+            .with_context(|| format!("reading {}", self.primary().display()))
+    }
+
+    /// Whether the file system holding the first volume keeps its file
+    /// number for as long as the file lives (see
+    /// `platform::keeps_file_numbers`), `None` where it can't tell and the
+    /// front end did not vouch for it ([`Self::vouch_file_numbers`]).
+    pub(crate) fn keeps_file_numbers(&self) -> Result<Option<bool>> {
+        // The test suite stands in for the file systems it has no disk of:
+        // `HATCHZIP_HELD_FILE_NUMBERS=lost|unknown`.
+        let knob = cfg!(debug_assertions)
+            .then(|| std::env::var("HATCHZIP_HELD_FILE_NUMBERS").ok())
+            .flatten();
+        let found = match knob.as_deref() {
+            Some("lost") => Some(false),
+            Some("unknown") => None,
+            _ => platform::keeps_file_numbers(&self.first())
+                .with_context(|| format!("reading {}", self.primary().display()))?,
+        };
+        Ok(match found {
+            None if self.numbers_vouched.load(Ordering::Relaxed) => Some(true),
+            found => found,
+        })
+    }
+
+    /// Says that this archive, handed over open, is on storage that keeps a
+    /// file's number for as long as the file lives, where the file system
+    /// can't tell: Android's own shared storage, which is served through
+    /// FUSE as SD cards are. Only the front end knows which a document is
+    /// on (`StorageVolume.isPrimary`). Without it an extraction in place is
+    /// refused there.
+    pub fn vouch_file_numbers(&self) {
+        self.numbers_vouched.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps the lock on a held run's progress folder for as long as this
+    /// storage lives.
+    pub(crate) fn keep_run_lock(&self, lock: platform::Exclusive) {
+        *self.run_lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(lock);
+    }
+
+    /// Truncates the first volume to the length it has, which changes no
+    /// byte. For an archive handed over open that is about to be cut: a
+    /// handle opened for writing may still be refused a cut by what serves
+    /// it, and this finds out before anything is recorded or written.
+    pub(crate) fn check_cuttable(&self) -> Result<()> {
+        let first = self.first_alone();
+        // The test suite stands in for a provider that refuses the cut:
+        // `HATCHZIP_HELD_CUT_FAILS`.
+        let refused =
+            cfg!(debug_assertions) && std::env::var_os("HATCHZIP_HELD_CUT_FAILS").is_some();
+        first
+            .metadata()
+            .and_then(|m| match refused {
+                true => Err(io::ErrorKind::PermissionDenied.into()),
+                false => platform::set_len_now(&first, m.len()),
+            })
+            .with_context(|| {
+                format!(
+                    "{} cannot be shortened through the file it was handed over as. Extract it \
+                     while keeping it. Nothing was modified",
+                    self.primary().display()
+                )
+            })
+    }
+
+    fn held(file: &File, name: &Path, writable: bool, original: Option<u64>) -> Result<Self> {
         // The run gets its own descriptor of the same open file, so the
         // caller's stays theirs to close, and a lock taken on one is held
         // by both.
@@ -253,7 +354,8 @@ impl Storage {
             (own.into(), None)
         };
         // Read once locked: until then another run may have been cutting it.
-        let len = held_len(&first, name)?;
+        let now = held_len(&first, name)?;
+        let len = original.unwrap_or(now);
         let parts = vec![Part {
             path: name.to_path_buf(),
             start: 0,
@@ -261,10 +363,20 @@ impl Storage {
         }];
         let mut storage = Self::assemble(parts, first, true);
         storage._claim = claim;
-        // Kept whole whatever the run: nothing can continue a held run that
-        // changed it yet (see `session::open_held`).
+        // Kept whole until a run can tell this file from another one later:
+        // see [`Self::release_held`].
         storage.protect();
         Ok(storage)
+    }
+
+    /// Lets a run change an archive handed over open for writing, which
+    /// [`Self::held`] protects. Only once a later run can tell it is the
+    /// same file: after `session::begin` recorded its identity, or after
+    /// [`crate::journal::HeldIdentity::check`] accepted it for a resume.
+    pub(crate) fn release_held(&self) {
+        if self.held_for_a_run() {
+            self.whole.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Opens a split set whose volumes need not all be next to the first
@@ -601,6 +713,8 @@ impl Storage {
             identity,
             held,
             _claim: None,
+            numbers_vouched: AtomicBool::new(false),
+            run_lock: Mutex::new(None),
         }
     }
 
@@ -975,13 +1089,23 @@ impl Storage {
     /// be another file's, and whoever handed it over deletes it.
     pub fn remove(self) -> Result<()> {
         self.may_change()?;
-        // Never by its name, which may now be another file's, and not
-        // through the handle either until a held run can be continued.
+        // Never by its name, which may now be another file's.
         if self.held {
-            bail!(
-                "refusing to remove {}: it was handed over open",
-                self.primary().display()
-            );
+            // Emptying through the handle empties every name the file has,
+            // where deleting a name would leave the others. One made since
+            // the run began is someone's copy.
+            if let Some(other) = self.hard_linked() {
+                bail!(
+                    "{} has another hard link now, which emptying it would empty as well, so it \
+                     was left as it is. Delete it yourself if you no longer need it",
+                    other.display()
+                );
+            }
+            let first = self.first_alone();
+            platform::set_len_now(&first, 0)
+                .and_then(|()| first.sync_all())
+                .with_context(|| format!("emptying {}", self.primary().display()))?;
+            return Ok(());
         }
         if let Some(ids) = self.volume_bindings.clone() {
             let recorded = self.record();

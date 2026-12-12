@@ -23,9 +23,11 @@ use hatchzip_core::journal::{Journal, Paths};
 use hatchzip_core::session::{self, Output, State};
 use serde::{Deserialize, Serialize};
 
-/// Whether a run extracts in place. The core extracts an archive handed
-/// over open only while keeping it, until its journal can tell that a file
-/// handed over later is the one a run began on; until then every run keeps
+/// Whether a run extracts in place. The core can now continue and restore
+/// a held run in place, but only on storage that keeps file numbers, which
+/// on Android's FUSE storage only the app can vouch for
+/// (`Storage::vouch_file_numbers` for a document on primary storage). Until
+/// the bridge does that, and offers restore for such a run, every run keeps
 /// the archive and frees nothing.
 const IN_PLACE: bool = false;
 
@@ -531,14 +533,7 @@ impl Bridge {
     }
 
     fn paths(&self, key: &str, name: &str) -> Paths {
-        let dir = self.run_dir(key);
-        Paths {
-            archive: PathBuf::from(name),
-            journal: dir.join("journal"),
-            tail: dir.join("tail"),
-            folders: dir.join("folders"),
-            stub: None,
-        }
+        Paths::held(Path::new(name), &self.run_dir(key))
     }
 
     /// The folder a recorded run writes to, which it keeps, or `chosen`.

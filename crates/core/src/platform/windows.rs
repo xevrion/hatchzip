@@ -696,6 +696,40 @@ pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::
     Ok(lost)
 }
 
+/// Whether the file system `file` is on keeps a file's ID for as long as
+/// the file lives: NTFS and ReFS do. FAT and exFAT have none, and the ID
+/// they report can change when a file is moved or the volume remounted.
+/// `None` for any other, which may be either.
+pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut name = [0u16; 64];
+    // SAFETY: only the name buffer is asked for, with its length.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let fs = String::from_utf16_lossy(&name[..len]);
+    Ok(match fs.as_str() {
+        "NTFS" | "ReFS" => Some(true),
+        "FAT" | "FAT32" | "exFAT" => Some(false),
+        _ => None,
+    })
+}
+
 /// The name of the file system `dir` is on, such as `NTFS` or `FAT32`.
 fn file_system_name(dir: &Path) -> Option<String> {
     use std::os::windows::fs::OpenOptionsExt;

@@ -105,7 +105,7 @@ The application ID is `dev.hatchzip.app`, next to the probe's `dev.hatchzip.prob
 1. `ACTION_OPEN_DOCUMENT` with `CATEGORY_OPENABLE` and the MIME types `application/zip`, `application/x-7z-compressed`, `application/x-tar` and `application/octet-stream`, since many providers report archives as the latter.
 2. `takePersistableUriPermission(uri, READ | WRITE)`. A run can only continue after a restart if the grant persists.
 3. `contentResolver.openFileDescriptor(uri, "rw")`, then `detachFd()`. The descriptor goes to Rust, which owns it from then on.
-4. Before anything is written, Rust checks that the descriptor is a regular file (`fstat`), opened read and write (`fcntl(F_GETFL)`), and that `ftruncate` to its current length succeeds. A provider that hands out a pipe or a cached copy (cloud storage) fails one of these and is refused with "Copy the archive to this phone first".
+4. Before anything is written, Rust checks that the descriptor is a regular file (`fstat`) opened read and write (`fcntl(F_GETFL)`). For an extraction in place only, it then checks that `ftruncate` to the current length succeeds, before anything is recorded; an archive that is kept is never written to, not even that way. A provider that hands out a pipe or a cached copy (cloud storage) fails one of these and is refused.
 
 ### Grants and their release
 
@@ -127,7 +127,7 @@ To be confirmed on a phone in milestone 1: whether files created by path show up
 
 ### Deleting the emptied archive
 
-The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start sees an emptied archive and a finished journal and only deletes the document.
+The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start finishes the run without touching the archive again and the app deletes the document: past the last commit nothing is left of the archive to tell it from another file closely enough to cut it.
 
 ## Journal, state and lock
 
@@ -156,10 +156,17 @@ A run is matched to its archive by, in order:
 
 1. The document URI in `run.json`, reopened through the persisted grant.
 2. `st_ino`, which stayed the same across a reboot on both phones.
-3. The length, which must equal the journal's committed length.
-4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here.
+3. The length, which must lie between the journal's committed length and the archive's original length: a crash between a journal save and the cut that follows leaves it longer than the committed length, never shorter. A run that keeps the archive needs the original length exactly.
+4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here. Only bytes nothing has changed are compared: below the committed length, and below the unit being streamed.
+5. A SHA-256 of 16 KiB near where the run has got to: just below the committed length, or just past a stream's resume point, sampled again before every journal save that moves either. It covers what the prefix cannot: a compressed tar half streamed from its first byte, a run whose last unit is smaller than the prefix's first fingerprint, and another version of the file that shares its first 64 KiB.
 
-`st_dev` is not compared. A mismatch in any of the four refuses to continue and says which, as on the desktop.
+The file must also have one link. `st_dev` is recorded but not compared. A mismatch in any field refuses to continue and says which, as on the desktop. A writable run checks the file once before it takes the lock and again after, before anything is cut.
+
+A run past its last commit has nothing left to compare in fields 4 and 5, so the engine finishes it (links, folder times, progress files) without cutting or emptying the archive; the app deletes the document.
+
+FAT and exFAT, as on most SD cards, have no inode numbers: the kernel makes them up and can give the same file another one after a remount, which would strand a half-cut archive with nothing able to continue or restore it. So an extraction in place of a held archive needs storage known to keep file numbers. The engine refuses it where `fstatfs` says FAT or exFAT, and also where it says FUSE, which is how Android serves both its own shared storage and SD cards: there it goes ahead only if the bridge calls `Storage::vouch_file_numbers` for a document on primary storage (`StorageVolume.isPrimary`). Elsewhere the archive is kept. To be measured on both phones in milestone 1: what `fstatfs` reports for a document on an SD card, and for one on primary storage.
+
+In the core, `journal::Paths::held(name, runs/<run-id>)` names the progress files, with the identity record of fields 2, 4 and 5 in `runs/<run-id>/identity`, written before the journal. `session::open_held` checks it and resumes or finishes the run; `restore::restore_held` gives back a half-extracted archive through the same checks; `session::discard_held` drops the progress of a run whose document is gone, putting back the files it replaced. Field 1 is the app's.
 
 ### Lock
 
