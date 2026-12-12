@@ -47,6 +47,10 @@ pub(crate) fn remove_preview_file(path: &Path) {
     if let Ok(meta) = path.metadata() {
         let readonly = meta.permissions();
         let mut writable = readonly.clone();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "on Windows this only clears FILE_ATTRIBUTE_READONLY for deletion"
+        )]
         writable.set_readonly(false);
         if fs::set_permissions(path, writable).is_ok() && fs::remove_file(path).is_err() {
             let _ = fs::set_permissions(path, readonly);
@@ -449,7 +453,6 @@ fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
     use std::fs;
     use std::path::{Path, PathBuf};
 
