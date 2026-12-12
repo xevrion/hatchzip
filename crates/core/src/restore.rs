@@ -270,6 +270,14 @@ fn restore_loaded(
                 .with_context(|| format!("reading {}", primary.display()))?;
             undo.push((*at, old));
         }
+        // From here on what lies above the cut of a held archive is the
+        // index about to be appended, recorded before the journal says a
+        // restore is under way, so a file handed over meanwhile is still
+        // checked there.
+        if let Some(held) = journal.held.as_mut() {
+            held.identity.note_append(keep, &index.append);
+            held.identity.save(paths)?;
+        }
         journal.restoring = Some(undo);
         journal.save(paths)?;
 
