@@ -1142,13 +1142,13 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     };
     println!("{BOLD}{:>10}  Name{BOLD:#}", "Size");
     for item in job.units.iter().rev().flat_map(|u| &u.items) {
-        let path = item.path.display();
+        let path = one_line(&item.path);
         match &item.kind {
             Kind::Dir => println!("{:>10}  {path}/", ""),
             Kind::File => println!("{:>10}  {path}", human(item.size)),
             Kind::Symlink => println!("{:>10}  {path} {DIM}(symlink){DIM:#}", ""),
             Kind::HardLink(t) => {
-                println!("{:>10}  {path} {DIM}(link to {}){DIM:#}", "", t.display())
+                println!("{:>10}  {path} {DIM}(link to {}){DIM:#}", "", one_line(t))
             }
         }
     }
@@ -1163,6 +1163,21 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
         say!("{DIM}names read as {names}{DIM:#}");
     }
     Ok(0)
+}
+
+/// An entry name as one line of a listing: a newline or other control
+/// character in it is shown escaped (`\n`), so it can't break the entry
+/// across lines or pass for another entry.
+fn one_line(path: &Path) -> String {
+    let mut out = String::new();
+    for c in path.to_string_lossy().chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
