@@ -141,6 +141,23 @@ class IncomingTest {
         assertEquals(expected.sorted(), patterns.sorted())
     }
 
+    /**
+     * The picker offers every type "Open with" takes: DocumentsUI greys out
+     * a .tar.gz MediaStore calls application/gzip unless it is listed.
+     */
+    @Test
+    fun pickerOffersEveryManifestType() {
+        val android = "http://schemas.android.com/apk/res/android"
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val data = doc.getElementsByTagName("data").let { list -> (0 until list.length).map { list.item(it) as Element } }
+        val types = data.mapNotNull { it.getAttributeNS(android, "mimeType").ifEmpty { null } }.toSet()
+        assertTrue(types.isNotEmpty())
+        assertEquals(emptySet<String>(), types - Incoming.PICK_TYPES.toSet())
+        assertTrue("application/octet-stream" in Incoming.PICK_TYPES)
+        assertEquals(Incoming.PICK_TYPES.size, Incoming.PICK_TYPES.toSet().size)
+    }
+
     private fun Element.children(tag: String): List<Element> =
         getElementsByTagName(tag).let { list -> (0 until list.length).map { list.item(it) as Element } }
 }

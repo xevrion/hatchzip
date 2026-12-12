@@ -58,6 +58,14 @@ object Incoming {
         "application/x-zstd-compressed-tar",
     )
 
+    /**
+     * What the document picker offers: every type the manifest lists, so
+     * DocumentsUI doesn't grey out a .tar.gz MediaStore calls application/gzip,
+     * and octet-stream, which many providers report for any archive. A single
+     * compressed file is pickable then too, so a pick is checked by name.
+     */
+    val PICK_TYPES: Array<String> = (TYPES + STREAM_TYPES + "application/octet-stream").toTypedArray()
+
     /** The document an intent hands over: VIEW's data, SEND's EXTRA_STREAM. Null for anything else. */
     fun uri(action: String?, data: String?, stream: String?): String? {
         val uri = when (action) {

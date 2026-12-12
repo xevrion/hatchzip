@@ -155,7 +155,16 @@ class HomeViewModel(
                 documents.discard(picked)
                 throw OpenFailed(R.string.split_bad_zip_name)
             }
-            if (continuing || !isSplitSetPart(picked.displayName)) return@openWith picked
+            if (continuing) return@openWith picked
+            if (!isSplitSetPart(picked.displayName)) {
+                // The picker offers gzip and the like for .tar.gz, so a
+                // single compressed file can be picked too.
+                if (!Incoming.supported(picked.displayName, null)) {
+                    documents.discard(picked)
+                    throw OpenFailed(R.string.open_not_archive, args = listOf(picked.displayName))
+                }
+                return@openWith picked
+            }
             // The volumes are opened through one grant on their folder, so
             // this one's own grant goes back at once.
             documents.discard(picked)
