@@ -311,8 +311,8 @@ pub enum Command {
             or in LZMA, LZMA2, bzip2, Deflate or PPMd, with or without a BCJ or Delta filter. \
             Other methods are never taken for damaged, and stop the extraction as without it. \
             A tar has no checksums to find damage with. A compressed tar, a RAR archive and an \
-            encrypted archive refuse it, and it cannot be combined with --replace or \
-            --skip-existing. Damage to the archive's index or headers is refused before \
+            encrypted archive refuse it, and it cannot be combined with --replace, \
+            --skip-existing or --keep-both. Damage to the archive's index or headers is refused before \
             anything is extracted, as without it.\n\n\
             With --salvage, a ZIP whose index (central directory) is missing or damaged, such \
             as a download that stopped early, is read from the front, entry by entry, instead \
@@ -385,14 +385,14 @@ pub enum Command {
         /// Go past damaged entries instead of stopping: save what decodes of
         /// each as NAME.damaged and continue. Their bytes are removed from the
         /// archive like the rest, so no other program can try them again
-        #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
+        #[arg(long, conflicts_with_all = ["replace", "skip_existing", "keep_both"])]
         skip_damaged: bool,
         /// Recover the complete entries of a ZIP whose end is missing or
         /// whose index is damaged, such as a download that stopped early.
         /// The archive is only read, as with --keep-archive
         #[arg(
             long,
-            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first", "wait_for_space", "name_encoding"]
+            conflicts_with_all = ["replace", "skip_existing", "keep_both", "skip_damaged", "only", "nested", "verify_first", "wait_for_space", "name_encoding"]
         )]
         salvage: bool,
         /// When the disk fills during a run, wait for free space and resume
@@ -726,6 +726,11 @@ pub struct Replace {
     /// the archive is removed, they are not kept anywhere
     #[arg(long, conflicts_with = "replace")]
     pub skip_existing: bool,
+    /// Keep files that already exist in the destination folder, and put the
+    /// archive's copies beside them with a number added, as name (2).ext or
+    /// the first such name not taken
+    #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
+    pub keep_both: bool,
 }
 
 #[derive(Args, Clone)]
