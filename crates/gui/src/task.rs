@@ -75,6 +75,9 @@ pub struct Task {
     pub queue: Queue,
     /// Bytes of archive the finished run freed.
     pub freed: u64,
+    /// How much more has to be free before a run that filled the disk goes
+    /// on, while it waits.
+    pub space_missing: u64,
     /// The window chose to show the support line under the result.
     pub thanks: bool,
     name: String,
@@ -168,6 +171,7 @@ impl Task {
             lower_reserve: None,
             queue: Queue::Single,
             freed: 0,
+            space_missing: 0,
             thanks: false,
             name: name.to_string(),
             is_test,
@@ -231,7 +235,11 @@ impl Task {
     pub fn running(&self) -> bool {
         matches!(
             self.view.phase,
-            Phase::Checking | Phase::Verifying | Phase::Working | Phase::Pausing
+            Phase::Checking
+                | Phase::Verifying
+                | Phase::Working
+                | Phase::Pausing
+                | Phase::WaitingSpace
         )
     }
 
@@ -241,10 +249,11 @@ impl Task {
         !self.is_test && !self.restoring && self.view.phase == Phase::Done
     }
 
-    /// Only a run that is writing can pause; checking and testing only read,
-    /// so closing the window is how to stop those.
+    /// Only a run that is writing, or waiting for space to write, can
+    /// pause; checking and testing only read, so closing the window is how
+    /// to stop those.
     pub fn request_pause(&mut self) -> bool {
-        if self.view.phase != Phase::Working {
+        if !matches!(self.view.phase, Phase::Working | Phase::WaitingSpace) {
             return false;
         }
         self.view.phase = Phase::Pausing;
@@ -331,6 +340,21 @@ impl Task {
                 self.keep = keep;
                 self.rate.clear();
                 self.set_output(&output);
+            }
+            Update::WaitingForSpace(missing) => {
+                v.phase = Phase::WaitingSpace;
+                v.rate = "".into();
+                // No bytes move while it waits; a rate from before would
+                // read as a stalled disk once it is paused.
+                self.rate.clear();
+                self.space_missing = missing;
+                // The plan's numbers are from before the disk filled.
+                self.space = None;
+                v.message = format!(
+                    "Waiting for free space: free {} more to continue. Progress is saved.",
+                    human(missing)
+                )
+                .into();
             }
             Update::Paused => {
                 v.phase = Phase::Paused;
@@ -527,6 +551,29 @@ mod tests {
             output: "/games/game".into(),
             keep,
         }
+    }
+
+    #[test]
+    fn a_run_waiting_for_space_says_how_much_and_can_pause() {
+        let mut t = Task::extract("game.zip", None, false);
+        t.apply(working(false));
+        t.apply(Update::WaitingForSpace(1_500_000_000));
+        assert_eq!(t.view.phase, Phase::WaitingSpace);
+        assert_eq!(
+            t.view.message,
+            "Waiting for free space: free 1.5 GB more to continue. Progress is saved."
+        );
+        assert_eq!(t.view.heading, "Extracting game.zip");
+        assert!(t.running(), "the worker owns the archive while it waits");
+        assert!(!t.view.can_give_back);
+        t.apply(Update::WaitingForSpace(400_000_000));
+        assert_eq!(t.space_missing, 400_000_000);
+
+        assert!(t.request_pause());
+        assert_eq!(t.view.phase, Phase::Pausing);
+        t.apply(Update::Paused);
+        assert_eq!(t.view.phase, Phase::Paused);
+        assert!(t.view.can_give_back);
     }
 
     #[test]

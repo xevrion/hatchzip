@@ -382,6 +382,9 @@ msgstr "Arşiv kalanı: {}"
 msgid "Waiting for disk"
 msgstr "Disk bekleniyor"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Boş alan bekleniyor: devam etmek için {} daha yer açın. İlerleme kaydedildi."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} kaldı"
 

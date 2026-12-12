@@ -382,6 +382,9 @@ msgstr "压缩包剩余：{}"
 msgid "Waiting for disk"
 msgstr "正在等待磁盘"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "正在等待可用空间：再释放 {} 即可继续。进度已保存。"
+
 msgid "{}/s, {} remaining"
 msgstr "{}/秒，剩余 {}"
 

@@ -385,6 +385,9 @@ msgstr "Kvar av arkivet: {}"
 msgid "Waiting for disk"
 msgstr "Väntar på disken"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Väntar på ledigt utrymme: frigör ytterligare {} för att fortsätta. Förloppet har sparats."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} kvar"
 

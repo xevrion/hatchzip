@@ -385,6 +385,9 @@ msgstr "आर्काइव शेष: {}"
 msgid "Waiting for disk"
 msgstr "डिस्क की प्रतीक्षा हो रही है"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "खाली जगह की प्रतीक्षा हो रही है: जारी रखने के लिए {} और जगह खाली करें। प्रगति सहेज ली गई है।"
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} शेष"
 

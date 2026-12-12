@@ -385,6 +385,9 @@ msgstr "Restante del archivo: {}"
 msgid "Waiting for disk"
 msgstr "Esperando al disco"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Esperando espacio libre: libera {} más para continuar. El progreso está guardado."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, quedan {}"
 
