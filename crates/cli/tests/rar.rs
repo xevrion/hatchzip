@@ -23,6 +23,15 @@
 //! `README` in the small tree is the archive comment, not part of it. The
 //! `-hp-long` fixtures hold one file, `hello.txt` ("hello\n"), made with
 //! `rar a -idq -ma4 -m3 "-hp$LONG_PW"` and the same with `-ma5`.
+//!
+//! The link fixtures were made with RAR 6.24 for macOS from trees made with
+//! `ln`: `links` is `link_files()` plus the links in `LINKS`, archived with
+//! `rar a -r -idq -ma5 -m3 -ol` into `rar5-links` and with `-ma4` into
+//! `rar4-links`. `through` is `a`, a link to `/tmp`, added with
+//! `rar a -idq -ol`, then `a/b`, a link to `x` inside a real folder `a`,
+//! appended the same way, into `rar5-through` (`-ma5`) and `rar4-through`
+//! (`-ma4`). `rar5-hardlink` is `game/hard.txt` ("hello\n") and its hard
+//! link `game/a.txt`, made with `rar a -r -idq -ma5 -m3 -oh`.
 
 #![cfg(feature = "rar")]
 
@@ -2981,4 +2990,151 @@ fn writers_go_past_a_damaged_file() {
             assert_skipped(&run, &archive, &out, &files, name, Some(&saved));
         }
     }
+}
+
+// -- Symbolic links ------------------------------------------------------------
+
+/// The files of the `links` fixtures.
+fn link_files() -> Files {
+    let mut files = Files::new();
+    files.insert("game/a.txt".into(), b"hello\n".to_vec());
+    files.insert("game/sub/b.txt".into(), b"inside sub\n".to_vec());
+    files
+}
+
+/// The links of the `links` fixtures and their targets: to a file, to a
+/// folder, up a level, and out of the output folder.
+const LINKS: [(&str, &str); 4] = [
+    ("game/to-file", "a.txt"),
+    ("game/to-dir", "sub"),
+    ("game/sub/up", "../a.txt"),
+    ("game/outside", "../../outside.txt"),
+];
+
+/// The files byte for byte, every link with its target, and nothing else.
+/// The link out of the output folder is made as it is, as tar's are, and
+/// nothing is written where it points.
+#[cfg(unix)]
+fn assert_links(out: &Path) {
+    let files = link_files();
+    for (name, data) in &files {
+        let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(got == *data, "{name} differs from the archive");
+    }
+    for (link, target) in LINKS {
+        let got = fs::read_link(out.join(link)).unwrap_or_else(|e| panic!("{link}: {e}"));
+        assert_eq!(got, Path::new(target), "{link}");
+    }
+    assert_eq!(fs::read(out.join("game/to-file")).unwrap(), b"hello\n");
+    assert_eq!(fs::read(out.join("game/sub/up")).unwrap(), b"hello\n");
+    assert!(out.join("game/to-dir/b.txt").is_file());
+    assert!(!out.join("../outside.txt").exists());
+    let mut all = Vec::new();
+    let mut dirs = vec![out.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            if fs::symlink_metadata(&p).unwrap().is_dir() {
+                dirs.push(p);
+            } else {
+                all.push(p.strip_prefix(out).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    all.sort();
+    let mut want: Vec<String> = files
+        .keys()
+        .cloned()
+        .chain(LINKS.iter().map(|(l, _)| l.to_string()))
+        .collect();
+    want.sort();
+    assert_eq!(all, want);
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_links_in_rar5_and_rar4_come_out_as_links() {
+    for set in ["rar5-links", "rar4-links"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_links(&out);
+        assert_consumed(&archive);
+        assert!(volumes(tmp.path()).is_empty(), "{set}: a volume was left");
+    }
+}
+
+/// Killed around the commit of every file, the last one before the links
+/// are made included, then run again: the same files and links each time.
+#[cfg(unix)]
+#[test]
+fn a_crash_around_every_commit_resumes_past_the_links() {
+    for set in ["rar5-links", "rar4-links"] {
+        for point in ["after-extract", "after-journal"] {
+            for after in 0u32.. {
+                let tmp = TempDir::new().unwrap();
+                let archive = copy_set(set, tmp.path());
+                let out = tmp.path().join("out");
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = extract(&archive, &out, &crash);
+                if crashed.status.success() {
+                    assert!(after > 1, "{set} {point} never crashed");
+                    assert_links(&out);
+                    break;
+                }
+                assert!(
+                    aborted(&crashed),
+                    "{set} {point}#{after}: {}",
+                    text(&crashed)
+                );
+                assert_ok(&extract(&archive, &out, &[]));
+                assert_links(&out);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// A link with an entry inside it is refused as tar's is, before anything
+/// is touched: made in order, `a/b` would be written through `a`.
+#[test]
+fn a_rar_entry_inside_a_link_is_refused_untouched() {
+    for set in ["rar5-through", "rar4-through"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let before = snapshot_dir(tmp.path());
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert!(!out.status.success(), "{set}");
+        assert!(
+            stderr(&out).contains("'a' is a symbolic link, but 'a/b' requires a folder"),
+            "{set}: {}",
+            stderr(&out)
+        );
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
+}
+
+/// Hard links and file copies are still refused when the archive is
+/// opened, before anything is touched.
+#[test]
+fn a_rar_hard_link_is_still_refused_untouched() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-hardlink", tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = extract(&archive, &tmp.path().join("out"), &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("'game/a.txt' is a hard link"),
+        "{}",
+        stderr(&out)
+    );
+    assert_unchanged(&before);
+    refused_untouched(tmp.path(), &out);
 }
