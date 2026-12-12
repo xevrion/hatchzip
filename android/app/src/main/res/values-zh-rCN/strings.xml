@@ -9,6 +9,8 @@
     <string name="run_out">已解压 %1$s / %2$s（%3$s）</string>
     <string name="action_continue">继续</string>
     <string name="action_restore">恢复</string>
+    <string name="run_continue">继续 %1$s</string>
+    <string name="run_restore">恢复 %1$s</string>
     <string name="check_title">检查</string>
     <string name="check_nothing_changed">未做任何更改。</string>
     <string name="action_back">返回</string>

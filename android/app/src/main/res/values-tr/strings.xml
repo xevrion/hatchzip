@@ -9,6 +9,8 @@
     <string name="run_out">%2$s içinden %1$s çıkarıldı (%3$s)</string>
     <string name="action_continue">Devam et</string>
     <string name="action_restore">Geri yükle</string>
+    <string name="run_continue">%1$s arşivine devam et</string>
+    <string name="run_restore">%1$s arşivini geri yükle</string>
     <string name="check_title">Kontrol</string>
     <string name="check_nothing_changed">Hiçbir şey değiştirilmedi.</string>
     <string name="action_back">Geri</string>
