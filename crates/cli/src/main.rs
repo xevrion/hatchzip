@@ -1941,7 +1941,7 @@ fn already_exist(n: usize) -> String {
 /// Refuses files in the way of a run without `--replace`. Nothing was
 /// touched yet.
 fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
-    let first = out.join(&found[0]);
+    let first = hatchzip_core::replace::on_disk(out, &found[0]);
     let what = match found.len() {
         1 => format!("{} already exists", shown_path(&first)),
         n => format!(

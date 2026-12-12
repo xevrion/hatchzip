@@ -1544,6 +1544,26 @@ fn a_cut_short_zip_behind_a_split_marker_says_so() {
     }
 }
 
+/// A ZIP cut off before its index is damage, so every command exits with
+/// the damaged status the help names, 4, and keeps the salvage advice.
+#[test]
+fn a_cut_short_zip_exits_as_damaged() {
+    let tmp = TempDir::new().unwrap();
+    let whole = zip_of(tmp.path(), "whole.zip", &sample_files());
+    let bytes = fs::read(&whole).unwrap();
+    let cut = bytes[..bytes.len() / 2].to_vec();
+    let archive = tmp.path().join("cut.zip");
+    fs::write(&archive, &cut).unwrap();
+    for command in ["check", "list", "test", "extract"] {
+        let out = hatchzip(&[command, archive.to_str().unwrap()], &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{command}: {err}");
+        assert!(err.contains("it may be cut short"), "{command}: {err}");
+        assert!(err.contains("--salvage"), "{command}: {err}");
+        assert_eq!(fs::read(&archive).unwrap(), cut, "{command}");
+    }
+}
+
 /// With every count saturated, the part count is only in the ZIP64 end
 /// record, which a set with a gap can't place: the gap is still named as
 /// the missing part, not taken for damage.

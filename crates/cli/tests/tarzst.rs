@@ -428,8 +428,10 @@ fn damage_is_refused_before_anything_is_touched() {
     }
 }
 
+/// A zstd file that is not a tar is the one file it holds. In one frame it
+/// frees nothing as it decodes, so it is refused in place and kept.
 #[test]
-fn a_plain_zstd_file_is_refused() {
+fn a_plain_zstd_file_extracts_as_one_file_when_kept() {
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("notes.zst");
     fs::write(&archive, zstd(b"not a tar archive\n", usize::MAX, true)).unwrap();
@@ -438,12 +440,23 @@ fn a_plain_zstd_file_is_refused() {
     let run = extract(&archive, &out, &[]);
     assert!(!run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        stderr.contains("does not contain a tar archive"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("--keep-archive"), "{stderr}");
     assert_eq!(fs::read(&archive).unwrap(), original);
     assert!(!out.exists());
+
+    assert_ok(&hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-archive",
+            "--yes",
+        ],
+        &[],
+    ));
+    assert_eq!(fs::read(out.join("notes")).unwrap(), b"not a tar archive\n");
+    assert_eq!(fs::read(&archive).unwrap(), original);
 }
 
 #[test]

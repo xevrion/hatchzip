@@ -112,29 +112,54 @@ fn archive_name_of_237_bytes_without_folders_is_extracted() {
 
 #[test]
 fn archive_names_past_the_limit_are_refused_before_the_archive_is_cut() {
-    for len in [235, 238, 240, 242, 246] {
+    for len in [235, 237, 238, 240, 242, 246] {
         let tmp = TempDir::new().unwrap();
         let archive = zip_of(tmp.path(), &zip_name(len), &files());
-        refused_untouched(&archive);
+        let err = refused_untouched(&archive);
+        let by = format!("by at least {} characters", len - 234);
+        assert!(
+            err.contains("name is too long") && err.contains(&by),
+            "{err}"
+        );
         // A second try fails the same way, still before any cut.
         refused_untouched(&archive);
+        assert_no_side_files(&archive);
     }
     for len in [238, 240] {
         let tmp = TempDir::new().unwrap();
         let archive = zip_without_folders(tmp.path(), &zip_name(len), &files());
-        refused_untouched(&archive);
+        let err = refused_untouched(&archive);
+        let by = format!("by at least {} characters", len - 237);
+        assert!(err.contains(&by), "{err}");
+        assert_no_side_files(&archive);
     }
 }
 
 /// At 235 to 237 bytes the saved tail's name fits but the folder list's
-/// does not, so the refused run leaves `<archive>.hatchzip-tail` behind.
+/// does not. The refusal comes before either is written.
 #[test]
-#[ignore = "a refused 235-237 byte archive name leaves its .hatchzip-tail behind; the fix is in journal.rs"]
 fn refused_archive_name_leaves_no_side_files() {
     let tmp = TempDir::new().unwrap();
     let archive = zip_of(tmp.path(), &zip_name(235), &files());
     refused_untouched(&archive);
     assert_no_side_files(&archive);
+}
+
+/// `check` refuses what `extract` would, with the same reason.
+#[test]
+fn check_refuses_an_archive_name_too_long() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), &zip_name(236), &files());
+    let before = snapshot(&archive);
+    let run = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+    assert!(!run.status.success(), "check passed");
+    let err = stderr(&run);
+    assert!(err.contains("by at least 2 characters"), "{err}");
+    assert_unchanged(&before);
+    assert_no_side_files(&archive);
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), &zip_name(234), &files());
+    assert_ok(&hatchzip(&["check", archive.to_str().unwrap()], &[]));
 }
 
 #[test]

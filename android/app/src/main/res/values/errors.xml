@@ -29,13 +29,13 @@
     <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in %2$s</string>
     <string name="home_unreachable_kept">HatchZip can\'t reach %1$s. If it is on an SD card or USB drive, put it back and try again. The extraction is kept.</string>
     <string name="home_closed_before_start">HatchZip was closed before extracting %1$s began. Nothing was changed.</string>
-    <string name="home_finished_while_closed">%1$s finished before HatchZip was closed. If an empty %1$s is still in Download, delete it yourself.</string>
+    <string name="home_finished_while_closed">%1$s finished before HatchZip was closed. If an empty %1$s is still in its folder, delete it yourself.</string>
     <string name="home_try_again_kept">Try again; the extraction is kept.</string>
     <string name="run_emptied_not_deleted">%1$s is empty now but could not be deleted. Delete it yourself.</string>
-    <string name="run_emptied_left">The emptied %1$s was left in Download. Delete it yourself.</string>
+    <string name="run_emptied_left">The emptied %1$s was left where it was. Delete it yourself.</string>
     <string name="run_archive_left">%1$s was extracted, but it still holds bytes HatchZip could not tell apart from another file, so it was left. Delete it yourself.</string>
     <string name="forget_title">%1$s can\'t be restored</string>
-    <string name="forget_text">It was being extracted in place, so part of it is already gone, and it can\'t be found as it was left. Forgetting the extraction can\'t be undone: what is left of the archive can no longer be recovered. The files already extracted stay in Download/HatchZip. If you moved the archive, put it back instead, and then restore it.</string>
+    <string name="forget_text">It was being extracted in place, so part of it is already gone, and it can\'t be found as it was left. Forgetting the extraction can\'t be undone: what is left of the archive can no longer be recovered. The files already extracted stay where they are. If you moved the archive, put it back instead, and then restore it.</string>
     <string name="action_forget">Forget</string>
     <string name="action_keep">Keep</string>
     <string name="run_part_not_deleted">A part of %1$s is empty now but could not be deleted. Delete it yourself.</string>

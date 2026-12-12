@@ -195,6 +195,8 @@ FAT and exFAT, as on most SD cards, have no inode numbers: the kernel makes them
 
 In the core, `journal::Paths::held(name, runs/<run-id>)` names the progress files, with the identity record of fields 2, 4 and 5 in `runs/<run-id>/identity`, written before the journal. `session::open_held` checks it and resumes or finishes the run; `restore::restore_held` gives back a half-extracted archive through the same checks; `session::discard_held` drops the progress of a run whose document is gone, putting back the files it replaced. Field 1 is the app's.
 
+The bridge keys a run by its document URI, and the same file can be reached through more than one (Download is served both as `downloads.documents` and as `externalstorage` `primary:Download/...`). So before it treats an archive as new, it compares it with every unfinished run by file: a run of this process by the device and file number of the descriptor it holds, a recorded one by file number and length first, then by the core's check of fields 2 to 5. A match is refused, naming the run, so a second run never starts on an archive the first has cut, and each run keeps the one URI its record and grant name.
+
 ### Lock
 
 Shared storage answers `ENOSYS` to `flock`, so `platform::open_exclusive` falls back to locking `locks/<dev>-<ino>` in the state folder (#303). The device number is stable for the life of the process, which is all a lock needs. The app also runs one extraction at a time.

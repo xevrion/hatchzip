@@ -1,0 +1,604 @@
+//! A single `.xz` or `.zst` file that holds one file, not a tar: a disk
+//! image, a dump. It extracts to one file named after the archive, front to
+//! back, with the blocks or frames behind the decoder punched away. Killed at
+//! every step of a resume point, resumed, and compared byte for byte;
+//! damaged; refused in place when it is one block or frame or carries no
+//! checks.
+//!
+//! `HATCHZIP_STREAM_STEP` shrinks the step between resume points to 256 KiB,
+//! so with 1 MiB blocks and frames nearly every boundary is one of them.
+
+mod common;
+
+use std::fs;
+use std::io::Write;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use lzma_rust2::{CheckType, XzOptions, XzWriter};
+use tempfile::TempDir;
+
+const STEP: &str = "262144";
+const CHUNK: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+enum Codec {
+    Xz,
+    Zstd,
+    /// Zstd frames whose headers give their content size, so the file's
+    /// size is known without a counting pass.
+    ZstdSized,
+}
+
+const CODECS: [Codec; 3] = [Codec::Xz, Codec::Zstd, Codec::ZstdSized];
+
+impl Codec {
+    fn name(self) -> &'static str {
+        match self {
+            Codec::Xz => "disk.img.xz",
+            Codec::Zstd | Codec::ZstdSized => "disk.img.zst",
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Codec::Xz => "xz",
+            Codec::Zstd | Codec::ZstdSized => "zstd",
+        }
+    }
+
+    /// `data` in pieces of `chunk` decoded bytes (one piece for
+    /// `usize::MAX`), each with a check unless `check` is false.
+    fn compress(self, data: &[u8], chunk: usize, check: bool) -> Vec<u8> {
+        match self {
+            Codec::Xz => {
+                let mut opts = XzOptions::with_preset(0);
+                opts.set_block_size(NonZeroU64::new(chunk as u64).filter(|_| chunk != usize::MAX));
+                if !check {
+                    opts.set_check_sum_type(CheckType::None);
+                }
+                let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+                w.write_all(data).unwrap();
+                w.finish().unwrap()
+            }
+            Codec::Zstd | Codec::ZstdSized => {
+                let mut out = Vec::new();
+                // An empty file is still one frame.
+                let parts: Vec<&[u8]> = match data {
+                    [] => vec![data],
+                    _ => data.chunks(chunk).collect(),
+                };
+                for part in parts {
+                    let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+                    enc.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(check))
+                        .unwrap();
+                    if matches!(self, Codec::ZstdSized) {
+                        enc.set_pledged_src_size(Some(part.len() as u64)).unwrap();
+                    }
+                    enc.write_all(part).unwrap();
+                    out.extend_from_slice(&enc.finish().unwrap());
+                }
+                out
+            }
+        }
+    }
+
+    fn build(self, dir: &Path, data: &[u8]) -> PathBuf {
+        let path = dir.join(self.name());
+        fs::write(&path, self.compress(data, CHUNK, true)).unwrap();
+        path
+    }
+}
+
+/// Half noise, half zeros, as a disk image is: the zeros compress to
+/// almost nothing, so the output runs far ahead of the archive there.
+fn image() -> Vec<u8> {
+    let mut data = noise(4_000_000, 91);
+    data.resize(7_000_000, 0);
+    data.extend_from_slice(&noise(1_234_567, 92));
+    data
+}
+
+fn stream_env<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut env = vec![("HATCHZIP_STREAM_STEP", STEP)];
+    env.extend_from_slice(extra);
+    env
+}
+
+fn keep(archive: &Path, out: &Path) -> std::process::Output {
+    hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-archive",
+            "--keep-free",
+            "0",
+            "--yes",
+        ],
+        &[],
+    )
+}
+
+/// The output folder holds exactly the one file, equal to `data`.
+fn assert_file(out: &Path, data: &[u8]) {
+    let names: Vec<_> = fs::read_dir(out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["disk.img"], "the output folder holds {names:?}");
+    assert!(
+        fs::read(out.join("disk.img")).unwrap() == data,
+        "disk.img differs"
+    );
+}
+
+#[test]
+fn several_blocks_or_frames_extract_in_place() {
+    let data = image();
+    for codec in CODECS {
+        let tmp = TempDir::new().unwrap();
+        let archive = codec.build(tmp.path(), &data);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_file(&out, &data);
+        assert_consumed(&archive);
+    }
+}
+
+/// With no `-o`, the file goes into the folder an archive of an unknown
+/// kind gets: its name with `-extracted`.
+#[test]
+fn the_default_output_is_a_folder_next_to_the_archive() {
+    let data = noise(300_000, 5);
+    let tmp = TempDir::new().unwrap();
+    let archive = Codec::Xz.build(tmp.path(), &data);
+    assert_ok(&keep_default(&archive));
+    let out = tmp.path().join("disk.img.xz-extracted");
+    assert_file(&out, &data);
+}
+
+fn keep_default(archive: &Path) -> std::process::Output {
+    hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "--keep-archive",
+            "--keep-free",
+            "0",
+            "--yes",
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn list_and_check_show_the_one_file() {
+    let data = image();
+    for codec in CODECS {
+        let tmp = TempDir::new().unwrap();
+        let archive = codec.build(tmp.path(), &data);
+        let run = hatchzip(&["list", archive.to_str().unwrap(), "--json"], &[]);
+        assert_ok(&run);
+        let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let result = &doc["archives"][0];
+        let entries = result["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{codec:?}: {result}");
+        assert_eq!(entries[0]["path"], "disk.img", "{codec:?}");
+        assert_eq!(entries[0]["kind"], "file", "{codec:?}");
+        assert_eq!(entries[0]["size_bytes"], data.len() as u64, "{codec:?}");
+        assert_json_listing(&archive, &archive);
+
+        let run = hatchzip(&["check", archive.to_str().unwrap(), "--json"], &[]);
+        assert_ok(&run);
+        let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let result = &doc["archives"][0];
+        assert_eq!(
+            result["format"],
+            codec.kind().replace("zstd", "zst"),
+            "{codec:?}"
+        );
+        assert_eq!(result["entry_count"], 1, "{codec:?}");
+        let plan = &result["space_plan"];
+        assert!(
+            plan["in_place_refusal_reason"].is_null(),
+            "{codec:?}: {doc}"
+        );
+        assert_eq!(plan["fits_in_place"], true, "{codec:?}: {doc}");
+    }
+}
+
+#[test]
+fn one_block_or_frame_is_refused_in_place_and_extracts_when_kept() {
+    let data = image();
+    for codec in CODECS {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(codec.name());
+        fs::write(&archive, codec.compress(&data, usize::MAX, true)).unwrap();
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let refused = extract(&archive, &out, &[]);
+        assert!(!refused.status.success(), "{codec:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("whole file is inside one"),
+            "{codec:?}: {stderr}"
+        );
+        assert!(stderr.contains("--keep-archive"), "{codec:?}: {stderr}");
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert!(!out.exists());
+        assert_no_side_files(&archive);
+
+        assert_ok(&keep(&archive, &out));
+        assert_file(&out, &data);
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert_no_side_files(&archive);
+    }
+}
+
+#[test]
+fn blocks_or_frames_without_a_check_are_refused_in_place() {
+    let data = image();
+    for codec in [Codec::Xz, Codec::Zstd] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(codec.name());
+        fs::write(&archive, codec.compress(&data, CHUNK, false)).unwrap();
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let refused = extract(&archive, &out, &[]);
+        assert!(!refused.status.success(), "{codec:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("check"), "{codec:?}: {stderr}");
+        assert_eq!(fs::read(&archive).unwrap(), original);
+
+        assert_ok(&keep(&archive, &out));
+        assert_file(&out, &data);
+    }
+}
+
+/// An empty file has nothing to free, so even one block extracts in place.
+#[test]
+fn an_empty_file_extracts_in_place() {
+    for codec in [Codec::Xz, Codec::ZstdSized] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(codec.name());
+        fs::write(&archive, codec.compress(b"", usize::MAX, true)).unwrap();
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_file(&out, b"");
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn damage_is_refused_before_anything_is_touched() {
+    let data = image();
+    for codec in CODECS {
+        let tmp = TempDir::new().unwrap();
+        let good = codec.compress(&data, CHUNK, true);
+        let mut flipped = good.clone();
+        let at = flipped.len() / 3;
+        flipped[at] ^= 0x55;
+        let mut truncated = good.clone();
+        truncated.truncate(good.len() - 40);
+        for (what, bytes) in [("flipped", flipped), ("truncated", truncated)] {
+            let archive = tmp.path().join(format!("{what}-{}", codec.name()));
+            fs::write(&archive, &bytes).unwrap();
+            let out = tmp.path().join(format!("{what}-out"));
+            let run = extract(&archive, &out, &[]);
+            assert!(!run.status.success(), "{codec:?} {what}");
+            assert_eq!(
+                run.status.code(),
+                Some(4),
+                "{codec:?} {what}: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert_eq!(fs::read(&archive).unwrap(), bytes, "{codec:?} {what}");
+            assert!(!out.exists(), "{codec:?} {what}: output was created");
+            assert_no_side_files(&archive);
+        }
+    }
+}
+
+fn journal(archive: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
+}
+
+/// Bytes the archive occupies on disk, where the system can say.
+#[cfg(unix)]
+fn allocated(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(fs::metadata(path).ok()?.blocks() * 512)
+}
+
+#[cfg(not(unix))]
+fn allocated(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// What a crashed run must leave: the archive at its full length, every
+/// byte from the journaled point on untouched, the point inside the one
+/// file, and with `punched`, the space before it given back.
+fn check_crashed(codec: Codec, archive: &Path, original: &[u8], punched: bool, what: &str) {
+    let now = fs::read(archive).unwrap();
+    assert_eq!(
+        now.len(),
+        original.len(),
+        "{what}: the archive was truncated"
+    );
+    let j = journal(archive);
+    assert_eq!(j["format"], codec.kind().replace("zstd", "zst"), "{what}");
+    let Some(bit) = j["resume"]["bit"].as_u64() else {
+        assert!(now == original, "{what}: changed with no resume point");
+        return;
+    };
+    let stream = &j["resume"]["stream"];
+    assert_eq!(stream["kind"], codec.kind(), "{what}");
+    assert_eq!(stream["at"]["file"]["path"], "disk.img", "{what}");
+    assert_eq!(stream["at"]["file"]["data_start"], 0, "{what}");
+    assert_eq!(stream["tar_pos"], j["resume"]["written"], "{what}");
+    let byte = (bit / 8) as usize;
+    assert!(
+        now[byte..] == original[byte..],
+        "{what}: changed past the point"
+    );
+    if punched
+        && std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some()
+        && let Some(used) = allocated(archive)
+    {
+        let before = (original.len() as u64).next_multiple_of(4096);
+        assert!(
+            used + byte as u64 <= before + 2 * 65_536,
+            "{what}: {used} of {} bytes still allocated past a punch to {byte}",
+            original.len()
+        );
+    }
+}
+
+#[test]
+fn runs_survive_a_crash_at_every_step_of_a_point() {
+    let data = image();
+    for codec in CODECS {
+        for point in [
+            "stream-after-sync",
+            "stream-after-journal",
+            "stream-after-punch",
+        ] {
+            for after in [0u32, 1, 3] {
+                let tmp = TempDir::new().unwrap();
+                let archive = codec.build(tmp.path(), &data);
+                let original = fs::read(&archive).unwrap();
+                let out = tmp.path().join("out");
+                let after_s = after.to_string();
+                let what = format!("{codec:?} {point}#{after}");
+                let crashed = extract(
+                    &archive,
+                    &out,
+                    &stream_env(&[
+                        ("HATCHZIP_CRASH_AT", point),
+                        ("HATCHZIP_CRASH_AFTER", &after_s),
+                    ]),
+                );
+                assert!(!crashed.status.success(), "{what} should have crashed");
+                check_crashed(
+                    codec,
+                    &archive,
+                    &original,
+                    point == "stream-after-punch",
+                    &what,
+                );
+                assert_ok(&extract(&archive, &out, &stream_env(&[])));
+                assert_file(&out, &data);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// Crashing again and again inside the one file loses nothing: every
+/// resumed run goes on from the last point the previous one made durable.
+#[test]
+fn crashing_again_and_again_is_harmless() {
+    let data = image();
+    for codec in [Codec::Xz, Codec::Zstd] {
+        let tmp = TempDir::new().unwrap();
+        let archive = codec.build(tmp.path(), &data);
+        let out = tmp.path().join("out");
+        let mut last = 0;
+        for round in 0..4 {
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+                    ("HATCHZIP_CRASH_AFTER", "1"),
+                ]),
+            );
+            if crashed.status.success() {
+                break;
+            }
+            let written = journal(&archive)["resume"]["written"].as_u64().unwrap();
+            assert!(written > last, "{codec:?} round {round}: no progress");
+            last = written;
+        }
+        if archive.exists() {
+            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        }
+        assert_file(&out, &data);
+        assert_consumed(&archive);
+    }
+}
+
+/// Once a block was punched, the archive can't be put back. Before the
+/// first point nothing was released, and restore leaves the archive.
+#[test]
+fn restore_refuses_only_once_something_was_freed() {
+    let data = image();
+    for codec in [Codec::Xz, Codec::Zstd] {
+        for (point, refused) in [("stream-after-punch", true), ("stream-after-sync", false)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = codec.build(tmp.path(), &data);
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let crash = stream_env(&[("HATCHZIP_CRASH_AT", point), ("HATCHZIP_CRASH_AFTER", "0")]);
+            assert!(!extract(&archive, &out, &crash).status.success());
+            let run = hatchzip(
+                &[
+                    "restore",
+                    archive.to_str().unwrap(),
+                    "-o",
+                    out.to_str().unwrap(),
+                ],
+                &[],
+            );
+            if refused {
+                assert!(!run.status.success(), "{codec:?}: restore should refuse");
+            } else {
+                assert_ok(&run);
+                assert_eq!(fs::read(&archive).unwrap(), original);
+                assert_no_side_files(&archive);
+            }
+            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            assert_file(&out, &data);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A journal whose point names another file, or claims more than the
+/// container holds, is refused before the archive is touched.
+#[test]
+fn a_journal_that_does_not_match_the_archive_is_refused() {
+    let data = image();
+    for codec in [Codec::Xz, Codec::ZstdSized] {
+        for tamper in ["path", "size", "written"] {
+            let tmp = TempDir::new().unwrap();
+            let archive = codec.build(tmp.path(), &data);
+            let out = tmp.path().join("out");
+            let crash = stream_env(&[
+                ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ]);
+            assert!(!extract(&archive, &out, &crash).status.success());
+            let path = side_files(&archive)[0].clone();
+            let mut j = journal(&archive);
+            let file = &mut j["resume"]["stream"]["at"]["file"];
+            match tamper {
+                "path" => file["path"] = "../escape".into(),
+                "size" => file["size"] = (data.len() as u64 + 1).into(),
+                _ => {
+                    let w = j["resume"]["written"].as_u64().unwrap() + 4096;
+                    j["resume"]["written"] = w.into();
+                    j["resume"]["stream"]["tar_pos"] = w.into();
+                }
+            }
+            fs::write(&path, serde_json::to_vec(&j).unwrap()).unwrap();
+            let before = fs::read(&archive).unwrap();
+            let run = extract(&archive, &out, &stream_env(&[]));
+            assert!(!run.status.success(), "{codec:?} {tamper}: resumed");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                stderr.contains("inconsistent"),
+                "{codec:?} {tamper}: {stderr}"
+            );
+            assert_eq!(fs::read(&archive).unwrap(), before, "{codec:?} {tamper}");
+        }
+    }
+}
+
+fn format_of(archive: &Path) -> String {
+    let run = hatchzip(&["list", archive.to_str().unwrap(), "--json"], &[]);
+    let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap_or_default();
+    doc["archives"][0]["format"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A tar under a bare `.xz` or `.zst` name is recognised by its header, not
+/// by whether the tar parser takes it: one whose first entry the parser
+/// refuses is refused as before, never extracted as one file and deleted.
+#[test]
+fn a_tar_whose_first_entry_is_refused_stays_a_tar() {
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::GNUSparse);
+    h.set_size(4096);
+    h.set_mode(0o644);
+    let mut b = tar::Builder::new(Vec::new());
+    b.append_data(&mut h, "sparse.bin", &[7u8; 4096][..])
+        .unwrap();
+    let tar = b.into_inner().unwrap();
+    for codec in [Codec::Xz, Codec::Zstd] {
+        let tmp = TempDir::new().unwrap();
+        let ext = if matches!(codec, Codec::Xz) {
+            "xz"
+        } else {
+            "zst"
+        };
+        let archive = tmp.path().join(format!("backup.{ext}"));
+        let bytes = codec.compress(&tar, CHUNK, true);
+        fs::write(&archive, &bytes).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract(&archive, &out, &[]);
+        assert!(!run.status.success(), "{codec:?}: extracted");
+        assert_eq!(fs::read(&archive).unwrap(), bytes, "{codec:?}: changed");
+        assert!(
+            !out.join("backup").exists(),
+            "{codec:?}: extracted as one file"
+        );
+        assert_no_side_files(&archive);
+    }
+}
+
+/// An empty tar is all zeros, and an old tar has no `ustar` mark: both are
+/// still tars under a bare name. A long run of zeros is the start of a disk
+/// image, an ISO's 32 KiB of them for one, and is one file.
+#[test]
+fn empty_and_old_tars_are_tars_and_zeros_then_data_are_one_file() {
+    let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_old();
+    h.set_size(5);
+    h.set_mode(0o644);
+    b.append_data(&mut h, "old.txt", &b"hello"[..]).unwrap();
+    let old = b.into_inner().unwrap();
+    let mut iso = vec![0u8; 32 * 1024];
+    iso.extend_from_slice(&noise(200_000, 3));
+    for codec in [Codec::Xz, Codec::Zstd] {
+        let (tar_name, raw_name) = match codec {
+            Codec::Xz => ("tar.xz", "xz"),
+            _ => ("tar.zst", "zst"),
+        };
+        let tmp = TempDir::new().unwrap();
+        for (what, data, expected) in [
+            ("empty", &empty, tar_name),
+            ("old", &old, tar_name),
+            ("iso", &iso, raw_name),
+        ] {
+            let archive = tmp.path().join(format!("{what}.{raw_name}"));
+            fs::write(&archive, codec.compress(data, CHUNK, true)).unwrap();
+            assert_eq!(format_of(&archive), expected, "{codec:?} {what}");
+        }
+    }
+}
+
+/// xz blocks checked with SHA-256 are verified like CRC-64 ones, so a file
+/// of several such blocks extracts in place.
+#[test]
+fn sha256_checked_blocks_extract_in_place() {
+    let data = image();
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join(Codec::Xz.name());
+    let mut opts = XzOptions::with_preset(0);
+    opts.set_block_size(NonZeroU64::new(CHUNK as u64));
+    opts.set_check_sum_type(CheckType::Sha256);
+    let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+    w.write_all(&data).unwrap();
+    fs::write(&archive, w.finish().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_file(&out, &data);
+    assert_consumed(&archive);
+}

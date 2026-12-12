@@ -1066,6 +1066,7 @@ fn a_record_without_a_journal_is_a_finished_run() {
             parts: Vec::new(),
             output_tree: None,
             kept_for_other_volume: false,
+            inode: None,
         },
     )
     .unwrap();
@@ -1409,6 +1410,12 @@ fn finds_the_parts_of_a_set_by_name() {
     let gap = volume_names("a.7z.001", &names(&["a.7z.001", "a.7z.003"])).unwrap_err();
     assert_eq!(gap.kind, ErrorKind::Refused);
     assert!(gap.message.contains("a.7z.002 is missing"), "{gap:?}");
+    assert_eq!(
+        gap.detail,
+        Some(Detail::MissingPart {
+            name: "a.7z.002".into()
+        })
+    );
     let no_index = volume_names("g.z01", &names(&["g.z01", "g.z02"])).unwrap_err();
     assert!(
         no_index.message.contains("g.zip is missing"),
@@ -1630,7 +1637,42 @@ fn a_set_missing_a_part_it_still_needs_is_refused() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Refused);
     assert!(err.message.contains("set.7z.002 is missing"), "{err:?}");
+    assert_eq!(
+        err.detail,
+        Some(Detail::MissingPart {
+            name: "set.7z.002".into()
+        })
+    );
     assert!(!bridge.state_dir.join(RUNS).exists());
+}
+
+#[test]
+fn a_set_whose_first_part_is_gone_names_it_with_a_detail_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let (bytes, _) = sevenz_bytes(10);
+    let size = bytes.len().div_ceil(3);
+    for (i, chunk) in bytes.chunks(size).enumerate() {
+        fs::write(folder.join(format!("set.7z.{:03}", i + 1)), chunk).unwrap();
+    }
+    let names: Vec<String> = (1..=3).map(|i| format!("set.7z.{i:03}")).collect();
+    fs::remove_file(folder.join(&names[0])).unwrap();
+    let bridge = Bridge::new(dir.path().join("state"));
+    let (first, later) = parts(&folder, &names);
+    let err = bridge.open_set(first, later, TREE, true).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Refused);
+    assert!(err.message.contains("set.7z.001 is missing"), "{err:?}");
+    // The app shows its own text for the code, not the English.
+    assert_eq!(
+        err.detail,
+        Some(Detail::MissingPart {
+            name: "set.7z.001".into()
+        })
+    );
+    let json = serde_json::to_value(&err).unwrap();
+    assert_eq!(json["detail"]["code"], "missingPart");
+    assert_eq!(json["detail"]["name"], "set.7z.001");
 }
 
 /// The child of [`a_set_finished_after_a_restart_offers_its_emptied_parts`]:
@@ -1738,4 +1780,181 @@ fn a_set_finished_after_a_restart_offers_its_emptied_parts() {
     }
     bridge.finish(&run).unwrap();
     bridge.release(opened.handle);
+}
+
+/// The same file reached through another document root, as Download offers
+/// it as `downloads.documents` and as `externalstorage` `primary:Download/...`.
+const OTHER_ROOT: &str =
+    "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fpicked.zip";
+
+/// A tar of `count` files with distinct contents, and those contents.
+fn make_tar(path: &Path, count: usize) -> Vec<(String, Vec<u8>)> {
+    let mut b = tar::Builder::new(File::create(path).unwrap());
+    let mut files = Vec::new();
+    for i in 0..count {
+        let name = format!("dir{}/file{i}.txt", i % 7);
+        let body: Vec<u8> = (0..(512 + i * 13)).map(|n| (n * 31 + i) as u8).collect();
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, &name, body.as_slice()).unwrap();
+        files.push((name, body));
+    }
+    b.into_inner().unwrap().sync_all().unwrap();
+    files
+}
+
+fn assert_refused_as_another_run(err: &BridgeError) {
+    assert_eq!(err.kind, ErrorKind::Refused, "{err:?}");
+    assert!(
+        err.message.contains("an extraction that has not finished"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_paused_run_is_found_when_its_archive_is_opened_through_another_uri() {
+    let (s, files) = setup(3000);
+    let out = s.parent.join("first");
+    let (opened, run) = start_and_pause(&s, "picked.zip", &out, true);
+    let cut = fs::metadata(&s.archive).unwrap().len();
+
+    let other = s
+        .bridge
+        .open(open_rw(&s.archive), OTHER_ROOT, "picked.zip", true)
+        .unwrap();
+    let second = s.parent.join("second");
+    assert_refused_as_another_run(
+        &s.bridge
+            .plan(other.handle, &second, None, false)
+            .unwrap_err(),
+    );
+    assert_refused_as_another_run(
+        &s.bridge
+            .start(other.handle, &second, None, None, false)
+            .unwrap_err(),
+    );
+    // Nothing was begun or cut for the second link.
+    assert!(!s.bridge.run_dir(&run_key(OTHER_ROOT)).exists());
+    assert!(!second.exists());
+    assert_eq!(fs::metadata(&s.archive).unwrap().len(), cut);
+    assert_eq!(s.bridge.list_runs().len(), 1);
+    s.bridge.release(other.handle);
+
+    // The run itself goes on through its own link.
+    s.bridge.release(opened.handle);
+    let again = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "picked.zip", true)
+        .unwrap();
+    assert_eq!(
+        s.bridge
+            .start(again.handle, &out, None, None, false)
+            .unwrap(),
+        run
+    );
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert_extracted(&out, &files);
+}
+
+/// A tar cut at its end still reads as a shorter tar, so only the match by
+/// file keeps a second run off it, here after the app was killed.
+#[test]
+fn a_cut_tar_opened_through_another_uri_after_a_restart_is_refused_and_restores() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("picked.tar");
+    let files = make_tar(&archive, 3000);
+    let original = fs::read(&archive).unwrap();
+    let state = dir.path().join("state");
+    let out = dir.path().join("out");
+    let run = {
+        let mut bridge = Bridge::new(state.clone());
+        bridge.in_place = true;
+        let opened = bridge
+            .open(open_rw(&archive), URI, "picked.tar", true)
+            .unwrap();
+        let run = bridge
+            .start(opened.handle, &out, None, None, false)
+            .unwrap();
+        // Paused once the end is cut, as the case needs.
+        while bridge.progress(&run).state == RunState::Running
+            && fs::metadata(&archive).unwrap().len() == original.len() as u64
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        bridge.cancel(&run);
+        let end = wait(&bridge, &run);
+        assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+        run
+    };
+    let cut = fs::metadata(&archive).unwrap().len();
+    assert!(cut < original.len() as u64, "the run cut nothing");
+
+    let mut bridge = Bridge::new(state);
+    bridge.in_place = true;
+    let other = bridge
+        .open(open_rw(&archive), OTHER_ROOT, "picked.tar", true)
+        .unwrap();
+    let second = dir.path().join("second");
+    assert_refused_as_another_run(&bridge.plan(other.handle, &second, None, false).unwrap_err());
+    assert_refused_as_another_run(
+        &bridge
+            .start(other.handle, &second, None, None, false)
+            .unwrap_err(),
+    );
+    assert_eq!(fs::metadata(&archive).unwrap().len(), cut);
+    bridge.release(other.handle);
+
+    // The first run can still give its archive back whole.
+    let again = bridge
+        .open(open_rw(&archive), URI, "picked.tar", true)
+        .unwrap();
+    assert_eq!(bridge.restore(&run).unwrap(), Restored::Rebuilt);
+    bridge.release(again.handle);
+    let rest = dir.path().join("rest");
+    let opened = bridge
+        .open(open_rw(&archive), OTHER_ROOT, "picked.tar", false)
+        .unwrap();
+    let run = bridge
+        .start(opened.handle, &rest, None, None, false)
+        .unwrap();
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    for (name, body) in &files {
+        let got = fs::read(rest.join(name)).or_else(|_| fs::read(out.join(name)));
+        assert_eq!(&got.unwrap(), body, "{name}");
+    }
+}
+
+/// A copy of the archive is another file, even with the same bytes, and a
+/// record from before file numbers were kept still matches by the core's
+/// identity check.
+#[test]
+fn a_copy_is_not_taken_for_the_paused_runs_archive() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("first");
+    let (_opened, run) = start_and_pause(&s, "picked.zip", &out, true);
+    let dir = s.bridge.run_dir(&run);
+    let mut record = read_record(&dir).unwrap();
+    assert!(record.inode.is_some());
+    record.inode = None;
+    write_record(&dir, &record).unwrap();
+    // As after a restart: only the records on disk know of the run.
+    let mut bridge = Bridge::new(s.bridge.state_dir.clone());
+    bridge.in_place = true;
+
+    let copy = s.parent.join("copy.zip");
+    fs::copy(&s.archive, &copy).unwrap();
+    let opened = bridge
+        .open(open_rw(&copy), "content://copy", "copy.zip", false)
+        .unwrap();
+    let copied = s.parent.join("copied");
+    bridge.plan(opened.handle, &copied, None, false).unwrap();
+
+    let same = bridge
+        .open(open_rw(&s.archive), OTHER_ROOT, "picked.zip", true)
+        .unwrap();
+    assert_refused_as_another_run(&bridge.plan(same.handle, &copied, None, false).unwrap_err());
 }

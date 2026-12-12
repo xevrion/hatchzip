@@ -835,11 +835,11 @@ class ViewModelTest {
 
     @Test
     fun aSplitSetInTheRootOfDownloadIsMovedIntoAFolderFirst() = runTest(dispatcher) {
-        assertEquals("Download", folderThePickerRefuses("/storage/emulated/0/Download/game.7z.001"))
-        assertEquals("the phone's storage", folderThePickerRefuses("/storage/emulated/0/game.z01"))
-        assertEquals("Android/data/x", folderThePickerRefuses("/storage/emulated/0/Android/data/x/game.7z.001"))
-        assertNull(folderThePickerRefuses("/storage/emulated/0/Download/game/game.7z.001"))
-        assertNull(folderThePickerRefuses(null))
+        assertTrue(folderThePickerRefuses("/storage/emulated/0/Download/game.7z.001"))
+        assertTrue(folderThePickerRefuses("/storage/emulated/0/game.z01"))
+        assertTrue(folderThePickerRefuses("/storage/emulated/0/Android/data/x/game.7z.001"))
+        assertFalse(folderThePickerRefuses("/storage/emulated/0/Download/game/game.7z.001"))
+        assertFalse(folderThePickerRefuses(null))
 
         val grants = TestGrants()
         val inner = TestDocumentOpener(grants, descriptors)

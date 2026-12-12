@@ -6,6 +6,7 @@ import dev.hatchzip.app.engine.ErrorDetail
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.NativeEngine
 import dev.hatchzip.app.engine.RunId
+import dev.hatchzip.app.engine.SetPart
 import dev.hatchzip.app.ui.Bytes
 import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.OpenFailed
@@ -102,10 +103,33 @@ class MessagesTest {
         )
     }
 
+    /** A split set whose first part is gone is named in the app's language, not as a general refusal. */
+    @Test
+    fun aMissingFirstPartOfASetIsSaidAsAMissingPart() {
+        val answer =
+            """{"err":{"kind":"Refused","message":"set.7z.001 is missing. Put every volume in one folder and try again. Nothing was modified","detail":{"code":"missingPart","name":"set.7z.001"}}}"""
+        val calls = Proxy.newProxyInstance(
+            NativeEngine.Calls::class.java.classLoader,
+            arrayOf(NativeEngine.Calls::class.java),
+        ) { _, _, _ -> answer } as NativeEngine.Calls
+        val opened = NativeEngine(calls).openSet(
+            listOf(SetPart(-1, "content://set/1", "set.7z.001"), SetPart(-1, "content://set/2", "set.7z.002")),
+            "content://tree",
+            true,
+        )
+        val error = (opened as EngineResult.Err).error
+        assertEquals(Message.Text(R.string.error_missing_part, listOf("set.7z.001")), localized(error))
+    }
+
     @Test
     fun openingKeepsTheSystemsEnglishUnderTheText() {
         val cause = SecurityException("No persistable permission grants found")
         assertEquals(Message.Text(R.string.open_read_only, detail = cause.message), openFailed(OpenFailed(R.string.open_read_only, cause)))
         assertEquals(Message.Text(R.string.open_failed, detail = "busy"), openFailed(java.io.IOException("busy")))
+        // A split set's first part gone from its folder is said in the app's language, with no English under it.
+        assertEquals(
+            Message.Text(R.string.error_missing_part, listOf("game.7z.001")),
+            openFailed(OpenFailed(R.string.error_missing_part, args = listOf("game.7z.001"))),
+        )
     }
 }

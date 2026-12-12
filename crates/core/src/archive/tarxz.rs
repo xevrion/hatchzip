@@ -31,8 +31,9 @@ use lzma_rust2::Lzma2Reader;
 use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
 use sha2::{Digest, Sha256};
 
+use super::raw::{self, Body, Raw};
 use super::storage::Storage;
-use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt, TarStream};
+use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
 use super::xz::{Block, Check, Filter, Xz};
 use super::{
     Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Unsupported, Worker,
@@ -40,6 +41,9 @@ use super::{
 use crate::journal::Resume;
 
 pub const NAME: &str = "tar.xz";
+
+/// A `.xz` that holds one file, not a tar: see [`super::raw`].
+pub const RAW: &str = "xz";
 
 /// Decoded output is handed out in pieces of at most this much, as targz
 /// does.
@@ -192,6 +196,8 @@ pub struct Solid {
     /// were freed, or `None`.
     from: Option<Resume>,
     profile: Profile,
+    /// The one file a `.xz` that is not a tar holds, `None` for a tar.
+    raw: Option<Raw>,
 }
 
 impl Solid {
@@ -218,7 +224,39 @@ impl Solid {
             xz,
             from: from.cloned(),
             profile: Profile::default(),
+            raw: None,
         })
+    }
+
+    /// The same container read as one file. The index records every
+    /// block's uncompressed size, the freed ones' too, so the file's size
+    /// is exact before anything is decoded, and a resumed run's journal has
+    /// to agree with it.
+    fn new_raw(storage: Arc<Storage>, from: Option<&Resume>) -> Result<Self> {
+        let mut solid = Self::new(storage, from)?;
+        let size = solid.xz.streams.first().map_or(0, |s| s.total_uncomp);
+        solid.raw = Some(match from {
+            Some(r) => {
+                // The point is at a block header, so what is written is
+                // exactly the blocks before it.
+                let block = r.stream.as_ref().map_or(0, |s| s.block) as usize;
+                let before = solid.xz.streams.first().map_or(0, |s| {
+                    s.blocks.iter().take(block).map(|b| b.uncomp_len).sum()
+                });
+                if before != r.written {
+                    bail!(
+                        "the journal's resume point is inconsistent; the archive will not be \
+                         modified"
+                    );
+                }
+                raw::resumed(r, Some(size))?
+            }
+            None => Raw {
+                path: raw::output_name(solid.storage.primary(), &[".xz"]),
+                size,
+            },
+        });
+        Ok(solid)
     }
 
     /// Walks the whole of what `from` leaves, or the whole archive.
@@ -227,26 +265,47 @@ impl Solid {
     }
 }
 
-/// Whether the xz stream opens with a tar header, reading only as far as the
-/// first one. Used to tell a nested `.tar.xz` from a compressed file that is
-/// not an archive, before either is offered.
-pub(crate) fn holds_tar(storage: &Arc<Storage>) -> bool {
-    let Ok(solid) = Solid::new(storage.clone(), None) else {
-        return false;
-    };
-    let Ok(mut walk) = solid.walk(None) else {
-        return false;
-    };
-    matches!(
-        walk.next(usize::MAX),
-        Ok(crate::archive::targz::Event::Entry { .. })
-    )
+/// Up to `max` bytes from the start of the decoded stream, each block's
+/// check verified as it completes. What tells a tar from one compressed
+/// file; see `super::sniff`.
+pub(super) fn head(storage: &Arc<Storage>, max: usize) -> Result<Vec<u8>> {
+    let solid = Solid::new(storage.clone(), None)?;
+    let stream = solid
+        .xz
+        .streams
+        .first()
+        .ok_or_else(|| anyhow!("the archive holds no xz stream"))?;
+    let mut feed = XzFeed::new(storage.clone(), stream.check, stream.blocks.clone(), 0);
+    fill_head(&mut feed, max)
+}
+
+/// Reads `feed` until `max` bytes or its end.
+pub(super) fn fill_head(feed: &mut impl Feed, max: usize) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; max];
+    let mut n = 0;
+    while n < max {
+        match feed.fill(&mut out[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    out.truncate(n);
+    Ok(out)
 }
 
 /// Walks the archive from `from`, or from its start, listing what is left
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, false)
+}
+
+/// [`open`] for a `.xz` that holds one file instead of a tar.
+pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, true)
+}
+
+fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
     let name = storage
         .primary()
         .file_name()
@@ -259,7 +318,11 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
     let read = (|| -> Result<(Solid, Vec<Item>, Profile)> {
-        let solid = Solid::new(storage.clone(), from)?;
+        let solid = if is_raw {
+            Solid::new_raw(storage.clone(), from)?
+        } else {
+            Solid::new(storage.clone(), from)?
+        };
         let (items, profile) = super::scan(storage, &solid, from)?;
         Ok((solid, items, profile))
     })();
@@ -281,7 +344,7 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
     solid.profile = profile;
     let empty = items.iter().all(|i| i.size == 0);
     Ok(Opened {
-        name: NAME,
+        name: if is_raw { RAW } else { NAME },
         format: Box::new(TarXz { solid, empty }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.
@@ -316,15 +379,20 @@ impl Format for TarXz {
         let stream = self.solid.xz.streams.first()?;
         let whole = stream.blocks.len() < 2;
         let unchecked = stream.check == Check::None;
+        let what = if self.solid.raw.is_some() {
+            "file"
+        } else {
+            "tar"
+        };
         Some(match (whole, unchecked) {
             (true, false) if self.empty => return None,
-            (true, true) => String::from(
-                "the archive's whole tar is inside one xz block and its blocks carry no \
-                 check, so nothing of it can be freed as it is extracted",
+            (true, true) => format!(
+                "the archive's whole {what} is inside one xz block and its blocks carry no \
+                 check, so nothing of it can be freed as it is extracted"
             ),
-            (true, false) => String::from(
-                "the archive's whole tar is inside one xz block, so nothing of the archive \
-                 can be freed as it is extracted",
+            (true, false) => format!(
+                "the archive's whole {what} is inside one xz block, so nothing of the archive \
+                 can be freed as it is extracted"
             ),
             (false, true) => String::from(
                 "the archive's xz blocks carry no check, so damage inside them could not be \
@@ -616,7 +684,7 @@ impl Feed for XzFeed {
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub struct Walker {
-    inner: TarStream<XzFeed>,
+    inner: Body<XzFeed>,
 }
 
 impl Walker {
@@ -680,7 +748,7 @@ impl Walker {
             }
         };
         Ok(Self {
-            inner: TarStream::new(feed, from)?,
+            inner: Body::new(feed, solid.raw.as_ref(), from)?,
         })
     }
 
