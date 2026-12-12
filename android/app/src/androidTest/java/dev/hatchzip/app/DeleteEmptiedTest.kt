@@ -1,61 +1,69 @@
 package dev.hatchzip.app
 
-import android.media.MediaScannerConnection
-import android.net.Uri
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
+import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.junit.runner.RunWith
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
- * [Documents.deleteIfEmptied] on the emulator's shared storage, through two
- * descriptors as in a run: the one the engine holds (opened read and write)
- * and the one the check opens from the document's URI. If the two ever
- * disagree on the file number, nothing an app empties would be deleted.
- *
- * The URI is a document URI, as the picker hands over, for a file the app
- * made in Download: MediaStore.getDocumentUri turns the file's MediaStore
- * URI into the external storage provider's, with no picker, so the delete
- * goes through DocumentsContract.deleteDocument as in a real run.
+ * [Documents.deleteIfEmptied] on the emulator, as a run uses it: the
+ * document comes from the system picker (so its URI and grant are the ones
+ * a person's pick gives), the engine's side holds it open read and write,
+ * and the check opens it again from the URI. If those two descriptors ever
+ * disagreed on the file number, nothing a run empties would be deleted.
+ * The delete goes through DocumentsContract.deleteDocument.
  */
 @RunWith(AndroidJUnit4::class)
 class DeleteEmptiedTest {
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(120)
+
+    @Before
+    fun noGrants() = Device.releaseGrants()
+
+    @After
+    fun releaseGrants() = Device.releaseGrants()
+
     @Test
-    fun deletesTheEmptiedFileAndNothingElse() {
-        val api = Build.VERSION.SDK_INT
-        val dir = File("/storage/emulated/0/Download/${Device.FOLDER}").apply { mkdirs() }
-        val file = File(dir, "delete-emptied-api$api.zip").apply { delete() }
-        file.writeBytes(ByteArray(4096) { it.toByte() })
-        val uri = MediaStore.getDocumentUri(Device.app, scan(file))
-            ?: error("no document URI for ${file.path}")
+    fun deletesTheEmptiedDocumentAndNothingElse() {
+        val name = "delete-emptied-api${Build.VERSION.SDK_INT}.zip"
+        // Made by the shell, as a download is: not the app's own file.
+        Device.makeShared(name, 4)
+        Device.launchApp()
+        Device.click(By.text("Pick an archive"))
+        SystemPicker.pick(name)
+        // The app takes the grant as the picker returns the document.
+        Device.ui.wait(Until.findObject(By.text("Extract")), 15_000)
+        val uri = Device.persistedGrants().single()
+        Device.ui.pressBack()
         assertTrue("not a document URI: $uri", DocumentsContract.isDocumentUri(Device.app, uri))
+
         val resolver = Device.app.contentResolver
         val documents = Documents(resolver, AndroidGrants(resolver))
-
-        val held = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE)
+        val held = resolver.openFileDescriptor(uri, "rw")!!
         val heldInode = Os.fstat(held.fileDescriptor).st_ino
         val uriInode = resolver.openFileDescriptor(uri, "r")!!.use { Os.fstat(it.fileDescriptor).st_ino }
 
         // Not empty yet, and another number: both left alone.
         val notEmpty = documents.deleteIfEmptied(uri.toString(), heldInode)
         val otherNumber = documents.deleteIfEmptied(uri.toString(), heldInode + 1)
-        val stillThere = file.exists()
+        val stillThere = Device.shell("ls ${Device.SHARED}/$name").endsWith(name)
 
         // Emptied through the held descriptor, as the engine leaves it.
         Os.ftruncate(held.fileDescriptor, 0)
         val emptied = documents.deleteIfEmptied(uri.toString(), heldInode)
-        val gone = !file.exists()
         held.close()
+        val gone = !Device.shell("ls ${Device.SHARED}/").lines().any { it.trim() == name }
 
         Device.report(
             "delete_emptied",
@@ -71,25 +79,12 @@ class DeleteEmptiedTest {
                 "gone" to gone,
             ),
         )
+        Device.removeShared(name)
         assertEquals("the two descriptors disagree on the file number", heldInode, uriInode)
         assertEquals(Deletion.NotTheArchive, notEmpty)
         assertEquals(Deletion.NotTheArchive, otherNumber)
-        assertTrue("a file that was not empty was deleted", stillThere)
-        assertTrue("the emptied file was not deleted: $emptied", emptied is Deletion.Deleted)
-        assertTrue("the emptied file is still there", gone)
-        file.delete()
-    }
-
-    /** The MediaStore URI of [file], once the scanner has it. */
-    private fun scan(file: File): Uri {
-        val done = CountDownLatch(1)
-        var found: Uri? = null
-        MediaScannerConnection.scanFile(Device.app, arrayOf(file.path), null) { _, uri ->
-            found = uri
-            done.countDown()
-        }
-        check(done.await(30, TimeUnit.SECONDS)) { "the media scanner did not answer" }
-        assertNotNull("the media scanner gave no URI", found)
-        return found!!
+        assertTrue("a document that was not empty was deleted", stillThere)
+        assertTrue("the emptied document was not deleted: $emptied", emptied is Deletion.Deleted)
+        assertTrue("the emptied document is still there", gone)
     }
 }
