@@ -237,18 +237,24 @@ libzstd keeps all of this in an opaque `ZSTD_DCtx` with no way to save or restor
 
 ## Formats not supported yet
 
-HatchZip recognises a format by its signature, not by its file name. A file with no signature it knows is read as a ZIP, so these formats are refused with the ZIP reader's message. Checked with `hatchzip check` 0.1.14 on macOS 27.0, on samples made with `hdiutil` and `lz4` 1.11.1; `check` exits with status 1 and prints:
+HatchZip recognises these formats by their signature and refuses them before anything is touched, naming a tool that extracts them. `hatchzip check` and `hatchzip extract` exit with status 1. The signatures it looks for:
+
+| Format | Signature HatchZip looks for | A tool that extracts it |
+|---|---|---|
+| `.dmg` | A UDIF `koly` block, version 4, in the last 512 bytes | 7-Zip (`7zz x`, checked with 7-Zip 26.05), or `hdiutil attach` on macOS |
+| `.iso` | `CD001` at byte 0x8001, 0x8801 or 0x9001 (an ISO 9660 volume descriptor) | 7-Zip (`7zz x`, checked with 7-Zip 26.05) |
+| `.cab` | `MSCF` followed by four zero bytes at the start | 7-Zip lists Cab among the formats it reads (`7zz i`); not checked on a sample |
+| `.lz4` (a plain file, or `.tar.lz4`) | The LZ4 frame magic `04 22 4D 18` at the start | `lz4 -d`, then HatchZip on the `.tar` if it holds one |
+
+Checked with `hatchzip check` built from main on macOS 27.0, on an image made with `hdiutil create -format UDZO`, one made with `hdiutil makehybrid -iso -joliet`, and a file compressed with `lz4` 1.11.1. No sample `.cab` was checked, as no tool that writes one was installed; the tests use a crafted header. The messages:
 
 ```text
-error: this is not a ZIP archive HatchZip can read: invalid Zip archive: Could not find EOCD
+error: game.dmg is a disk image (.dmg), which HatchZip doesn't extract yet. 7-Zip can extract it, and on macOS hdiutil attach opens it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: game.iso is a disk image (.iso), which HatchZip doesn't extract yet. 7-Zip can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
+error: notes.lz4 is LZ4-compressed (.lz4), which HatchZip doesn't extract yet. Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 ```
 
-| Format | What HatchZip does | A tool that extracts it |
-|---|---|---|
-| `.dmg` | Refused with the message above (image made with `hdiutil create -format UDZO`). Research on support is in [Disk images (.dmg)](dmg.md). | 7-Zip (`7zz x`, checked with 7-Zip 26.05), or `hdiutil attach` on macOS. |
-| `.iso` | Refused with the message above (image made with `hdiutil makehybrid -iso -joliet`). | 7-Zip (`7zz x`, checked with 7-Zip 26.05). |
-| `.cab` | Not checked: no tool that writes a cabinet file was installed. | 7-Zip lists Cab among the formats it reads (`7zz i`); not checked on a sample. |
-| `.lz4` (a plain file, not `.tar.lz4`) | Refused with the message above. | `lz4 -d`. |
+A `.cab` gets the `.iso` message with "is a cabinet file (.cab)" in place of "is a disk image (.iso)". A file that also ends with a ZIP end record whose comment runs to the end of the file, such as an ISO with a ZIP appended, is still read as a ZIP, as before. A file with none of these signatures still gets the ZIP reader's message, `this is not a ZIP archive HatchZip can read`. Research on `.dmg` support is in [Disk images (.dmg)](dmg.md).
 
 ## Dependency licenses
 
