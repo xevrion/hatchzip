@@ -553,3 +553,86 @@ fn salvage_takes_no_flag_that_would_change_or_select_entries() {
         assert_eq!(o.status.code(), Some(2), "{other:?}\n{}", text(&o));
     }
 }
+
+#[test]
+fn a_second_salvage_into_the_same_folder_finds_its_files_there() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (spans, cd) = layout(&full);
+    let cut = &full[..(cd - 10) as usize];
+    let (first, out) = run(tmp.path(), "cut.zip", cut);
+    assert_eq!(first.status.code(), Some(INCOMPLETE), "{}", text(&first));
+    let list = fs::read_to_string(out.join(LIST)).unwrap();
+    let files = files_in(&out);
+
+    let (again, _) = run(tmp.path(), "cut.zip", cut);
+    assert_eq!(again.status.code(), Some(INCOMPLETE), "{}", text(&again));
+    let t = text(&again);
+    let whole = expected(
+        &entries,
+        &spans.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+    );
+    let salvaged = whole.keys().filter(|k| files.contains_key(*k)).count();
+    assert!(salvaged >= 3, "{files:?}");
+    assert!(
+        t.contains(&format!(
+            "{salvaged} files were already there from an earlier salvage"
+        )),
+        "{t}"
+    );
+    assert!(t.contains("Salvaged 0 files"), "{t}");
+    assert!(!t.contains("already at its path"), "{t}");
+    // The same entries are lost, so the same list stands: no second one.
+    assert_eq!(fs::read_to_string(out.join(LIST)).unwrap(), list);
+    assert!(!out.join("hatchzip-damaged-entries-2.txt").exists(), "{t}");
+    assert_eq!(files_in(&out), files);
+}
+
+#[test]
+fn a_different_file_of_the_same_name_is_still_never_replaced() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let out = tmp.path().join("full.zip-out");
+    fs::create_dir_all(&out).unwrap();
+    // The same size as four.txt, other bytes.
+    fs::write(out.join("four.txt"), b"FOUR").unwrap();
+    let (o, out) = run(tmp.path(), "full.zip", &full);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(fs::read(out.join("four.txt")).unwrap(), b"FOUR");
+    assert!(text(&o).contains("four.txt (at byte"), "{}", text(&o));
+    assert!(text(&o).contains("already at its path"), "{}", text(&o));
+}
+
+#[test]
+fn a_part_file_left_behind_is_named_and_kept() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let out = tmp.path().join("full.zip-out");
+    fs::create_dir_all(out.join("a")).unwrap();
+    // What a salvage killed while writing a/two.txt leaves.
+    let part = out.join("a/two.txt.hatchzip-part");
+    fs::write(&part, b"two two ").unwrap();
+    let archive = write(tmp.path(), "full.zip", &full);
+    let o = salvage(&archive, &out);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    let t = text(&o);
+    assert!(
+        t.contains("a/two.txt (at byte")
+            && t.contains("a part file left by an interrupted salvage is at")
+            && t.contains("two.txt.hatchzip-part: delete it and run again"),
+        "{t}"
+    );
+    assert!(!t.contains("already at its path"), "{t}");
+    assert_eq!(fs::read(&part).unwrap(), b"two two ");
+    assert!(!out.join("a/two.txt").exists());
+    assert_eq!(fs::read(out.join("three.bin")).unwrap(), entries[3].data);
+
+    // Once it is deleted, the next run salvages the entry.
+    fs::remove_file(&part).unwrap();
+    let o = salvage(&archive, &out);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(fs::read(out.join("a/two.txt")).unwrap(), entries[1].data);
+}

@@ -2241,6 +2241,12 @@ fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<
         count(done.folders, "folder", "folders"),
         shown_path(&done.output)
     );
+    if done.already > 0 {
+        say!(
+            "{} already there from an earlier salvage, with the same size and CRC-32.",
+            count(done.already, "file was", "files were")
+        );
+    }
     if !done.lost.is_empty() {
         eprintln!(
             "{ERROR}{} could not be salvaged:{ERROR:#}",
