@@ -502,3 +502,49 @@ fn keep_hard_links_is_refused_with_keep_source() {
         fs::hard_link(src.join("one.txt"), src.join("twin.txt")).unwrap();
     });
 }
+
+/// `-o` naming a folder puts `<folder name>.zip` inside it; a name that is
+/// not a ZIP's, or a folder that is not there, is refused before anything is
+/// written.
+#[test]
+fn the_output_given_with_o_is_checked() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    assert_ok(&pack(&[s(&src), "-o", s(&out)], &[]));
+    assert!(out.join("site.zip").is_file());
+
+    let with_slash = format!("{}{}", s(&out), std::path::MAIN_SEPARATOR);
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "-o", &with_slash],
+        &[],
+        "already exists",
+    );
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "-o", s(&tmp.path().join("out.7z"))],
+        &[],
+        "pack writes a ZIP archive; name it out.zip",
+    );
+    let missing = format!(
+        "{}{}",
+        s(&tmp.path().join("site2")),
+        std::path::MAIN_SEPARATOR
+    );
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "-o", &missing],
+        &[],
+        "does not exist. Create it first",
+    );
+    let nodir = tmp.path().join("nodir").join("x.zip");
+    let before = listing(tmp.path());
+    let run = pack(&[s(&src), "-o", s(&nodir)], &[]);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(err.contains("does not exist. Create it first"), "{err}");
+    assert!(!err.contains("os error"), "{err}");
+    assert_eq!(listing(tmp.path()), before);
+}

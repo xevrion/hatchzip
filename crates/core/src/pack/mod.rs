@@ -280,23 +280,77 @@ fn archive_path(archive: &Path, source: &Path) -> Result<PathBuf> {
 }
 
 /// The archive's path with its folder canonical, refused when it is inside
-/// the folder being packed.
+/// the folder being packed or not named as a ZIP. An existing folder, or a
+/// path ending in a separator, means the archive goes inside it under the
+/// source folder's name.
 fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
-    let given = std::path::absolute(archive)
-        .with_context(|| format!("resolving {}", platform::shown_path(archive)))?;
-    let (Some(name), Some(folder)) = (given.file_name(), given.parent()) else {
-        bail!(
-            "{} is not a file name for the archive",
-            platform::shown_path(archive)
-        );
+    // Without its trailing separator, which makes a file's metadata fail as
+    // "not a directory" instead of saying it is a file.
+    let given: PathBuf = std::path::absolute(archive)
+        .with_context(|| format!("resolving {}", platform::shown_path(archive)))?
+        .components()
+        .collect();
+    let ends_in_separator = archive
+        .as_os_str()
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|&b| std::path::is_separator(b as char));
+    let (name, folder) = match fs::metadata(&given) {
+        Ok(m) if m.is_dir() => {
+            let Some(name) = source.file_name() else {
+                bail!(
+                    "{} is not a file name for the archive",
+                    platform::shown_path(archive)
+                );
+            };
+            let mut name = name.to_os_string();
+            name.push(".zip");
+            (name, given.as_path())
+        }
+        Ok(_) if ends_in_separator => bail!(
+            "{} is a file, not a folder. Give a folder for the archive to go in, or a name \
+             ending in .zip. Nothing was written",
+            platform::shown_path(&given)
+        ),
+        Err(e) if ends_in_separator && e.kind() == io::ErrorKind::NotFound => {
+            bail!(missing_folder(&given))
+        }
+        _ => {
+            let (Some(name), Some(folder)) = (given.file_name(), given.parent()) else {
+                bail!(
+                    "{} is not a file name for the archive",
+                    platform::shown_path(archive)
+                );
+            };
+            (name.to_os_string(), folder)
+        }
     };
-    let folder = fs::canonicalize(folder).with_context(|| {
-        format!(
-            "the folder for the archive, {}, does not exist",
-            platform::shown_path(folder)
-        )
-    })?;
-    let archive = folder.join(name);
+    let folder = match fs::canonicalize(folder) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(missing_folder(folder)),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "reading the folder for the archive, {}",
+                    platform::shown_path(folder)
+                )
+            });
+        }
+    };
+    let archive = folder.join(&name);
+    let as_named = Path::new(&name);
+    // A pack that removes its sources, started before names were checked,
+    // has files only in that archive: it must still resume or restore.
+    if !as_named
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        && !removing_into(&archive)
+    {
+        bail!(
+            "pack writes a ZIP archive; name it {}.zip. Nothing was written",
+            as_named.file_stem().unwrap_or(&name).to_string_lossy()
+        );
+    }
     if folder.ancestors().any(|a| fsutil::same_path(a, source)) {
         bail!(
             "{} is inside the folder being packed. Put the archive somewhere else, such as next \
@@ -305,6 +359,26 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
         );
     }
     Ok(archive)
+}
+
+/// Whether a pack that removes its sources left its journal or its
+/// unfinished archive next to `archive`.
+fn removing_into(archive: &Path) -> bool {
+    [remove::JOURNAL_SUFFIX, remove::WORK_SUFFIX]
+        .iter()
+        .any(|suffix| {
+            let mut p = archive.as_os_str().to_owned();
+            p.push(suffix);
+            fs::symlink_metadata(PathBuf::from(p)).is_ok()
+        })
+}
+
+fn missing_folder(folder: &Path) -> String {
+    format!(
+        "the folder for the archive, {}, does not exist. Create it first, or choose a folder \
+         that exists. Nothing was written",
+        platform::shown_path(folder)
+    )
 }
 
 struct Walk {
@@ -1024,6 +1098,136 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(!msg.contains(r"\\?\"), "{msg}");
         assert!(msg.contains(&platform::shown_path(&gone)), "{msg}");
+    }
+
+    /// A temporary place with a folder `site` to pack, canonical.
+    fn place() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let source = root.join("site");
+        fs::create_dir(&source).unwrap();
+        (tmp, root, source)
+    }
+
+    fn with_separator(p: &Path) -> PathBuf {
+        let mut s = p.as_os_str().to_owned();
+        s.push(std::path::MAIN_SEPARATOR_STR);
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn an_existing_folder_takes_the_archive_under_the_source_name() {
+        let (_tmp, root, source) = place();
+        let out = root.join("out");
+        fs::create_dir(&out).unwrap();
+        let want = out.join("site.zip");
+        assert_eq!(archive_path(&out, &source).unwrap(), want);
+        assert_eq!(archive_path(&with_separator(&out), &source).unwrap(), want);
+        fs::write(&want, b"").unwrap();
+        let err = format!("{:#}", archive_path(&out, &source).unwrap_err());
+        assert!(err.contains("already exists"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_folder_given_with_a_separator_is_refused() {
+        let (_tmp, root, source) = place();
+        let missing = root.join("site2");
+        let err = format!(
+            "{:#}",
+            archive_path(&with_separator(&missing), &source).unwrap_err()
+        );
+        assert!(err.contains("does not exist. Create it first"), "{err}");
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn a_file_given_with_a_separator_is_refused() {
+        let (_tmp, root, source) = place();
+        let file = root.join("note");
+        fs::write(&file, b"x").unwrap();
+        let err = format!(
+            "{:#}",
+            archive_path(&with_separator(&file), &source).unwrap_err()
+        );
+        assert!(err.contains("is a file, not a folder"), "{err}");
+    }
+
+    #[test]
+    fn only_zip_names_are_taken() {
+        let (_tmp, root, source) = place();
+        for (name, stem) in [("out.7z", "out"), ("out.tar.gz", "out.tar"), ("out", "out")] {
+            let err = format!("{:#}", archive_path(&root.join(name), &source).unwrap_err());
+            assert!(
+                err.contains(&format!("pack writes a ZIP archive; name it {stem}.zip")),
+                "{name}: {err}"
+            );
+            assert!(!root.join(name).exists());
+        }
+        for name in ["out.zip", "OUT.ZIP", "out.Zip"] {
+            assert_eq!(
+                archive_path(&root.join(name), &source).unwrap(),
+                root.join(name)
+            );
+        }
+    }
+
+    /// A pack that removes its sources into `out.7z`, started on a build
+    /// that took any name, has files only in that archive. Its journal or
+    /// unfinished archive lets the name through, so the resume or restore
+    /// is reached.
+    #[test]
+    fn a_pack_that_removes_its_sources_under_another_name_still_resumes() {
+        for suffix in [remove::JOURNAL_SUFFIX, remove::WORK_SUFFIX] {
+            let (_tmp, root, source) = place();
+            fs::write(source.join("a.txt"), b"a").unwrap();
+            let archive = root.join("out.7z");
+            let mut left = archive.as_os_str().to_owned();
+            left.push(suffix);
+            fs::write(PathBuf::from(left), b"left by an interrupted run").unwrap();
+            assert_eq!(archive_place(&archive, &source).unwrap(), archive);
+            let opts = remove::Options {
+                method: Method::Store,
+                keep_free: 0,
+                keep_hard_links: false,
+                drop_metadata: false,
+                allow_sparse: false,
+            };
+            // The planted file is not a journal this computer recorded, so
+            // the plan is refused for that, not for the name.
+            let err = match remove::plan(&source, &archive, &opts) {
+                Ok(_) => String::new(),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(
+                !err.contains("pack writes a ZIP archive"),
+                "{suffix}: {err}"
+            );
+            // A pack that keeps its sources is told about the unfinished one.
+            let err = match plan(&source, &archive, Method::Store) {
+                Ok(_) => panic!("{suffix}: planned over an unfinished pack"),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(err.contains("is not complete"), "{suffix}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_missing_parent_folder_says_to_create_it() {
+        let (_tmp, root, source) = place();
+        let err = format!(
+            "{:#}",
+            archive_path(&root.join("nodir").join("x.zip"), &source).unwrap_err()
+        );
+        assert!(err.contains("does not exist. Create it first"), "{err}");
+        assert!(!err.contains("os error"), "{err}");
+        assert_eq!(err.matches("does not exist").count(), 1, "{err}");
+    }
+
+    #[test]
+    fn the_source_folder_as_output_is_refused_as_inside_it() {
+        let (_tmp, _root, source) = place();
+        let err = format!("{:#}", archive_path(&source, &source).unwrap_err());
+        assert!(err.contains("inside the folder being packed"), "{err}");
     }
 
     #[test]
