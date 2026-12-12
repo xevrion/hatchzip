@@ -1419,8 +1419,10 @@ mod tests {
         let elsewhere = dir.path().join("elsewhere");
         fs::create_dir_all(&out).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
-        if platform::create_symlink(&out.join("a"), &elsewhere).is_err() {
-            // Windows without the symlink privilege; nothing to test.
+        // Not `create_symlink`: on Windows that writes a text file in place
+        // of the link.
+        if platform::link_folder(&out.join("a"), &elsewhere).is_err() {
+            eprintln!("skipped: this system won't make a folder link here");
             return;
         }
         for name in ["a/f.txt", "a/b/f.txt"] {
