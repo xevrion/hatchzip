@@ -130,6 +130,18 @@ pub fn open(
         };
         format!("this 7z archive cannot be read: {}{untouched}", describe(e))
     };
+    let cut_short = || {
+        let (untouched, next) = if resuming.is_none() {
+            (". Nothing was modified", "; download")
+        } else {
+            ("", ". Download")
+        };
+        format!(
+            "this 7z archive cannot be read: it was cut short, like a download that stopped \
+             early or a split set missing its later parts{untouched}{next} it again, or put \
+             every part of the set next to it"
+        )
+    };
     let archive = Archive::read(&mut reader, &password).map_err(|e| match e {
         Error::PasswordRequired => anyhow::Error::new(PasswordNeeded),
         // The header the start header points at lies past the end of the
@@ -137,7 +149,7 @@ pub fn open(
         // Matched by sevenz-rust2's own words; should they change, this is
         // read as damage instead, and the app asks for no part.
         Error::Other(ref m) if m == NEXT_HEADER_OUT_OF_RANGE => {
-            anyhow::Error::new(super::CutShort(unreadable(&e)))
+            anyhow::Error::new(super::CutShort(cut_short()))
         }
         Error::BadSignature(_) | Error::UnsupportedVersion { .. } => anyhow!(unreadable(&e)),
         // sevenz-rust2 0.24.2 refuses a block with no packed stream while
@@ -1961,13 +1973,19 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_archive_says_it_is_cut_off() {
+    fn a_truncated_archive_says_it_was_cut_short_and_what_to_do() {
         let whole = fixture("dense");
         let e = refusal(&whole[..whole.len() / 2]);
         assert!(super::super::reads_cut_short(&e), "{e:#}");
         let e = format!("{e:#}");
-        assert!(e.contains("cut off"), "{e}");
-        assert!(e.contains("Nothing was modified"), "{e}");
+        assert!(
+            e.contains(
+                "it was cut short, like a download that stopped early or a split set missing \
+                 its later parts. Nothing was modified; download it again, or put every part \
+                 of the set next to it"
+            ),
+            "{e}"
+        );
         assert_plain(&e);
     }
 
