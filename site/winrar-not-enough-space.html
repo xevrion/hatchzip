@@ -72,7 +72,7 @@
 </header>
 <main id="main" tabindex="-1">
 <p class="answer">When WinRAR says there is not enough space on the disk and the drive you extract to has room, the full drive is usually another one. Dragging files out of the WinRAR window, or opening a file from inside an archive, unpacks it to the Windows temporary folder first, normally on C:. A FAT32 USB drive cannot hold a file of 4 GiB or more. Both depend on how you extract and how large each file is, which is why the error can seem random. Use Extract To, and check the drive's file system.</p>
-<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-08">2026-12-08</time>.</p>
+<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-12">2026-12-12</time>.</p>
 
 <section aria-labelledby="messages">
 <h2 id="messages">What do "Not enough disk space" and "There is not enough space on the disk" mean?</h2>
@@ -122,7 +122,7 @@
 <li>FAT32. HatchZip cannot write a file of 4 GiB or more to a FAT32 drive either. Format the drive as exFAT or NTFS.</li>
 <li>A disk quota that leaves your account less space than the files need.</li>
 <li>A solid RAR. It decodes from front to back in one pass, so HatchZip extracts it only while keeping the archive, which needs as much space as WinRAR does.</li>
-<li>RAR archives with encrypted file names or links. HatchZip refuses them before changing anything.</li>
+<li>RAR archives with hard links, junctions, file references, Windows links to an absolute path, or RAR 4 links that are encrypted or split across volumes. HatchZip refuses them before changing anything. Symbolic links are extracted, and so are archives with encrypted file names, with the password.</li>
 <li>Keeping the archive. In-place extraction uses it up.</li>
 </ul>
 </section>
