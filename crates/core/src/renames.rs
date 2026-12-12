@@ -1,6 +1,6 @@
 //! Entries extracted under another name, where the output's system refuses
-//! the archive's own: on Android, a name with `: ? * " | \`, one ending in a
-//! dot, or one too long (`platform::safe_name`). Other systems rename
+//! the archive's own: on Android, a name with `: ? * " | \ < >` or a control
+//! character, one ending in a dot, or one too long (`platform::safe_name`). Other systems rename
 //! nothing and refuse such names before the archive is touched, as before.
 //!
 //! The names are chosen once, from every entry of the whole archive, when an

@@ -22,6 +22,7 @@ Everything below rests on the storage probe in `android/probe` ([#222](https://g
 | `st_ino` across a reboot | Stayed the same | Stayed the same | The inode is one part of the identity, never all of it. |
 | Hard links and symbolic links on shared storage | Refused (`EACCES`) | Refused | Archives holding links are refused up front. |
 | Names with `: ? * " \| \` | Refused (`EPERM`) | Refused | Refused up front. |
+| Names with `< >`, a tab or another control character | Refused (`EPERM`) | | Refused up front. |
 | A name ending in a dot | | Created, then neither listed as written nor deletable by name | Refused up front. |
 | `Download` folder and case | | Case-insensitive (`a.txt` and `A.TXT` are one file) | Shared storage is treated as case-insensitive. |
 | Persisted SAF grants | 600 taken, 512 kept, the oldest dropped silently | 512 kept | Each grant is released when its run ends. |
@@ -203,9 +204,9 @@ Shared storage answers `ENOSYS` to `flock`, so `platform::open_exclusive` falls 
 
 ## Names and case
 
-Shared storage refuses some names other systems take (`unix::android_name_problem`): a name containing `: ? * " | \`, one ending in a dot, and one longer than 255 bytes minus the `.hatchzip-part` suffix. An entry with such a name, or inside a folder with one, is extracted under a name shared storage takes (`platform::safe_name`, `renames.rs`):
+Shared storage refuses some names other systems take (`unix::android_name_problem`): a name containing `: ? * " | \ < >` or a control character, one ending in a dot, and one longer than 255 bytes minus the `.hatchzip-part` suffix. An entry with such a name, or inside a folder with one, is extracted under a name shared storage takes (`platform::safe_name`, `renames.rs`):
 
-- each refused character becomes its full-width form (`： ？ ＊ ＂ ｜ ＼`), which reads the same and keeps `a:b` and `a?b` apart, where `_` would merge them;
+- each refused character becomes its full-width form (`： ？ ＊ ＂ ｜ ＼ ＜ ＞`), and a control character its Control Picture (a tab becomes `␉`), which reads the same and keeps `a:b` and `a?b` apart, where `_` would merge them;
 - trailing dots are dropped;
 - a name still too long is cut on a character boundary, keeping its extension;
 - a new name that matches another name in the same folder, ignoring case, is numbered `name (2).ext`, `name (3).ext` and on. Names that need no change keep theirs.
