@@ -134,17 +134,12 @@ private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
 private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
 
 /**
- * Why [displayName] is named like a split ZIP segment that no tool writes
- * (`.z00`, `.z001`), or null. Split ZIP segments are `.z01`, `.z02`, ...,
+ * Whether [displayName] is named like a split ZIP segment that no tool
+ * writes (`.z00`, `.z001`). Split ZIP segments are `.z01`, `.z02`, ...,
  * then `.z100` with no padding, and the set ends with its `.zip`.
  */
-fun splitNameProblem(displayName: String): String? =
-    if (BAD_ZIP_SEGMENT.matches(displayName) && !ZIP_SEGMENT.matches(displayName)) {
-        "$displayName is not named like a part of a split ZIP, whose parts are .z01, .z02 and so on, " +
-            "ending with a .zip. Rename the parts that way and pick one again. Nothing was modified."
-    } else {
-        null
-    }
+fun isMisnamedSplitZipPart(displayName: String): Boolean =
+    BAD_ZIP_SEGMENT.matches(displayName) && !ZIP_SEGMENT.matches(displayName)
 
 private val BAD_ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ]0\d*""")
 

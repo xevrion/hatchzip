@@ -96,7 +96,7 @@ class RunController(
                 when (val d = withContext(io) { deleteEmptied(part.uri, part.inode) }) {
                     is Deletion.Deleted -> d.path?.let { withContext(io) { scan(listOf(it)) } }
                     Deletion.NotTheArchive, Deletion.Failed ->
-                        say(run, "A part of ${run.displayName} is empty now but could not be deleted. Delete it yourself.")
+                        say(run, Message.Text(R.string.run_part_not_deleted, listOf(run.displayName)))
                 }
             }
             _state.update { current ->

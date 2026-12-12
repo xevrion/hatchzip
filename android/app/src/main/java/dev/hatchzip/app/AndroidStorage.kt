@@ -118,7 +118,7 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             try {
                 resolver.takePersistableUriPermission(tree, GRANT_READ_WRITE)
             } catch (e: SecurityException) {
-                throw IllegalStateException("This app can't change files in that folder. Copy the archive to this phone first.", e)
+                throw OpenFailed(R.string.open_read_only, e)
             }
         }
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
@@ -137,7 +137,7 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             }
         } catch (e: Exception) {
             if (taken != 0) grants.release(treeUri, taken)
-            throw IllegalStateException("The folder could not be read.", e)
+            throw OpenFailed(R.string.open_failed, e)
         }
         return Folder(files, taken)
     }
@@ -157,13 +157,13 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
                 } catch (e: FileNotFoundException) {
                     null
                 } catch (e: Exception) {
-                    throw IllegalStateException("$name could not be opened.", e)
+                    throw OpenFailed(R.string.open_failed, IllegalStateException("$name could not be opened.", e))
                 }
                 pfd?.detachFd()?.also { opened += it } ?: -1
             }
             val (firstName, firstUri) = parts.first()
             if (fds.first() < 0 || firstUri == null) {
-                throw IllegalStateException("$firstName is missing. Put every volume in one folder and try again. Nothing was modified.")
+                throw OpenFailed(R.string.open_failed, IllegalStateException("$firstName is missing."))
             }
             val later = parts.drop(1).zip(fds.drop(1)) { (name, uri), fd -> SetPart(fd, uri ?: "", name) }
             return PickedArchive(

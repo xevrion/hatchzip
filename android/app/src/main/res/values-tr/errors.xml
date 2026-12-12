@@ -32,4 +32,7 @@
     <string name="forget_text">Yerinde çıkarılıyordu, bu yüzden bir kısmı zaten gitti ve bırakıldığı hâliyle bulunamıyor. Çıkarmayı unutmak geri alınamaz: arşivden kalanlar artık kurtarılamaz. Zaten çıkarılmış dosyalar Download/HatchZip içinde kalır. Arşivi taşıdıysanız bunun yerine geri koyun ve ardından geri yükleyin.</string>
     <string name="action_forget">Unut</string>
     <string name="action_keep">Tut</string>
+    <string name="run_part_not_deleted">%1$s arşivinin bir parçası artık boş ama silinemedi. Kendiniz silin.</string>
+    <string name="split_bad_zip_name">Bu dosya, parçaları .z01, .z02 diye giden ve bir .zip ile biten bölünmüş bir ZIP parçası gibi adlandırılmamış. Parçaları bu şekilde yeniden adlandırıp birini tekrar seçin. Hiçbir şey değiştirilmedi.</string>
+    <string name="split_move_parts">Android, uygulamaların %1$s dosyasının bulunduğu klasörü açmasına izin vermiyor. Arşivin tüm parçalarını Download içinde kendine ait bir klasöre, örneğin Download/%2$s klasörüne taşıyın ve bir parçayı oradan seçin. Hiçbir şey değiştirilmedi.</string>
 </resources>

@@ -13,7 +13,7 @@ import dev.hatchzip.app.OutputFolder
 import dev.hatchzip.app.folderThePickerRefuses
 import dev.hatchzip.app.isSplitSetPart
 import dev.hatchzip.app.releaseUnlessARunHolds
-import dev.hatchzip.app.splitNameProblem
+import dev.hatchzip.app.isMisnamedSplitZipPart
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
@@ -54,15 +54,12 @@ data class HomeState(
 )
 
 /**
- * What to do when a split set's folder is one the folder picker can't
- * grant ([refused], as [folderThePickerRefuses] names it).
+ * What to do when the volume [name] of a split set is in a folder the
+ * folder picker can't grant ([folderThePickerRefuses]): move the parts
+ * into a folder named after the archive.
  */
-internal fun movePartsMessage(name: String, refused: String): String {
-    val folder = OutputFolder.folderName(name.substringBeforeLast('.'))
-    return "Android does not let apps open $refused as a folder, and $name is one part of an archive " +
-        "that needs its folder. Move every part into a folder of its own inside Download, such as " +
-        "Download/$folder, and pick a part from there. Nothing was modified."
-}
+internal fun movePartsMessage(name: String): Message.Text =
+    Message.Text(R.string.split_move_parts, listOf(name, OutputFolder.folderName(name.substringBeforeLast('.'))))
 
 /** The picked volume [name] at [uri], where the folder picker starts. */
 data class FolderAsk(val name: String, val uri: String)
@@ -148,18 +145,18 @@ class HomeViewModel(
         openWith {
             if (set != null) return@openWith openFromFolder(set.treeUri!!, set.displayName, set.partNames, continuing = true)
             val picked = documents.open(uri, takeGrant, continuing)
-            if (!continuing) {
-                splitNameProblem(picked.displayName)?.let {
-                    documents.discard(picked)
-                    throw IllegalStateException(it)
-                }
+            if (!continuing && isMisnamedSplitZipPart(picked.displayName)) {
+                documents.discard(picked)
+                throw OpenFailed(R.string.split_bad_zip_name)
             }
             if (continuing || !isSplitSetPart(picked.displayName)) return@openWith picked
             // The volumes are opened through one grant on their folder, so
             // this one's own grant goes back at once.
             documents.discard(picked)
-            val refused = if (treeRootsRefused) folderThePickerRefuses(picked.sharedPath) else null
-            if (refused != null) throw IllegalStateException(movePartsMessage(picked.displayName, refused))
+            if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath) != null) {
+                _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
+                return@deliver null
+            }
             _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
             null
         }
@@ -178,22 +175,23 @@ class HomeViewModel(
 
     /**
      * Finds the volumes of [name]'s set in the folder [treeUri] names, or
-     * takes [names] when a run recorded them, and opens them. Throws with a
-     * message the person can act on when they are not a set the engine can
-     * open, and gives back the folder grant it took.
+     * takes [names] when a run recorded them, and opens them. Null, with a
+     * message the person can act on, when they are not a set the engine
+     * can open; the folder grant it took is given back then.
      */
-    private fun openFromFolder(treeUri: String, name: String, names: List<String>?, continuing: Boolean): PickedArchive {
+    private fun openFromFolder(treeUri: String, name: String, names: List<String>?, continuing: Boolean): PickedArchive? {
         val folder = documents.listFolder(treeUri, takeGrant = !continuing)
-        val volumes = names ?: when (val r = engine.volumeNames(name, folder.files.keys.toList())) {
-            is EngineResult.Ok -> r.value
-            is EngineResult.Err -> {
-                if (folder.grantModesTaken != 0) grants.release(treeUri, folder.grantModesTaken)
-                throw IllegalStateException(r.error.message)
-            }
-        }
+        val found = names?.let { EngineResult.Ok(it) } ?: engine.volumeNames(name, folder.files.keys.toList())
+        val volumes = (found as? EngineResult.Ok)?.value
         if (volumes == null) {
             if (folder.grantModesTaken != 0) grants.release(treeUri, folder.grantModesTaken)
-            throw IllegalStateException("$name is not in that folder. Choose the folder that holds every part of the archive.")
+            val message = when (found) {
+                is EngineResult.Err -> Message.Failed(found.error)
+                // The part picked is not in the folder chosen.
+                is EngineResult.Ok -> Message.Text(R.string.error_missing_part, listOf(name))
+            }
+            _state.update { it.copy(message = message) }
+            return null
         }
         return documents.openSet(treeUri, volumes.map { it to folder.files[it] }, folder.grantModesTaken, continuing)
     }

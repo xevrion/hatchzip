@@ -536,9 +536,9 @@ class ViewModelTest {
             assertFalse(name, isSplitSetPart(name))
         }
         // Named like a split ZIP part no tool writes: said precisely.
-        assertTrue(splitNameProblem("game.z001").orEmpty().contains(".z01, .z02"))
-        assertNull(splitNameProblem("game.z01"))
-        assertNull(splitNameProblem("game.z100"))
+        assertTrue(isMisnamedSplitZipPart("game.z001"))
+        assertFalse(isMisnamedSplitZipPart("game.z01"))
+        assertFalse(isMisnamedSplitZipPart("game.z100"))
 
         val grants = TestGrants()
         val documents = TestDocumentOpener(grants, descriptors)
@@ -587,9 +587,7 @@ class ViewModelTest {
         // is told where to move the parts, and nothing is held.
         assertNull(home.state.value.askFolder)
         assertEquals(
-            "Android does not let apps open Download as a folder, and game.7z.001 is one part of an archive " +
-                "that needs its folder. Move every part into a folder of its own inside Download, such as " +
-                "Download/game, and pick a part from there. Nothing was modified.",
+            Message.Text(R.string.split_move_parts, listOf("game.7z.001", "game")),
             home.state.value.message,
         )
         assertTrue(grants.held.isEmpty())
