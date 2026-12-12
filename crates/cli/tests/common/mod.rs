@@ -219,6 +219,16 @@ pub fn extract(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
     hatchzip(&["extract", a, "-o", o, "--keep-free", "0", "--yes"], env)
 }
 
+/// Whether the run was stopped by `std::process::abort`, as the crash knobs
+/// stop it: by a signal on Unix, and on Windows with the status
+/// `__fastfail` gives, STATUS_STACK_BUFFER_OVERRUN.
+pub fn aborted(out: &Output) -> bool {
+    match out.status.code() {
+        None => true,
+        Some(code) => code as u32 == 0xC000_0409,
+    }
+}
+
 pub fn assert_ok(out: &Output) {
     assert!(
         out.status.success(),

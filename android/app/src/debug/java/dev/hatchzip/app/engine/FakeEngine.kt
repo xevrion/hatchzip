@@ -1,5 +1,9 @@
 package dev.hatchzip.app.engine
 
+import java.io.File
+import java.net.URLDecoder
+import java.net.URLEncoder
+
 /**
  * A stand-in for the engine until the JNI bridge exists. It extracts nothing:
  * a run is a byte counter that advances with the clock. Its numbers (speed,
@@ -12,6 +16,12 @@ class FakeEngine(
     private val bytesPerMilli: Long = 40_000,
     /** Archives whose runs fail halfway, to show the failed state. */
     private val failingNames: Set<String> = emptySet(),
+    /**
+     * Where the run records are kept, standing in for the engine's runs/
+     * folder: a run outlives the process, as it will with the real engine.
+     * Null keeps them in memory only.
+     */
+    private val records: File? = null,
 ) : Engine {
     /** What the fake needs from a descriptor; the app passes Android's, tests a map. */
     interface Descriptors {
@@ -41,6 +51,11 @@ class FakeEngine(
     private val runs = linkedMapOf<String, Run>()
     private var nextHandle = 1L
     private var nextRun = 1L
+    private var savedAt: Long? = null
+
+    init {
+        load()
+    }
 
     override fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive> {
         val size = descriptors.size(fd)
@@ -55,28 +70,29 @@ class FakeEngine(
         }
     }
 
-    override fun plan(archive: ArchiveHandle, outputParent: String): EngineResult<SpacePlan> {
+    override fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan> {
         val a = synchronized(lock) { archives[archive.id] } ?: return unknownArchive()
         val done = synchronized(lock) { runFor(a.uri)?.let(::doneOf) } ?: 0L
         val remaining = a.size - done
         return EngineResult.Ok(
             SpacePlan(
-                outputDir = outputDirFor(a, outputParent),
+                outputDir = outputDirFor(a, outputDir),
                 // In place, the run needs room for about one batch plus the reserve.
                 neededBytes = RESERVE + remaining / 8,
-                freeBytes = freeBytes(outputParent),
+                freeBytes = freeBytes(outputDir),
             ),
         )
     }
 
-    override fun start(archive: ArchiveHandle, outputParent: String): EngineResult<RunId> = synchronized(lock) {
+    override fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId> = synchronized(lock) {
         val a = archives[archive.id] ?: return unknownArchive()
-        val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputParent), a.size)
+        val run = runFor(a.uri) ?: Run(RunId("run-${nextRun++}"), a.uri, a.name, outputDirFor(a, outputDir), a.size)
             .also { runs[it.id.id] = it }
         if (run.state == RunState.Running) return err(ErrorKind.Internal, "This run is already going")
         run.state = RunState.Running
         run.error = null
         run.startedAt = clock()
+        save()
         EngineResult.Ok(run.id)
     }
 
@@ -86,6 +102,8 @@ class FakeEngine(
             EngineError(ErrorKind.Internal, "No run ${run.id}"),
         )
         val done = doneOf(r)
+        // What a killed process leaves behind: the run as of the last save.
+        if (savedAt.let { it == null || clock() - it >= SAVE_EVERY_MILLIS }) save()
         val files = filesFor(r.total)
         Progress(
             state = r.state,
@@ -103,8 +121,8 @@ class FakeEngine(
             val r = runs[run.id] ?: return
             // Settle first: a run that already ended stays finished or failed.
             r.base = doneOf(r)
-            if (r.state != RunState.Running) return
-            r.state = RunState.Paused
+            if (r.state == RunState.Running) r.state = RunState.Paused
+            save()
         }
     }
 
@@ -113,6 +131,7 @@ class FakeEngine(
         doneOf(r)
         if (r.state != RunState.Finished) return err(ErrorKind.Internal, "The run has not finished")
         runs.remove(run.id)
+        save()
         EngineResult.Ok(Unit)
     }
 
@@ -126,6 +145,7 @@ class FakeEngine(
         val r = runs[run.id] ?: return err(ErrorKind.Internal, "No run ${run.id}")
         if (r.state == RunState.Running) return err(ErrorKind.Internal, "Pause the run before restoring it")
         runs.remove(run.id)
+        save()
         EngineResult.Ok(Unit)
     }
 
@@ -152,9 +172,36 @@ class FakeEngine(
         return done
     }
 
+    /** Writes every run, replacing the file whole so a kill mid-write leaves the old one. Called under [lock]. */
+    private fun save() {
+        val file = records ?: return
+        savedAt = clock()
+        val text = runs.values.joinToString("") { r ->
+            listOf(r.id.id, r.uri, r.name, r.outputDir, r.total.toString(), doneOf(r).toString(), r.state.name)
+                .joinToString("\t") { URLEncoder.encode(it, "UTF-8") } + "\n"
+        }
+        val tmp = File(file.path + ".tmp")
+        tmp.writeText(text)
+        check(tmp.renameTo(file)) { "Could not save the fake engine's run records" }
+    }
+
+    /** Reads the runs a previous process saved. One that was running when it died is paused where it was saved. */
+    private fun load() {
+        val file = records?.takeIf { it.exists() } ?: return
+        for (line in file.readLines()) {
+            val f = line.split("\t").map { URLDecoder.decode(it, "UTF-8") }
+            if (f.size != 7) continue
+            val r = Run(RunId(f[0]), f[1], f[2], f[3], f[4].toLong())
+            r.base = f[5].toLong()
+            r.state = RunState.valueOf(f[6]).let { if (it == RunState.Running) RunState.Paused else it }
+            runs[r.id.id] = r
+            f[0].removePrefix("run-").toLongOrNull()?.let { nextRun = maxOf(nextRun, it + 1) }
+        }
+    }
+
     private fun runFor(uri: String): Run? = runs.values.firstOrNull { it.uri == uri && it.state != RunState.Finished }
 
-    private fun outputDirFor(a: Archive, parent: String) = runFor(a.uri)?.outputDir ?: "$parent/${stem(a.name)}"
+    private fun outputDirFor(a: Archive, given: String) = runFor(a.uri)?.outputDir ?: given
 
     private fun filesFor(total: Long) = (total / (1 shl 20)).coerceAtLeast(1)
 
@@ -165,15 +212,6 @@ class FakeEngine(
     companion object {
         const val RESERVE = 64L shl 20
 
-        private val SUFFIXES = listOf(
-            ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2",
-            ".zip", ".7z", ".tar",
-        )
-
-        /** The folder name for an archive: its name without the archive suffix. */
-        fun stem(name: String): String {
-            val suffix = SUFFIXES.firstOrNull { name.endsWith(it, ignoreCase = true) && name.length > it.length }
-            return if (suffix == null) name else name.dropLast(suffix.length)
-        }
+        private const val SAVE_EVERY_MILLIS = 1_000L
     }
 }

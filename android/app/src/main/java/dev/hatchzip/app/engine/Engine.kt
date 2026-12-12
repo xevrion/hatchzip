@@ -18,11 +18,18 @@ interface Engine {
      */
     fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive>
 
-    /** The space plan for extracting [archive] into a folder under [outputParent]. */
-    fun plan(archive: ArchiveHandle, outputParent: String): EngineResult<SpacePlan>
+    /**
+     * The space plan for extracting [archive] into [outputDir]. The app
+     * chooses the folder (OutputFolder); the engine checks it, as session
+     * checks a folder the desktop was given.
+     */
+    fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan>
 
-    /** Starts extracting in place on the engine's own thread, or continues an unfinished run. */
-    fun start(archive: ArchiveHandle, outputParent: String): EngineResult<RunId>
+    /**
+     * Starts extracting in place into [outputDir] on the engine's own thread,
+     * or continues an unfinished run, which keeps the folder it started in.
+     */
+    fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */
     fun progress(run: RunId): Progress

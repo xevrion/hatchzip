@@ -12,11 +12,21 @@
 //! - `parallel`: as `deferred`, with the flushes spread over a few threads.
 //! - `parallel_each`: a few threads, each writing and flushing its share of
 //!   the files one by one, as the engine's worker threads would.
+//! - `parallel_each_wide`: the same on more threads (8 by default), as the
+//!   engine's worker threads write a batch of many small files on a phone
+//!   with 8 cores. Against `each`, whether that is slower on FUSE.
 //! - `end`: no flush per file, one `syncfs` at the end. Not durable through
 //!   FUSE; the floor the others are measured against.
 //!
 //! Every mode ends with one flush of the folder. Each mode gets a folder of
 //! its own inside a `run-...` folder that is removed at the end.
+//!
+//! Then one large file (64 MiB by default) is written two ways and flushed
+//! once: `one_serial`, in 1 MiB chunks one after another, as one thread
+//! writes it, and `one_parallel`, the same chunks written at their offsets
+//! (`pwrite`) by a few threads, each taking every Nth chunk. Whether several
+//! threads writing one file are faster than one is what decides if the
+//! engine should split a single large file between writers.
 
 use std::fs::{self, File};
 use std::io::{self, Write as _};
@@ -27,7 +37,20 @@ use crate::dircheck::RUN_PREFIX;
 use crate::{Ctx, platform};
 
 const SUITE: &str = "flush";
-pub const MODES: [&str; 5] = ["each", "deferred", "parallel", "parallel_each", "end"];
+pub const MODES: [&str; 6] = [
+    "each",
+    "deferred",
+    "parallel",
+    "parallel_each",
+    "parallel_each_wide",
+    "end",
+];
+
+/// The ways one large file is written.
+pub const ONE_MODES: [&str; 2] = ["one_serial", "one_parallel"];
+
+/// The chunk one large file is written in.
+const CHUNK: usize = 1 << 20;
 
 pub struct Opts {
     pub small_files: u64,
@@ -35,6 +58,10 @@ pub struct Opts {
     pub large_files: u64,
     pub large_size: usize,
     pub threads: usize,
+    /// Threads for `parallel_each_wide`.
+    pub wide: usize,
+    /// Size of the one large file; 0 leaves it out.
+    pub one_size: u64,
 }
 
 /// One set of files: how many and how big.
@@ -91,7 +118,8 @@ pub fn run(ctx: &mut Ctx, dir: &Path, opts: &Opts) {
     let mut summary = ctx
         .line(SUITE, "summary")
         .ok()
-        .num("threads", opts.threads as u64);
+        .num("threads", opts.threads as u64)
+        .num("wide", opts.wide as u64);
     for load in &loads {
         if !fits(ctx, &work, load) {
             for mode in MODES {
@@ -106,8 +134,30 @@ pub fn run(ctx: &mut Ctx, dir: &Path, opts: &Opts) {
             .num(&format!("{}_files", load.name), load.files)
             .num(&format!("{}_file_size", load.name), load.size as u64);
         for mode in MODES {
-            let rate = one(ctx, &work, load, mode, opts.threads);
+            let threads = match mode {
+                "parallel_each_wide" => opts.wide,
+                _ => opts.threads,
+            };
+            let rate = one(ctx, &work, load, mode, threads);
             summary = summary.float(&format!("{}_{mode}", load.name), rate);
+        }
+    }
+    if opts.one_size > 0 {
+        let load = Load {
+            name: "one",
+            files: 1,
+            size: opts.one_size as usize,
+        };
+        if fits(ctx, &work, &load) {
+            summary = summary.num("one_size", opts.one_size);
+            for mode in ONE_MODES {
+                let rate = one_file(ctx, &work, opts.one_size, mode, opts.threads);
+                summary = summary.float(&format!("{mode}_mb_per_s"), rate);
+            }
+        } else {
+            for mode in ONE_MODES {
+                ctx.emit(ctx.line(SUITE, mode).skipped("too little free space"));
+            }
         }
     }
     ctx.emit(summary);
@@ -209,6 +259,65 @@ fn one(ctx: &mut Ctx, work: &Path, load: &Load, mode: &str, threads: usize) -> f
     rate
 }
 
+/// Writes one file of `size` bytes in `mode` and flushes it once; emits its
+/// line and returns MB per second (0 when it failed).
+fn one_file(ctx: &mut Ctx, work: &Path, size: u64, mode: &str, threads: usize) -> f64 {
+    let path = work.join(format!("{mode}.bin"));
+    let threads = match mode {
+        "one_parallel" => threads.max(1),
+        _ => 1,
+    };
+    let started = Instant::now();
+    let result = write_one(&path, size, threads);
+    let took = started.elapsed();
+    let removed = fs::remove_file(&path);
+    let secs = took.as_secs_f64();
+    let rate = match (&result, secs > 0.0) {
+        (Ok(_), true) => size as f64 / secs / 1e6,
+        _ => 0.0,
+    };
+    let line = match &result {
+        Ok(flush) => ctx
+            .line(SUITE, mode)
+            .ok()
+            .ms("write_ms", took.saturating_sub(*flush))
+            .ms("flush_ms", *flush)
+            .float("mb_per_s", rate),
+        Err(err) => ctx.line(SUITE, mode).fail(err),
+    };
+    ctx.emit(
+        line.str("mode", mode)
+            .num("file_size", size)
+            .num("chunk", CHUNK as u64)
+            .num("threads", threads as u64)
+            .ms("ms", took)
+            .flag("delete_ok", removed.is_ok()),
+    );
+    rate
+}
+
+/// Creates `path` and writes `size` bytes to it in [`CHUNK`]s, chunk `i` by
+/// thread `i % threads` at its own offset, then flushes it and its folder.
+/// Returns how long the flush took.
+fn write_one(path: &Path, size: u64, threads: usize) -> io::Result<Duration> {
+    use std::os::unix::fs::FileExt as _;
+
+    let file = File::create(path)?;
+    let data = vec![0x5au8; CHUNK];
+    let chunks = size.div_ceil(CHUNK as u64);
+    let file = &file;
+    let data = &data;
+    spread(chunks, threads, &|index| {
+        let at = index * CHUNK as u64;
+        let len = (size - at).min(CHUNK as u64) as usize;
+        file.write_all_at(&data[..len], at)
+    })?;
+    let flushing = Instant::now();
+    file.sync_all()?;
+    File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
+    Ok(flushing.elapsed())
+}
+
 fn name(folder: &Path, index: u64) -> PathBuf {
     folder.join(format!("f{index:07}.bin"))
 }
@@ -258,8 +367,8 @@ fn spread(
 fn timed(folder: &Path, files: u64, data: &[u8], mode: &str, threads: usize) -> io::Result<Timing> {
     fs::create_dir(folder)?;
     let started = Instant::now();
-    let flush_each = matches!(mode, "each" | "parallel_each");
-    if mode == "parallel_each" {
+    let flush_each = matches!(mode, "each" | "parallel_each" | "parallel_each_wide");
+    if mode.starts_with("parallel_each") {
         spread(files, threads, &|index| {
             write(&name(folder, index), data, true)
         })?;

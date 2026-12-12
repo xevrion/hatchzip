@@ -264,6 +264,13 @@ pub const SYNC_EACH_FILE: bool = true;
 /// Each file is flushed or staged as it is finished.
 pub const DEFER_FILE_SYNC: bool = false;
 
+/// How many threads write the large files of a unit decoded on one, for
+/// output to `out`, unless the run says; see `crate::writers`. None: no
+/// measured gain here.
+pub fn parallel_writers(_out: &Path) -> Option<usize> {
+    None
+}
+
 /// Whether a file system of this name keeps what fcntl(2) says of
 /// `F_FULLFSYNC`: it "drains the entire queue of the device", so "data that
 /// had been fsync'd on the same device before is guaranteed to be persisted

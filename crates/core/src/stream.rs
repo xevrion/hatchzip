@@ -19,13 +19,23 @@
 //! There is no total size to plan the space with. Each file is checked
 //! against the free space before it is written, with the size its tar header
 //! gives, and the run stops with [`NoSpace`] when one does not fit.
+//!
+//! On Linux, where the file system allows it, a file instead has no name at
+//! all until it is whole: it is created with `O_TMPFILE`, flushed, and linked
+//! into a folder reached without following any link ([`platform::PipeTree`]).
+//! The name never replaces anything, a killed run leaves nothing behind, and
+//! no run removes anything, so two runs into one folder can't harm each
+//! other. Whether a run does this is decided once, before anything is
+//! written; `docs/design/stream-batch-flush.md` has the reasoning.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 
 use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind, tar::describe};
@@ -80,6 +90,32 @@ pub struct Streamed {
     /// Entries whose path was already taken in the output folder, which were
     /// read past and not written.
     pub kept: Vec<PathBuf>,
+    /// Entries under a name HatchZip keeps for its own working files
+    /// (`.hatchzip-pipe-` and 16 hex digits), read past.
+    pub skipped: Vec<PathBuf>,
+    /// Hard links not made, because their target is not a file this run
+    /// wrote, or it changed after it was written.
+    pub not_linked: Vec<PathBuf>,
+    /// Hard links made as a copy of their target, where the volume could not
+    /// link them.
+    pub copied: Vec<PathBuf>,
+    /// Folders this run created whose mode and time were not set, because
+    /// another folder could have been put in their place.
+    pub folders_unset: Vec<PathBuf>,
+}
+
+/// What a run writing files with no name keeps about each file it wrote,
+/// for the hard links that point to it.
+struct Written {
+    sha256: [u8; 32],
+    mode: Option<u32>,
+    mtime: Option<SystemTime>,
+}
+
+/// A run on [`platform::PipeTree`].
+struct Unnamed {
+    tree: platform::PipeTree,
+    written: HashMap<PathBuf, Written>,
 }
 
 /// Reads one tar, compressed or not, from `input` and writes its entries
@@ -96,6 +132,13 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     let packing = sniff(&head)?;
     session::check_destination(out, false)?;
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    // Decided once, before the first entry, whatever the stream holds.
+    let mut unnamed = platform::PipeTree::open(out)
+        .with_context(|| format!("opening {}", out.display()))?
+        .map(|tree| Unnamed {
+            tree,
+            written: HashMap::new(),
+        });
 
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
@@ -116,7 +159,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         packing: Some(packing),
         ..Streamed::default()
     };
-    let read = read_entries(&mut ended, out, keep_free, &mut done);
+    let read = read_entries(&mut ended, out, keep_free, &mut done, &mut unnamed);
     let read = read.and_then(|links_and_folders| {
         // A download cut off between two entries looks like a tar that just
         // ends; only the end marker tells them apart.
@@ -142,6 +185,10 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         Ok(v) => v,
         Err(e) => return Err(stopped(e, &done)),
     };
+    if let Some(unnamed) = &mut unnamed {
+        finish_unnamed(unnamed, &links, &made, out, &mut done).map_err(|e| stopped(e, &done))?;
+        return Ok(done);
+    }
     engine::make_links(&links, out).map_err(|e| stopped(e, &done))?;
     done.links = links.len() as u64;
     folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
@@ -232,6 +279,7 @@ fn read_entries(
     out: &Path,
     keep_free: u64,
     done: &mut Streamed,
+    unnamed: &mut Option<Unnamed>,
 ) -> Result<(Vec<Link>, Vec<folders::Folder>)> {
     let mut links = Vec::new();
     let mut made = HashMap::new();
@@ -269,9 +317,16 @@ fn read_entries(
                 bail!("reading the tar headers: a global pax record exceeds 1 MiB");
             }
             first = false;
-            entry(
-                &mut e, out, keep_free, done, &mut links, &mut made, &mut seen,
-            )?;
+            let mut at = Run {
+                out,
+                keep_free,
+                done: &mut *done,
+                links: &mut links,
+                made: &mut made,
+                seen: &mut seen,
+                unnamed: unnamed.as_mut(),
+            };
+            entry(&mut e, &mut at)?;
             e.size()
         };
         let read = counted.read;
@@ -382,34 +437,62 @@ impl<R: Read> Read for Counted<R> {
     }
 }
 
-/// Writes one entry, or notes what is to be made of it at the end.
-fn entry<R: Read>(
-    e: &mut ::tar::Entry<'_, R>,
-    out: &Path,
+/// One run's state while it reads entries.
+struct Run<'a> {
+    out: &'a Path,
     keep_free: u64,
-    done: &mut Streamed,
-    links: &mut Vec<Link>,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-    seen: &mut Seen,
-) -> Result<()> {
+    done: &'a mut Streamed,
+    links: &'a mut Vec<Link>,
+    made: &'a mut HashMap<PathBuf, Option<folders::Folder>>,
+    seen: &'a mut Seen,
+    unnamed: Option<&'a mut Unnamed>,
+}
+
+/// Writes one entry, or notes what is to be made of it at the end.
+fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> {
     let Some((item, target)) = describe(e)? else {
         return Ok(());
     };
+    let (out, keep_free) = (run.out, run.keep_free);
     let path = &item.path;
     check_name(path, out)?;
-    seen.add(path, &item.kind, out)?;
+    // A folder of HatchZip's own working files that went into an archive:
+    // nothing in it is the archive's content.
+    if run.unnamed.is_some() {
+        let link_into = match &item.kind {
+            Kind::HardLink(to) => Some(to.as_path()),
+            _ => None,
+        };
+        if working_name(path) || link_into.is_some_and(working_name) {
+            io::copy(e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
+            run.done.skipped.push(path.clone());
+            return Ok(());
+        }
+    }
+    run.seen.add(path, &item.kind, out)?;
     let dest = out.join(path);
-    let taken = fs::symlink_metadata(&dest);
+    let taken = match run.unnamed.as_deref_mut() {
+        Some(u) => u.tree.lookup(path).map_err(|e| tree_error(e, out, path))?,
+        None => match fs::symlink_metadata(&dest) {
+            Ok(m) if m.is_dir() => platform::Lookup::Folder,
+            Ok(_) => platform::Lookup::Other,
+            Err(_) => platform::Lookup::Missing,
+        },
+    };
+    let (done, links, made) = (&mut *run.done, &mut *run.links, &mut *run.made);
     match &item.kind {
         Kind::Dir => {
             match taken {
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => bail!(
+                platform::Lookup::Folder => {}
+                platform::Lookup::Other => bail!(
                     "{} is not a folder, where the archive has one; extraction stopped",
                     dest.display()
                 ),
-                Err(_) => {
-                    create_folders(out, path, made)?;
+                platform::Lookup::Missing => {
+                    match run.unnamed.as_deref_mut() {
+                        Some(u) => make_folders(u, out, path, made)?,
+                        None => create_folders(out, path, made)?,
+                    }
                     if made.contains_key(path) {
                         done.folders += 1;
                     }
@@ -421,7 +504,7 @@ fn entry<R: Read>(
                 *pending = Some(folder);
             }
         }
-        _ if taken.is_ok() => {
+        _ if taken != platform::Lookup::Missing => {
             io::copy(e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
             done.kept.push(path.clone());
         }
@@ -461,9 +544,14 @@ fn entry<R: Read>(
                 ))
                 .into());
             }
-            write_file(e, &item, out, made)?;
-            done.files += 1;
-            done.bytes += item.size;
+            match run.unnamed.as_deref_mut() {
+                Some(u) => write_unnamed(e, &item, out, u, made, done)?,
+                None => {
+                    write_file(e, &item, out, made)?;
+                    done.files += 1;
+                    done.bytes += item.size;
+                }
+            }
         }
     }
     Ok(())
@@ -636,8 +724,8 @@ fn write_file(
     }
     let file = platform::create_new_no_follow(&part)
         .with_context(|| format!("creating {}", part.display()))?;
-    let written = fill(data, item, file, &part);
-    if let Err(e) = written {
+    // Closed before the rename, as it always was.
+    if let Err(e) = fill(data, item, file, &part, None) {
         let _ = fs::remove_file(&part);
         return Err(e);
     }
@@ -655,6 +743,338 @@ fn write_file(
     }
 }
 
+/// Writes one file with no name, flushes it, and links it into place,
+/// counting it only once it has its name. A name that appeared meanwhile is
+/// kept and the file is let go, which removes it.
+fn write_unnamed(
+    data: &mut impl Read,
+    item: &Item,
+    out: &Path,
+    unnamed: &mut Unnamed,
+    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+    done: &mut Streamed,
+) -> Result<()> {
+    let parent = item.path.parent().unwrap_or(Path::new(""));
+    make_folders(unnamed, out, parent, made)?;
+    let dest = out.join(&item.path);
+    let file = unnamed
+        .tree
+        .new_file(parent)
+        .map_err(|e| tree_error(e, out, parent))
+        .with_context(|| format!("creating a file for {}", dest.display()))?;
+    let mut sha256 = Sha256::new();
+    let flushed = fill(data, item, file, &dest, Some(&mut sha256))?;
+    match publish(unnamed, &flushed, &item.path) {
+        Ok(()) => {
+            unnamed.written.insert(
+                item.path.clone(),
+                Written {
+                    sha256: sha256.finalize().into(),
+                    mode: item.mode,
+                    mtime: item.mtime,
+                },
+            );
+            done.files += 1;
+            done.bytes += item.size;
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            done.kept.push(item.path.clone());
+            Ok(())
+        }
+        Err(e) => Err(no_space(e, &item.path))
+            .with_context(|| format!("giving {} its name", dest.display())),
+    }
+}
+
+/// Makes the folders of `rel` that are missing through the tree, noting
+/// each one made, as [`create_folders`] does.
+fn make_folders(
+    unnamed: &mut Unnamed,
+    out: &Path,
+    rel: &Path,
+    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+) -> Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let new = unnamed
+        .tree
+        .make_folders(rel)
+        .map_err(|e| tree_error(e, out, rel))?;
+    for folder in new {
+        made.entry(folder).or_insert(None);
+    }
+    Ok(())
+}
+
+/// Words what [`platform::PipeTree`] reports about the folders on the way to
+/// `rel`. Its messages for a separate volume and a replaced folder are the
+/// folder's path inside the output.
+fn tree_error(e: io::Error, out: &Path, rel: &Path) -> anyhow::Error {
+    if let Some(no) = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<platform::NoUnnamedFiles>())
+    {
+        return anyhow!(
+            "{} is on a file system that cannot create a file without a name, which is how \
+             `extract -` writes files on Linux once it has started that way; extraction \
+             stopped. Extract into a folder on another file system",
+            out.join(&no.0).display()
+        );
+    }
+    let named = || out.join(e.to_string());
+    match e.kind() {
+        io::ErrorKind::Unsupported => anyhow!(
+            "{} is a separate volume that HatchZip cannot extract a stream into safely together \
+             with {}. Extract into it separately",
+            named().display(),
+            out.display()
+        ),
+        io::ErrorKind::InvalidData => anyhow!(
+            "another folder took the place of {} while the stream was extracted; extraction \
+             stopped",
+            named().display()
+        ),
+        io::ErrorKind::NotADirectory => anyhow!(
+            "something on the way to {} is in the way and is not a folder; extraction stopped",
+            out.join(rel).display()
+        ),
+        _ => no_space(e, rel).context(format!("creating {}", out.join(rel).display())),
+    }
+}
+
+/// A full disk or quota while writing is [`NoSpace`], so front ends see it.
+fn no_space(e: io::Error, path: &Path) -> anyhow::Error {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return NoSpace(format!(
+            "the disk filled while '{}' was written",
+            path.display()
+        ))
+        .into();
+    }
+    e.into()
+}
+
+/// Whether a component of `path` is one HatchZip names its own working
+/// folders with in an output: `.hatchzip-pipe-` and 16 hex digits, in any
+/// case.
+fn working_name(path: &Path) -> bool {
+    path.components().any(|c| {
+        let Component::Normal(name) = c else {
+            return false;
+        };
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        name.strip_prefix(".hatchzip-pipe-")
+            .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
+/// Makes the links and sets the folders of a run on [`platform::PipeTree`].
+/// A hard link is made only to a file this run wrote and that is unchanged:
+/// directly where it can be, else as a copy checked against the bytes that
+/// were written. All links to one file are made from one check of it, since
+/// each link changes the file's change time.
+fn finish_unnamed(
+    unnamed: &mut Unnamed,
+    links: &[Link],
+    made: &[folders::Folder],
+    out: &Path,
+    done: &mut Streamed,
+) -> Result<()> {
+    let mut no_made = HashMap::new();
+    let mut by_source: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+    for link in links {
+        if link.hard {
+            by_source.entry(&link.target).or_default().push(&link.path);
+            continue;
+        }
+        let parent = link.path.parent().unwrap_or(Path::new(""));
+        make_folders(unnamed, out, parent, &mut no_made)?;
+        match unnamed.tree.symlink(&link.target, &link.path) {
+            Ok(()) => done.links += 1,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                done.kept.push(link.path.clone());
+            }
+            Err(e) => {
+                return Err(tree_error(e, out, &link.path)).with_context(|| {
+                    format!("making the link {}", out.join(&link.path).display())
+                });
+            }
+        }
+    }
+    for (source, aliases) in by_source {
+        let checked = match unnamed.written.contains_key(source) {
+            true => unnamed
+                .tree
+                .source(source)
+                .map_err(|e| tree_error(e, out, source))?,
+            false => None,
+        };
+        let Some(checked) = checked else {
+            done.not_linked
+                .extend(aliases.iter().map(|a| a.to_path_buf()));
+            continue;
+        };
+        for alias in aliases {
+            let parent = alias.parent().unwrap_or(Path::new(""));
+            make_folders(unnamed, out, parent, &mut no_made)?;
+            match unnamed.tree.hard_link(&checked, alias) {
+                Ok(true) => done.links += 1,
+                Ok(false) => copy_source(unnamed, &checked, source, alias, out, done)?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    done.kept.push(alias.to_path_buf());
+                }
+                Err(e) => {
+                    return Err(tree_error(e, out, alias))
+                        .with_context(|| format!("making the link {}", out.join(alias).display()));
+                }
+            }
+        }
+    }
+    // Deepest first, so setting one never touches its parent's time again.
+    let mut order: Vec<&folders::Folder> = made.iter().collect();
+    order.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
+    for f in order {
+        match unnamed
+            .tree
+            .set_folder(&f.path, f.mode, f.mtime)
+            .with_context(|| {
+                format!(
+                    "setting the mode and time of {}",
+                    out.join(&f.path).display()
+                )
+            })? {
+            platform::FolderMeta::Set => {}
+            platform::FolderMeta::NotOwned | platform::FolderMeta::Changed => {
+                done.folders_unset.push(f.path.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copies the checked file `source` to `alias`, where the volume could not
+/// link it. The copy is published only if its bytes hash to what was
+/// written to `source`, and with the mode and time the archive gave it.
+fn copy_source(
+    unnamed: &mut Unnamed,
+    checked: &platform::PipeSource,
+    source: &Path,
+    alias: &Path,
+    out: &Path,
+    done: &mut Streamed,
+) -> Result<()> {
+    let Some(want) = unnamed.written.get(source) else {
+        done.not_linked.push(alias.to_path_buf());
+        return Ok(());
+    };
+    let (want_sha, mode, mtime) = (want.sha256, want.mode, want.mtime);
+    // A file whose mode keeps even its owner from reading it can't be
+    // copied; the link is reported instead.
+    let Ok(mut reader) = unnamed.tree.read(checked) else {
+        done.not_linked.push(alias.to_path_buf());
+        return Ok(());
+    };
+    let parent = alias.parent().unwrap_or(Path::new(""));
+    let dest = out.join(alias);
+    let file = unnamed
+        .tree
+        .new_file(parent)
+        .map_err(|e| tree_error(e, out, parent))?;
+    let mut sha256 = Sha256::new();
+    let mut buf = vec![0; 1 << 20];
+    let mut writer = &file;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("reading {}", out.join(source).display()));
+            }
+        };
+        sha256.update(&buf[..n]);
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| no_space(e, alias))?;
+    }
+    if <[u8; 32]>::from(sha256.finalize()) != want_sha {
+        // It changed after it was written; the copy is let go unnamed.
+        done.not_linked.push(alias.to_path_buf());
+        return Ok(());
+    }
+    if let Some(t) = mtime {
+        file.set_modified(t)?;
+    }
+    platform::apply_mode(&file, mode)?;
+    let flushed = Flushed::new(file, &dest)?;
+    match publish(unnamed, &flushed, alias) {
+        Ok(()) => {
+            done.links += 1;
+            done.copied.push(alias.to_path_buf());
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            done.kept.push(alias.to_path_buf());
+            Ok(())
+        }
+        Err(e) => {
+            Err(no_space(e, alias)).with_context(|| format!("giving {} its name", dest.display()))
+        }
+    }
+}
+
+use flushed::Flushed;
+
+/// Kept apart so that nothing else in this file can make a [`Flushed`] or
+/// reach the file inside one.
+mod flushed {
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+
+    use crate::platform;
+
+    /// A file flushed after its last change, to its bytes or its mode and
+    /// time. It is made only by [`Flushed::new`], once the flush returned,
+    /// and gives the file out to nothing but the link that names it, so
+    /// only a durable file can be named.
+    pub(super) struct Flushed(File);
+
+    impl Flushed {
+        pub(super) fn new(file: File, shown: &Path) -> Result<Self> {
+            let flushed = if test_knob("HATCHZIP_PIPE_FAIL_FSYNC") {
+                Err(io::Error::other("simulated flush failure"))
+            } else {
+                file.sync_all()
+            };
+            flushed.with_context(|| format!("flushing {}", shown.display()))?;
+            Ok(Self(file))
+        }
+
+        /// Gives the file the name `rel` in the tree.
+        pub(super) fn publish(&self, tree: &mut platform::PipeTree, rel: &Path) -> io::Result<()> {
+            tree.publish(&self.0, rel)
+        }
+    }
+
+    /// A test knob, read only by debug builds.
+    fn test_knob(name: &str) -> bool {
+        cfg!(debug_assertions) && std::env::var_os(name).is_some()
+    }
+}
+
+/// Gives a flushed file its name in the tree.
+fn publish(unnamed: &mut Unnamed, flushed: &Flushed, rel: &Path) -> io::Result<()> {
+    flushed.publish(&mut unnamed.tree, rel)
+}
+
 /// A failed read of the stream: the decoder found its data damaged, or the
 /// pipe broke.
 fn unreadable(e: io::Error, path: &Path) -> anyhow::Error {
@@ -665,12 +1085,15 @@ fn unreadable(e: io::Error, path: &Path) -> anyhow::Error {
     .into()
 }
 
+/// Writes the entry's bytes, mode and time to `file` and flushes it.
 fn fill(
     data: &mut impl Read,
     item: &crate::archive::Item,
-    mut file: File,
+    file: File,
     part: &Path,
-) -> Result<()> {
+    mut sha256: Option<&mut Sha256>,
+) -> Result<Flushed> {
+    let mut writer = &file;
     let mut buf = vec![0; (item.size.min(1 << 20) as usize).max(8192)];
     let mut copied = 0u64;
     loop {
@@ -680,7 +1103,7 @@ fn fill(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(unreadable(e, &item.path)),
         };
-        file.write_all(&buf[..n]).map_err(|e| {
+        writer.write_all(&buf[..n]).map_err(|e| {
             let full = matches!(
                 e.kind(),
                 io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
@@ -694,6 +1117,9 @@ fn fill(
                 anyhow::Error::new(e).context(format!("writing {}", part.display()))
             }
         })?;
+        if let Some(h) = sha256.as_deref_mut() {
+            h.update(&buf[..n]);
+        }
         copied += n as u64;
     }
     if copied != item.size {
@@ -709,8 +1135,7 @@ fn fill(
     platform::apply_mode(&file, item.mode)?;
     // A file only gets its name once its bytes are on disk, so a crash or a
     // power cut never leaves a short file a rerun would take for whole.
-    file.sync_all()
-        .with_context(|| format!("flushing {}", part.display()))
+    Flushed::new(file, part)
 }
 
 #[cfg(test)]
@@ -741,5 +1166,26 @@ mod tests {
         }
         let zip = sniff(b"PK\x03\x04\x14\x00").unwrap_err().to_string();
         assert!(zip.contains("Save it to a file first"), "{zip}");
+    }
+
+    #[test]
+    fn only_hatchzips_exact_working_folder_names_are_skipped() {
+        for skipped in [
+            ".hatchzip-pipe-0123456789abcdef",
+            "a/.HATCHZIP-PIPE-0123456789ABCDEF/b",
+            ".hatchzip-pipe-ffffffffffffffff/x",
+        ] {
+            assert!(working_name(Path::new(skipped)), "{skipped}");
+        }
+        for kept in [
+            "report.hatchzip-pipe-backup",
+            ".hatchzip-pipe-0123456789abcde",
+            ".hatchzip-pipe-0123456789abcdefa",
+            ".hatchzip-pipe-0123456789abcdeg",
+            "x.hatchzip-pipe",
+            "a/.hatchzip-pipe-0123456789abcdef.txt",
+        ] {
+            assert!(!working_name(Path::new(kept)), "{kept}");
+        }
     }
 }

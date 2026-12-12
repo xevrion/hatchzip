@@ -1241,3 +1241,43 @@ fn a_journal_pointing_at_an_impossible_file_size_is_refused() {
     assert!(stderr.contains("too large to pad"), "{stderr}");
     assert!(stderr.contains("will not be modified"), "{stderr}");
 }
+
+/// A gzip member can start right where a file's data does, so a resume
+/// point can fall inside a file with nothing of it written yet. The run
+/// had already created the file's part file when it reached the point, so
+/// a resumed run takes that part file back, empty, instead of refusing it
+/// as one it did not create.
+#[test]
+fn a_point_at_the_first_byte_of_a_file_resumes() {
+    let files = files();
+    let tar = tar_bytes(&files);
+    let start = tar
+        .windows(64)
+        .position(|w| w == &files[HUGE][..64])
+        .unwrap();
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.tar.gz");
+    // Level 1: one deflate block a member, so the members' starts are the
+    // only points, and the first is the one at the file.
+    fs::write(&archive, gzip(&tar, &[start], 1)).unwrap();
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[("HATCHZIP_CRASH_AT", "stream-after-journal")]),
+    );
+    assert!(!crashed.status.success());
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+    let at = &journal["resume"]["stream"]["at"]["file"];
+    assert_eq!(
+        at["path"].as_str().map(|p| p.replace('\\', "/")).as_deref(),
+        Some(HUGE),
+        "{journal}"
+    );
+    assert_eq!(journal["resume"]["written"], 0, "{journal}");
+    let resumed = extract(&archive, &out, &stream_env(&[]));
+    assert_ok(&resumed);
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}

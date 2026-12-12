@@ -1,0 +1,277 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+use super::*;
+
+const URI: &str = "content://com.android.providers.downloads.documents/document/msf%3A42";
+
+/// A ZIP of `count` files with distinct contents, and those contents.
+fn make_zip(path: &Path, count: usize) -> Vec<(String, Vec<u8>)> {
+    let mut w = zip::ZipWriter::new(File::create(path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut files = Vec::new();
+    for i in 0..count {
+        let name = format!("dir{}/file{i}.txt", i % 7);
+        let body: Vec<u8> = (0..(512 + i * 13)).map(|n| (n * 31 + i) as u8).collect();
+        w.start_file(name.as_str(), opts).unwrap();
+        w.write_all(&body).unwrap();
+        files.push((name, body));
+    }
+    w.finish().unwrap();
+    files
+}
+
+fn open_rw(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap()
+}
+
+fn wait(bridge: &Bridge, run: &str) -> Snapshot {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let s = bridge.progress(run);
+        if s.state != RunState::Running {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "the run never ended");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+struct Setup {
+    _dir: tempfile::TempDir,
+    archive: PathBuf,
+    parent: PathBuf,
+    bridge: Bridge,
+}
+
+fn setup(count: usize) -> (Setup, Vec<(String, Vec<u8>)>) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("picked.zip");
+    let files = make_zip(&archive, count);
+    let parent = dir.path().join("Download").join("HatchZip");
+    let bridge = Bridge::new(dir.path().join("state"));
+    (
+        Setup {
+            archive,
+            parent,
+            bridge,
+            _dir: dir,
+        },
+        files,
+    )
+}
+
+#[test]
+fn extracts_a_held_archive_and_reports_progress() {
+    let (s, files) = setup(40);
+    let original = fs::read(&s.archive).unwrap();
+    // The name is all the bridge knows of the document: it has no path.
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "Holiday photos.zip")
+        .unwrap();
+    assert_eq!(opened.size, original.len() as u64);
+
+    let out = s.parent.join("Holiday photos");
+    let plan = s.bridge.plan(opened.handle, &out).unwrap();
+    assert_eq!(plan.output_dir, out);
+    assert!(plan.needed > 0 && plan.free > 0);
+    // Looking writes nothing.
+    assert!(!s.bridge.state_dir.join(RUNS).exists());
+
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert_eq!(end.files_total, files.len() as u64);
+    assert_eq!(end.files_done, end.files_total);
+    assert_eq!(end.bytes_done, end.bytes_total);
+    let sum: u64 = files.iter().map(|f| f.1.len() as u64).sum();
+    assert_eq!(end.bytes_total, sum);
+    // Every run keeps the archive for now.
+    assert_eq!(end.bytes_freed, 0);
+
+    for (name, body) in &files {
+        let got = fs::read(plan.output_dir.join(name)).unwrap();
+        assert_eq!(&got, body, "{name}");
+    }
+    assert_eq!(fs::read(&s.archive).unwrap(), original);
+    // A finished run is not offered to continue.
+    assert!(s.bridge.list_runs().is_empty());
+
+    s.bridge.finish(&run).unwrap();
+    assert!(!s.bridge.run_dir(&run).exists());
+    assert_eq!(s.bridge.progress(&run).state, RunState::Failed);
+    s.bridge.release(opened.handle);
+    assert_eq!(
+        s.bridge.plan(opened.handle, &out).unwrap_err().kind,
+        ErrorKind::Internal
+    );
+}
+
+#[test]
+fn a_paused_run_is_listed_and_restore_forgets_it() {
+    // Enough entries that the run is still going when it is asked to stop.
+    let (s, _) = setup(3000);
+    let original = fs::read(&s.archive).unwrap();
+    let opened = s.bridge.open(open_rw(&s.archive), URI, "big.zip").unwrap();
+    let out = s.parent.join("big");
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    s.bridge.cancel(&run);
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+    assert!(end.files_done < end.files_total);
+    // Only a finished run can be finished.
+    assert_eq!(s.bridge.finish(&run).unwrap_err().kind, ErrorKind::Internal);
+
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].run, run);
+    assert_eq!(listed[0].document_uri, URI);
+    assert_eq!(listed[0].display_name, "big.zip");
+    assert_eq!(listed[0].output_dir, out);
+    assert_eq!(listed[0].bytes_total, original.len() as u64);
+    assert!(listed[0].bytes_done <= listed[0].bytes_total);
+
+    // The core can't yet go on with a held archive's run; the bridge passes
+    // its refusal on instead of starting over.
+    s.bridge.release(opened.handle);
+    let again = s.bridge.open(open_rw(&s.archive), URI, "big.zip").unwrap();
+    // The run keeps the folder it began in, whatever the app asks.
+    let elsewhere = s.parent.join("big (2)");
+    assert_eq!(
+        s.bridge.plan(again.handle, &elsewhere).unwrap().output_dir,
+        out
+    );
+    let refused = s.bridge.start(again.handle, &elsewhere).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
+    assert!(refused.message.contains("Nothing was modified"));
+
+    s.bridge.restore(&run).unwrap();
+    assert!(s.bridge.list_runs().is_empty());
+    assert!(!s.bridge.run_dir(&run).exists());
+    assert_eq!(fs::read(&s.archive).unwrap(), original);
+    assert_eq!(
+        s.bridge.restore(&run).unwrap_err().kind,
+        ErrorKind::Internal
+    );
+}
+
+#[test]
+fn refuses_what_is_not_a_regular_file() {
+    let (s, _) = setup(1);
+    let folder = File::open(s.archive.parent().unwrap()).unwrap();
+    let e = s.bridge.open(folder, URI, "folder.zip").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotInPlace);
+}
+
+#[test]
+fn refuses_a_descriptor_it_may_not_write_through() {
+    let (s, _) = setup(1);
+    let read_only = File::open(&s.archive).unwrap();
+    let e = s.bridge.open(read_only, URI, "picked.zip").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotInPlace);
+    let append = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(&s.archive)
+        .unwrap();
+    let e = s.bridge.open(append, URI, "picked.zip").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotInPlace);
+}
+
+#[test]
+fn progress_is_answered_while_another_call_is_busy() {
+    let (s, _) = setup(1);
+    // As if a plan or start were reading the archive.
+    let _busy = lock(&s.bridge.changing);
+    let archives = lock(&s.bridge.archives);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let snapshot = s.bridge.progress("nothing");
+            s.bridge.cancel("nothing");
+            tx.send(snapshot.state).unwrap();
+        });
+        let state = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(state, RunState::Failed);
+    });
+    drop(archives);
+}
+
+#[test]
+fn passes_on_the_core_refusals() {
+    let (s, _) = setup(1);
+    fs::write(&s.archive, b"not an archive at all").unwrap();
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "broken.zip")
+        .unwrap();
+    let e = s
+        .bridge
+        .plan(opened.handle, &s.parent.join("broken"))
+        .unwrap_err();
+    assert_ne!(e.kind, ErrorKind::Internal);
+    assert!(!e.message.is_empty());
+    assert!(
+        s.bridge
+            .start(opened.handle, &s.parent.join("broken"))
+            .is_err()
+    );
+    // A refused start leaves no run behind.
+    assert!(s.bridge.list_runs().is_empty());
+}
+
+#[test]
+fn checks_the_chosen_folder_before_anything_is_written() {
+    let (s, _) = setup(3);
+    // A file where the archive has the folder dir0.
+    let out = s.parent.join("picked");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("dir0"), b"someone else's").unwrap();
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "picked.zip")
+        .unwrap();
+    let e = s.bridge.plan(opened.handle, &out).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Refused, "{}", e.message);
+    let e = s.bridge.start(opened.handle, &out).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Refused, "{}", e.message);
+    assert!(s.bridge.list_runs().is_empty());
+    assert_eq!(fs::read(out.join("dir0")).unwrap(), b"someone else's");
+}
+
+#[test]
+fn one_document_is_one_run() {
+    assert_eq!(run_key(URI), run_key(URI));
+    assert_ne!(run_key(URI), run_key("content://other/document/1"));
+    assert_eq!(run_key(URI).len(), 16);
+}
+
+#[test]
+fn answers_in_the_shape_the_app_reads() {
+    let ok = crate::jni_api::answer(Ok(Opened { handle: 3, size: 9 }));
+    assert_eq!(ok, r#"{"ok":{"handle":3,"size":9}}"#);
+    let err =
+        crate::jni_api::answer::<()>(Err(BridgeError::new(ErrorKind::NotEnoughSpace, "full")));
+    assert_eq!(err, r#"{"err":{"kind":"NotEnoughSpace","message":"full"}}"#);
+    let snap = serde_json::to_value(Snapshot {
+        state: RunState::Paused,
+        bytes_done: 1,
+        bytes_total: 2,
+        files_done: 3,
+        files_total: 4,
+        bytes_freed: 5,
+        error: None,
+    })
+    .unwrap();
+    assert_eq!(snap["state"], "Paused");
+    assert_eq!(snap["bytesDone"], 1);
+    assert_eq!(snap["filesTotal"], 4);
+    assert_eq!(snap["bytesFreed"], 5);
+}

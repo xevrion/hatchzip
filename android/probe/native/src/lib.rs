@@ -38,12 +38,16 @@ hatchzip-probe: measures what a storage location lets an in-place extractor do.
       --destructive overwrites it, shrinks it, punches it and leaves it empty.
 
   hatchzip-probe flush-bench --dir FOLDER [--label NAME] [--threads N]
-                     [--small-files N] [--small-size BYTES]
-                     [--large-files N] [--large-size BYTES] [--out FILE]
+                     [--wide N] [--small-files N] [--small-size BYTES]
+                     [--large-files N] [--large-size BYTES]
+                     [--one-size BYTES] [--out FILE]
       Times ways to flush many files: a flush per file, flushes deferred to
       the end, deferred flushes on N threads, N threads each flushing per
-      file, and one syncfs at the end. Defaults: 2000 files of 100 bytes and
-      200 of 1 MiB, 4 threads. Works in a run-... folder it removes.
+      file (and --wide threads doing the same), and one syncfs at the end.
+      Then one file of --one-size bytes written by one thread and by N
+      threads at their own offsets, flushed once (0 leaves it out).
+      Defaults: 2000 files of 100 bytes and 200 of 1 MiB, 4 threads, 8
+      wide, one file of 64 MiB. Works in a run-... folder it removes.
 
   hatchzip-probe compare BEFORE AFTER
       Compares two result files, for example from before and after a reboot.
@@ -92,6 +96,8 @@ struct Args {
     large_files: Option<u64>,
     large_size: Option<usize>,
     threads: Option<usize>,
+    wide: Option<usize>,
+    one_size: Option<u64>,
     out: Option<PathBuf>,
     no_bench: bool,
     keep_marker: bool,
@@ -123,6 +129,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--large-files" => parsed.large_files = Some(number(arg, value()?)?),
             "--large-size" => parsed.large_size = Some(number(arg, value()?)?),
             "--threads" => parsed.threads = Some(number(arg, value()?)?),
+            "--wide" => parsed.wide = Some(number(arg, value()?)?),
+            "--one-size" => parsed.one_size = Some(number(arg, value()?)?),
             "--out" => parsed.out = Some(PathBuf::from(value()?)),
             "--no-bench" => parsed.no_bench = true,
             "--keep-marker" => parsed.keep_marker = true,
@@ -190,6 +198,8 @@ fn dispatch(args: &[String], out: &mut dyn Write) -> Result<(), String> {
                     64 << 20,
                 )?,
                 threads: within("--threads", args.threads.unwrap_or(4), 1, 64)?,
+                wide: within("--wide", args.wide.unwrap_or(8), 1, 64)?,
+                one_size: within("--one-size", args.one_size.unwrap_or(64 << 20), 0, 1 << 30)?,
             };
             let mut ctx = context(&args, "path", out)?;
             process(&mut ctx);
@@ -551,9 +561,14 @@ mod tests {
             "65536",
             "--threads",
             "3",
+            "--wide",
+            "5",
+            "--one-size",
+            "2500000",
         ]);
         assert_eq!(code, 0);
         let summary = find(&rows, "flush", "summary");
+        assert_eq!(summary["wide"], "5");
         for (load, files, size) in [("small", "30", "100"), ("large", "3", "65536")] {
             assert_eq!(summary[&format!("{load}_files")], files);
             for mode in flushbench::MODES {
@@ -562,16 +577,28 @@ mod tests {
                 assert_eq!(row["files"], files);
                 assert_eq!(row["file_size"], size);
                 assert_eq!(row["delete_ok"], "true");
-                let threads = if mode.starts_with("parallel") {
-                    "3"
-                } else {
-                    "1"
+                let threads = match mode {
+                    "parallel_each_wide" => "5",
+                    _ if mode.starts_with("parallel") => "3",
+                    _ => "1",
                 };
                 assert_eq!(row["threads"], threads, "{load}_{mode}");
                 let rate: f64 = row["files_per_s"].parse().unwrap();
                 assert!(rate > 0.0, "{load}_{mode}");
                 assert_eq!(summary[&format!("{load}_{mode}")], row["files_per_s"]);
             }
+        }
+        // One file of 2.5 MB: three chunks, the last one short.
+        assert_eq!(summary["one_size"], "2500000");
+        for (mode, threads) in [("one_serial", "1"), ("one_parallel", "3")] {
+            let row = find(&rows, "flush", mode);
+            assert_eq!(row["ok"], "true", "{mode}");
+            assert_eq!(row["threads"], threads, "{mode}");
+            assert_eq!(row["file_size"], "2500000");
+            assert_eq!(row["delete_ok"], "true");
+            let rate: f64 = row["mb_per_s"].parse().unwrap();
+            assert!(rate > 0.0, "{mode}");
+            assert_eq!(summary[&format!("{mode}_mb_per_s")], row["mb_per_s"]);
         }
         // syncfs is only tried in the mode that relies on it.
         assert!(find(&rows, "flush", "small_end").contains_key("syncfs_ok"));
