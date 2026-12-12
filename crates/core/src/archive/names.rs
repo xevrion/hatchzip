@@ -412,6 +412,67 @@ fn korean(names: &[&[u8]]) -> bool {
     syllables >= 3 && common * 2 >= syllables
 }
 
+/// What the `names` fuzz target drives: `data` split at NUL bytes into the
+/// names of one archive, of which those that are not UTF-8 go to
+/// [`detect`], as `zip::units` passes them. Then every name is read in each
+/// encoding, as detection or `--name-encoding` can choose. Not an API: a
+/// broken invariant panics so the fuzzer sees it.
+#[doc(hidden)]
+pub fn fuzz(data: &[u8]) {
+    let names: Vec<&[u8]> = data
+        .split(|&b| b == 0)
+        .filter(|n| std::str::from_utf8(n).is_err())
+        .collect();
+    let chosen = detect(&names);
+    assert_eq!(chosen, detect(&names), "detection is not deterministic");
+    let reversed: Vec<&[u8]> = names.iter().rev().copied().collect();
+    assert_eq!(
+        chosen,
+        detect(&reversed),
+        "detection depends on the order of names"
+    );
+    assert!(
+        chosen == Cp437 || CANDIDATES.contains(&chosen),
+        "detection chose {chosen}, which it never picks"
+    );
+    let count = |bytes: &[u8], b: u8| bytes.iter().filter(|&&x| x == b).count();
+    for name in &names {
+        for decoder in NameEncoding::ALL.iter().filter_map(|e| e.decoder()) {
+            let text = decoder.decode_without_bom_handling(name).0;
+            let text = text.as_bytes();
+            // `zip::units` tells a folder by a trailing 0x2F in the raw
+            // bytes, and `safe_path` splits the reading at `/` and refuses
+            // `..` and NUL: none of these bytes may be part of a character,
+            // or come out of one, in any encoding. 0x5C is the second byte
+            // of characters such as `表`, so a reading may have fewer `\`
+            // than the name has 0x5C bytes, never more.
+            for b in [b'/', b'.', b':', 0] {
+                assert_eq!(
+                    count(text, b),
+                    count(name, b),
+                    "{} reads {:?} with another number of {:?}",
+                    decoder.name(),
+                    name,
+                    char::from(b)
+                );
+            }
+            assert!(
+                count(text, b'\\') <= count(name, b'\\'),
+                "{} reads {name:?} with a backslash it does not have",
+                decoder.name()
+            );
+            let text = std::str::from_utf8(text).expect("a decoder wrote UTF-8");
+            if let Some(path) = super::safe_path(text) {
+                assert!(
+                    path.components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_))),
+                    "safe_path let {text:?} through as {path:?}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +552,9 @@ mod tests {
                 })
                 .collect();
             assert_eq!(decoded, names);
+            // The fuzz target's invariants hold on real names, so a panic
+            // there is the input's doing, never the target's.
+            fuzz(&raw.join(&0));
         }
     }
 

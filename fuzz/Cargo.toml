@@ -9,8 +9,10 @@ license = "MIT OR Apache-2.0"
 cargo-fuzz = true
 
 [dependencies]
+crc32fast = "1.5.3"
 hatchzip-core = { path = "../crates/core" }
 libfuzzer-sys = "0.4.13"
+serde_json = "1.0.154"
 
 [features]
 # Only the rar target needs it: UnRAR's C++ source, under its own license,
@@ -106,6 +108,20 @@ bench = false
 [[bin]]
 name = "salvage"
 path = "fuzz_targets/salvage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "names"
+path = "fuzz_targets/names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal"
+path = "fuzz_targets/journal.rs"
 test = false
 doc = false
 bench = false
