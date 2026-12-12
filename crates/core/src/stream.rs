@@ -706,9 +706,7 @@ fn check_name(path: &Path, out: &Path) -> Result<()> {
 }
 
 fn pipe_part(dest: &Path) -> PathBuf {
-    let mut part = dest.as_os_str().to_owned();
-    part.push(PIPE_PART_SUFFIX);
-    PathBuf::from(part)
+    engine::working_path(dest, PIPE_PART_SUFFIX)
 }
 
 /// Records each folder created here so a later header can supply its metadata.

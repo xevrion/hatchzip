@@ -500,13 +500,14 @@ pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
 
 /// Unix filesystems take any name without `/` or NUL, which path parsing
 /// already rules out, up to 255 bytes. A file is first written under its
-/// name plus `.hatchzip-part`, so that has to fit too.
+/// name plus `.hatchzip-part`, or under a shorter name when that does not
+/// fit; see `engine::working_path`.
 #[cfg(not(target_os = "android"))]
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if super::android_rules_forced() {
         return android_name_problem(name);
     }
-    if name.len() > 255 - ".hatchzip-part".len() {
+    if name.len() > 255 {
         return Some("the name is longer than this file system allows");
     }
     None
@@ -517,7 +518,7 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// created and then can be neither listed nor deleted. Trailing spaces, `<`
 /// and `>` are not probed on a device yet, so they pass.
 pub fn android_name_problem(name: &str) -> Option<&'static str> {
-    if name.len() > 255 - ".hatchzip-part".len() {
+    if name.len() > 255 {
         return Some("the name is longer than this file system allows");
     }
     if name.contains([':', '?', '*', '"', '|', '\\']) {
@@ -543,7 +544,7 @@ pub fn safe_name(name: &str, n: u32) -> Option<String> {
 /// `a?b`. Trailing dots go. A name too long is cut on a character boundary,
 /// keeping its extension.
 pub fn android_safe_name(name: &str, n: u32) -> String {
-    const MAX: usize = 255 - ".hatchzip-part".len();
+    const MAX: usize = 255;
     let mapped: String = name
         .chars()
         .map(|c| match c {

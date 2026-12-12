@@ -1396,13 +1396,12 @@ fn crashed_before_links(dir: &Path) -> (PathBuf, PathBuf) {
     (archive, out)
 }
 
-/// One name past 255 bytes, counting the `.hatchzip-part` it is written
-/// under first, can't be created anywhere.
+/// One name past 255 bytes can't be created anywhere.
 #[test]
 fn a_name_longer_than_the_file_system_allows_is_refused_up_front() {
     let tmp = TempDir::new().unwrap();
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
-    z.start_file(format!("game/{}.txt", "n".repeat(240)), stored())
+    z.start_file(format!("game/{}.txt", "n".repeat(252)), stored())
         .unwrap();
     z.write_all(b"long\n").unwrap();
     z.start_file("game/a.pak", stored()).unwrap();
