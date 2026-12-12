@@ -652,7 +652,7 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
     if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
         // Durable once the commit has run `platform::sync_batch`.
         platform::stage_file(&file, &task.out)
-            .with_context(|| format!("flushing {}", task.part.display()))?;
+            .with_context(|| format!("flushing {}", platform::shown_path(&task.part)))?;
     }
     drop(file);
     slow_for_test(task);
