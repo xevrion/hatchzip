@@ -172,6 +172,10 @@ pub struct Plan {
     pub solid_block_bound: bool,
     pub archive_kept_whole: bool,
     pub refused_names: Vec<String>,
+    /// The archive could be extracted in place, but the output folder is on
+    /// another volume, where cutting the archive frees nothing: it is kept,
+    /// and `needed` is room for every file.
+    pub kept_for_other_volume: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -250,6 +254,9 @@ pub struct Unfinished {
     /// again, and every volume's name, the first's included.
     pub tree_uri: Option<String>,
     pub part_names: Vec<String>,
+    /// The folder grant the person chose the output folder through, held
+    /// until the run ends; `None` for the default folder in Download.
+    pub output_tree_uri: Option<String>,
 }
 
 /// How [`Bridge::restore`] ended.
@@ -288,6 +295,9 @@ struct Record {
     tree: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<String>,
+    /// The grant on a folder the person chose for the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_tree: Option<String>,
     /// Set once the journal is written, before the engine runs, and only
     /// read when the journal is gone: false then means the run never began.
     /// Records written before this field were all of runs that began.
@@ -376,10 +386,12 @@ impl Archive {
             .collect()
     }
 
-    /// Whether a new run of this archive extracts in place, when the bridge
-    /// allows it at all ([`Bridge::in_place`]).
-    fn in_place(&self, allowed: bool, job: &Job) -> bool {
-        allowed && self.primary && self.writable && job.in_place_refusal().is_none()
+    /// Whether a new run of this archive into `out` extracts in place, when
+    /// the bridge allows it at all ([`Bridge::in_place`]), and if not,
+    /// whether only the output's volume keeps it.
+    fn in_place(&self, allowed: bool, job: &Job, same_volume: bool) -> (bool, bool) {
+        let could = allowed && self.primary && self.writable && job.in_place_refusal().is_none();
+        (could && same_volume, could && !same_volume)
     }
 
     /// Refuses to go on with a run that cuts its archive through a
@@ -548,6 +560,10 @@ pub struct Bridge {
     next: AtomicI64,
     /// [`IN_PLACE`]; the host tests turn it on.
     in_place: bool,
+    /// Whether the output folder is on the archive's volume, where cutting
+    /// the archive frees space for the files. The host tests, which have
+    /// one volume, stand in for a second one here.
+    same_volume: fn(&Job, &Path) -> bool,
     /// Held by whatever begins or forgets a run (start, finish, restore),
     /// so two of them never act on the same run's folder at once.
     changing: Mutex<()>,
@@ -564,6 +580,7 @@ impl Bridge {
             runs: Mutex::new(HashMap::new()),
             next: AtomicI64::new(1),
             in_place: IN_PLACE,
+            same_volume: |job, out| job.storage.on_filesystem_of(out),
             changing: Mutex::new(()),
         }
     }
@@ -656,7 +673,7 @@ impl Bridge {
         let output = self.output_for(&key, output_dir);
         // Only looking: no lock, and nothing is written.
         let state = core(archive.open(&paths, Output::Named(output.clone()), false, password))?;
-        let (job, out, resuming, keep) = match state {
+        let (job, out, resuming, keep, kept_for_other_volume) = match state {
             State::Fresh(job, out) => {
                 check_password(&job)?;
                 // A read-only open skips the checks of the folder; the app
@@ -664,13 +681,14 @@ impl Bridge {
                 // is checked here as start will check it.
                 let out = core(session::retarget(&job, &out))?;
                 archive.vouch(&job);
-                let keep = !archive.in_place(self.in_place, &job);
-                (job, out, false, keep)
+                let (in_place, other_volume) =
+                    archive.in_place(self.in_place, &job, (self.same_volume)(&job, &out));
+                (job, out, false, !in_place, other_volume)
             }
             State::Resume(job, journal) => {
                 check_password(&job)?;
                 archive.vouch(&job);
-                (job, journal.output.clone(), true, journal.keep)
+                (job, journal.output.clone(), true, journal.keep, false)
             }
             // Every entry is out; starting it only finishes the cleanup.
             State::Orphan(journal) => {
@@ -682,6 +700,7 @@ impl Bridge {
                     solid_block_bound: false,
                     archive_kept_whole: journal.keep,
                     refused_names: Vec::new(),
+                    kept_for_other_volume: false,
                 });
             }
         };
@@ -693,6 +712,7 @@ impl Bridge {
             solid_block_bound: plan.solid_block_bound,
             archive_kept_whole: plan.archive_kept_whole,
             refused_names: Vec::new(),
+            kept_for_other_volume,
         })
     }
 
@@ -702,11 +722,16 @@ impl Bridge {
     /// before anything is written or cut, and only the run's thread holds it:
     /// it is never written down, so a run resumed after the app was killed
     /// needs it again.
+    ///
+    /// `output_tree` is the grant on a folder the person chose for the
+    /// output, kept in the run's record until it ends; a run that goes on
+    /// keeps the one it began with.
     pub fn start(
         &self,
         handle: i64,
         output_dir: &Path,
         password: Option<&str>,
+        output_tree: Option<&str>,
     ) -> BridgeResult<String> {
         let _changing = lock(&self.changing);
         let archive = self.archive(handle)?;
@@ -728,7 +753,9 @@ impl Bridge {
             State::Fresh(job, out) => {
                 check_password(&job)?;
                 archive.vouch(&job);
-                let keep = !archive.in_place(self.in_place, &job);
+                let keep = !archive
+                    .in_place(self.in_place, &job, (self.same_volume)(&job, &out))
+                    .0;
                 fits(core(session::plan(&job, &out, false, 0, keep))?)?;
                 let mut record = Record {
                     uri: archive.uri.clone(),
@@ -740,6 +767,7 @@ impl Bridge {
                         Some(_) => archive.names(),
                         None => Vec::new(),
                     },
+                    output_tree: output_tree.map(str::to_string),
                     started: false,
                 };
                 write_record(&self.run_dir(&key), &record)
@@ -903,6 +931,7 @@ impl Bridge {
                         in_place: !record.keep,
                         tree_uri: record.tree,
                         part_names: record.parts,
+                        output_tree_uri: record.output_tree,
                     });
                 }
                 let (journal, _) = Journal::load(&paths).ok()?;
@@ -919,6 +948,7 @@ impl Bridge {
                     in_place: !journal.keep,
                     tree_uri: record.tree,
                     part_names: record.parts,
+                    output_tree_uri: record.output_tree,
                 })
             })
             .collect();
