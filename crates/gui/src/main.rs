@@ -3,10 +3,11 @@
 // outside a platform module. Debug builds keep the console for their output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::process::ExitCode;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 use std::rc::Rc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 
 use hatchzip_gui::args::{Args, Launch};
@@ -39,6 +40,13 @@ fn run(launch: Launch) -> Result<()> {
         }
         _ => {}
     }
+    // Checked before any window opens: the main window opens a file it is
+    // given as an archive, and GNOME Files offers the folder entry on files
+    // too.
+    let launch = match launch {
+        Launch::Pack(folders) => Launch::Main(Some(first_to_pack(folders)?)),
+        other => other,
+    };
     let drops = Rc::new(backend::Drops::default());
     backend::select(drops.clone())?;
     slint::set_xdg_app_id(APP_ID)?;
@@ -46,6 +54,27 @@ fn run(launch: Launch) -> Result<()> {
     match launch {
         Launch::Main(archive) => main_window::run(archive, drops),
         Launch::Task(task) => task_window::run(task),
-        Launch::RegisterShell | Launch::UnregisterShell => unreachable!("handled above"),
+        Launch::RegisterShell | Launch::UnregisterShell | Launch::Pack(_) => {
+            unreachable!("handled above")
+        }
     }
+}
+
+/// The pack screen packs one folder, so every folder after the first gets
+/// a window of its own, started here as `--pack <folder>`. Paths that are
+/// not folders are left out.
+fn first_to_pack(folders: Vec<PathBuf>) -> Result<PathBuf> {
+    let mut folders = folders.into_iter().filter(|f| f.is_dir());
+    let first = folders
+        .next()
+        .context("nothing to pack: choose a folder, not a file")?;
+    let me = std::env::current_exe().context("finding hatchzip-gui itself")?;
+    for folder in folders {
+        Command::new(&me)
+            .arg("--pack")
+            .arg(&folder)
+            .spawn()
+            .with_context(|| format!("opening a window to pack {}", folder.display()))?;
+    }
+    Ok(first)
 }

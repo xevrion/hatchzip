@@ -205,7 +205,7 @@
 <li>Works on any filesystem that can shrink a file: ext4, btrfs, XFS, NTFS, APFS, and exFAT and FAT32 USB drives.</li>
 <li>Also goes the other way: <code>hatchzip pack folder -o folder.zip --keep-source</code> packs a folder into a new ZIP that HatchZip, 7-Zip and <code>unzip</code> open, and that HatchZip later extracts in place. The folder is kept unchanged.</li>
 <li>Packs a folder there is no room to copy: <code>hatchzip pack folder -o folder.zip --remove-sources</code> removes each file once it is in the archive, flushed, read back and compared byte for byte. Stopped at any point, the same command resumes, and <code>hatchzip pack --restore folder.zip</code> stops for good and puts the files back without replacing anything found in the folder. It is not a backup: the archive becomes the only copy, so a run in a terminal asks for the folder's name before it starts. It is refused on FAT and exFAT, and on Windows on anything but NTFS or ReFS.</li>
-<li>In the app, File, Pack a folder… packs a folder into a ZIP and shows the space needed both ways. The folder is kept by default; Remove files from the folder as they are packed asks for the folder's name first, and a pack that removes files can be paused, continued later, or undone with Put the files back.</li>
+<li>In the app, File, Pack a folder… packs a folder into a ZIP and shows the space needed both ways. Right-clicking a folder and choosing Pack with HatchZip opens the same screen for it. The folder is kept by default; Remove files from the folder as they are packed asks for the folder's name first, and a pack that removes files can be paused, continued later, or undone with Put the files back.</li>
 </ul>
 </section>
 

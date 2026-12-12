@@ -1,7 +1,8 @@
 //! Finder's right-click menu, through Quick Actions: one Automator workflow
 //! bundle per action in `~/Library/Services`, each running a one line shell
 //! script. Their titles all start with "HatchZip:", so they sit together in
-//! Finder's Quick Actions submenu.
+//! Finder's Quick Actions submenu. The one for folders, [`PACK`], keeps its
+//! own label, "Pack with HatchZip".
 
 use std::fs;
 use std::io;
@@ -10,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::{ACTIONS, Action, Dirs, NotInstalled};
+use crate::{ACTIONS, Action, Dirs, NotInstalled, PACK};
 
 const MARK: &str = "Added by HatchZip; `hatchzip-gui --unregister-shell` removes it.";
 
@@ -45,6 +46,15 @@ const FILE_TYPES: &[&str] = &[
 const RAR_TYPES: &[&str] = &["com.rarlab.rar-archive"];
 #[cfg(not(feature = "rar"))]
 const RAR_TYPES: &[&str] = &[];
+
+/// What the folder entry is offered on. Not `public.directory`, which also
+/// covers app bundles and other packages Finder shows as files.
+const FOLDER_TYPES: &[&str] = &["public.folder"];
+
+/// Every Quick Action HatchZip writes.
+fn all_actions() -> impl Iterator<Item = &'static Action> {
+    ACTIONS.iter().chain([&PACK])
+}
 
 pub fn current_dirs() -> Result<Dirs> {
     let home = std::env::home_dir().ok_or_else(|| anyhow!("no home folder"))?;
@@ -109,9 +119,19 @@ fn script(gui: &Path, action: &Action) -> String {
 }
 
 fn info_plist(action: &Action) -> String {
-    let types: String = FILE_TYPES
+    let (title, types) = if action.id == PACK.id {
+        (action.label.to_owned(), FOLDER_TYPES)
+    } else {
+        (format!("HatchZip: {}", action.label), FILE_TYPES)
+    };
+    let rar = if action.id == PACK.id {
+        &[][..]
+    } else {
+        RAR_TYPES
+    };
+    let types: String = types
         .iter()
-        .chain(RAR_TYPES)
+        .chain(rar)
         .map(|t| format!("\t\t\t\t<string>{t}</string>\n"))
         .collect();
     format!(
@@ -129,7 +149,7 @@ fn info_plist(action: &Action) -> String {
          \t\t\t<key>NSMenuItem</key>\n\
          \t\t\t<dict>\n\
          \t\t\t\t<key>default</key>\n\
-         \t\t\t\t<string>HatchZip: {}</string>\n\
+         \t\t\t\t<string>{}</string>\n\
          \t\t\t</dict>\n\
          \t\t\t<key>NSMessage</key>\n\
          \t\t\t<string>runWorkflowAsService</string>\n\
@@ -146,7 +166,7 @@ fn info_plist(action: &Action) -> String {
          \t</array>\n\
          </dict>\n\
          </plist>\n",
-        xml_escape(action.label)
+        xml_escape(&title)
     )
 }
 
@@ -211,7 +231,7 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
     if app_bundle(gui).is_some_and(temporary_copy) {
         return Err(NotInstalled.into());
     }
-    for a in ACTIONS {
+    for a in all_actions() {
         write_bundle(dirs, gui, a)?;
     }
     if is_current(dirs) {
@@ -224,7 +244,7 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
 }
 
 pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
-    for a in ACTIONS {
+    for a in all_actions() {
         remove_dir(&staging(dirs, a.id))?;
         remove_dir(&bundle(dirs, a.id))?;
     }

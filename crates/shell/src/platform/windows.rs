@@ -2,7 +2,9 @@
 //! `HKCU\Software\Classes\SystemFileAssociations`. They add a HatchZip
 //! submenu to each archive type without taking over its file association.
 //! Windows 11 shows the classic menu under "Show more options"; a top-level
-//! entry there needs a packaged shell extension.
+//! entry there needs a packaged shell extension. Folders get one entry,
+//! under `Directory` for a selected folder and `Directory\Background` for
+//! the folder the window shows.
 
 use std::path::{Path, PathBuf};
 
@@ -10,13 +12,23 @@ use anyhow::{Context, Result};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
-use crate::{ACTIONS, ALL_EXTENSIONS, Dirs, EXTENSIONS};
+use crate::{ACTIONS, ALL_EXTENSIONS, Dirs, EXTENSIONS, PACK};
 
 const BASE: &str = r"Software\Classes\SystemFileAssociations";
 
 fn menu_key(ext: &str) -> String {
     format!(r"{BASE}\.{ext}\shell\HatchZip")
 }
+
+/// The folder verbs and what each passes: `%1` is the selected folder, `%V`
+/// the open one when the click lands on the window's background.
+const FOLDER_KEYS: &[(&str, &str)] = &[
+    (r"Software\Classes\Directory\shell\HatchZipPack", "%1"),
+    (
+        r"Software\Classes\Directory\Background\shell\HatchZipPack",
+        "%V",
+    ),
+];
 
 pub fn current_dirs() -> Result<Dirs> {
     Ok(Dirs {
@@ -52,15 +64,29 @@ pub fn register(_dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
         }
         written.push(format!("Explorer: .{ext} files"));
     }
+    for (path, arg) in FOLDER_KEYS {
+        let (verb, _) = hkcu
+            .create_subkey(path)
+            .with_context(|| format!("creating HKCU\\{path}"))?;
+        verb.set_value("MUIVerb", &PACK.label)?;
+        verb.set_value("Icon", &format!("\"{exe}\",0"))?;
+        let (command, _) = verb.create_subkey("command")?;
+        command.set_value("", &format!("\"{exe}\" {} \"{arg}\"", PACK.flag))?;
+    }
+    written.push("Explorer: folders".to_owned());
     Ok(written)
 }
 
 pub fn unregister(_dirs: &Dirs) -> Result<Vec<String>> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for ext in ALL_EXTENSIONS {
-        match hkcu.delete_subkey_all(menu_key(ext)) {
+    let paths = ALL_EXTENSIONS
+        .iter()
+        .map(|ext| menu_key(ext))
+        .chain(FOLDER_KEYS.iter().map(|(path, _)| path.to_string()));
+    for path in paths {
+        match hkcu.delete_subkey_all(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("removing HKCU\\{}", menu_key(ext)));
+                return Err(e).with_context(|| format!("removing HKCU\\{path}"));
             }
             _ => {}
         }

@@ -1,6 +1,7 @@
 //! Dolphin (KDE) service menu, GNOME Files scripts, Nemo actions and Thunar
 //! custom actions. Thunar keeps every custom action in one file the user
 //! edits too, so only HatchZip's own `<action>` blocks are ever touched there.
+//! Folders get one entry in each, [`PACK`], outside the HatchZip submenu.
 
 use std::fs;
 use std::io;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::{ACTIONS, Dirs, EXTENSIONS};
+use crate::{ACTIONS, Dirs, EXTENSIONS, PACK};
 
 #[cfg(not(feature = "rar"))]
 const MIME_TYPES: &str = "application/zip;application/x-zip-compressed;application/x-7z-compressed;\
@@ -54,6 +55,16 @@ pub fn current_dirs() -> Result<Dirs> {
 
 fn kde_file(dirs: &Dirs) -> PathBuf {
     dirs.data.join("kio/servicemenus/hatchzip.desktop")
+}
+
+fn kde_pack_file(dirs: &Dirs) -> PathBuf {
+    dirs.data.join("kio/servicemenus/hatchzip-pack.desktop")
+}
+
+/// GNOME Files shows every script on every selection, so the folder entry
+/// is named for what it does rather than grouped under "HatchZip - ".
+fn nautilus_pack_file(dirs: &Dirs) -> PathBuf {
+    dirs.data.join("nautilus/scripts").join(PACK.label)
 }
 
 fn nautilus_file(dirs: &Dirs, label: &str) -> PathBuf {
@@ -359,6 +370,17 @@ fn thunar_actions(gui: &Path) -> String {
             xml_escape(a.label),
         ));
     }
+    // Folders only: `<directories/>` with no file kinds, and `*` because an
+    // empty pattern matches nothing.
+    out.push_str(&format!(
+        "  <action>\n    <icon>package-x-generic</icon>\n    <name>{}</name>\n    \
+         <submenu></submenu>\n    <unique-id>hatchzip-{}</unique-id>\n    \
+         <command>{}</command>\n    <description>Pack the folder into an archive with \
+         HatchZip</description>\n    <patterns>*</patterns>\n    <directories/>\n  </action>\n",
+        xml_escape(PACK.label),
+        PACK.id,
+        xml_escape(&format!("{program} {} %F", PACK.flag)),
+    ));
     out
 }
 
@@ -604,6 +626,16 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
         ));
     }
     write(&kde_file(dirs), &kde, true)?;
+    // A file of its own: the archive one is a submenu limited to archive
+    // types, and this entry sits at the top level on folders.
+    let kde_pack = format!(
+        "# {MARK}\n[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions={id};\n\
+         \n[Desktop Action {id}]\nName={}\nIcon=package-x-generic\nExec={exec} {} %F\n",
+        PACK.label,
+        PACK.flag,
+        id = PACK.id,
+    );
+    write(&kde_pack_file(dirs), &kde_pack, true)?;
 
     for a in ACTIONS {
         // GNOME Files hands over every selected path, one per line. Split on
@@ -626,6 +658,21 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
         );
         write(&nemo_file(dirs, a.id), &nemo, false)?;
     }
+    // GNOME Files can't limit a script to folders; the GUI refuses anything
+    // else it is handed with `--pack`.
+    let script = format!(
+        "#!/bin/sh\n# {MARK}\n[ -n \"$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\" ] || exit 0\n\
+         IFS='\n'\nset -f\nexec {} {} $NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\n",
+        sh_quote(gui),
+        PACK.flag
+    );
+    write(&nautilus_pack_file(dirs), &script, true)?;
+    let nemo = format!(
+        "# {MARK}\n[Nemo Action]\nName={}\nIcon-Name=package-x-generic\n\
+         Exec={exec} {} %F\nSelection=notnone\nExtensions=dir;\n",
+        PACK.label, PACK.flag,
+    );
+    write(&nemo_file(dirs, PACK.id), &nemo, false)?;
 
     Ok(vec![
         format!("Dolphin: {}", kde_file(dirs).display()),
@@ -648,7 +695,12 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
 /// Returns a line for each menu that was skipped, such as a Thunar file
 /// HatchZip can't edit; the others are still removed.
 pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
-    let mut paths = vec![kde_file(dirs)];
+    let mut paths = vec![
+        kde_file(dirs),
+        kde_pack_file(dirs),
+        nautilus_pack_file(dirs),
+        nemo_file(dirs, PACK.id),
+    ];
     for a in ACTIONS {
         paths.push(nautilus_file(dirs, a.label));
         paths.push(nemo_file(dirs, a.id));
