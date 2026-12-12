@@ -1283,7 +1283,7 @@ fn a_link_folder_on_another_file_system_is_flushed_on_its_own() {
     let failing = [
         ("HATCHZIP_NO_HARD_LINKS", "1"),
         ("HATCHZIP_LINKS_ON_OTHER_FS", "1"),
-        ("HATCHZIP_FAIL_EXTRA_FLUSH", "1"),
+        ("HATCHZIP_FAIL_OTHER_FS_FLUSH", "1"),
     ];
     for attempt in ["first run", "resume with the copy in place"] {
         let run = extract(&archive, &out, &failing);
@@ -1306,6 +1306,20 @@ fn a_link_folder_on_another_file_system_is_flushed_on_its_own() {
     ));
     assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
     assert!(!archive.exists());
+
+    // A folder on the output's own file system, as every one here really
+    // is, is left to the batch flush: the failing flush is never reached.
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    assert_ok(&extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_FAIL_OTHER_FS_FLUSH", "1"),
+        ],
+    ));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
 }
 
 /// Windows writes a symbolic link as a small text file, under the part name

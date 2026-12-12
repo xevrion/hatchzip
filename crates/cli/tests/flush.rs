@@ -253,7 +253,7 @@ fn the_drive_cache_flush_after_a_batch_runs_before_the_cut() {
     let out = tmp.path().join("out");
     let knobs = [
         ("HATCHZIP_FLUSH_AS_FAT", "1"),
-        ("HATCHZIP_FAIL_EXTRA_FLUSH", "1"),
+        ("HATCHZIP_FAIL_DRIVE_CACHE_FLUSH", "1"),
     ];
     let run = extract(&archive, &out, &knobs);
     if std::env::consts::OS != "linux" {

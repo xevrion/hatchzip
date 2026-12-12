@@ -5799,10 +5799,7 @@ fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
         test_knob("HATCHZIP_LINKS_ON_OTHER_FS").is_some() || !fsutil::same_filesystem(dir, out)
     });
     for dir in &elsewhere {
-        if test_knob("HATCHZIP_FAIL_EXTRA_FLUSH").is_some() {
-            bail!("simulated flush failure of {}", dir.display());
-        }
-        fsutil::sync_dir(dir)?;
+        flush_folder_elsewhere(dir)?;
     }
     if !platform::SYNC_EACH_FILE {
         return Ok(());
@@ -5811,6 +5808,15 @@ fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
         fsutil::sync_dir(dir)?;
     }
     Ok(())
+}
+
+/// Flushes a link's folder that is on another file system than the
+/// output. A debug build can be told to fail it, so the tests see it run.
+fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
+    if test_knob("HATCHZIP_FAIL_OTHER_FS_FLUSH").is_some() {
+        bail!("simulated flush failure of {}", dir.display());
+    }
+    fsutil::sync_dir(dir)
 }
 
 fn make_link(link: &Link, out: &Path) -> Result<()> {

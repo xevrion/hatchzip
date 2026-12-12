@@ -293,16 +293,23 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid `statfs` for the call to fill.
     let known = unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } == 0;
-    // A debug build can take this path on any file system, and fail it,
-    // so the tests see that it runs.
+    // A debug build can take this path on any file system, so the tests
+    // see that it runs.
     let as_fat = crate::engine::test_knob("HATCHZIP_FLUSH_AS_FAT").is_some();
     if !known || as_fat || syncfs_leaves_drive_cache(st.f_type as u32) {
-        if crate::engine::test_knob("HATCHZIP_FAIL_EXTRA_FLUSH").is_some() {
-            return Err(io::Error::other("simulated drive cache flush failure"));
-        }
-        f.sync_all()?;
+        flush_drive_cache(&f)?;
     }
     Ok(())
+}
+
+/// The `fsync` of the output folder that empties the drive's write cache
+/// on FAT and exFAT; see [`syncfs_leaves_drive_cache`].
+#[cfg(target_os = "linux")]
+fn flush_drive_cache(folder: &File) -> io::Result<()> {
+    if crate::engine::test_knob("HATCHZIP_FAIL_DRIVE_CACHE_FLUSH").is_some() {
+        return Err(io::Error::other("simulated drive cache flush failure"));
+    }
+    folder.sync_all()
 }
 
 /// Whether `syncfs` on a file system of this kind writes the batch out to
