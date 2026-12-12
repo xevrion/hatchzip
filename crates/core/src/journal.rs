@@ -67,12 +67,12 @@ pub(crate) const DAMAGED_VERSION: u32 = 10;
 /// over what appears there.
 const SHARED_VERSION: u32 = 11;
 /// A kept extraction with volumes selected in separate locations. Builds
-/// before 0.1.15 wrote it only for RAR sets and refuse it for any other
+/// before 0.2.0 wrote it only for RAR sets and refuse it for any other
 /// format, without modifying anything.
 const SELECTED_KEEP_VERSION: u32 = 12;
 /// An in-place extraction with selected volumes records which files it may
 /// shorten or remove when it resumes. As with [`SELECTED_KEEP_VERSION`],
-/// builds before 0.1.15 refuse it for anything but RAR.
+/// builds before 0.2.0 refuse it for anything but RAR.
 const SELECTED_IN_PLACE_VERSION: u32 = 13;
 /// One that reads a ZIP's names that are not UTF-8 as something other than
 /// CP437 writes version 14, whatever else it does. A build before that
