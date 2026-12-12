@@ -13,6 +13,10 @@ on:
       - 'site/**'
       - '**/*.md'
   pull_request:
+  # Nightly, everything on every system, so main is covered even on a day
+  # nothing merged and the macOS tests pull requests skip still run daily.
+  schedule:
+    - cron: '13 2 * * *'
   workflow_dispatch:
 
 env:
@@ -22,21 +26,52 @@ env:
 permissions:
   contents: read
 
-# A new push to the same branch makes the running checks for the old one moot.
+# A new push to a pull request makes the running checks for the old one moot.
+# On main every commit finishes, so a failure points at the commit that
+# caused it and the caches get saved.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether a pull request touches anything the builds and tests read. One
-  # that only changes the website or the docs skips them, and `ci result`
-  # still passes, since it counts skipped jobs as fine. Pushes and manual
-  # runs always build.
+  # What a pull request touches decides which jobs below it needs. Pushes,
+  # the nightly run and manual runs always run everything. A skipped job
+  # counts as passed in `ci result`, so a pull request that needs nothing
+  # heavy still gets the required check.
+  #
+  # rust     anything outside the website, the docs, the Android app, the
+  #          Android bridge, the fuzz targets, deny.toml and .github.
+  #          Unknown paths count, so a new folder runs everything until
+  #          it's listed.
+  # bridge   crates/android: fmt and clippy only, android.yml runs its tests.
+  # deny     anything Rust, the bridge, or deny.toml on its own.
+  # fuzz     the core or the fuzz targets: they're a workspace of their own
+  #          that nothing else builds, so a core API change could break them
+  #          unseen until main fuzzes.
+  # windows  the core, the CLI, platform code and the build setup; the
+  #          Windows tests are the slowest, and a GUI or docs change rarely
+  #          behaves differently there.
+  # macos    the macOS and shared Unix platform code, Cargo.lock and the
+  #          toolchain; everything else waits for main and the nightly run.
+  # site     the website's own check.
+  #
+  # Any workflow change, or the `full-ci` label, runs everything. The label
+  # is read when the run starts, so after adding it re-run the workflow or
+  # push.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reading the pull request's labels.
+      pull-requests: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      rust: ${{ steps.diff.outputs.rust }}
+      bridge: ${{ steps.diff.outputs.bridge }}
+      deny: ${{ steps.diff.outputs.deny }}
+      fuzz: ${{ steps.diff.outputs.fuzz }}
+      site: ${{ steps.diff.outputs.site }}
+      tests: ${{ steps.diff.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,31 +82,67 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
+          all() { rust=true bridge=true deny=true fuzz=true windows=true macos=true site=true; }
+          rust=false bridge=false deny=false fuzz=false windows=false macos=false site=false
           if [ "$EVENT" != pull_request ]; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          changed=$(git diff --name-only "$BASE...$HEAD")
-          printf '%s\n' "$changed"
-          if printf '%s\n' "$changed" | grep -qvE '^(site/|docs/)|\.md$'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
+            all
           else
-            echo "code=false" >> "$GITHUB_OUTPUT"
+            changed=$(git diff --name-only "$BASE...$HEAD")
+            printf '%s\n' "$changed"
+            has() { printf '%s\n' "$changed" | grep -qE "$1"; }
+            if printf '%s\n' "$changed" \
+              | grep -vE '^(site/|docs/|android/|crates/android/|fuzz/|\.github/|LICENSE|deny\.toml$)|\.md$' \
+              | grep -q .; then
+              rust=true
+            fi
+            has '^crates/android/' && bridge=true
+            has '^deny\.toml$' && deny=true
+            has '^(crates/core/|fuzz/)' && fuzz=true
+            has '^(crates/(core|cli|shell)/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
+            has '^(crates/core/src/platform/(macos|unix)\.rs|crates/(shell|gui)/src/platform/macos\.rs|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
+            has '^site/' && site=true
+            has '^\.github/workflows/' && all
+            labels=$(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name')
+            if printf '%s\n' "$labels" | grep -qx full-ci; then echo "full-ci label"; all; fi
           fi
+          if [ "$rust" = true ] || [ "$bridge" = true ]; then deny=true; fi
+          tests='{"os":"ubuntu-24.04","features":"rar"},{"os":"ubuntu-24.04","features":""}'
+          # Windows in two halves on two runners: its four cores are busy
+          # for about 20 minutes either way, so only more runners help.
+          if [ "$windows" = true ]; then
+            tests="$tests"',{"os":"windows-2025","features":"rar","shard":"1/2"}'
+            tests="$tests"',{"os":"windows-2025","features":"rar","shard":"2/2"}'
+          fi
+          if [ "$macos" = true ]; then tests="$tests"',{"os":"macos-15","features":"rar"}'; fi
+          {
+            echo "rust=$rust"
+            echo "bridge=$bridge"
+            echo "deny=$deny"
+            echo "fuzz=$fuzz"
+            echo "site=$site"
+            echo "tests=[$tests]"
+          } | tee -a "$GITHUB_OUTPUT"
 
   check:
     name: fmt, clippy
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.bridge == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # rustup is on the runner, rust-toolchain.toml picks the version
+      # rustup is on the runner, rust-toolchain.toml picks the version.
+      # Only main saves caches: a pull request's cache is only visible to
+      # that pull request, and a few of them push main's out of the 10 GB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The GUI links fontconfig; everything else Slint needs is loaded at
       # run time. The runner's Microsoft package source answers 403 at
       # times, which fails `apt-get update`, and nothing here comes from it.
@@ -84,15 +155,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --features rar -- -D warnings
 
   # Truncation, free space checks and file renames all behave differently per
-  # OS and filesystem, so the tests run on all three. It waits for the quick
-  # check: on a private repo macOS minutes bill at ten times the Linux rate,
-  # and a formatting slip shouldn't pay for them.
+  # OS and filesystem, so main runs the tests on all three; a pull request
+  # runs Linux, and Windows when it touches the code that differs there (see
+  # `changes`). It waits for the quick check, so a formatting slip doesn't
+  # pay for the slow runners.
   #
   # With RAR support on every system, as the releases are built, and on
   # Linux without it too, as `cargo install` and distributions build it.
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.features || 'no rar' }})
-    needs: check
+    name: test (${{ matrix.os }}, ${{ matrix.features || 'no rar' }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
+    needs: [changes, check]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     # Windows on a cold cache takes about 30 minutes for the tests and clippy.
     timeout-minutes: 45
@@ -100,16 +173,22 @@ jobs:
       # One OS failing says nothing about the others, so let them all finish.
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        features: [rar]
-        include:
-          - os: ubuntu-24.04
-            features: ''
+        include: ${{ fromJSON(needs.changes.outputs.tests) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # nextest runs the test binaries side by side instead of one after
+      # another, so one with a few slow tests (rar, streaming, tarbz2) no
+      # longer leaves the other cores idle; on Linux and macOS that took
+      # 2 to 3 minutes off. Each test runs in its own process, so
+      # environment variables a test sets stay with it.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.151
       # Without the Microsoft package source, as above.
       - if: runner.os == 'Linux'
         run: |
@@ -117,26 +196,35 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       # The crash tests abort a child process midway on purpose and then
       # resume it, so an abort message in the log is expected, not a failure.
-      # Every suite runs even after one fails, so a platform bug shows all
+      # Every test runs even after one fails, so a platform bug shows all
       # its symptoms in one run instead of one per push.
       # The runners' disks (ext4, APFS, NTFS) all free punched space, so the
       # punch test must see it happen rather than skip.
-      - run: cargo test --workspace --locked --no-fail-fast --features "$FEATURES"
+      # A shard runs every other test of each binary (`count:1/2`).
+      - run: cargo nextest run --workspace --locked --no-fail-fast --features "$FEATURES" ${SHARD:+--partition "count:$SHARD"}
         shell: bash
         env:
           HATCHZIP_EXPECT_PUNCH: '1'
+          FEATURES: ${{ matrix.features }}
+          SHARD: ${{ matrix.shard }}
+      # nextest doesn't run documentation examples. These and the clippy
+      # below run once per system, on the first shard.
+      - if: matrix.shard != '2/2'
+        run: cargo test --workspace --locked --doc --features "$FEATURES"
+        shell: bash
+        env:
           FEATURES: ${{ matrix.features }}
       - if: runner.os == 'Linux' && matrix.features == 'rar'
         name: Recover selected RAR volumes across filesystems
         run: |
           test "$(stat -c %d "${TMPDIR:-/tmp}")" != "$(stat -c %d "$HATCHZIP_RAR_TEST_OTHER_FILESYSTEM")"
-          cargo test -p hatchzip-core --locked --features rar --test kept_rar_volumes
+          cargo nextest run -p hatchzip-core --locked --features rar --test kept_rar_volumes
         env:
           HATCHZIP_RAR_TEST_OTHER_FILESYSTEM: /dev/shm
       # The quick check lints Linux only; code behind `cfg(windows)` and
       # `cfg(target_os = "macos")`, and test helpers only Unix tests use,
       # get linted here.
-      - if: runner.os != 'Linux'
+      - if: runner.os != 'Linux' && matrix.shard != '2/2'
         run: cargo clippy --workspace --all-targets --locked --features "$FEATURES" -- -D warnings
         shell: bash
         env:
@@ -149,7 +237,7 @@ jobs:
   deny:
     name: cargo deny (${{ matrix.name }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -177,7 +265,7 @@ jobs:
   android:
     name: clippy (${{ matrix.target }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -197,6 +285,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The compiler for Android 11 (API 30), the oldest the app supports.
       - name: NDK compiler
         env:
@@ -220,13 +309,47 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
 
+  # The fuzz targets still build against the core. Building only: fuzz.yml
+  # fuzzes on main and nightly. Nightly, as cargo-fuzz builds them, with RAR
+  # so the rar target is included.
+  fuzz:
+    name: fuzz targets build
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins --features rar
+
+  # The sponsor pages must list what site/support.json says, the same check
+  # pages.yml runs before a deploy. Python only, a few seconds.
+  site:
+    name: site check
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 site/support.py --check
+
   # The one check branch protection requires, so adding or renaming a job
   # above never means editing the protection rules. This passes when
   # everything that ran passed, and treats skipped as fine.
   result:
     name: ci result
     if: always()
-    needs: [changes, check, test, deny, android]
+    needs: [changes, check, test, deny, android, fuzz, site]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

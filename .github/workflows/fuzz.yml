@@ -2,17 +2,20 @@ name: fuzz
 
 # Feeds mutated archives to the parsers and decoders in crates/core through
 # the read-only path `hatchzip test` takes, two minutes per target; see
-# fuzz/README.md. Pull requests that change the engine or the targets run it,
-# and the weekly run keeps exploring while nothing changes. A finding fails
-# the job and uploads the input that caused it.
+# fuzz/README.md. Every push to main that changes the engine or the targets
+# runs it, and the nightly run keeps exploring while nothing changes. Pull
+# requests don't fuzz; ci.yml's `fuzz targets build` checks the targets
+# still build when the core or the targets change. A finding fails the job
+# and uploads the input that caused it.
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - 'crates/core/**'
       - 'fuzz/**'
       - '.github/workflows/fuzz.yml'
   schedule:
-    - cron: '37 3 * * 6'
+    - cron: '37 3 * * *'
   workflow_dispatch:
 
 env:
@@ -21,10 +24,11 @@ env:
 # Each job asks for exactly what it needs below.
 permissions: {}
 
-# A new push to the same branch makes the running fuzzing for the old one moot.
+# On main every commit finishes; a manual run on another branch makes the
+# one before it moot.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   fuzz:
@@ -48,6 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The sanitizer and coverage flags cargo-fuzz passes need nightly.
       # cargo-fuzz itself builds with the pinned stable toolchain.
       - run: rustup toolchain install nightly --profile minimal
