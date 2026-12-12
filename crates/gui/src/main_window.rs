@@ -451,18 +451,15 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
-            // TODO(#458): say where the temporary copy goes and point to
-            // Extract selected… once the catalogs can take a new message;
-            // until then that part reaches only the log.
-            eprintln!("dragging entries out: {error:#}");
-            ui.global::<Messages>()
-                .invoke_task_no_space(human(space.short()).into())
-                .to_string()
+        if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            let messages = ui.global::<Messages>();
+            let text = messages.invoke_task_no_space(human(space.short()).into());
+            let detail =
+                messages.invoke_drag_no_space_where(space.folder.display().to_string().into());
+            app.notify_with_detail(&text, &detail, true);
         } else {
-            sentence(&format!("{error:#}"))
-        };
-        app.notify(&text, true);
+            app.notify(&sentence(&format!("{error:#}")), true);
+        }
     });
 }
 
@@ -2246,12 +2243,23 @@ impl App {
         if self.wait_for_drop() {
             return;
         }
-        // TODO(#458): a translated line saying the saved folder is gone.
         if asks_for_destination(
             self.mode.get(),
             self.output_chosen.get(),
             &self.settings.borrow(),
         ) {
+            let gone = self
+                .settings
+                .borrow()
+                .missing_folder()
+                .map(Path::to_path_buf);
+            if let Some(gone) = gone {
+                let text = self
+                    .ui()
+                    .global::<Messages>()
+                    .invoke_destination_missing(gone.display().to_string().into());
+                self.notify(&text, true);
+            }
             // The output follows the folder picked; Extract then runs there.
             self.pick_default_folder();
             return;
