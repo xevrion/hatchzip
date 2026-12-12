@@ -88,6 +88,42 @@ fn unsupported(why: impl Into<String>) -> anyhow::Error {
     Unsupported(why.into()).into()
 }
 
+/// A volume's bytes end before what its headers say is there: a header
+/// that runs past the end of the file, data longer than what is left, or
+/// no end of archive header after the last one. Only raised where the end
+/// is the file's own, not where a resumed run cut it.
+#[derive(Debug)]
+struct Cut(&'static str);
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Cut {}
+
+fn cut(why: &'static str) -> anyhow::Error {
+    Cut(why).into()
+}
+
+/// The volume at this position does not belong with the ones before it:
+/// another set's volume under this set's name. Its message says how.
+#[derive(Debug)]
+struct Mismatch(usize, String);
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for Mismatch {}
+
+fn mismatch(v: usize, why: String) -> anyhow::Error {
+    Mismatch(v, why).into()
+}
+
 /// The RAR 5 password check value of an encrypted file: 64 bits derived from
 /// the password with PBKDF2, so a wrong password is caught without decoding.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -198,12 +234,17 @@ impl Parsed {
     fn agree(&mut self, v: usize, encrypted: bool) -> Result<()> {
         match self.encrypted_headers {
             None => self.encrypted_headers = Some(encrypted),
-            Some(first) if first != encrypted => bail!(
-                "volume {} {} encrypted file names, and the first volume {}",
-                v + 1,
-                if encrypted { "has" } else { "does not have" },
-                if first { "does" } else { "does not" }
-            ),
+            Some(first) if first != encrypted => {
+                return Err(mismatch(
+                    v,
+                    format!(
+                        "volume {} {} encrypted file names, and the first volume {}",
+                        v + 1,
+                        if encrypted { "has" } else { "does not have" },
+                        if first { "does" } else { "does not" }
+                    ),
+                ));
+            }
             Some(_) => {}
         }
         Ok(())
@@ -520,6 +561,13 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             if e.is::<PasswordNeeded>() || e.is::<WrongPassword>() {
                 return Err(e);
             }
+            if e.is::<Cut>() {
+                return Err(Damaged(anyhow!(cut_short(&part.path, resuming))).into());
+            }
+            if let Some(m) = e.downcast_ref::<Mismatch>() {
+                let path = &volumes[m.0].path;
+                return Err(Damaged(anyhow!(another_set(path, m, resuming))).into());
+            }
             let e = if e.is::<Unsupported>() {
                 e
             } else {
@@ -539,7 +587,13 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         );
     }
 
-    let files = files(&parsed.headers, resuming).map_err(|e| anyhow::Error::new(Damaged(e)))?;
+    let files = files(&parsed.headers, resuming).map_err(|e| {
+        let e = match e.downcast_ref::<Mismatch>() {
+            Some(m) => anyhow!(another_set(&volumes[m.0].path, m, resuming)),
+            None => e,
+        };
+        anyhow::Error::new(Damaged(e))
+    })?;
     refuse_unsupported(&files, resuming)?;
     refuse_bad_links(storage, &files)?;
     let solid = parsed.solid || files.iter().any(|f| f.solid);
@@ -597,6 +651,30 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         // headers, so nothing needs saving.
         tail_start: end,
     })
+}
+
+/// A volume that ends before its headers say it does. Only a fresh run
+/// found it before touching anything; a resumed one already cut what it
+/// extracted, so it says what lets the run go on instead.
+fn cut_short(path: &Path, resuming: bool) -> String {
+    let next = match resuming {
+        false => "Download it again. Nothing was modified",
+        true => "Put a whole copy of it in its place and run the same command again",
+    };
+    format!(
+        "{} is cut short, like a download that stopped early. {next}",
+        path.display()
+    )
+}
+
+/// A volume from another set, found by what its headers say. As with
+/// [`cut_short`], only a fresh run can say nothing was modified.
+fn another_set(path: &Path, why: &Mismatch, resuming: bool) -> String {
+    let next = match resuming {
+        false => "put the right volume in its place. Nothing was modified",
+        true => "put the right volume in its place and run the same command again",
+    };
+    format!("{} belongs to another set ({why}); {next}", path.display())
 }
 
 /// What this build can't extract, refused before anything is touched. A
@@ -686,16 +764,22 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
     for h in headers {
         if h.before {
             let Some(at) = open.take() else {
-                bail!(
-                    "volume {} starts with the rest of '{}', but the volume before it does not \
-                     end with its start",
-                    h.volume + 1,
-                    h.name
-                );
+                return Err(mismatch(
+                    h.volume,
+                    format!(
+                        "volume {} starts with the rest of '{}', but the volume before it does \
+                         not end with its start",
+                        h.volume + 1,
+                        h.name
+                    ),
+                ));
             };
             let f = &mut files[at];
             if f.name != h.name || f.last + 1 != h.volume {
-                bail!("the volumes do not line up at '{}'", h.name);
+                return Err(mismatch(
+                    h.volume,
+                    format!("the volumes do not line up at '{}'", h.name),
+                ));
             }
             f.last = h.volume;
             f.pieces.push((h.data, h.packed));
@@ -706,7 +790,10 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
             continue;
         }
         if open.is_some() {
-            bail!("the volumes do not line up before '{}'", h.name);
+            return Err(mismatch(
+                h.volume,
+                format!("the volumes do not line up before '{}'", h.name),
+            ));
         }
         files.push(File {
             first: h.volume,
@@ -756,7 +843,7 @@ struct Volume<'a> {
 impl Volume<'_> {
     fn read(&mut self, at: u64, n: u64) -> Result<Vec<u8>> {
         if at.checked_add(n).is_none_or(|e| e > self.live) {
-            bail!("a header runs past the end of the volume");
+            return Err(cut("a header runs past the end of the volume"));
         }
         self.r.seek(SeekFrom::Start(self.start + at))?;
         let mut buf = vec![0; n as usize];
@@ -773,7 +860,7 @@ impl Volume<'_> {
         if self.live < self.len {
             return Ok(true);
         }
-        bail!("the volume has no end of archive header")
+        Err(cut("the volume has no end of archive header"))
     }
 }
 
@@ -883,7 +970,12 @@ fn read5(vol: &mut Volume, pos: u64, key: Option<&[u8; 32]>) -> Result<(Vec<u8>,
     let (crc, block, at, data_at) = match key {
         None => {
             let peek = vol.read(pos, 16.min(vol.live - pos))?;
-            let (crc, at, size) = size_of(&peek)?;
+            // Fewer bytes than a whole size field can take are left: one
+            // that does not parse from them is cut off, not damaged.
+            let (crc, at, size) = size_of(&peek).map_err(|e| match peek.len() < 16 {
+                true => cut("a header runs past the end of the volume"),
+                false => e,
+            })?;
             let block = vol.read(pos + 4, (at - 4) as u64 + size)?;
             (crc, block, at - 4, pos + at as u64 + size)
         }
@@ -936,7 +1028,7 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         let next = data_at
             .checked_add(data)
             .filter(|&n| n <= vol.len)
-            .ok_or_else(|| anyhow!("a header's data runs past the end of the volume"))?;
+            .ok_or_else(|| cut("a header's data runs past the end of the volume"))?;
         let extra_at = usize::try_from(extra)
             .ok()
             .and_then(|e| body.len().checked_sub(e))
@@ -960,11 +1052,14 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
                     0
                 };
                 if number != v as u64 {
-                    bail!(
-                        "this is volume {} of its set, found in position {}",
-                        u128::from(number) + 1,
-                        v + 1
-                    );
+                    return Err(mismatch(
+                        v,
+                        format!(
+                            "this is volume {} of its set, found in position {}",
+                            u128::from(number) + 1,
+                            v + 1
+                        ),
+                    ));
                 }
                 saw_main = true;
                 out.solid |= archive & 4 != 0;
@@ -1479,7 +1574,7 @@ fn parse4(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         let next = end
             .checked_add(data)
             .filter(|&n| n <= vol.len)
-            .ok_or_else(|| anyhow!("a header's data runs past the end of the volume"))?;
+            .ok_or_else(|| cut("a header's data runs past the end of the volume"))?;
         if kind != 0x74 {
             out.others.push((vol.start + pos, block.clone()));
         }
@@ -2866,6 +2961,27 @@ fn check_with_unrar(
 mod tests {
     use super::*;
     use crate::archive::{Fault, read_fault};
+
+    /// Only a fresh run says nothing was modified; a resumed one says what
+    /// lets it go on.
+    #[test]
+    fn a_resumed_run_does_not_claim_a_cut_or_mixed_volume_untouched() {
+        let path = Path::new("set.part3.rar");
+        let why = Mismatch(2, "this is volume 2 of its set, found in position 3".into());
+        for resuming in [false, true] {
+            let cut = cut_short(path, resuming);
+            let other = another_set(path, &why, resuming);
+            assert!(cut.starts_with("set.part3.rar is cut short"), "{cut}");
+            assert!(
+                other.starts_with("set.part3.rar belongs to another set (this is volume 2"),
+                "{other}"
+            );
+            for e in [&cut, &other] {
+                assert_eq!(e.contains("Nothing was modified"), !resuming, "{e}");
+                assert_eq!(e.contains("run the same command again"), resuming, "{e}");
+            }
+        }
+    }
 
     /// What a sink reads from the decoder thread once the decoder ended a
     /// file with `e`.
