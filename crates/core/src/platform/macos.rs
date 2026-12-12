@@ -9,13 +9,13 @@ pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
 
 pub use super::unix::{
-    LINKS_COME_BACK, SYMLINKS, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open, flush_renamed,
-    foreign_owner, hard_link_beneath, hold_exclusive, is_locked, journal_save_orders_renames,
-    link_count, local_parts, local_time, meta_identity, mode_hides, name_problem, names,
-    no_hard_links, open_exclusive, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, opened_for_writing, others_can_read, path_identity, path_len,
-    read_at, read_at_uncached, read_back_open, read_back_read, read_exact_at, remove_same,
+    LINKS_COME_BACK, SYMLINKS, Uncached, allocated_bytes, apply_mode, create_new_no_follow,
+    create_symlink, create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open,
+    flush_renamed, foreign_owner, hard_link_beneath, hold_exclusive, is_locked,
+    journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
+    name_problem, names, no_hard_links, open_exclusive, open_existing_no_follow,
+    open_folder_no_follow, open_read_no_follow, open_source, opened_for_writing, others_can_read,
+    path_identity, path_len, read_at, read_back_open, read_back_read, read_exact_at, remove_same,
     rename_flushed, same_file, same_filesystem, set_len_now, set_mode_no_follow, shown_path,
     symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow, unlock_folder, unread_cause,
     write_all_at, zip_link_target, zip_mode,
@@ -472,7 +472,7 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 }
 
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
-/// read of them goes to the disk (see [`super::read_at_uncached`]). macOS has
+/// read of them goes to the disk (see [`super::Uncached`]). macOS has
 /// no `posix_fadvise`, and `F_NOCACHE` only stops new pages being kept: one
 /// already cached still answers the read. `msync(MS_INVALIDATE)` on a
 /// mapping of the range drops them, without root. `MS_SYNC` writes any page

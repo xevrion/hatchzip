@@ -17,16 +17,15 @@ pub use super::unix::{hold_exclusive, open_exclusive};
 pub use super::unix::{SYMLINKS, name_problem};
 
 pub use super::unix::{
-    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
+    LINKS_COME_BACK, Uncached, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
     create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open, flush_renamed,
     foreign_owner, hard_link_beneath, is_locked, journal_save_orders_renames, link_count,
     local_parts, local_time, meta_identity, mode_hides, names, no_hard_links,
     open_existing_no_follow, open_folder_no_follow, open_read_no_follow, open_source,
-    opened_for_writing, others_can_read, path_identity, path_len, read_at, read_at_uncached,
-    read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
-    same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir,
-    unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target,
-    zip_mode,
+    opened_for_writing, others_can_read, path_identity, path_len, read_at, read_back_open,
+    read_back_read, read_exact_at, remove_same, rename_flushed, same_file, same_filesystem,
+    set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir, unlock_file,
+    unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target, zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -389,7 +388,7 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
 }
 
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
-/// read of them goes to the disk (see [`super::read_at_uncached`]).
+/// read of them goes to the disk (see [`super::Uncached`]).
 /// `POSIX_FADV_DONTNEED` does it for one range of one file, without root, on
 /// the handle already open. `O_DIRECT` would also skip the cache, but it
 /// needs a second open of the archive, which may have no path, and reads
