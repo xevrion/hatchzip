@@ -540,7 +540,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     }
 
     let files = files(&parsed.headers, resuming).map_err(|e| anyhow::Error::new(Damaged(e)))?;
-    refuse_unsupported(&files)?;
+    refuse_unsupported(&files, resuming)?;
     refuse_bad_links(storage, &files)?;
     let solid = parsed.solid || files.iter().any(|f| f.solid);
 
@@ -599,28 +599,41 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     })
 }
 
-/// What this build can't extract, refused before anything is touched.
-fn refuse_unsupported(files: &[File]) -> Result<()> {
+/// What this build can't extract, refused before anything is touched. A
+/// resumed run already cut what it extracted, so only a fresh one can say
+/// the archive was not modified; what is left opens in other tools once
+/// `restore` gives it an end.
+fn refuse_unsupported(files: &[File], resuming: bool) -> Result<()> {
+    let next = |tool: &str| {
+        if resuming {
+            format!("Run `hatchzip restore` on it, then {tool} can extract what is left")
+        } else {
+            format!("The archive was not modified; {tool} can extract it")
+        }
+    };
     if let Some(f) = files.iter().find(|f| f.link && f.symlink().is_none()) {
         bail!(
             "'{}' is a hard link, a junction, a file reference, a Windows link to an absolute \
              path, or an encrypted or split RAR 4 link. RAR archives with those are not \
-             supported yet; other symbolic links are",
-            f.name
+             supported yet; other symbolic links are. {}",
+            f.name,
+            next("WinRAR or unrar")
         );
     }
     if let Some(f) = files.iter().find(|f| !f.known) {
         bail!(
-            "'{}' is compressed with a RAR version this build of HatchZip cannot decode",
-            f.name
+            "'{}' is compressed with a RAR version this build of HatchZip cannot decode. {}",
+            f.name,
+            next("the latest WinRAR or unrar")
         );
     }
     if let Some(f) = files.iter().find(|f| f.dict > MAX_DICT) {
         bail!(
             "'{}' is compressed with a {} GB dictionary, which needs that much memory to extract. \
-             HatchZip extracts RAR archives with dictionaries of up to 4 GB",
+             HatchZip extracts RAR archives with dictionaries of up to 4 GB. {}",
             f.name,
-            f.dict >> 30
+            f.dict >> 30,
+            next("WinRAR 7 or unrar 7, on a computer with that much memory,")
         );
     }
     Ok(())
@@ -844,7 +857,12 @@ fn u16le(b: &[u8], at: usize) -> Result<u16> {
 }
 
 fn unknown_encryption() -> anyhow::Error {
-    unsupported("this RAR archive uses an encryption method this build of HatchZip cannot decode")
+    // Also met while `restore` rewrites a header, so it makes no claim about
+    // whether the archive was touched.
+    unsupported(
+        "this RAR archive uses an encryption method this build of HatchZip cannot decode; the \
+         latest WinRAR or unrar can extract it",
+    )
 }
 
 /// One RAR 5 header as stored at `pos`, checked against its checksum: the
@@ -2981,6 +2999,53 @@ mod tests {
             mode: None,
             mtime: None,
         }
+    }
+
+    /// Each refusal names a tool that extracts the archive, and only a
+    /// fresh run says the archive was not modified.
+    #[test]
+    fn unsupported_files_name_a_tool_and_whether_anything_was_touched() {
+        let hard_link = File {
+            link: true,
+            ..spanning(0, 0, vec![(0, 1)])
+        };
+        let new_version = File {
+            known: false,
+            ..spanning(0, 0, vec![(0, 1)])
+        };
+        let huge = File {
+            dict: 8 << 30,
+            ..spanning(0, 0, vec![(0, 1)])
+        };
+        for (f, tool) in [
+            (hard_link, "WinRAR or unrar can extract"),
+            (new_version, "the latest WinRAR or unrar can extract"),
+            (
+                huge,
+                "WinRAR 7 or unrar 7, on a computer with that much memory, can extract",
+            ),
+        ] {
+            let files = [f];
+            let fresh = format!("{:#}", refuse_unsupported(&files, false).unwrap_err());
+            assert!(fresh.contains("The archive was not modified"), "{fresh}");
+            assert!(fresh.contains(&format!("{tool} it")), "{fresh}");
+
+            let resumed = format!("{:#}", refuse_unsupported(&files, true).unwrap_err());
+            assert!(!resumed.contains("not modified"), "{resumed}");
+            assert!(
+                resumed.contains("Run `hatchzip restore` on it"),
+                "{resumed}"
+            );
+            assert!(
+                resumed.contains(&format!("{tool} what is left")),
+                "{resumed}"
+            );
+        }
+        let e = unknown_encryption().to_string();
+        assert!(
+            e.contains("the latest WinRAR or unrar can extract it"),
+            "{e}"
+        );
     }
 
     /// RAR 5 redirection records: Unix and Windows links are symbolic
