@@ -1409,6 +1409,12 @@ fn finds_the_parts_of_a_set_by_name() {
     let gap = volume_names("a.7z.001", &names(&["a.7z.001", "a.7z.003"])).unwrap_err();
     assert_eq!(gap.kind, ErrorKind::Refused);
     assert!(gap.message.contains("a.7z.002 is missing"), "{gap:?}");
+    assert_eq!(
+        gap.detail,
+        Some(Detail::MissingPart {
+            name: "a.7z.002".into()
+        })
+    );
     let no_index = volume_names("g.z01", &names(&["g.z01", "g.z02"])).unwrap_err();
     assert!(
         no_index.message.contains("g.zip is missing"),
@@ -1630,7 +1636,42 @@ fn a_set_missing_a_part_it_still_needs_is_refused() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Refused);
     assert!(err.message.contains("set.7z.002 is missing"), "{err:?}");
+    assert_eq!(
+        err.detail,
+        Some(Detail::MissingPart {
+            name: "set.7z.002".into()
+        })
+    );
     assert!(!bridge.state_dir.join(RUNS).exists());
+}
+
+#[test]
+fn a_set_whose_first_part_is_gone_names_it_with_a_detail_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let (bytes, _) = sevenz_bytes(10);
+    let size = bytes.len().div_ceil(3);
+    for (i, chunk) in bytes.chunks(size).enumerate() {
+        fs::write(folder.join(format!("set.7z.{:03}", i + 1)), chunk).unwrap();
+    }
+    let names: Vec<String> = (1..=3).map(|i| format!("set.7z.{i:03}")).collect();
+    fs::remove_file(folder.join(&names[0])).unwrap();
+    let bridge = Bridge::new(dir.path().join("state"));
+    let (first, later) = parts(&folder, &names);
+    let err = bridge.open_set(first, later, TREE, true).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Refused);
+    assert!(err.message.contains("set.7z.001 is missing"), "{err:?}");
+    // The app shows its own text for the code, not the English.
+    assert_eq!(
+        err.detail,
+        Some(Detail::MissingPart {
+            name: "set.7z.001".into()
+        })
+    );
+    let json = serde_json::to_value(&err).unwrap();
+    assert_eq!(json["detail"]["code"], "missingPart");
+    assert_eq!(json["detail"]["name"], "set.7z.001");
 }
 
 /// The child of [`a_set_finished_after_a_restart_offers_its_emptied_parts`]:

@@ -647,8 +647,12 @@ impl Bridge {
         tree: &str,
         primary: bool,
     ) -> BridgeResult<Opened> {
-        let file = first.file.ok_or_else(|| {
-            BridgeError::new(
+        let file = first.file.ok_or_else(|| BridgeError {
+            // Typed, so the app says it in its own language.
+            detail: Some(Detail::MissingPart {
+                name: first.name.clone(),
+            }),
+            ..BridgeError::new(
                 ErrorKind::Refused,
                 format!(
                     "{} is missing. Put every volume in one folder and try again. Nothing was \
@@ -1133,8 +1137,10 @@ impl Bridge {
 /// `names`, the files in its folder; `None` for a whole archive. A volume
 /// missing before the last one found is refused with the desktop's words.
 pub fn volume_names(picked: &str, names: &[String]) -> BridgeResult<Option<Vec<String>>> {
-    hatchzip_core::archive::storage::held_volume_names(picked, names)
-        .map_err(|e| BridgeError::new(ErrorKind::Refused, format!("{e:#}")))
+    hatchzip_core::archive::storage::held_volume_names(picked, names).map_err(|e| BridgeError {
+        detail: Detail::of(&e),
+        ..BridgeError::new(ErrorKind::Refused, format!("{e:#}"))
+    })
 }
 
 /// Checks a handed-over descriptor can be extracted, and gives its length
