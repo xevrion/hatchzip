@@ -201,13 +201,18 @@ Shared storage answers `ENOSYS` to `flock`, so `platform::open_exclusive` falls 
 
 ## Names and case
 
-Before the archive is touched, the engine refuses an archive with:
+Shared storage refuses some names other systems take (`unix::android_name_problem`): a name containing `: ? * " | \`, one ending in a dot, and one longer than 255 bytes minus the `.hatchzip-part` suffix. An entry with such a name, or inside a folder with one, is extracted under a name shared storage takes (`platform::safe_name`, `renames.rs`):
 
-- a name containing `: ? * " | \`, or ending in a dot (`unix::android_name_problem`);
-- a name longer than 255 bytes minus the `.hatchzip-part` suffix;
-- a symbolic or hard link (`SYMLINKS = false`; shared storage refuses both).
+- each refused character becomes its full-width form (`： ？ ＊ ＂ ｜ ＼`), which reads the same and keeps `a:b` and `a?b` apart, where `_` would merge them;
+- trailing dots are dropped;
+- a name still too long is cut on a character boundary, keeping its extension;
+- a new name that matches another name in the same folder, ignoring case, is numbered `name (2).ext`, `name (3).ext` and on. Names that need no change keep theirs.
 
-The Check screen lists the first refused names and says that nothing was changed. Renaming entries on the way out is out of milestone 1.
+The names are chosen once, from every entry of the archive, when the extraction begins, and the journal records them (`renamed`). A resume and a restore use the recorded names, never ones chosen again: a tar no longer lists the entries it has extracted, so choosing again could number a clash differently. Older builds ignore the field and refuse the original names when they open the archive, before anything is modified. The Check screen says how many names will be changed and lists the first five, old to new.
+
+The desktop keeps refusing such names before the archive is touched; only Android renames. `HATCHZIP_ANDROID_RULES` turns the renaming on in a debug build, as it does the rest of the Android rules.
+
+Before the archive is touched, the engine still refuses an archive with a symbolic or hard link (`SYMLINKS = false`; shared storage refuses both).
 
 Shared storage is treated as case-insensitive on every phone, since Samsung's `Download` is and others may be. Two entries that differ only in case are handled the way the desktop handles them on a case-insensitive folder (`session::case_sensitive` answers false). Milestone 1 makes `platform::android::case_sensitive` answer false for shared storage instead of relying on the ext4 casefold check in `linux.rs`, which cannot see through FUSE.
 
@@ -396,5 +401,4 @@ Out:
 - RAR.
 - "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
 - Extracting several archives at once.
-- Renaming entries Android refuses.
 - Google Play and F-Droid.

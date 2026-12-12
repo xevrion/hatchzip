@@ -109,6 +109,7 @@ impl Listing {
         }
         archive::size_links(checked.iter_mut().flat_map(|u| &mut u.items));
         engine::check_tail(len, tail_start)?;
+        crate::renames::Renames::plan(&checked).apply(&mut checked);
         engine::check_units(&mut checked, len, tail_start, len)?;
         // A unit left empty, such as one holding only `./`, is one the
         // parsers never make: its bytes go with the unit below it.

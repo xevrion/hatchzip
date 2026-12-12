@@ -14,7 +14,7 @@ pub(crate) use super::unix::file_link_count;
 pub use super::unix::{hold_exclusive, open_exclusive};
 // Android has its own, in `android.rs`.
 #[cfg(target_os = "linux")]
-pub use super::unix::{SYMLINKS, name_problem};
+pub use super::unix::{SYMLINKS, name_problem, safe_name};
 
 pub use super::unix::{
     LINKS_COME_BACK, Uncached, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,

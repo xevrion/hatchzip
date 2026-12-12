@@ -183,11 +183,18 @@ data class SpacePlan(
      * needed is for every file.
      */
     val keptForOtherVolume: Boolean = false,
+    /** How many names shared storage refuses and the run changes to ones it takes. */
+    val renamedCount: Int = 0,
+    /** The first of those, as the archive names them and as they come out. */
+    val renamedNames: List<RenamedName> = emptyList(),
 ) {
     val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
 
     val shortBy: Long get() = (neededBytes - freeBytes).coerceAtLeast(0)
 }
+
+/** A path as the archive names it, and the path it is extracted at. */
+data class RenamedName(val from: String, val to: String)
 
 enum class RunState { Running, Paused, Finished, Failed }
 

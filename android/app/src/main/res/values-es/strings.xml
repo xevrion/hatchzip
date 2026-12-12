@@ -17,6 +17,12 @@
     <string name="check_needed">Espacio necesario</string>
     <string name="check_free">Disponible</string>
     <string name="check_refused_names">Android rechaza estos nombres, así que no se ha cambiado nada:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">Se cambiará %d nombre</item>
+        <item quantity="many">Se cambiarán %d nombres</item>
+        <item quantity="other">Se cambiarán %d nombres</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s pasa a %2$s</string>
     <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
     <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
     <string name="check_kept_shared">La app que compartió este archivo solo permite a HatchZip leerlo, así que el archivo se conserva.</string>

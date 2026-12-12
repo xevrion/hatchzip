@@ -2297,6 +2297,7 @@ fn begin_with(
         shared,
         names: job.name_encoding(),
         leave_archive,
+        renamed: job.renamed.pairs(),
     };
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.

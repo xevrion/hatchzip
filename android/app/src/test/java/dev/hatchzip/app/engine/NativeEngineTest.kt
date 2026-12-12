@@ -14,7 +14,8 @@ class NativeEngineTest {
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) = """{"ok":{"handle":3,"size":9}}"""
         override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean) =
             """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
-                """"archiveKeptWhole":false,"refusedNames":["CON"]}}"""
+                """"archiveKeptWhole":false,"refusedNames":["CON"],"renamedCount":4,""" +
+                """"renamedNames":[{"from":"a:b","to":"a\uff1ab"}]}}"""
         override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean) = """{"ok":"00ff00ff00ff00ff"}"""
         override fun progress(run: String) =
             """{"ok":{"state":"Paused","bytesDone":1,"bytesTotal":2,"filesDone":3,"filesTotal":4,""" +
@@ -42,7 +43,10 @@ class NativeEngineTest {
             engine.open(5, "content://x/1", "a.zip"),
         )
         val plan = (engine.plan(ArchiveHandle(3), "/d/HatchZip") as EngineResult.Ok).value
-        assertEquals(SpacePlan("/d/HatchZip/a", 100, 50, true, false, listOf("CON")), plan)
+        assertEquals(
+            SpacePlan("/d/HatchZip/a", 100, 50, true, false, listOf("CON"), 4, listOf(RenamedName("a:b", "a\uff1ab"))),
+            plan,
+        )
         assertEquals(EngineResult.Ok(RunId("00ff00ff00ff00ff")), engine.start(ArchiveHandle(3), "/d"))
         assertEquals(Progress(RunState.Paused, 1, 2, 3, 4, 5, null), engine.progress(RunId("r")))
         assertEquals(

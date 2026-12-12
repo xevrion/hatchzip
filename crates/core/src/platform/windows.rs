@@ -901,6 +901,11 @@ pub fn unlock_folder(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Windows refuses what [`name_problem`] refuses; it renames nothing.
+pub fn safe_name(_name: &str, _n: u32) -> Option<String> {
+    None
+}
+
 /// Why Windows can't create a file or folder with this name, if it can't.
 /// Checked for every entry before the archive is touched, so a name made on
 /// another system fails up front instead of halfway through a run.

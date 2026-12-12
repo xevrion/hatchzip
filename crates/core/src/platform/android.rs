@@ -61,6 +61,12 @@ fn lock(file: &File) -> io::Result<()> {
 
 pub use super::unix::android_name_problem as name_problem;
 
+/// Shared storage refuses names other systems take, so an entry with one is
+/// extracted under a name it takes ([`crate::renames::Renames`]).
+pub fn safe_name(name: &str, n: u32) -> Option<String> {
+    Some(super::unix::android_safe_name(name, n))
+}
+
 /// Never known to keep apart names that differ only in case. Samsung's
 /// `Download` folder treats `a.txt` and `A.TXT` as one file, and the FUSE
 /// layer in front of shared storage hides the casefold flag `linux.rs` reads.

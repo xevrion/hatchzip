@@ -17,6 +17,11 @@
     <string name="check_needed">ज़रूरी जगह</string>
     <string name="check_free">उपलब्ध</string>
     <string name="check_refused_names">Android इन नामों को स्वीकार नहीं करता, इसलिए कुछ भी नहीं बदला गया:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">%d नाम बदला जाएगा</item>
+        <item quantity="other">%d नाम बदले जाएँगे</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s बदलकर %2$s</string>
     <string name="check_solid_block">इस आर्काइव का एक बड़ा ब्लॉक पूरी तरह एक्सट्रैक्ट होने के बाद ही खाली हो सकता है।</string>
     <string name="check_kept_whole">यह आर्काइव अंत तक पूरा रहता है।</string>
     <string name="check_kept_shared">जिस ऐप ने यह आर्काइव शेयर किया, वह HatchZip को इसे सिर्फ़ पढ़ने देता है, इसलिए आर्काइव रखा जाता है।</string>
