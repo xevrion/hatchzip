@@ -47,6 +47,9 @@ class RunControllerTest {
     ) : Engine {
         val calls = mutableListOf<String>()
 
+        /** Runs the bridge no longer records: finished, forgotten or restored. */
+        private val ended = mutableSetOf<RunId>()
+
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
             EngineResult.Ok(OpenedArchive(ArchiveHandle(1), displayName, 10))
         override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> = error("unused")
@@ -58,15 +61,18 @@ class RunControllerTest {
         override fun cancel(run: RunId) = Unit
         override fun finish(run: RunId): EngineResult<Unit> {
             calls += "finish ${run.id}"
+            ended += run
             return EngineResult.Ok(Unit)
         }
-        override fun listRuns(): List<UnfinishedRun> = listed.filter { r -> "finish ${r.run.id}" !in calls }
+        override fun listRuns(): List<UnfinishedRun> = listed.filter { it.run !in ended }
         override fun restore(run: RunId): EngineResult<Restored> {
             calls += "restore ${run.id}"
+            ended += run
             return EngineResult.Ok(Restored.Forgotten)
         }
         override fun forget(run: RunId): EngineResult<Unit> {
             calls += "forget ${run.id}"
+            ended += run
             return EngineResult.Ok(Unit)
         }
         override fun release(archive: ArchiveHandle) {
