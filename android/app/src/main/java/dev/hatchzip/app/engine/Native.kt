@@ -16,9 +16,10 @@ internal object Native {
     /** Takes ownership of [fd], also when it refuses it. */
     @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
 
-    @JvmStatic external fun plan(handle: Long, outputDir: String): String
+    /** [password] is "" for none. */
+    @JvmStatic external fun plan(handle: Long, outputDir: String, password: String): String
 
-    @JvmStatic external fun start(handle: Long, outputDir: String): String
+    @JvmStatic external fun start(handle: Long, outputDir: String, password: String): String
 
     @JvmStatic external fun progress(run: String): String
 

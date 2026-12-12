@@ -35,7 +35,7 @@ newline:
 |---|---|---|---|
 | App name | `title.txt` | 26 | 30 |
 | Short description | `short_description.txt` | 74 | 80 |
-| Full description | `full_description.txt` | 1,910 | 4,000 |
+| Full description | `full_description.txt` | 2,030 | 4,000 |
 
 Count again after any change:
 

@@ -93,16 +93,30 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_open<'caller>(
     })
 }
 
+/// The app passes "" for no password. Never logged, never kept: it lives
+/// in this call, and in the run's thread for as long as the run does.
+fn password_of(
+    env: &mut jni::Env<'_>,
+    password: &JString<'_>,
+) -> jni::errors::Result<Option<String>> {
+    let password = password.try_to_string(env)?;
+    Ok((!password.is_empty()).then_some(password))
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_hatchzip_app_engine_Native_plan<'caller>(
     env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     handle: jlong,
     output_dir: JString<'caller>,
+    password: JString<'caller>,
 ) -> JString<'caller> {
     reply(env, |env| {
         let dir = output_dir.try_to_string(env)?;
-        Ok(answer(with_bridge(|b| b.plan(handle, Path::new(&dir)))))
+        let password = password_of(env, &password)?;
+        Ok(answer(with_bridge(|b| {
+            b.plan(handle, Path::new(&dir), password.as_deref())
+        })))
     })
 }
 
@@ -112,10 +126,14 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_start<'caller>(
     _class: JClass<'caller>,
     handle: jlong,
     output_dir: JString<'caller>,
+    password: JString<'caller>,
 ) -> JString<'caller> {
     reply(env, |env| {
         let dir = output_dir.try_to_string(env)?;
-        Ok(answer(with_bridge(|b| b.start(handle, Path::new(&dir)))))
+        let password = password_of(env, &password)?;
+        Ok(answer(with_bridge(|b| {
+            b.start(handle, Path::new(&dir), password.as_deref())
+        })))
     })
 }
 

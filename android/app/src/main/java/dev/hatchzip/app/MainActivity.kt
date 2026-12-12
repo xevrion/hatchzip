@@ -162,6 +162,7 @@ private fun App(app: HatchZipApp, version: String) {
             val state by vm.state.collectAsStateWithLifecycle()
             CheckScreen(
                 state = state,
+                onPassword = vm::submitPassword,
                 onExtract = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

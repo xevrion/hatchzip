@@ -51,6 +51,7 @@ class ViewModelTest {
         clock = { dispatcher.scheduler.currentTime },
         bytesPerMilli = 40_000,
         failingNames = setOf("broken.zip"),
+        passwords = mapOf("secret.zip" to SECRET),
     )
 
     @Before
@@ -113,6 +114,55 @@ class ViewModelTest {
         runCurrent()
         assertFalse(started)
         assertTrue(engine.listRuns().isEmpty())
+    }
+
+    @Test
+    fun checkAsksForThePasswordAgainAfterAWrongOneAndStartsWithTheRightOne() = runTest(dispatcher) {
+        val vm = check(picked(3, "secret.zip", 100 * MB), TestGrants())
+        runCurrent()
+        assertFalse((vm.state.value as CheckState.NeedsPassword).wrong)
+
+        vm.submitPassword("not it")
+        assertTrue((vm.state.value as CheckState.NeedsPassword).checking)
+        runCurrent()
+        val wrong = vm.state.value as CheckState.NeedsPassword
+        assertTrue(wrong.wrong)
+        assertFalse(wrong.checking)
+        assertTrue(engine.listRuns().isEmpty())
+
+        vm.submitPassword(SECRET)
+        runCurrent()
+        assertTrue((vm.state.value as CheckState.Ready).plan.fits)
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertNotNull("the run did not start: ${vm.state.value}", started)
+    }
+
+    @Test
+    fun aRunContinuedAfterTheProcessDiedAsksForThePasswordAgain() = runTest(dispatcher) {
+        val records = kotlin.io.path.createTempFile("runs", ".tsv").toFile().apply { delete() }
+        val passwords = mapOf("secret.zip" to SECRET)
+        val before = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records, passwords = passwords)
+        descriptors.sizes[3] = 100 * MB
+        val opened = (before.open(3, "content://docs/secret.zip", "secret.zip") as EngineResult.Ok).value
+        val run = (before.start(opened.handle, PARENT, SECRET) as EngineResult.Ok).value
+        advanceTimeBy(1_000)
+        // The process dies here.
+
+        val after = FakeEngine(descriptors, { free }, { dispatcher.scheduler.currentTime }, records = records, passwords = passwords)
+        val again = picked(4, "secret.zip", 100 * MB, continuing = true)
+        val vm = store.create { CheckViewModel(after, TestGrants(again.uri), dispatcher, again, outputs) }
+        runCurrent()
+        assertFalse((vm.state.value as CheckState.NeedsPassword).wrong)
+
+        vm.submitPassword(SECRET)
+        runCurrent()
+        var started: StartedRun? = null
+        vm.extract { started = it }
+        runCurrent()
+        assertEquals(run, started?.run)
+        records.delete()
     }
 
     @Test

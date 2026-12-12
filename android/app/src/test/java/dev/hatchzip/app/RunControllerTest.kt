@@ -46,8 +46,8 @@ class RunControllerTest {
 
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
             EngineResult.Ok(OpenedArchive(ArchiveHandle(1), displayName, 10))
-        override fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan> = error("unused")
-        override fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId> = error("unused")
+        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<SpacePlan> = error("unused")
+        override fun start(archive: ArchiveHandle, outputDir: String, password: String?): EngineResult<RunId> = error("unused")
         override fun progress(run: RunId) = Progress(
             RunState.Finished, 10, 10, 1, 1, if (emptied || left) 10 else 0,
             archiveEmptied = emptied, archiveInode = if (emptied) INODE else 0, archiveLeft = left,

@@ -22,6 +22,9 @@
     <string name="check_fits">空间足够</string>
     <string name="check_needs_more">还需要 %1$s</string>
     <string name="check_cannot">无法解压</string>
+    <string name="check_password">密码</string>
+    <string name="check_password_needed">需要密码</string>
+    <string name="check_password_wrong">密码错误。</string>
     <string name="progress_title">正在解压</string>
     <string name="progress_bytes">%1$s，%2$s / %3$s</string>
     <plurals name="progress_files">
