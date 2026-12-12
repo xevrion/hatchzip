@@ -22,6 +22,7 @@
     <string name="home_only_progress_dropped">Bara förloppet för %1$s togs bort; den uppackade mappen ligger kvar i %2$s</string>
     <string name="home_progress_dropped">Förloppet för %1$s togs bort; den uppackade mappen ligger kvar i %2$s</string>
     <string name="home_unreadable_dropped">HatchZip kan inte längre läsa %1$s, så förloppet togs bort; den uppackade mappen ligger kvar i %2$s</string>
+    <string name="home_unreachable_kept">HatchZip kommer inte åt %1$s. Om den ligger på ett SD-kort eller en USB-enhet sätter du tillbaka den och försöker igen. Uppackningen behålls.</string>
     <string name="home_closed_before_start">HatchZip stängdes innan uppackningen av %1$s började. Inget har ändrats.</string>
     <string name="home_finished_while_closed">%1$s blev klart innan HatchZip stängdes. Om en tom %1$s fortfarande ligger i Download, ta bort den själv.</string>
     <string name="home_try_again_kept">Försök igen; uppackningen behålls.</string>

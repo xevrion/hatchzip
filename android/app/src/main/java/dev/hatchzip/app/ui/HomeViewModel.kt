@@ -217,15 +217,25 @@ class HomeViewModel(
     /**
      * Opens [run]'s document to continue it. A run that keeps its archive
      * never writes to it, so it is opened read only: a document another app
-     * shared only gave read. If that fails (the one-time grant of a shared
-     * document is gone once the app was stopped), nothing could ever open
-     * it again, and since the archive was never touched, the progress is
-     * dropped with a message instead of leaving the run stuck.
+     * shared only gave read. If that fails without a persisted grant (the
+     * one-time grant of a shared document is gone once the app was
+     * stopped), nothing could ever open it again, and since the archive was
+     * never touched, the progress is dropped with a message instead of
+     * leaving the run stuck. With the grant still held, the document is
+     * most likely on an SD card or USB drive that is out, so the run is
+     * kept: the provider answers FileNotFoundException for a volume that
+     * is not mounted, so that can't tell a removed drive from a deleted file.
      */
     fun continueRun(run: UnfinishedRun) {
         // A split set is found again through its folder grant, as open does.
         if (run.inPlace || run.treeUri != null) return open(run.documentUri, takeGrant = false, continuing = true)
-        openWith(onFail = { dropProgress(run, R.string.home_unreadable_dropped) }) {
+        openWith(onFail = {
+            if (grants.holds(run.documentUri)) {
+                _state.update { it.copy(message = Message.Text(R.string.home_unreachable_kept, listOf(run.displayName))) }
+            } else {
+                dropProgress(run, R.string.home_unreadable_dropped)
+            }
+        }) {
             documents.openReadOnly(run.documentUri)
                 .copy(continuing = true, sharedReadOnly = false, outputTreeUri = run.outputTreeUri)
         }
