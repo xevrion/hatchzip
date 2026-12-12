@@ -28,7 +28,7 @@ component SectionItem inherits Rectangle {
     }
 
     if root.selected: Rectangle {
-        x: 0;
+        x: Theme.rtl ? parent.width - self.width : 0;
         y: (parent.height - self.height) / 2;
         width: 3px;
         height: 16px;
@@ -46,6 +46,7 @@ component SectionItem inherits Rectangle {
         border-color: Palette.accent-background;
     }
     Text {
+        horizontal-alignment: Theme.text-lead;
         x: 12px;
         width: parent.width - 20px;
         height: parent.height;
@@ -68,6 +69,7 @@ component Field inherits VerticalLayout {
     // Wrapped text needs its height bound, or the page counts it as one
     // line and the pane can't scroll to the last setting.
     if root.label != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.label;
         font-weight: 600;
         wrap: word-wrap;
@@ -75,6 +77,7 @@ component Field inherits VerticalLayout {
     }
     @children
     if root.note != "": Text {
+        horizontal-alignment: Theme.text-lead;
         text: root.note;
         color: Theme.muted;
         font-size: Theme.small-size;
@@ -85,7 +88,7 @@ component Field inherits VerticalLayout {
 
 // A switch whose label wraps. Switch's own text never does, so a long or
 // translated label ran past the edge of a narrow window.
-component SwitchRow inherits HorizontalLayout {
+component SwitchRow inherits GridLayout {
     in property <string> text;
     in-out property <bool> checked;
     callback toggled();
@@ -93,6 +96,8 @@ component SwitchRow inherits HorizontalLayout {
     // The gap Switch puts before its own text.
     spacing: 12px;
     Switch {
+        row: 0;
+        col: Theme.rtl ? 1 : 0;
         accessible-label: root.text;
         checked <=> root.checked;
         toggled => {
@@ -100,10 +105,13 @@ component SwitchRow inherits HorizontalLayout {
         }
     }
     Rectangle {
+        row: 0;
+        col: Theme.rtl ? 0 : 1;
         horizontal-stretch: 1;
         VerticalLayout {
             alignment: center;
             Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.text;
                 wrap: word-wrap;
                 height: self.preferred-height;
@@ -172,11 +180,13 @@ component ResetPrompt inherits Rectangle {
                 padding: 24px;
                 spacing: 10px;
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("Reset all settings?");
                     font-size: Theme.heading-size;
                     font-weight: 600;
                 }
                 Text {
+                    horizontal-alignment: Theme.text-lead;
                     text: @tr("The language, the appearance and every extraction setting return to their defaults. The right-click menu is not changed.");
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -186,7 +196,9 @@ component ResetPrompt inherits Rectangle {
                 Rectangle {
                     height: 8px;
                 }
-                HorizontalLayout {
+                FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
                     alignment: end;
                     spacing: 8px;
                     cancel-button := Button {
@@ -312,8 +324,10 @@ export component SettingsWindow inherits Window {
             reject
         }
 
-        HorizontalLayout {
+        GridLayout {
             sidebar := FocusScope {
+                row: 0;
+                col: Theme.rtl ? 2 : 0;
                 width: 200px;
                 key-pressed(event) => {
                     root.keyboard-nav = true;
@@ -377,9 +391,14 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            VLine { }
+            VLine {
+                row: 0;
+                col: 1;
+            }
 
             pane := ScrollView {
+                row: 0;
+                col: Theme.rtl ? 0 : 2;
                 horizontal-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
@@ -393,6 +412,7 @@ export component SettingsWindow inherits Window {
                     alignment: start;
 
                     Text {
+                        horizontal-alignment: Theme.text-lead;
                         text: root.section == 0 ? @tr("General") : root.section == 1 ? @tr("Extraction") : root.section == 2 ? @tr("Integration") : @tr("Advanced");
                         font-size: Theme.title-size;
                         font-weight: 600;
@@ -403,7 +423,7 @@ export component SettingsWindow inherits Window {
                         Field {
                             label: @tr("Language");
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: Theme.lead;
                                 ComboBox {
                                     min-width: 260px;
                                     accessible-label: @tr("Language");
@@ -420,7 +440,7 @@ export component SettingsWindow inherits Window {
                             // Only System needs explaining; Light and Dark say it.
                             note: root.appearance-index == 0 ? @tr("Follows the light or dark setting of the operating system.") : "";
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: Theme.lead;
                                 ComboBox {
                                     min-width: 260px;
                                     accessible-label: @tr("Appearance");
@@ -436,7 +456,7 @@ export component SettingsWindow inherits Window {
                             label: @tr("After extracting");
                             note: root.after-index == 1 ? @tr("The destination folder opens in the file manager when an extraction completes.") : @tr("The result is shown in the window and nothing else is opened.");
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: Theme.lead;
                                 ComboBox {
                                     min-width: 260px;
                                     accessible-label: @tr("After extracting");
@@ -495,7 +515,9 @@ export component SettingsWindow inherits Window {
                         Field {
                             label: @tr("Reserved space");
                             note: @tr("Free space left untouched on the destination drive, so the system and other programs keep room to work.");
-                            HorizontalLayout {
+                            FlexboxLayout {
+                                flex-direction: Theme.flow;
+                                flex-wrap: no-wrap;
                                 spacing: 8px;
                                 alignment: start;
                                 LineEdit {
@@ -509,6 +531,7 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                                 Text {
+                                    horizontal-alignment: Theme.text-lead;
                                     text: root.keep-free-valid ? root.storage-unit : @tr("GB. Enter a number, such as 2 or 0.5.");
                                     vertical-alignment: center;
                                     color: root.keep-free-valid ? Palette.foreground : Theme.danger;
@@ -519,7 +542,7 @@ export component SettingsWindow inherits Window {
                             label: @tr("Default destination");
                             note: root.destination-index == 1 ? @tr("Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive.") : @tr("Each archive is extracted into a folder named after it, next to the archive.");
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: Theme.lead;
                                 ComboBox {
                                     min-width: 260px;
                                     accessible-label: @tr("Default destination");
@@ -532,14 +555,18 @@ export component SettingsWindow inherits Window {
                             }
                             // The whole path wraps in view; the button keeps
                             // its own height beside it.
-                            if root.destination-index == 1: HorizontalLayout {
+                            if root.destination-index == 1: GridLayout {
                                 spacing: 8px;
                                 PathBlock {
+                                    row: 0;
+                                    col: Theme.rtl ? 1 : 0;
                                     text: root.destination-folder != "" ? root.destination-folder : @tr("No folder chosen");
                                     label: @tr("Default destination");
                                     horizontal-stretch: 1;
                                 }
                                 VerticalLayout {
+                                    row: 0;
+                                    col: Theme.rtl ? 0 : 1;
                                     alignment: start;
                                     Button {
                                         text: @tr("Browse…");
@@ -554,7 +581,7 @@ export component SettingsWindow inherits Window {
                             label: @tr("When a file already exists");
                             note: root.existing-index == 1 ? @tr("Existing files are replaced. The old copies are kept until the extraction completes, then deleted.") : root.existing-index == 2 ? @tr("Existing files are kept, and the archive's copies of them are not.") : @tr("Each file already in the destination is shown, with the choice to replace it, skip it or keep both.");
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: Theme.lead;
                                 ComboBox {
                                     min-width: 260px;
                                     accessible-label: @tr("When a file already exists");
@@ -582,6 +609,7 @@ export component SettingsWindow inherits Window {
                             // macOS adds Quick Actions turned off, and only
                             // the person may turn them on.
                             if root.file-manager == FileManager.finder && root.shell-menu-on: Text {
+                                horizontal-alignment: Theme.text-lead;
                                 text: @tr("macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions.");
                                 color: Theme.muted;
                                 font-size: Theme.small-size;
@@ -590,6 +618,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.shell-notice != "": Text {
+                            horizontal-alignment: Theme.text-lead;
                             text: root.shell-notice;
                             wrap: word-wrap;
                             color: root.shell-notice-bad ? Theme.danger : Palette.foreground;
@@ -601,7 +630,10 @@ export component SettingsWindow inherits Window {
                         Field {
                             label: @tr("Settings file");
                             note: @tr("Settings are saved here as soon as they change.");
-                            HorizontalLayout {
+                            FlexboxLayout {
+                                flex-direction: Theme.flow;
+                                flex-wrap: no-wrap;
+                                alignment: stretch;
                                 spacing: 8px;
                                 // One line: the button beside it shows the
                                 // file, and a wrapped path broke its words.
@@ -627,7 +659,7 @@ export component SettingsWindow inherits Window {
                         Field {
                             note: @tr("Every setting returns to its default, including the language and the appearance.");
                             HorizontalLayout {
-                                alignment: start;
+                                alignment: Theme.lead;
                                 Button {
                                     text: @tr("Reset all settings…");
                                     clicked => {

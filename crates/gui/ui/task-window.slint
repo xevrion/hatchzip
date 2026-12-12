@@ -47,17 +47,20 @@ export component TaskWindow inherits Window {
         VerticalLayout {
             spacing: 4px;
             Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.task.heading;
                 font-size: Theme.heading-size;
                 font-weight: 600;
                 overflow: elide;
             }
             Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.task.detail;
                 color: Theme.muted;
                 overflow: elide;
             }
             if root.task.step != "": Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.task.step;
                 accessible-role: text;
                 accessible-label: self.text;
@@ -65,6 +68,7 @@ export component TaskWindow inherits Window {
                 overflow: elide;
             }
             if root.task.rest != "": Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.task.rest;
                 accessible-role: text;
                 accessible-label: self.text;
@@ -72,6 +76,7 @@ export component TaskWindow inherits Window {
                 wrap: word-wrap;
             }
             if root.task.space != "": Text {
+                horizontal-alignment: Theme.text-lead;
                 text: root.task.space;
                 accessible-role: text;
                 accessible-label: self.text;
@@ -90,6 +95,7 @@ export component TaskWindow inherits Window {
             plan: root.plan;
         }
         if root.task.phase == Phase.no-space: Text {
+            horizontal-alignment: Theme.text-lead;
             text: !root.task.lower-reserve
                 ? @tr("Available: {}. Required: {}, plus {} reserved.", root.plan.free, root.plan.needed, root.plan.keep)
                 : root.task.reserve-amount == ""
