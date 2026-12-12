@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">es</string>
     <string name="home_intro">Extrae un archivo en su sitio: se reduce a medida que salen los ficheros, así que solo se necesita espacio para los ficheros.</string>
     <string name="home_pick">Elegir un archivo</string>
     <string name="home_about">Acerca de</string>

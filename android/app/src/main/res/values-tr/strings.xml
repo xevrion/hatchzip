@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">tr</string>
     <string name="home_intro">Bir arşivi yerinde çıkarın: dosyalar çıktıkça arşiv küçülür, bu yüzden sadece dosyalar kadar alan gerekir.</string>
     <string name="home_pick">Arşiv seç</string>
     <string name="home_about">Hakkında</string>

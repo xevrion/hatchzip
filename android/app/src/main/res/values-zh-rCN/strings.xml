@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">zh-CN</string>
     <string name="home_intro">原地解压压缩包：文件解压出来的同时，压缩包随之缩小，因此只需为文件预留空间。</string>
     <string name="home_pick">选择压缩包</string>
     <string name="home_about">关于</string>

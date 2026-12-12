@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">hi</string>
     <string name="home_intro">आर्काइव को उसी जगह एक्सट्रैक्ट करें: फ़ाइलें निकलने के साथ यह छोटा होता जाता है, इसलिए केवल फ़ाइलों के लिए जगह चाहिए।</string>
     <string name="home_pick">आर्काइव चुनें</string>
     <string name="home_about">जानकारी</string>

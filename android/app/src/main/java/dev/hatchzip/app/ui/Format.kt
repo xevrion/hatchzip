@@ -1,14 +1,30 @@
 package dev.hatchzip.app.ui
 
+import android.content.res.Resources
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import dev.hatchzip.app.R
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.text.NumberFormat
+import java.util.Locale
 
 private val UNITS = listOf("kB", "MB", "GB", "TB")
 private val THOUSAND = BigDecimal(1000)
 
-/** Sizes in decimal units, as Android's own Files app shows them. */
-fun formatBytes(bytes: Long): String {
-    if (bytes < 1000) return "$bytes B"
+/**
+ * The language the app's strings are shown in. Android picks the strings
+ * folder from the system's language list, so the first system language may
+ * be one the app has no strings for; numbers follow the strings instead.
+ */
+fun Resources.appLocale(): Locale = Locale.forLanguageTag(getString(R.string.locale_tag))
+
+@Composable
+fun appLocale(): Locale = Locale.forLanguageTag(stringResource(R.string.locale_tag))
+
+/** Sizes in decimal units, as Android's own Files app shows them, written for [locale]. */
+fun formatBytes(bytes: Long, locale: Locale): String {
+    if (bytes < 1000) return "${number(BigDecimal.valueOf(bytes), locale)} B"
     // The unit is picked from the rounded value, so 999.6 kB is shown as
     // 1.0 MB, not 1000 kB.
     var unit = 0
@@ -17,7 +33,7 @@ fun formatBytes(bytes: Long): String {
         unit++
         shown = rounded(bytes, unit)
     }
-    return "${shown.toPlainString()} ${UNITS[unit]}"
+    return "${number(shown, locale)} ${UNITS[unit]}"
 }
 
 /**
@@ -32,4 +48,16 @@ private fun rounded(bytes: Long, unit: Int): BigDecimal {
     return if (tenths < BigDecimal.TEN) tenths else value.setScale(0, RoundingMode.HALF_UP)
 }
 
-fun formatPercent(fraction: Float): String = "${(fraction * 100).toInt().coerceIn(0, 100)}%"
+/** [value], already rounded, with exactly its own decimals and [locale]'s separator. */
+private fun number(value: BigDecimal, locale: Locale): String =
+    NumberFormat.getNumberInstance(locale).apply {
+        isGroupingUsed = false
+        minimumFractionDigits = value.scale()
+        maximumFractionDigits = value.scale()
+    }.format(value)
+
+/** [fraction] as a whole percent, cut down as before, with [locale]'s sign and its place. */
+fun formatPercent(fraction: Float, locale: Locale): String {
+    val percent = (fraction * 100).toInt().coerceIn(0, 100)
+    return NumberFormat.getPercentInstance(locale).format(BigDecimal.valueOf(percent.toLong()).movePointLeft(2))
+}
