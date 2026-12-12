@@ -115,6 +115,16 @@ fn sevenz(entries: &[Entry]) -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
+/// An archive of nothing as 7-Zip writes it: the signature and a start
+/// header that points at no header, 32 bytes. sevenz-rust2's writer adds a
+/// header, so this is spelled out.
+fn sevenz_by_7zip(entries: &[Entry]) -> Vec<u8> {
+    assert!(entries.is_empty());
+    let mut b = b"7z\xBC\xAF\x27\x1C\x00\x04\x8D\x9B\xD5\x0F".to_vec();
+    b.resize(32, 0);
+    b
+}
+
 /// Every item under `root` by relative path: `/` for a folder, the length
 /// for a file.
 fn tree(root: &Path) -> BTreeMap<String, String> {
@@ -222,6 +232,7 @@ cases! {
     tarzst_zero_file: tarzst, "tar.zst", ZERO_FILE;
     tarzst_folders: tarzst, "tar.zst", FOLDERS;
     sevenz_empty: sevenz, "7z", EMPTY;
+    sevenz_empty_by_7zip: sevenz_by_7zip, "7z", EMPTY;
     sevenz_zero_file: sevenz, "7z", ZERO_FILE;
     sevenz_folders: sevenz, "7z", FOLDERS;
 }
