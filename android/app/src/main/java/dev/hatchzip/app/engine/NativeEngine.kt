@@ -172,6 +172,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         bytesDone = o.getLong("bytesDone"),
         bytesTotal = o.getLong("bytesTotal"),
         finished = o.optBoolean("finished", false),
+        started = o.optBoolean("started", true),
         inPlace = o.optBoolean("inPlace", false),
     )
 

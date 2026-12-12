@@ -1,12 +1,16 @@
 package dev.hatchzip.app
 
 import androidx.lifecycle.ViewModelStore
+import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.engine.EngineError
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.FakeEngine
 import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.engine.RunId
+import dev.hatchzip.app.engine.OpenedArchive
 import dev.hatchzip.app.engine.RunState
+import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HomeViewModel
@@ -607,5 +611,54 @@ class ViewModelTest {
 
         assertEquals(1, documents.discarded.size)
         assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun aRunStoppedBeforeItBeganSaysNothingWasChanged() = runTest(dispatcher) {
+        var listed = listOf(
+            UnfinishedRun(RunId("r"), "photos.zip", "content://docs/photos.zip", "$PARENT/photos", 0, 0, finished = true, started = false, inPlace = true),
+        )
+        val stub = object : Engine by engine {
+            override fun listRuns() = listed
+
+            override fun finish(run: RunId): EngineResult<Unit> {
+                listed = emptyList()
+                return EngineResult.Ok(Unit)
+            }
+        }
+        val grants = TestGrants("content://docs/photos.zip")
+        val home = store.create { HomeViewModel(stub, grants, TestDocumentOpener(grants, descriptors), OrphanGrants(stub, grants), dispatcher) }
+        advanceUntilIdle()
+
+        assertTrue(home.state.value.runs.isEmpty())
+        assertEquals("HatchZip was closed before extracting photos.zip began. Nothing was changed.", home.state.value.message)
+        assertTrue(grants.held.isEmpty())
+    }
+
+    @Test
+    fun aReadErrorKeepsAnInPlaceRunAndOnlyALastingOneOffersToForget() = runTest(dispatcher) {
+        val run = UnfinishedRun(RunId("r"), "photos.zip", "content://docs/photos.zip", "$PARENT/photos", 1, 2, inPlace = true)
+        var kind = ErrorKind.Io
+        val stub = object : Engine by engine {
+            override fun listRuns() = listOf(run)
+
+            override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> =
+                EngineResult.Err(EngineError(kind, "reading the archive: busy"))
+        }
+        val grants = TestGrants("content://docs/photos.zip")
+        val home = store.create { HomeViewModel(stub, grants, TestDocumentOpener(grants, descriptors), OrphanGrants(stub, grants), dispatcher) }
+        advanceUntilIdle()
+
+        home.restore(run)
+        advanceUntilIdle()
+        assertNull(home.state.value.forgetting)
+        assertEquals(listOf(run), home.state.value.runs)
+        assertEquals("reading the archive: busy. Try again; the extraction is kept.", home.state.value.message)
+        assertEquals(setOf("content://docs/photos.zip"), grants.held)
+
+        kind = ErrorKind.NotInPlace
+        home.restore(run)
+        advanceUntilIdle()
+        assertEquals(run, home.state.value.forgetting)
     }
 }

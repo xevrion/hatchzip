@@ -1,6 +1,7 @@
 package dev.hatchzip.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +46,8 @@ import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.UnfinishedRun
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -326,20 +331,30 @@ private fun open(uri: UriHandler, url: String) {
     runCatching { uri.openUri(url) }
 }
 
-/** The licence texts from assets/licenses.txt (ci/licenses.py), one item per library. */
+/**
+ * The licence texts from assets/licenses.txt (ci/licenses.py), one item per
+ * library. The file is close to a megabyte, so it is read off the main thread.
+ */
 @Composable
 fun LicenseTextsScreen() {
     val context = LocalContext.current
-    val sections = remember {
-        context.assets.open(LICENSE_TEXTS).bufferedReader().use { it.readText() }.split(Regex("\n(?=== )"))
+    val sections by produceState<List<String>?>(null) {
+        value = withContext(Dispatchers.IO) {
+            context.assets.open(LICENSE_TEXTS).bufferedReader().use { it.readText() }.split(Regex("\n(?=== )"))
+        }
     }
     Page(stringResource(R.string.about_license_texts)) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            items(sections) { Text(it.trim(), style = MaterialTheme.typography.bodySmall) }
+        val loaded = sections
+        if (loaded == null) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(loaded) { Text(it.trim(), style = MaterialTheme.typography.bodySmall) }
+            }
         }
     }
 }

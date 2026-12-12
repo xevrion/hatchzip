@@ -127,7 +127,7 @@ Files created by path do not show up in other apps right away: on Hatch, Google 
 
 ### Deleting the emptied archive
 
-The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start finishes the run without touching the archive again and the app deletes the document: past the last commit nothing is left of the archive to tell it from another file closely enough to cut it.
+The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start finishes the run without touching the archive again and the app deletes the document: past the last commit nothing is left of the archive to tell it from another file closely enough to cut it. No API deletes a document through a descriptor, so the app checks the file number and the empty length on a descriptor it holds open, right before `deleteDocument`; only another file moved onto the archive's exact name between that check and the provider's unlink would be deleted instead.
 
 ## Journal, state and lock
 

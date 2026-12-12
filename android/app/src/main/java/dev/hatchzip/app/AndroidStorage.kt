@@ -62,32 +62,44 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd))
     }
 
+    /**
+     * Deletes the document at [uri] if it is still the emptied archive. No
+     * API deletes a document through a descriptor: the provider finds the
+     * file by the URI again inside deleteDocument. So the check is the last
+     * thing before the delete, on a descriptor held across it, and what is
+     * left is the time from that fstat to the provider's unlink. Inside it,
+     * only another file moved onto the archive's very name in that instant
+     * would be deleted in its place. A new file can't pass the check by
+     * taking the archive's number: the engine holds the archive open until
+     * the run is finished, and this descriptor holds it too.
+     */
     override fun deleteIfEmptied(uri: String, inode: Long): Deletion {
         val parsed = Uri.parse(uri)
-        val path = try {
-            resolver.openFileDescriptor(parsed, "r")?.use { pfd ->
-                val st = Os.fstat(pfd.fileDescriptor)
-                if (st.st_ino != inode || st.st_size != 0L) return Deletion.NotTheArchive
-                sharedPath(pfd.fd)
-            } ?: return Deletion.Deleted(null)
+        val pfd = try {
+            resolver.openFileDescriptor(parsed, "r") ?: return Deletion.Deleted(null)
         } catch (_: FileNotFoundException) {
             return Deletion.Deleted(null)
         } catch (_: Exception) {
             return Deletion.Failed
         }
-        return try {
-            val deleted = try {
-                DocumentsContract.deleteDocument(resolver, parsed)
-            } catch (_: IllegalArgumentException) {
-                // Not a document URI (a MediaStore one, as the emulator
-                // test hands over): the content resolver deletes those.
-                resolver.delete(parsed, null, null) > 0
+        pfd.use {
+            val path = sharedPath(pfd.fd)
+            return try {
+                val st = Os.fstat(pfd.fileDescriptor)
+                if (st.st_ino != inode || st.st_size != 0L) return Deletion.NotTheArchive
+                val deleted = try {
+                    DocumentsContract.deleteDocument(resolver, parsed)
+                } catch (_: IllegalArgumentException) {
+                    // Not a document URI (a MediaStore one, as the emulator
+                    // test hands over): the content resolver deletes those.
+                    resolver.delete(parsed, null, null) > 0
+                }
+                if (deleted) Deletion.Deleted(path) else Deletion.Failed
+            } catch (_: FileNotFoundException) {
+                Deletion.Deleted(path)
+            } catch (_: Exception) {
+                Deletion.Failed
             }
-            if (deleted) Deletion.Deleted(path) else Deletion.Failed
-        } catch (_: FileNotFoundException) {
-            Deletion.Deleted(path)
-        } catch (_: Exception) {
-            Deletion.Failed
         }
     }
 
