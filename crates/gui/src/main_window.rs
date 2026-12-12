@@ -916,20 +916,33 @@ impl App {
                 .file_name()
                 .is_some_and(|wanted| storage::same_part_name(path, wanted))
         };
-        let Some(path) = answer.filter(|path| path.is_file() && same_name(path)) else {
+        let Some(path) = answer
+            .clone()
+            .filter(|path| path.is_file() && same_name(path))
+        else {
             let ui = self.ui();
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
             let messages = ui.global::<Messages>();
-            match guessed {
+            match (answer, guessed) {
+                // A file was picked, but not the part asked for: say so,
+                // rather than that the part is still missing.
+                (Some(wrong), _) => {
+                    let picked = wrong.file_name().unwrap_or_default().to_string_lossy();
+                    ui.set_error_text(
+                        messages
+                            .invoke_part_wrong_file(picked.as_ref().into(), name.as_ref().into()),
+                    );
+                    ui.set_error_detail("".into());
+                }
                 // The set may have no such part: say why it did not open,
                 // in the engine's words, under the advice.
-                Some(error) => {
+                (None, Some(error)) => {
                     ui.set_error_text(messages.invoke_part_not_found(name.as_ref().into()));
                     let why: Vec<String> = error.chain().skip(1).map(|e| e.to_string()).collect();
                     ui.set_error_detail(sentence(&why.join(": ")).into());
                 }
-                None => {
+                (None, None) => {
                     ui.set_error_text(messages.invoke_part_needed(name.as_ref().into()));
                     ui.set_error_detail("".into());
                 }

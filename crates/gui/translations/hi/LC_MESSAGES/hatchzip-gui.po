@@ -635,6 +635,9 @@ msgstr "वॉल्यूम {} चुनें"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"
 
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "फ़ाइल {0} वॉल्यूम {1} नहीं है। आर्काइव दोबारा खोलें और वह वॉल्यूम चुनें।"
+
 msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
 msgstr "वॉल्यूम {} के बिना आर्काइव पूरा नहीं पढ़ा जा सकता। अगर यह वॉल्यूम मौजूद है, तो आर्काइव दोबारा खोलें और इसे चुनें।"
 

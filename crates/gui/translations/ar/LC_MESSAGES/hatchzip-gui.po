@@ -683,6 +683,9 @@ msgstr "تحديد الجزء {}"
 msgid "Part {} is still missing. Reopen the archive to try again."
 msgstr "لا يزال الجزء {} مفقودًا. أعد فتح الأرشيف للمحاولة مرة أخرى."
 
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "الملف {0} ليس الجزء {1}. أعد فتح الأرشيف وحدّد ذلك الجزء."
+
 msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
 msgstr "لا يُقرأ الأرشيف كاملًا بدون الجزء {}. إن كان هذا الجزء موجودًا، فأعد فتح الأرشيف وحدّده."
 

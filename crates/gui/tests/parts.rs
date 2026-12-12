@@ -474,11 +474,14 @@ fn one_file_for_two_parts_flow() {
     });
     assert_eq!(ui.get_screen(), Screen::Error);
     assert_eq!(*asked.borrow(), ["game.zip.003", "game.zip.004"]);
+    // A file was picked, so the window says it is the wrong one, not that
+    // the part is still missing.
     assert_eq!(
         ui.get_error_text(),
-        "The archive does not read whole without part game.zip.004. If it has that part, \
-         reopen the archive and select it."
+        "The file game.zip.003 is not part game.zip.004. Reopen the archive and select that \
+         part."
     );
+    assert_eq!(ui.get_error_detail(), "");
     assert_unchanged(&before);
     assert_no_side_files(&first);
     ui.hide().unwrap();
