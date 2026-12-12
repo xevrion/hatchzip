@@ -185,6 +185,7 @@ fun CheckScreen(state: CheckState, onExtract: () -> Unit, onBack: () -> Unit, on
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
+                    state.keptReason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     if (plan.archiveKeptWhole) {
                         Text(stringResource(R.string.check_kept_whole), style = MaterialTheme.typography.bodyMedium)
                     }

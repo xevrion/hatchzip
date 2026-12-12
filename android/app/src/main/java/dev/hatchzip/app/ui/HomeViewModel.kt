@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hatchzip.app.DocumentOpener
 import dev.hatchzip.app.Grants
+import dev.hatchzip.app.Incoming
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.Engine
@@ -102,7 +103,13 @@ class HomeViewModel(
     }
 
     /** Opens [uri] for the Check screen; [state]'s `opened` says when it is ready. */
-    fun open(uri: String, takeGrant: Boolean, continuing: Boolean) {
+    fun open(uri: String, takeGrant: Boolean, continuing: Boolean) =
+        openWith { documents.open(uri, takeGrant, continuing) }
+
+    /** Opens [uri], which another app handed over ([Incoming.open]), for the Check screen. */
+    fun openShared(uri: String, type: String?) = openWith { Incoming.open(uri, type, documents) }
+
+    private fun openWith(opener: () -> PickedArchive) {
         synchronized(lock) {
             if (_state.value.opening || pending != null) return
             _state.update { it.copy(opening = true) }
@@ -114,7 +121,7 @@ class HomeViewModel(
                 // The startup sweep must not see this pick's new grant.
                 sweep.join()
                 val picked = try {
-                    documents.open(uri, takeGrant, continuing)
+                    opener()
                 } catch (e: Exception) {
                     _state.update { it.copy(opening = false, message = openFailed(e)) }
                     return@withContext

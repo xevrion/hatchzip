@@ -25,7 +25,13 @@ import kotlinx.coroutines.withContext
 sealed interface CheckState {
     data object Loading : CheckState
 
-    data class Ready(val archive: OpenedArchive, val plan: SpacePlan, val starting: Boolean = false) : CheckState
+    data class Ready(
+        val archive: OpenedArchive,
+        val plan: SpacePlan,
+        val starting: Boolean = false,
+        /** Why the archive is kept rather than extracted in place, for one that can only be. */
+        val keptReason: String? = null,
+    ) : CheckState
 
     data class Failed(val name: String, val error: EngineError) : CheckState
 
@@ -111,7 +117,7 @@ class CheckViewModel(
 
     private fun planned(opened: OpenedArchive): CheckState =
         when (val r = engine.plan(opened.handle, outputDir, password)) {
-            is EngineResult.Ok -> CheckState.Ready(opened, r.value)
+            is EngineResult.Ok -> CheckState.Ready(opened, r.value, keptReason = picked.keptReason)
             is EngineResult.Err -> askAgain(opened, r.error) ?: CheckState.Failed(picked.displayName, r.error)
         }
 

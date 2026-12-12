@@ -109,6 +109,17 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
         if (picked.grantModesTaken != 0) grants.release(picked.uri, picked.grantModesTaken)
     }
 
+    override fun openReadOnly(uri: String): PickedArchive {
+        val parsed = Uri.parse(uri)
+        val name = displayName(parsed)
+        val pfd = try {
+            resolver.openFileDescriptor(parsed, "r")
+        } catch (e: Exception) {
+            throw IllegalStateException("The archive could not be opened.", e)
+        } ?: throw IllegalStateException("The archive could not be opened.")
+        return PickedArchive(pfd.detachFd(), uri, name, grantModesTaken = 0, keptReason = Incoming.KEPT_REASON)
+    }
+
     private fun heldModes(uri: Uri): Int =
         resolver.persistedUriPermissions.filter { it.uri == uri }.fold(0) { modes, p ->
             modes or (if (p.isReadPermission) GRANT_READ else 0) or (if (p.isWritePermission) GRANT_WRITE else 0)

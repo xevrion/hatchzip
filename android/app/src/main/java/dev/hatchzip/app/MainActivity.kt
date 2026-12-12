@@ -1,6 +1,8 @@
 package dev.hatchzip.app
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -40,16 +43,44 @@ private val ARCHIVE_TYPES = arrayOf(
     "application/octet-stream",
 )
 
+/** A document another app handed over, and the type it said it was. */
+private data class Shared(val uri: String, val type: String?)
+
 class MainActivity : ComponentActivity() {
+    private val shared = mutableStateOf<Shared?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyDebugIntent(intent)
+        // Recreated (a rotation): the view model already took it.
+        if (savedInstanceState == null) shared.value = sharedArchive(intent)
         enableEdgeToEdge()
         val app = application as HatchZipApp
         setContent {
-            HatchZipTheme { App(app, packageManager.getPackageInfo(packageName, 0).versionName ?: "") }
+            HatchZipTheme {
+                App(app, packageManager.getPackageInfo(packageName, 0).versionName ?: "", shared.value) { shared.value = null }
+            }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        sharedArchive(intent)?.let { shared.value = it }
+    }
+}
+
+/** The archive an "Open with" or share intent hands over, if it is one. */
+private fun sharedArchive(intent: Intent?): Shared? {
+    intent ?: return null
+    val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+    }
+    val uri = Incoming.uri(intent.action, intent.dataString, stream?.toString()) ?: return null
+    return Shared(uri, intent.type)
 }
 
 /** A factory for one view model, built without reflection like [App]'s. */
@@ -101,7 +132,7 @@ private class Navigation : ViewModel() {
 }
 
 @Composable
-private fun App(app: HatchZipApp, version: String) {
+private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTaken: () -> Unit) {
     // Built here, not by the default factory: that one uses reflection, which
     // cannot reach a private class and crashed the app on launch.
     val nav: Navigation = viewModel { Navigation() }
@@ -129,6 +160,12 @@ private fun App(app: HatchZipApp, version: String) {
         val picked = homeVm.takeOpened() ?: return@LaunchedEffect
         val entry = nav.push(Screen.Check(picked))
         ViewModelProvider(entry, factory { CheckViewModel(app.engine, app.grants, Dispatchers.IO, picked, app.outputs) })[CheckViewModel::class.java]
+    }
+
+    LaunchedEffect(shared) {
+        shared ?: return@LaunchedEffect
+        homeVm.openShared(shared.uri, shared.type)
+        onSharedTaken()
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

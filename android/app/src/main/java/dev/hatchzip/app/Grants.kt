@@ -18,7 +18,10 @@ interface Grants {
     fun keepOnly(uris: Set<String>)
 }
 
-/** An archive the person picked or a run to continue, with its descriptor open read and write. */
+/**
+ * An archive the person picked or a run to continue, with its descriptor
+ * open read and write; or one another app shared, open read only.
+ */
 data class PickedArchive(
     val fd: Int,
     val uri: String,
@@ -33,6 +36,8 @@ data class PickedArchive(
     val grantModesTaken: Int = if (continuing) 0 else GRANT_READ_WRITE,
     /** The document is on the phone's own shared storage, where it is extracted in place. */
     val onPrimaryStorage: Boolean = false,
+    /** Set when the archive can only be extracted kept, as the Check screen says. */
+    val keptReason: String? = null,
 )
 
 /** Opens a document for the engine, and undoes that if nobody takes the result. */
@@ -42,6 +47,12 @@ interface DocumentOpener {
      * with a message the person can act on when the provider gives less.
      */
     fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive
+
+    /**
+     * Opens [uri], which another app shared, "r" with no grant taken: it is
+     * extracted with the archive kept ([Incoming.KEPT_REASON]).
+     */
+    fun openReadOnly(uri: String): PickedArchive
 
     /** Closes [picked]'s descriptor and gives back the grant modes the pick took. */
     fun discard(picked: PickedArchive)

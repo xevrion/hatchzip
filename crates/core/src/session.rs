@@ -2066,6 +2066,13 @@ fn begin_with(
             job.storage.primary().display()
         );
     }
+    if job.storage.held_read_only() && !keep_archive {
+        bail!(
+            "{} was handed over to be read only, so it can only be extracted with the archive \
+             kept. Nothing was modified",
+            job.storage.primary().display()
+        );
+    }
     // The folder may have changed since the open checked it.
     if job.storage.is_held() {
         check_held_own_files(job, paths, &output)?;

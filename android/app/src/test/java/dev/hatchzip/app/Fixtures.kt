@@ -42,6 +42,12 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
         return PickedArchive(fd, uri, uri.substringAfterLast('/'), continuing, taken)
     }
 
+    override fun openReadOnly(uri: String): PickedArchive {
+        val fd = nextFd++
+        descriptors.sizes[fd] = 100 * MB
+        return PickedArchive(fd, uri, uri.substringAfterLast('/'), grantModesTaken = 0, keptReason = Incoming.KEPT_REASON)
+    }
+
     override fun discard(picked: PickedArchive) {
         discarded += picked
         descriptors.close(picked.fd)

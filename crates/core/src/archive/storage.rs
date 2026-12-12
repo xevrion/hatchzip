@@ -65,6 +65,10 @@ pub struct Storage {
     /// For a fresh run on an archive handed over open, the lock on its
     /// progress folder (`Paths::lock_run`), held for as long as the run.
     run_lock: Mutex<Option<platform::Exclusive>>,
+    /// Handed over open for a run through a descriptor that only reads, as
+    /// another app shares a document. Such a run only ever keeps the
+    /// archive: [`Self::release_held`] leaves it protected.
+    read_only: bool,
 }
 
 /// The files this process holds open for writing as handed-over archives,
@@ -341,7 +345,7 @@ impl Storage {
         let own = file
             .try_clone()
             .with_context(|| format!("opening {}", name.display()))?;
-        let (first, claim) = if writable {
+        let (first, claim, read_only) = if writable {
             // Another descriptor of one open file shares its `flock`, so two
             // runs handed the same file in this process are told apart here.
             let claim = HeldClaim::take(&own).map_err(|e| in_use(e, name))?;
@@ -352,15 +356,9 @@ impl Storage {
             // program still downloading it wrote meanwhile.
             let rw = platform::opened_for_writing(&first)
                 .with_context(|| format!("reading how {} was opened", name.display()))?;
-            if !rw {
-                bail!(
-                    "{} was not opened for reading and writing. Nothing was modified",
-                    name.display()
-                );
-            }
-            (first, Some(claim))
+            (first, Some(claim), !rw)
         } else {
-            (own.into(), None)
+            (own.into(), None, false)
         };
         // Read once locked: until then another run may have been cutting it.
         let now = held_len(&first, name)?;
@@ -372,6 +370,7 @@ impl Storage {
         }];
         let mut storage = Self::assemble(parts, first, true);
         storage._claim = claim;
+        storage.read_only = read_only;
         // Kept whole until a run can tell this file from another one later:
         // see [`Self::release_held`].
         storage.protect();
@@ -383,7 +382,7 @@ impl Storage {
     /// same file: after `session::begin` recorded its identity, or after
     /// [`crate::journal::HeldIdentity::check`] accepted it for a resume.
     pub(crate) fn release_held(&self) {
-        if self.held_for_a_run() {
+        if self.held_for_a_run() && !self.read_only {
             self.whole.store(false, Ordering::Relaxed);
         }
     }
@@ -724,7 +723,14 @@ impl Storage {
             _claim: None,
             numbers_vouched: AtomicBool::new(false),
             run_lock: Mutex::new(None),
+            read_only: false,
         }
+    }
+
+    /// Whether an archive handed over open for a run may only be read, and
+    /// so is only ever kept.
+    pub fn held_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Whether the archive was handed over open ([`Self::open_held`]).
