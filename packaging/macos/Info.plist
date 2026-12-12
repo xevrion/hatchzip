@@ -32,9 +32,11 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT OR Apache-2.0</string>
 
-	<!-- Puts HatchZip in Finder's "Open With" menu for these archives.
-	     Alternate rank: it's offered, but Archive Utility stays the default
-	     for double-clicking unless the user picks HatchZip. -->
+	<!-- Puts HatchZip in Finder's "Open With" menu for these archives, the
+	     same types the Quick Actions in crates/shell/src/platform/macos.rs
+	     are offered on. Alternate rank: it's offered, but Archive Utility
+	     stays the default for double-clicking unless the user picks
+	     HatchZip. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -49,6 +51,15 @@
 				<string>public.zip-archive</string>
 				<string>org.7-zip.7-zip-archive</string>
 				<string>public.tar-archive</string>
+				<string>org.gnu.gnu-zip-archive</string>
+				<string>org.gnu.gnu-zip-tar-archive</string>
+				<string>public.bzip2-archive</string>
+				<string>public.tar-bzip2-archive</string>
+				<string>org.tukaani.xz-archive</string>
+				<string>org.tukaani.tar-xz-archive</string>
+				<string>com.facebook.zstandard-archive</string>
+				<string>com.facebook.zstandard-tar-archive</string>
+				<string>io.github.xevrion.hatchzip.split-part</string>
 				<string>com.rarlab.rar-archive</string>
 			</array>
 		</dict>

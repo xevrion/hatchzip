@@ -440,6 +440,12 @@ jobs:
             "$native" completions bash > "dist/$name/completions/hatchzip.bash"
             "$native" completions zsh > "dist/$name/completions/_hatchzip"
             "$native" completions fish > "dist/$name/completions/hatchzip.fish"
+            # The scripts are named after the command that wrote them, and
+            # the app's README section links hz too.
+            ln -sf "$PWD/$native" "$RUNNER_TEMP/hz"
+            "$RUNNER_TEMP/hz" completions bash > "dist/$name/completions/hz.bash"
+            "$RUNNER_TEMP/hz" completions zsh > "dist/$name/completions/_hz"
+            "$RUNNER_TEMP/hz" completions fish > "dist/$name/completions/hz.fish"
             "$native" man > "dist/$name/man/hatchzip.1"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
             (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
