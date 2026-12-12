@@ -1353,7 +1353,11 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         ),
         _ => e,
     })?;
-    let written = io::Write::write_all(&mut file, text.as_bytes());
+    // Flushed before the rename, as an extracted file is, so a power cut
+    // can't leave the link's name on text that never reached the disk. The
+    // name itself is flushed by the caller.
+    let written = io::Write::write_all(&mut file, text.as_bytes())
+        .and_then(|()| super::flush_link_copy(&file));
     drop(file);
     if let Err(e) = written {
         let _ = fs::remove_file(&part);

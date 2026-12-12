@@ -1238,6 +1238,71 @@ fn an_empty_file_left_at_a_link_name_is_replaced_by_the_link() {
     assert_eq!(fs::read(out.join("h")).unwrap(), b"");
 }
 
+/// A hard link's copy is flushed before it takes the link's name, as an
+/// extracted file is. The batch flush may not cover it: the copy can be on
+/// another mount below the output. A copy whose flush failed must not have
+/// the name, or a power cut could leave the name holding bytes the next
+/// run does not accept as its own.
+#[test]
+fn a_link_copy_is_flushed_before_it_takes_its_name() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let journal = side_files(&archive)[0].clone();
+    let run = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_FAIL_LINK_COPY_FLUSH", "1"),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("simulated link copy flush failure"),
+        "{stderr}"
+    );
+    assert!(!out.join("h").exists(), "an unflushed copy took the name");
+    assert!(!out.join("h.hatchzip-part").exists());
+    assert!(journal.exists());
+
+    assert_ok(&extract(&archive, &out, &[("HATCHZIP_NO_HARD_LINKS", "1")]));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!archive.exists());
+}
+
+/// Windows writes a symbolic link as a small text file, under the part name
+/// and then renamed, and flushes it before the rename as well. A symbolic
+/// link elsewhere holds no data to flush.
+#[test]
+fn a_text_link_is_flushed_before_it_takes_its_name() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "links.tar",
+        tar_bytes(&[Tar::File("a.txt", b"target\n"), Tar::Symlink("s", "a.txt")]),
+    );
+    let out = tmp.path().join("out");
+    let fail = [("HATCHZIP_FAIL_LINK_COPY_FLUSH", "1")];
+    let run = extract(&archive, &out, &fail);
+    if !cfg!(windows) {
+        assert_ok(&run);
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("simulated link copy flush failure"),
+        "{stderr}"
+    );
+    assert!(!out.join("s").exists(), "an unflushed link took the name");
+    assert!(!out.join("s.hatchzip-part").exists());
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("s")).unwrap(), b"a.txt");
+    assert!(!archive.exists());
+}
+
 fn linked_bytes() -> Vec<u8> {
     (0..200_000u32).map(|i| (i % 251) as u8).collect()
 }

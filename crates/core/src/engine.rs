@@ -5917,11 +5917,11 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                 let mut file = create_part(&part)?;
                 let copied = fs::File::open(&target)
                     .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
-                    // Linux flushes the copy with its folder's `syncfs`.
-                    .and_then(|()| match platform::SYNC_EACH_FILE {
-                        true => file.sync_all(),
-                        false => Ok(()),
-                    });
+                    // Flushed before it has the name, even on Linux: the
+                    // `syncfs` of the output does not reach a copy on
+                    // another mount below it, which is where a hard link
+                    // fails with `EXDEV`.
+                    .and_then(|()| platform::flush_link_copy(&file));
                 drop(file);
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
@@ -5944,6 +5944,11 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                 fs::metadata(&target)
                     .and_then(|m| fs::set_permissions(&path, m.permissions()))
                     .with_context(|| format!("setting the permissions of {}", path.display()))?;
+                // Its name too, for the same reason: the batch flush may
+                // cover another file system.
+                if let Some(parent) = path.parent() {
+                    fsutil::sync_dir(parent)?;
+                }
             }
         }
     } else {

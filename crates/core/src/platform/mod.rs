@@ -167,6 +167,16 @@ pub(crate) fn android_rules_forced() -> bool {
     cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ANDROID_RULES").is_some()
 }
 
+/// Flushes a link's copy, or the text a Windows symbolic link is written
+/// as, before it takes the link's name. A debug build can be told to fail
+/// it, so the tests can show that an unflushed copy never takes the name.
+pub(crate) fn flush_link_copy(file: &fs::File) -> std::io::Result<()> {
+    if cfg!(debug_assertions) && std::env::var_os("HATCHZIP_FAIL_LINK_COPY_FLUSH").is_some() {
+        return Err(std::io::Error::other("simulated link copy flush failure"));
+    }
+    file.sync_all()
+}
+
 /// The archive [`open_exclusive`] opened, held for the whole run. Where the
 /// storage can't lock the archive, as Android's shared storage can't, it
 /// also holds a lock taken in the state folder in its place; both are let go
