@@ -391,6 +391,76 @@ fn a_resume_empties_the_file_held_open_not_the_one_at_its_name() {
     no_progress_files(root);
 }
 
+/// A front end that holds the archive open finishes with that file, which
+/// must be empty, and never looks at the name, which may be another file.
+#[test]
+fn finishing_held_looks_at_the_file_held_open_not_its_name() {
+    let dir = setup();
+    let root = dir.path();
+    succeeds(root, "start");
+    let held = root.join("held.zip");
+    fs::rename(archive(root), &held).unwrap();
+    fs::write(archive(root), b"the person's own file").unwrap();
+    // Not emptied after all: refused.
+    fs::write(&held, b"PK").unwrap();
+    let said = fails(&spawn(root, "finish-held", None));
+    assert!(said.contains("still holds"), "{said}");
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    assert!(paths.journal.exists());
+    fs::write(&held, b"").unwrap();
+    succeeds(root, "finish-held");
+    assert!(!paths.any_exist(), "progress files are left");
+    assert_eq!(fs::read(archive(root)).unwrap(), b"the person's own file");
+    assert_eq!(extracted(&output(root)), sources(root));
+}
+
+/// `restore` is a front end too: one that never said it deletes archives
+/// itself leaves such a run alone.
+#[test]
+fn restore_refuses_a_run_left_to_its_app() {
+    let dir = setup();
+    let root = dir.path();
+    crashes(root, "start", "after-extract");
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    let archive_before = fs::read(archive(root)).unwrap();
+    let journal_before = fs::read(&paths.journal).unwrap();
+    let said = fails(&spawn(root, "desktop-restore", None));
+    assert!(said.contains("app that started it"), "{said}");
+    assert_eq!(fs::read(archive(root)).unwrap(), archive_before);
+    assert_eq!(fs::read(&paths.journal).unwrap(), journal_before);
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
+}
+
+/// A journal with entries left is never emptied as a finished run, even
+/// handed straight to the finish.
+#[test]
+fn a_run_with_entries_left_is_not_finished_as_orphaned() {
+    let dir = setup();
+    let root = dir.path();
+    let first = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+    ];
+    let out = spawn_with(root, "start", Some("after-journal"), &first);
+    assert!(!out.status.success() && out.status.code() != Some(101));
+    assert!(
+        journal_json(root).get("done").is_none(),
+        "more than one commit"
+    );
+    let (_, paths) = session::locate(&archive(root)).unwrap();
+    let archive_before = fs::read(archive(root)).unwrap();
+    let journal_before = fs::read(&paths.journal).unwrap();
+    let said = fails(&spawn(root, "orphan-not-done", None));
+    assert!(said.contains("entries left"), "{said}");
+    assert_eq!(fs::read(archive(root)).unwrap(), archive_before);
+    assert_eq!(fs::read(&paths.journal).unwrap(), journal_before);
+    succeeds(root, "reopen");
+    assert_emptied(root);
+    delete_and_finish(root);
+}
+
 /// Killed while the folders and links are made at the end, which a resume
 /// does again before it empties the archive.
 #[test]
@@ -639,12 +709,38 @@ fn child() {
         return;
     }
     let (primary, paths) = session::locate(&archive(&root)).unwrap();
-    if action == "finish" {
-        if let Err(e) = engine::finish_emptied(&paths) {
+    let ended = |done: anyhow::Result<()>| {
+        if let Err(e) = done {
             println!("{e:#}");
             std::process::exit(1);
         }
-        return;
+    };
+    let held = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join("held.zip"))
+            .unwrap()
+    };
+    match action.as_str() {
+        "finish" => return ended(engine::finish_emptied(&paths)),
+        "finish-held" => return ended(engine::finish_emptied_held(&paths, &held())),
+        "desktop-restore" => {
+            return ended(hatchzip_core::restore::restore(&primary, None).map(|_| ()));
+        }
+        "orphan-not-done" => {
+            // A caller that hands over a journal with entries left, as
+            // nothing in the engine does.
+            let (mut journal, _) = hatchzip_core::journal::Journal::load(&paths).unwrap();
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(archive(&root))
+                .unwrap();
+            let done = engine::finish_orphaned_leaving(&mut journal, &paths, &file);
+            return ended(done.map(|_| ()));
+        }
+        _ => {}
     }
     let reads = Default::default();
     // An error a front end would show ends the child the same way.
