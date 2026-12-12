@@ -56,6 +56,10 @@
     <!-- Notifications -->
     <string name="notification_paused">Paused. Open HatchZip to continue.</string>
     <string name="notification_channel">Extraction</string>
+    <!-- Shown after the phone restarts while a run is paused. -->
+    <string name="boot_paused">An extraction is paused. Tap to continue</string>
+    <!-- The channel of that notification, in the system's notification settings. -->
+    <string name="channel_paused">Paused extractions</string>
 
     <!-- About -->
     <string name="about_title">About</string>

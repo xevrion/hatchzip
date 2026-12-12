@@ -38,6 +38,8 @@
     <string name="progress_failed_hint">已解压的内容会保留。请在开始界面继续解压或恢复压缩包。</string>
     <string name="notification_paused">已暂停。打开 HatchZip 以继续。</string>
     <string name="notification_channel">解压</string>
+    <string name="boot_paused">有一个解压已暂停。点按以继续</string>
+    <string name="channel_paused">已暂停的解压</string>
     <string name="about_title">关于</string>
     <string name="about_version">版本 %1$s</string>
     <string name="about_summary">原地解压压缩包。</string>

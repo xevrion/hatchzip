@@ -1,6 +1,7 @@
 package dev.hatchzip.app
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.NativeEngine
@@ -12,7 +13,12 @@ import java.io.File
  * another phone would describe files that are not there.
  */
 internal fun createEngine(app: Application): Engine =
-    NativeEngine(File(app.noBackupFilesDir, "state").path)
+    NativeEngine(stateDir(app).path)
+
+private fun stateDir(context: Context) = File(context.noBackupFilesDir, "state")
+
+/** Whether a run is waiting to be continued or restored, without loading the engine. */
+internal fun hasPausedRun(context: Context): Boolean = PausedRuns.anyIn(File(stateDir(context), "runs"))
 
 /** Release builds have no test knobs; debug builds read them here (src/debug). */
 @Suppress("UNUSED_PARAMETER")

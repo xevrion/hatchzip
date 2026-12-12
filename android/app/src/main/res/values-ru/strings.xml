@@ -41,6 +41,8 @@
     <string name="progress_failed_hint">Уже извлечённое сохраняется. Продолжите извлечение или восстановите архив с начального экрана.</string>
     <string name="notification_paused">Приостановлено. Откройте HatchZip, чтобы продолжить.</string>
     <string name="notification_channel">Извлечение</string>
+    <string name="boot_paused">Извлечение приостановлено. Нажмите, чтобы продолжить</string>
+    <string name="channel_paused">Приостановленные извлечения</string>
     <string name="about_title">О программе</string>
     <string name="about_version">Версия %1$s</string>
     <string name="about_summary">Извлекает архивы на месте.</string>

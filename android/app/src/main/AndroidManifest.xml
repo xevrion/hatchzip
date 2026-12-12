@@ -2,9 +2,10 @@
 <!--
   The app asks for no storage permission and has no network permission: the
   archive arrives through the system picker (SAF) and the output goes to a
-  folder in Download, which needs none. The four below are all for the
-  foreground service that will own a run (docs/android.md). CI fails the
-  build if the merged manifest asks for anything else.
+  folder in Download, which needs none. The first four are for the
+  foreground service that owns a run (docs/android.md); RECEIVE_BOOT_COMPLETED
+  is for the notification after a restart. CI fails the build if the merged
+  manifest asks for anything else.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -12,6 +13,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".HatchZipApp"
@@ -35,5 +37,14 @@
             android:name=".ExtractionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- After a restart, a notification if a run is paused. It never starts the service. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

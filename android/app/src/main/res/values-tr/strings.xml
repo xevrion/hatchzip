@@ -39,6 +39,8 @@
     <string name="progress_failed_hint">Çıkarılmış olanlar korunur. Başlangıç ekranından devam edin veya arşivi geri yükleyin.</string>
     <string name="notification_paused">Duraklatıldı. Devam etmek için HatchZip\'i açın.</string>
     <string name="notification_channel">Çıkarma</string>
+    <string name="boot_paused">Bir çıkarma işlemi duraklatıldı. Devam etmek için dokunun</string>
+    <string name="channel_paused">Duraklatılan çıkarma işlemleri</string>
     <string name="about_title">Hakkında</string>
     <string name="about_version">Sürüm %1$s</string>
     <string name="about_summary">Arşivleri yerinde çıkarır.</string>

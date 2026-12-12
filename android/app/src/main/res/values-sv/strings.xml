@@ -39,6 +39,8 @@
     <string name="progress_failed_hint">Det som redan har packats upp behålls. Fortsätt eller återställ arkivet från startskärmen.</string>
     <string name="notification_paused">Pausad. Öppna HatchZip för att fortsätta.</string>
     <string name="notification_channel">Uppackning</string>
+    <string name="boot_paused">En uppackning är pausad. Tryck för att fortsätta</string>
+    <string name="channel_paused">Pausade uppackningar</string>
     <string name="about_title">Om</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_summary">Packar upp arkiv på plats.</string>
