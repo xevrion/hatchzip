@@ -824,6 +824,14 @@ impl Storage {
         Ok(())
     }
 
+    /// Flushes the first volume through the handle this storage holds, for
+    /// a front end that has no name to open it by again.
+    pub(crate) fn sync_first(&self) -> Result<()> {
+        self.first()
+            .sync_all()
+            .with_context(|| format!("flushing {}", self.primary().display()))
+    }
+
     /// The first volume that has another name, if any. Shrinking a file
     /// shrinks it under every name it has, so extracting in place would
     /// empty a hard link that may be the only copy someone meant to keep.

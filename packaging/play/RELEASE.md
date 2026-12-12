@@ -12,8 +12,26 @@ The long pole is the closed test (step 7): 12 testers for 14 days, then a
 review of up to about a week. Start it as soon as a test build exists, in
 parallel with the rest of milestone 1, not after it.
 
+## At a glance
+
+1. **Yash**: developer account, US$25, ID, device check ([1](#1-create-the-developer-account-yash)).
+2. **Yash**: upload key and the `android-signing` environment
+   ([signing.md](signing.md), steps 1 to 4).
+3. Create the app ([3](#3-create-the-app)), fill App content from
+   [data-safety.md](data-safety.md) ([4](#4-app-content)), and the store
+   listing from the files in this folder ([5](#5-store-listing)).
+4. Tag a release; upload that tag's AAB to internal testing, then closed
+   testing ([First AAB upload](#first-aab-upload-from-the-tag-build)).
+5. 12 or more testers, opted in for 14 days in a row ([7](#7-closed-test-required-for-new-personal-accounts)).
+6. **Yash**: apply for production access, then roll out
+   ([8](#8-apply-for-production-access-yash), [9](#9-production-release)).
+
 ## 0. What has to exist before the console
 
+- In-place extraction switched on in the build that goes to Play: `IN_PLACE`
+  in `crates/android/src/bridge.rs` is `false` on 2026-12-12. The listing
+  describes extracting in place, so a build without it must not be sent to
+  closed testing with this listing.
 - A release build of the app as an **Android App Bundle** (`.aab`), not only
   an APK. See [AAB](#aab-note-for-a5).
 - Target API level 36. See [Target API level](#target-api-level).
@@ -84,9 +102,47 @@ features, health.
 
 ## 5. Store listing
 
-From [listing.md](listing.md) and [graphics.md](graphics.md): name, short and
-full description, icon, feature graphic, phone screenshots, category Tools,
-contact email, website, privacy policy URL.
+From [listing.md](listing.md) and [graphics.md](graphics.md). Check the
+lines under [listing.md: The text](listing.md#the-text) against the build
+first.
+
+**Grow users**, **Store presence**, **Main store listing**:
+
+| Play Console field | Where it comes from |
+|---|---|
+| App name | [listing/en-US/title.txt](listing/en-US/title.txt) |
+| Short description | [listing/en-US/short_description.txt](listing/en-US/short_description.txt) |
+| Full description | [listing/en-US/full_description.txt](listing/en-US/full_description.txt) |
+| App icon (512 x 512) | `packaging/play/icon-512.png`, still to make ([graphics.md](graphics.md#app-icon)) |
+| Feature graphic (1024 x 500) | [feature-graphic.png](feature-graphic.png), from [feature-graphic.svg](feature-graphic.svg) by `make-feature-graphic.sh` |
+| Phone screenshots | The `play-screenshots` artifact of the **play screenshots** workflow, `phoneScreenshots/01-start` to `04-done` ([Screenshots](#screenshots)) |
+| Video | None |
+
+**Grow users**, **Store presence**, **Store settings**:
+
+| Play Console field | Value |
+|---|---|
+| App or game | App |
+| Category | Tools |
+| Tags | Pick the closest from Play's list (for example "File manager"); decide on sight |
+| Email address | A public support address; decide which |
+| Website | `https://hatchzip.dev` |
+| Phone number | Leave empty |
+
+**Policy and programs**, **App content**, **Privacy policy**:
+`https://hatchzip.dev/privacy.html`, published from
+[privacy-policy.md](privacy-policy.md).
+
+### Screenshots
+
+Run **Actions**, **play screenshots**, **Run workflow** on `main` (or on the
+tag being released), and download the `play-screenshots` artifact. It holds
+four 1080 x 1920 PNGs without alpha, captured by
+[screenshots.sh](screenshots.sh) from the debug build on an Android 16
+emulator, plus the feature graphic. The debug build runs the fake engine, so
+the Progress screen's numbers are not a measurement; the screens are the
+app's own. Look at each before uploading, and take them again whenever a
+screen changes.
 
 ## 6. App signing
 
@@ -144,6 +200,33 @@ Steps:
 - [ ] After the first upload, copy the app signing key's SHA-256 from **Test
   and release**, **App integrity** into the README's verification section,
   so people can check a Play install.
+
+## First AAB upload from the tag build
+
+Only a tag's AAB goes to Play: its version code comes from the tag
+(`X * 1000000 + Y * 1000 + Z`, `android/app/ci/version.sh`), and Play
+refuses a code it has seen. Details in [signing.md](signing.md).
+
+- [ ] The tag build is on: `push: {tags: ['v*']}` uncommented in
+  `.github/workflows/android-release.yml` ([signing.md, step 4](signing.md#4-turn-on-the-tag-build)).
+- [ ] The `android-signing` environment exists with only the `v*` tag rule,
+  and holds the four `ANDROID_UPLOAD_*` secrets ([signing.md, steps 2 and 3](signing.md#2-create-the-android-signing-environment)).
+- [ ] Push a normal `vX.Y.Z` tag (not `-rc`). Wait for its **android
+  release** run, and download `android-play-bundle`
+  (`hatchzip-android.aab`, signed with the upload key). Without the
+  secrets, download `android-unsigned` and sign the AAB offline as in
+  [signing.md](signing.md#signing-offline).
+- [ ] Check the signature: `jarsigner -verify hatchzip-android.aab`.
+- [ ] **Test and release**, **Testing**, **Internal testing**, **Create new
+  release**: upload `hatchzip-android.aab`, keep the Google-generated app
+  signing key ([6](#6-app-signing)), release notes from the GitHub release,
+  and roll out to Yash's own account. Install it from Play on his phone and
+  extract one archive.
+- [ ] **Closed testing**, **Create new release**, **Add from library**: the
+  same bundle, then send for review ([7](#7-closed-test-required-for-new-personal-accounts)).
+- [ ] **App integrity**: compare the upload certificate's SHA-256 with the
+  local key, and copy the app signing fingerprints into the README
+  ([signing.md, step 6](signing.md#6-enrol-in-play-app-signing)).
 
 ## 7. Closed test (required for new personal accounts)
 
