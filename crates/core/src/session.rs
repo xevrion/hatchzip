@@ -747,6 +747,9 @@ pub struct Discarded {
     /// Files the extraction replaced that stay in the replaced files
     /// folder, since a file extracted holds their path.
     pub set_aside: usize,
+    /// Copies extracted at the paths of files the person chose to keep,
+    /// renamed so that those files could go back.
+    pub beside: Vec<crate::replace::Beside>,
     /// Where the list of damaged entries was left in the output folder, if
     /// there were any and it could be written.
     pub damaged_list: Option<PathBuf>,
