@@ -17,6 +17,7 @@ use anyhow::{Context, Result, bail};
 use flate2::{Decompress, FlushDecompress, Status};
 
 use crate::archive::safe_path;
+use crate::archive::storage::{Reader, Storage};
 use crate::engine::{self, part_path};
 use crate::journal::Paths;
 use crate::{fsutil, platform, session};
@@ -131,12 +132,11 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
             archive.display()
         );
     }
-    let file = File::open(&archive).with_context(|| format!("opening {}", archive.display()))?;
-    let len = file
-        .metadata()
-        .with_context(|| format!("reading {}", archive.display()))?
-        .len();
-    let mut src = Source { file, len };
+    // A split set is read whole, its volumes joined in order as extraction
+    // joins them, so entries in later volumes and ones that cross from one
+    // volume into the next are salvaged too.
+    let mut src = Source::open(&archive)?;
+    let len = src.len;
 
     let out = match output {
         Some(o) => o.to_path_buf(),
@@ -978,14 +978,28 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// The archive, read at offsets. Its length is taken once, so a file still
-/// being written to is read as it was when salvage began.
+/// The archive, read at offsets, with the volumes of a split set joined.
+/// Its length is taken once, so a file still being written to is read as
+/// it was when salvage began.
 struct Source {
-    file: File,
+    reader: Reader,
     len: u64,
+    /// Keeps the volumes open for `reader`.
+    _storage: Storage,
 }
 
 impl Source {
+    /// Opens `archive`, and the later volumes of the split set it starts
+    /// that are there, for reading only.
+    fn open(archive: &Path) -> Result<Self> {
+        let storage = Storage::open_present(archive)?;
+        Ok(Self {
+            reader: storage.reader(None),
+            len: storage.original_len(),
+            _storage: storage,
+        })
+    }
+
     fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<usize> {
         if at >= self.len {
             return Ok(0);
@@ -993,12 +1007,12 @@ impl Source {
         let want = buf
             .len()
             .min(usize::try_from(self.len - at).unwrap_or(usize::MAX));
-        self.file
+        self.reader
             .seek(SeekFrom::Start(at))
             .context("reading the archive")?;
         let mut n = 0;
         while n < want {
-            match self.file.read(&mut buf[n..want]) {
+            match self.reader.read(&mut buf[n..want]) {
                 Ok(0) => break,
                 Ok(k) => n += k,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -1146,9 +1160,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.zip");
         fs::write(&path, bytes).unwrap();
-        let file = File::open(&path).unwrap();
-        let len = bytes.len() as u64;
-        (dir, Source { file, len })
+        let src = Source::open(&path).unwrap();
+        (dir, src)
     }
 
     fn with_header_at(len: usize, at: usize) -> Vec<u8> {
