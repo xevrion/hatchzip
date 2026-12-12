@@ -195,7 +195,11 @@ fn a_7z_block_without_packed_bytes_but_with_data_is_refused() {
     );
     let archive = tmp.path().join("ghost.7z");
     fs::write(&archive, sevenz_with_header_last(&[&data], &h)).unwrap();
-    refused(&archive, &tmp.path().join("out"), "header is inconsistent");
+    refused(
+        &archive,
+        &tmp.path().join("out"),
+        "header is inconsistent, so the archive is damaged. Copy or download it again; 7-Zip",
+    );
 }
 
 /// A last packed stream no block uses would be truncated with the block
@@ -303,7 +307,11 @@ fn a_7z_block_without_packed_streams_is_refused() {
     h.splice(at..at + 2, [0x11, 0x00, 0x00, 0x01]);
     let archive = tmp.path().join("noinput.7z");
     fs::write(&archive, sevenz_with_header_last(&[&[1; 16]], &h)).unwrap();
-    refused(&archive, &tmp.path().join("out"), "header is inconsistent");
+    refused(
+        &archive,
+        &tmp.path().join("out"),
+        "header is inconsistent, so the archive is damaged. Copy or download it again; 7-Zip",
+    );
 }
 
 /// A coder this build has no decoder for is found while decoding, which is
