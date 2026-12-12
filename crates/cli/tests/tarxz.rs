@@ -971,17 +971,36 @@ fn an_unchecked_multi_block_tar_xz_refuses_in_place_and_extracts_when_kept() {
     assert_eq!(fs::read(&archive).unwrap(), good);
 }
 
-/// Real-world detail: a `.tar.xz` whose stream is fine but whose content
-/// was never a tar. Nothing is changed, the archive is intact.
+/// An xz file whose content was never a tar is the one file it holds. In
+/// one block it frees nothing as it decodes, so it is refused in place,
+/// unchanged, and extracts when kept.
 #[test]
-fn an_xz_file_that_is_not_a_tar_is_refused() {
+fn an_xz_file_that_is_not_a_tar_extracts_as_one_file_when_kept() {
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("notes.bin.xz");
-    let bytes = xz(text(100_000), None);
+    let data = text(100_000);
+    let bytes = xz(data.clone(), None);
     fs::write(&archive, &bytes).unwrap();
-    let run = extract(&archive, &tmp.path().join("out"), &[]);
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[]);
     assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("nothing was changed"));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("--keep-archive"), "{stderr}");
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    assert!(!out.exists());
+
+    assert_ok(&hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-archive",
+            "--yes",
+        ],
+        &[],
+    ));
+    assert!(fs::read(out.join("notes.bin")).unwrap() == data);
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
 
