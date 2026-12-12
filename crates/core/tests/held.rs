@@ -179,7 +179,11 @@ fn run_held(l: &Layout) -> anyhow::Result<()> {
             }
             let replace = hatchzip_core::replace::Choices::default();
             let replace = std::env::var_os("HELD_REPLACE").map(|_| &replace);
-            let journal = session::begin(&job, &paths, out, keep, replace)?;
+            let journal = if std::env::var_os("HELD_LEAVE").is_some() {
+                session::begin_leaving_archive(&job, &paths, out, replace)?
+            } else {
+                session::begin(&job, &paths, out, keep, replace)?
+            };
             (job, journal)
         }
         State::Resume(job, journal) => {
@@ -239,9 +243,17 @@ fn child() {
         return;
     };
     let l = Layout::from_env(Path::new(&root));
+    // The app, which deletes the archive itself and says so.
+    if std::env::var_os("HELD_LEAVE").is_some() {
+        session::front_end_deletes_archives();
+    }
     let ran = match std::env::var("HELD_MODE").as_deref() {
         Ok("begin-from-a-look") => begin_from_a_look(&l),
         Ok("restore") => restore_held(&l),
+        Ok("finish-emptied") => {
+            let file = open_and_move(&l);
+            engine::finish_emptied_held(&l.paths(), &file)
+        }
         _ => run_held(&l),
     };
     if let Err(e) = ran {
@@ -262,6 +274,7 @@ fn spawn(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
         .env_remove("HELD_FILE")
         .env_remove("HELD_VOUCH")
         .env_remove("HELD_REPLACE")
+        .env_remove("HELD_LEAVE")
         .env_remove("HATCHZIP_HELD_FILE_NUMBERS")
         .env_remove("HATCHZIP_HELD_CUT_FAILS")
         .env_remove("HATCHZIP_HELD_CHANGE_AFTER_CHECK")
@@ -1721,4 +1734,119 @@ fn a_held_archive_linked_during_the_run_is_not_emptied() {
     );
     assert_tree(&l.out, &files);
     assert_eq!(fs::read(&link).unwrap(), stub, "the copy was emptied");
+}
+
+/// Kills an in-place held run that leaves its archive to the app after its
+/// `after` commit, and puts the decoy at the name.
+fn crashed_leaving(root: &Path, l: &Layout, bytes: &[u8], after: &str) {
+    l.put_archive(bytes);
+    let out = spawn(
+        root,
+        l,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", after),
+            ("HELD_IN_PLACE", "1"),
+            ("HELD_LEAVE", "1"),
+        ],
+    );
+    assert!(!out.status.success(), "the run finished:\n{}", said(&out));
+    if !l.name.exists() {
+        fs::write(&l.name, DECOY).unwrap();
+    }
+    assert_eq!(journal_json(l)["version"], 16, "{}", journal_json(l));
+}
+
+/// The app's end of a held run left to it: the journal says emptied, the
+/// file it holds is empty, and the decoy at the name is untouched. Then it
+/// finishes through that file.
+fn assert_left_emptied_then_finished(root: &Path, l: &Layout, files: &Files) {
+    assert_tree(&l.out, files);
+    assert_eq!(fs::metadata(&l.away).unwrap().len(), 0, "not emptied");
+    let j = journal_json(l);
+    assert_eq!(j["emptied"], true, "{j}");
+    assert_eq!(fs::read(&l.name).unwrap(), DECOY, "the decoy changed");
+    let finished = spawn(
+        root,
+        l,
+        &[("HELD_MODE", "finish-emptied"), ("HELD_LEAVE", "1")],
+    );
+    assert_ok(&finished);
+    assert_finished(l, "finish", true);
+}
+
+/// A held run that leaves the archive to the app stops at emptied, the
+/// archive emptied through the file it holds.
+#[test]
+fn a_held_run_left_to_its_app_stops_at_emptied() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    l.put_archive(&zip_bytes(&files));
+    let run = spawn(
+        tmp.path(),
+        &l,
+        &[("HELD_IN_PLACE", "1"), ("HELD_LEAVE", "1")],
+    );
+    assert_ok(&run);
+    fs::write(&l.name, DECOY).unwrap();
+    assert_left_emptied_then_finished(tmp.path(), &l, &files);
+}
+
+/// Killed after its last commit, a held run left to the app is emptied
+/// through the file it is handed again and checked as the one it began on,
+/// never through the name.
+#[test]
+fn a_held_run_left_to_its_app_killed_after_its_last_commit_is_emptied_through_its_file() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    let bytes = zip_bytes(&files);
+    // Every unit is one commit; the last one is the run's last.
+    let mut after = 0;
+    loop {
+        let root = tempfile::tempdir().unwrap();
+        let probe = Layout::new(root.path(), "a.zip");
+        crashed_leaving(root.path(), &probe, &bytes, &after.to_string());
+        if journal_json(&probe)["done"] == serde_json::Value::Bool(true) {
+            break;
+        }
+        after += 1;
+        assert!(after < 100, "the journal never got to its last commit");
+    }
+    crashed_leaving(tmp.path(), &l, &bytes, &after.to_string());
+    assert_eq!(journal_json(&l)["done"], true);
+    let done = spawn(tmp.path(), &l, &[("HELD_LEAVE", "1")]);
+    assert_ok(&done);
+    assert!(
+        said(&done).contains("finished after the last commit"),
+        "{}",
+        said(&done)
+    );
+    assert_left_emptied_then_finished(tmp.path(), &l, &files);
+}
+
+/// A front end that never said it deletes archives itself neither goes on
+/// with a held run left to the app nor restores it, and changes nothing.
+#[test]
+fn a_held_run_left_to_its_app_is_refused_elsewhere() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.zip");
+    crashed_leaving(tmp.path(), &l, &zip_bytes(&files), "0");
+    let before = snapshot(tmp.path());
+    for mode in [&[][..], &[("HELD_MODE", "restore")][..]] {
+        let refused = spawn(tmp.path(), &l, mode);
+        assert!(!refused.status.success(), "{mode:?}:\n{}", said(&refused));
+        assert!(
+            said(&refused).contains("app that started it"),
+            "{mode:?}: {}",
+            said(&refused)
+        );
+        assert_eq!(snapshot(tmp.path()), before, "{mode:?}: changed files");
+    }
+    let resumed = spawn(tmp.path(), &l, &[("HELD_LEAVE", "1")]);
+    assert_ok(&resumed);
+    assert_left_emptied_then_finished(tmp.path(), &l, &files);
 }
