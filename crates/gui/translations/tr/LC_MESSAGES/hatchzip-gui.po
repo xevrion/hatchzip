@@ -76,6 +76,39 @@ msgstr "Tüm öğeler çıkarıldı."
 msgid "This archive is empty."
 msgstr "Bu arşiv boş."
 
+msgid "File name encoding"
+msgstr "Dosya adı kodlaması"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Bu arşiv kısmen çıkarıldı, bu yüzden adları çıkarmanın başladığı kodlamada kalır."
+
+msgid "Western, DOS (CP437)"
+msgstr "Batı, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japonca (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Basitleştirilmiş Çince (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Geleneksel Çince (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Korece (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Kiril, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Kiril, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Dosya adları bu kodlamayla okunamıyor, bu yüzden önceki gibi gösterilmeye devam ediyor."
+
 msgid "Extract to"
 msgstr "Şuraya çıkar"
 

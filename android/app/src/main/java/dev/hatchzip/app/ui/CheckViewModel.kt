@@ -70,7 +70,7 @@ class CheckViewModel(
     }
 
     private fun openAndPlan() {
-        val opened = when (val r = engine.open(picked.fd, picked.uri, picked.displayName)) {
+        val opened = when (val r = engine.open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)) {
             is EngineResult.Ok -> r.value
             is EngineResult.Err -> {
                 synchronized(lock) {

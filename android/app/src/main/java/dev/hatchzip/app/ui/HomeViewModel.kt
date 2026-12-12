@@ -132,7 +132,7 @@ class HomeViewModel(
 
     fun restore(run: UnfinishedRun) {
         viewModelScope.launch {
-            val result = withContext(io) { engine.restore(run.run) }
+            val result = withContext(io) { restoreOpen(run) }
             when (result) {
                 is EngineResult.Ok -> {
                     withContext(io) { grants.release(run.documentUri) }
@@ -141,6 +141,27 @@ class HomeViewModel(
                 is EngineResult.Err -> _state.update { it.copy(message = result.error.message) }
             }
             refresh()
+        }
+    }
+
+    /**
+     * Restores [run] with its archive open, which the engine needs to rebuild
+     * an archive a run cut. A document that can't be opened any more is left
+     * to the engine: a run that kept its archive is given up without it.
+     */
+    private fun restoreOpen(run: UnfinishedRun): EngineResult<Unit> {
+        val picked = try {
+            documents.open(run.documentUri, takeGrant = false, continuing = true)
+        } catch (_: Exception) {
+            null
+        }
+        val handle = picked?.let {
+            (engine.open(it.fd, it.uri, it.displayName, it.onPrimaryStorage) as? EngineResult.Ok)?.value?.handle
+        }
+        try {
+            return engine.restore(run.run)
+        } finally {
+            handle?.let(engine::release)
         }
     }
 

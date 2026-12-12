@@ -14,7 +14,7 @@ internal object Native {
     @JvmStatic external fun init(stateDir: String): String
 
     /** Takes ownership of [fd], also when it refuses it. */
-    @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String): String
+    @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
 
     @JvmStatic external fun plan(handle: Long, outputDir: String): String
 

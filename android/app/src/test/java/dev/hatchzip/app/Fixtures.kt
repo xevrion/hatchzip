@@ -47,6 +47,13 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
         descriptors.close(picked.fd)
         grants.release(picked.uri, picked.grantModesTaken)
     }
+
+    val deleted = mutableListOf<String>()
+
+    override fun delete(uri: String): Boolean {
+        deleted += uri
+        return true
+    }
 }
 
 var created = 0

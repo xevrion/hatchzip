@@ -86,7 +86,7 @@ Ticked when it is merged and tested, not when it is started.
 
 - [x] ZIP, ZIP64, self-extracting `.exe` ZIPs
 - [x] ZIP names without the UTF-8 flag in CP932, GBK, Big5, EUC-KR or CP866, detected per archive, CP437 when unsure, `--name-encoding` to choose; recorded in the journal (version 14) so a resume reads them the same way
-- [ ] The app: show the encoding ZIP names were read as in the contents view, and let it be changed
+- [x] The app: show the encoding ZIP names were read as in the contents view, and let it be changed
 - [x] 7z, freed one solid block at a time
 - [x] Uncompressed tar, including long names, symlinks and hard links
 - [x] Split archives (`.001`, `.002`, ...), volumes deleted as they empty

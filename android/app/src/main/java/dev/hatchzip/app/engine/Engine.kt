@@ -15,8 +15,16 @@ interface Engine {
      * document, and checks it can be extracted in place. The descriptor is the
      * engine's from here on, whether this succeeds or not. [documentUri] goes
      * into the run's record, so the run can be reopened after a restart.
+     * [onPrimaryStorage]: the document is on the phone's own shared storage
+     * (StorageVolume.isPrimary), the only place a new run extracts in place;
+     * anywhere else it keeps the archive.
      */
-    fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive>
+    fun open(
+        fd: Int,
+        documentUri: String,
+        displayName: String,
+        onPrimaryStorage: Boolean = false,
+    ): EngineResult<OpenedArchive>
 
     /**
      * The space plan for extracting [archive] into [outputDir]. The app
@@ -111,6 +119,11 @@ data class Progress(
     val filesTotal: Long,
     val bytesFreed: Long,
     val error: EngineError? = null,
+    /**
+     * The run finished in place and the archive is empty. The app deletes
+     * the document, then calls [Engine.finish].
+     */
+    val archiveEmptied: Boolean = false,
 ) {
     val fraction: Float
         get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
