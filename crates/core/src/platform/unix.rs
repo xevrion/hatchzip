@@ -500,13 +500,14 @@ pub(crate) fn file_id(file: &File) -> io::Result<super::FileId> {
 
 /// Unix filesystems take any name without `/` or NUL, which path parsing
 /// already rules out, up to 255 bytes. A file is first written under its
-/// name plus `.hatchzip-part`, so that has to fit too.
+/// name plus `.hatchzip-part`, or under a shorter name when that does not
+/// fit; see `engine::working_path`.
 #[cfg(not(target_os = "android"))]
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if super::android_rules_forced() {
         return android_name_problem(name);
     }
-    if name.len() > 255 - ".hatchzip-part".len() {
+    if name.len() > 255 {
         return Some("the name is longer than this file system allows");
     }
     None
@@ -517,7 +518,7 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// and a name ending in a dot is created and then can be neither listed nor
 /// deleted. Trailing spaces are taken.
 pub fn android_name_problem(name: &str) -> Option<&'static str> {
-    if name.len() > 255 - ".hatchzip-part".len() {
+    if name.len() > 255 {
         return Some("the name is longer than this file system allows");
     }
     if name.contains([':', '?', '*', '"', '|', '\\', '<', '>']) {
@@ -546,7 +547,7 @@ pub fn safe_name(name: &str, n: u32) -> Option<String> {
 /// `a?b`. Trailing dots go. A name too long is cut on a character boundary,
 /// keeping its extension.
 pub fn android_safe_name(name: &str, n: u32) -> String {
-    const MAX: usize = 255 - ".hatchzip-part".len();
+    const MAX: usize = 255;
     let mapped: String = name
         .chars()
         .map(|c| match c {
@@ -594,6 +595,12 @@ pub const SYMLINKS: bool = true;
 /// A path as messages show it, which here is the path itself.
 pub fn shown_path(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// How long one name is, in the units the 255 a name may have counts:
+/// bytes on Unix, as [`name_problem`] counts them.
+pub fn name_len(name: &std::ffi::OsStr) -> usize {
+    name.len()
 }
 
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
@@ -936,6 +943,15 @@ pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A name's length as the 255 a name may have counts it: bytes.
+    #[test]
+    fn a_name_is_measured_as_this_system_counts_it() {
+        use std::ffi::OsStr;
+        assert_eq!(name_len(OsStr::new(&"\u{65e5}".repeat(100))), 300);
+        assert_eq!(name_len(OsStr::new(&"\u{e9}".repeat(200))), 400);
+        assert_eq!(name_len(OsStr::new(&"e".repeat(255))), 255);
+    }
     use super::*;
 
     #[test]

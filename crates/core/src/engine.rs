@@ -2219,9 +2219,43 @@ pub(crate) const PROGRESS_SUFFIXES: [&str; 4] = [
 ];
 
 pub(crate) fn part_path(dest: &Path) -> PathBuf {
-    let mut part = dest.as_os_str().to_owned();
-    part.push(PART_SUFFIX);
-    PathBuf::from(part)
+    working_path(dest, PART_SUFFIX)
+}
+
+/// `dest` with `suffix` added to its name, for a file that stands in for
+/// it: one being written, or what decoded of a damaged one. A name with no
+/// room left for the suffix under the 255 bytes file systems allow gets a
+/// shorter one in the same folder instead: its start, a hash of the whole
+/// name, and the suffix twice. No entry may end in a writing suffix, so no
+/// other entry's part name ends in one twice, and the hash keeps long names
+/// that start alike apart. It comes from `dest` alone, so a resumed run, a
+/// restore and a cleanup find what a crashed run left.
+pub(crate) fn working_path(dest: &Path, suffix: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+
+    // Counted as the system counts a name (UTF-16 units on Windows), so
+    // every name an older release wrote a long-form part for keeps it.
+    const MAX: usize = 255;
+    let name = dest.file_name().unwrap_or_default();
+    let len = |s: &str| platform::name_len(std::ffi::OsStr::new(s));
+    if platform::name_len(name) + suffix.len() <= MAX {
+        let mut path = dest.as_os_str().to_owned();
+        path.push(suffix);
+        return PathBuf::from(path);
+    }
+    let hash: String = Sha256::digest(name.as_encoded_bytes())[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let text = name.to_string_lossy();
+    let room = MAX - 1 - len(&hash) - 2 * len(suffix);
+    let keep = text
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .take_while(|&end| len(&text[..end]) <= room)
+        .last()
+        .unwrap_or(0);
+    dest.with_file_name(format!("{}~{hash}{suffix}{suffix}", &text[..keep]))
 }
 
 /// Added to an entry's name for what decoded of it when its data is damaged
@@ -2231,9 +2265,7 @@ pub const DAMAGED_SUFFIX: &str = ".damaged";
 /// Where what decoded of a damaged entry is saved: never at `dest` itself,
 /// where it would pass for the entry.
 pub fn damaged_path(dest: &Path) -> PathBuf {
-    let mut damaged = dest.as_os_str().to_owned();
-    damaged.push(DAMAGED_SUFFIX);
-    PathBuf::from(damaged)
+    working_path(dest, DAMAGED_SUFFIX)
 }
 
 /// The list of its damaged entries that a run which went past any leaves in
@@ -8860,5 +8892,77 @@ mod link_tests {
         longer.push(0);
         std::fs::write(&part, &longer).unwrap();
         assert!(!holds_start_of(&part, &target, false));
+    }
+}
+
+#[cfg(test)]
+mod working_path_tests {
+    use super::*;
+
+    /// Windows counts these names in UTF-16 units, 100 and 200, and older
+    /// releases wrote their parts as `<name>.hatchzip-part`; a resume after
+    /// an upgrade must look there. Unix counts 300 and 400 bytes and refuses
+    /// them, so there they never had a part.
+    #[test]
+    fn names_an_older_release_took_keep_the_long_form() {
+        let dir = Path::new("out");
+        for n in ["\u{65e5}".repeat(100), "\u{e9}".repeat(200)] {
+            let dest = dir.join(&n);
+            let part = part_path(&dest);
+            let units = platform::name_len(std::ffi::OsStr::new(&n));
+            let long = units + PART_SUFFIX.len() <= 255;
+            assert_eq!(part == dir.join(format!("{n}{PART_SUFFIX}")), long, "{n}");
+            assert!(platform::name_len(part.file_name().unwrap()) <= 255, "{n}");
+        }
+    }
+
+    fn name(p: &Path) -> String {
+        p.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn names_with_room_get_the_suffix_and_longer_ones_a_short_name() {
+        let dir = Path::new("out/game");
+        let fits = dir.join("e".repeat(241));
+        assert_eq!(
+            name(&part_path(&fits)),
+            format!("{}{PART_SUFFIX}", "e".repeat(241))
+        );
+
+        let a = dir.join("e".repeat(255));
+        let b = dir.join(format!("{}x", "e".repeat(254)));
+        let (pa, pb) = (part_path(&a), part_path(&b));
+        assert_eq!(pa, part_path(&a), "the same every time");
+        assert_ne!(pa, pb);
+        for p in [&pa, &pb] {
+            assert_eq!(p.parent(), Some(dir));
+            assert!(name(p).len() <= 255, "{}", name(p));
+            assert!(
+                name(p).ends_with(".hatchzip-part.hatchzip-part"),
+                "{}",
+                name(p)
+            );
+            assert!(writing_suffix(Path::new(&name(p))).is_some());
+        }
+
+        // Cut on a character boundary, and the same for the pipe's and a
+        // damaged entry's names.
+        let wide = dir.join("\u{e9}".repeat(250));
+        for (p, suffix) in [
+            (part_path(&wide), PART_SUFFIX),
+            (working_path(&wide, PIPE_PART_SUFFIX), PIPE_PART_SUFFIX),
+            (damaged_path(&wide), DAMAGED_SUFFIX),
+        ] {
+            assert!(
+                platform::name_len(p.file_name().unwrap()) <= 255,
+                "{}",
+                name(&p)
+            );
+            assert!(
+                name(&p).ends_with(&format!("{suffix}{suffix}")),
+                "{}",
+                name(&p)
+            );
+        }
     }
 }

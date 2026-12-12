@@ -1,6 +1,8 @@
 //! Names near the 255-byte limit most file systems put on one name. An entry
-//! is first written under its name plus `.hatchzip-part` (14 bytes), and the
-//! archive's progress files are its name plus a suffix, the longest being
+//! is first written under its name plus `.hatchzip-part` (14 bytes), or under
+//! a shorter name when that does not fit, so every name the file system
+//! takes extracts. The archive's progress files are its name plus a suffix,
+//! the longest being
 //! `.hatchzip-folders.tmp` (21 bytes) while the folder list is saved and
 //! `.hatchzip-tail.tmp` (18 bytes) while the tail is. Whatever is refused
 //! must be refused before the archive is cut.
@@ -79,15 +81,129 @@ fn entry_name_of_241_bytes_is_extracted() {
     works(&archive, &files);
 }
 
+/// Past 241 bytes the name plus `.hatchzip-part` no longer fits, so the
+/// part file gets a shorter name; up to 255 bytes, the file system's own
+/// limit, the entry extracts, kept or not, with and without `--keep-archive`.
 #[test]
-fn entry_name_of_242_bytes_is_refused_up_front() {
+fn entry_names_of_242_to_255_bytes_are_extracted() {
+    for len in [242, 250, 255] {
+        let tmp = TempDir::new().unwrap();
+        let mut files = files();
+        files.insert(format!("game/{}", "e".repeat(len)), noise(200_000, 9));
+        // Two that start alike, so their shortened part names differ only
+        // by the hash.
+        files.insert(format!("game/{}x", "e".repeat(len - 1)), noise(90_000, 10));
+        files.insert(
+            format!("game/{}.é", "é".repeat((len - 3) / 2)),
+            b"two".to_vec(),
+        );
+        let archive = zip_of(tmp.path(), "x.zip", &files);
+        works(&archive, &files);
+
+        let tmp = TempDir::new().unwrap();
+        let archive = zip_of(tmp.path(), "x.zip", &files);
+        let out = tmp.path().join("out");
+        assert_ok(&hatchzip(
+            &[
+                "extract",
+                archive.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--keep-free",
+                "0",
+                "--keep-archive",
+            ],
+            &[],
+        ));
+        assert_tree(&out, &files);
+        assert!(archive.exists(), "{len}: the archive was kept");
+    }
+}
+
+#[test]
+fn entry_name_of_256_bytes_is_refused_up_front() {
     let tmp = TempDir::new().unwrap();
     let mut files = files();
-    files.insert(format!("game/{}", "e".repeat(242)), b"long".to_vec());
+    files.insert(format!("game/{}", "e".repeat(256)), b"long".to_vec());
     let archive = zip_of(tmp.path(), "x.zip", &files);
     let err = refused_untouched(&archive);
-    assert!(err.contains("longer than"), "{err}");
+    // Each system words it its own way: "this file system" or "Windows".
+    assert!(
+        err.contains("the name is longer than")
+            && err.contains("allows")
+            && err.contains("not modified"),
+        "{err}"
+    );
     assert_no_side_files(&archive);
+}
+
+/// A run killed inside a 255-byte entry leaves its part under the shorter
+/// name, which the resumed run finds and goes on from.
+#[test]
+fn a_255_byte_entry_resumes_from_its_part_file() {
+    use std::io::Write;
+
+    let name = format!("game/{}", "e".repeat(255));
+    let mut files = Files::new();
+    // Text, so deflate makes Huffman blocks with points inside the file.
+    let text = noise(6_000_000, 11)
+        .iter()
+        .map(|b| b"0123456789abcdef"[usize::from(b & 15)])
+        .collect();
+    files.insert(name.clone(), text);
+    files.insert("game/small.bin".into(), noise(50_000, 12));
+    let mut b = tar::Builder::new(Vec::new());
+    let mut dir = tar::Header::new_gnu();
+    dir.set_entry_type(tar::EntryType::Directory);
+    dir.set_mode(0o755);
+    dir.set_size(0);
+    b.append_data(&mut dir, EMPTY_DIR, std::io::empty())
+        .unwrap();
+    for (n, data) in &files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_mtime(1_700_000_000);
+        b.append_data(&mut h, n, data.as_slice()).unwrap();
+    }
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    gz.write_all(&b.into_inner().unwrap()).unwrap();
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.tar.gz");
+    fs::write(&archive, gz.finish().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+
+    let step = [("HATCHZIP_STREAM_STEP", "1048576")];
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            step[0],
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    assert!(
+        !crashed.status.success(),
+        "should have crashed: {}",
+        stderr(&crashed)
+    );
+    let parts: Vec<String> = fs::read_dir(out.join("game"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".hatchzip-part"))
+        .collect();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert!(parts[0].len() <= 255, "{}", parts[0]);
+    assert!(
+        parts[0].ends_with(".hatchzip-part.hatchzip-part"),
+        "{}",
+        parts[0]
+    );
+
+    assert_ok(&extract(&archive, &out, &step));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
 }
 
 /// 255 minus `.hatchzip-folders.tmp`: the longest name an archive with a

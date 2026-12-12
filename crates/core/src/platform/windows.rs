@@ -961,9 +961,9 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     {
         return Some("it contains a character that Windows does not allow in names");
     }
-    // 255 UTF-16 units, including the `.hatchzip-part` a file is first
-    // written under.
-    if name.encode_utf16().count() > 255 - ".hatchzip-part".len() {
+    // A name too long for the `.hatchzip-part` a file is first written
+    // under gets a shorter part name; see `engine::working_path`.
+    if name.encode_utf16().count() > 255 {
         return Some("the name is longer than Windows allows");
     }
     None
@@ -972,6 +972,13 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// Paths go through the `\\?\` form, which allows about 32,767 UTF-16 units.
 /// Kept below that, with room for the prefix and `.hatchzip-part`.
 pub const MAX_PATH_LEN: usize = 32_000;
+
+/// How long one name is, in the UTF-16 units Windows and [`name_problem`]
+/// count, up to 255.
+pub fn name_len(name: &std::ffi::OsStr) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    name.encode_wide().count()
+}
 
 /// How long `path` is, in UTF-16 units.
 pub fn path_len(path: &Path) -> usize {
@@ -1415,9 +1422,7 @@ pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
 pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     // Written under the part name and renamed, so a crash mid-write leaves
     // nothing a resume could mistake for the link.
-    let mut part = link.as_os_str().to_owned();
-    part.push(".hatchzip-part");
-    let part = std::path::PathBuf::from(part);
+    let part = crate::engine::part_path(link);
     let text = target.to_string_lossy();
     // What a crashed run left is a file holding the start of the text. Any
     // other file at the name can be one another extraction into this folder
@@ -2074,6 +2079,15 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A name's length as the 255 a name may have counts it: UTF-16 units.
+    #[test]
+    fn a_name_is_measured_as_this_system_counts_it() {
+        use std::ffi::OsStr;
+        assert_eq!(super::name_len(OsStr::new(&"\u{65e5}".repeat(100))), 100);
+        assert_eq!(super::name_len(OsStr::new(&"\u{e9}".repeat(200))), 200);
+        assert_eq!(super::name_len(OsStr::new(&"e".repeat(255))), 255);
+    }
     use std::fs::{self, File};
     use std::io::Write;
 

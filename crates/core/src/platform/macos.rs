@@ -13,7 +13,7 @@ pub use super::unix::{
     create_symlink, create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open,
     flush_renamed, foreign_owner, hard_link_beneath, hold_exclusive, is_locked,
     journal_save_orders_renames, link_count, local_parts, local_time, meta_identity, mode_hides,
-    name_problem, names, no_hard_links, open_exclusive, open_existing_no_follow,
+    name_len, name_problem, names, no_hard_links, open_exclusive, open_existing_no_follow,
     open_folder_no_follow, open_read_no_follow, open_source, opened_for_writing, others_can_read,
     path_identity, path_len, read_at, read_back_open, read_back_read, read_exact_at, remove_same,
     rename_flushed, safe_name, same_file, same_filesystem, set_len_now, set_mode_no_follow,

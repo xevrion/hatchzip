@@ -25,8 +25,9 @@ const LINKS: [(&str, &str, &str); 2] = [
     ("copy", "what?.txt", "copy"),
 ];
 
+/// One byte past the 255 a name may have.
 fn long() -> String {
-    format!("{}.txt", "l".repeat(250))
+    format!("{}.txt", "l".repeat(252))
 }
 
 /// Each file as the archive names it, the name it must come out under, and
@@ -44,7 +45,7 @@ fn entries() -> Vec<(String, String, Vec<u8>)> {
         ("dir./y.bin", "dir (2)/y.bin".into()),
         ("dir/z.bin", "dir/z.bin".into()),
         ("end.", "end".into()),
-        ("", format!("{}.txt", "l".repeat(237))),
+        ("", format!("{}.txt", "l".repeat(251))),
         ("q\u{ff02}q.txt", "q\u{ff02}q.txt".into()),
     ];
     let mut seed = 0x2545_f491_u32;

@@ -418,7 +418,8 @@ mod tests {
                 assert!(e.to_string().contains("cannot be created"), "{e}");
             }
         }
-        let long = "x".repeat(250);
+        assert!(check_names(["x".repeat(255).as_str()]).is_ok());
+        let long = "x".repeat(256);
         let err = format!("{:#}", check_names([long.as_str()]).unwrap_err());
         assert!(err.contains("cannot be created"), "{err}");
     }
