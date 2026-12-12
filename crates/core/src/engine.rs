@@ -6735,13 +6735,19 @@ fn remove_before_flush(out: &Path) {
 /// Lets the test suite kill the process at the two moments that matter for
 /// crash safety: after a batch is on disk, and after it is journaled.
 pub(crate) fn crash_point(name: &str) {
-    if !cfg!(debug_assertions) || std::env::var("HATCHZIP_CRASH_AT").map_or(true, |v| v != name) {
-        return;
-    }
-    static PASSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if PASSED.fetch_add(1, Ordering::Relaxed) >= test_knob("HATCHZIP_CRASH_AFTER").unwrap_or(0) {
+    if crash_due(name) {
         std::process::abort();
     }
+}
+
+/// Whether [`crash_point`] would stop the run at `name`, for a point that
+/// has something to do before it stops.
+pub(crate) fn crash_due(name: &str) -> bool {
+    if !cfg!(debug_assertions) || std::env::var("HATCHZIP_CRASH_AT").map_or(true, |v| v != name) {
+        return false;
+    }
+    static PASSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    PASSED.fetch_add(1, Ordering::Relaxed) >= test_knob("HATCHZIP_CRASH_AFTER").unwrap_or(0)
 }
 
 pub fn human(bytes: u64) -> String {

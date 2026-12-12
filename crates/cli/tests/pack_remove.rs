@@ -141,9 +141,7 @@ fn decode(archive: &[u8], e: &serde_json::Value) -> Option<Vec<u8>> {
 /// the journal committed. Never neither. And nothing outside the folder,
 /// the archive and the journal changed.
 fn assert_nothing_lost(t: &Tree, when: &str) {
-    let journal: Option<serde_json::Value> = fs::read(&t.journal)
-        .ok()
-        .map(|b| serde_json::from_slice(&b).expect("the journal is whole"));
+    let journal = t.journal.exists().then(|| journal_of(&t.journal).0);
     let archive = fs::read(&t.work)
         .or_else(|_| fs::read(&t.archive))
         .unwrap_or_default();
@@ -206,6 +204,45 @@ fn assert_nothing_lost(t: &Tree, when: &str) {
             "{when}: {name} appeared next to the folder"
         );
     }
+}
+
+/// The journal at `path` as one JSON value: its snapshot, which ends at the
+/// first newline, with the records appended after it applied, and how many
+/// bytes at its end were not a whole record. Each record is its length and
+/// its CRC-32, 4 bytes each, little endian, then its JSON.
+fn journal_of(path: &Path) -> (serde_json::Value, usize) {
+    let bytes = fs::read(path).unwrap();
+    let line = bytes.iter().position(|&b| b == b'\n');
+    let mut j: serde_json::Value =
+        serde_json::from_slice(&bytes[..line.unwrap_or(bytes.len())]).expect("the snapshot");
+    let Some(line) = line else {
+        return (j, 0);
+    };
+    let mut at = line + 1;
+    while let Some(head) = bytes.get(at..at + 8) {
+        let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        let crc = u32::from_le_bytes(head[4..].try_into().unwrap());
+        let Some(body) = bytes.get(at + 8..at + 8 + len) else {
+            break;
+        };
+        if len == 0 || crc32fast::hash(body) != crc {
+            break;
+        }
+        let r: serde_json::Value = serde_json::from_slice(body).unwrap();
+        if let Some(c) = r.get("commit") {
+            j["committed_len"] = c["committed_len"].clone();
+            j["entries"]
+                .as_array_mut()
+                .unwrap()
+                .push(c["entry"].clone());
+        } else {
+            let kept = j.as_object_mut().unwrap().entry("kept");
+            let kept = kept.or_insert_with(|| serde_json::json!([]));
+            kept.as_array_mut().unwrap().push(r["kept"].clone());
+        }
+        at += 8 + len;
+    }
+    (j, bytes.len() - at)
 }
 
 /// What makes two archives the same entry for entry: every entry's name,
@@ -653,6 +690,38 @@ fn killed_after_a_batch_is_verified() {
 #[test]
 fn killed_after_the_journal_commits_a_batch() {
     crash_and_resume("pack-after-journal", &[0, 1, 2]);
+}
+
+/// Killed with half of a batch's records on disk, as a power cut in the
+/// middle of the append leaves them: the torn record and what follows it
+/// are ignored, none of the batch's sources was removed, and the resume
+/// writes its records after the last whole one.
+#[test]
+fn killed_in_the_middle_of_a_record() {
+    for after in [0, 1, 2] {
+        let t = tree();
+        crashed(&t, "pack-torn-record", after);
+        assert!(journal_of(&t.journal).1 > 0, "#{after}: nothing was torn");
+        assert_ok(&pack(&t, &[], &[("HATCHZIP_BATCH_ENTRIES", "3")]));
+        assert_packed(&t, &format!("pack-torn-record#{after}"));
+    }
+}
+
+/// A journal written before the log, version 1, is resumed: the files it
+/// commits are compared and removed, and the rest are packed.
+#[test]
+fn a_version_1_journal_is_resumed() {
+    for point in ["pack-after-journal", "pack-after-remove"] {
+        let t = tree();
+        crashed(&t, point, 1);
+        let mut journal = journal_of(&t.journal).0;
+        assert!(!journal["entries"].as_array().unwrap().is_empty());
+        journal["version"] = 1.into();
+        fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
+        assert_nothing_lost(&t, point);
+        assert_ok(&pack(&t, &[], &[]));
+        assert_packed(&t, &format!("{point}, version 1"));
+    }
 }
 
 #[test]
@@ -1259,8 +1328,7 @@ fn a_journal_this_computer_did_not_write_is_refused() {
     let made = tree();
     crashed(&made, "pack-after-journal", 1);
     let t = tree();
-    let mut journal: serde_json::Value =
-        serde_json::from_slice(&fs::read(&made.journal).unwrap()).unwrap();
+    let mut journal = journal_of(&made.journal).0;
     journal["source"] = s(&fs::canonicalize(&t.src).unwrap()).into();
     journal["archive"] = s(&fs::canonicalize(t.tmp.path()).unwrap().join("site.zip")).into();
     fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -1318,8 +1386,7 @@ fn a_pack_whose_record_is_lost_can_be_finished_as_it_is() {
         let when = format!("{point}#{after}");
         let t = tree();
         crashed(&t, point, after);
-        let journal: serde_json::Value =
-            serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+        let journal = journal_of(&t.journal).0;
         let committed: Vec<String> = journal["entries"]
             .as_array()
             .unwrap()
@@ -1702,8 +1769,7 @@ fn a_journal_that_does_not_match_the_archive_removes_nothing() {
         // One batch committed, none of its sources removed yet.
         crashed(&t, "pack-after-journal", 0);
         let folder = manifest(&t.src);
-        let mut journal: serde_json::Value =
-            serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+        let mut journal = journal_of(&t.journal).0;
         edit(&mut journal);
         fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
         let out = pack(&t, &[], &[]);
@@ -2181,8 +2247,7 @@ fn a_restore_killed_once_the_files_are_back_completes_whatever_was_done_to_them(
 fn a_folder_where_a_file_goes_back_is_refused_at_once() {
     let t = tree();
     crashed(&t, "pack-after-journal", 1);
-    let journal: serde_json::Value =
-        serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+    let journal = journal_of(&t.journal).0;
     let gone = journal["entries"]
         .as_array()
         .unwrap()
@@ -2341,8 +2406,7 @@ mod unix {
         let t = tree();
         crashed(&t, "pack-after-journal", 1);
         lose_record(&t.archive);
-        let mut journal: serde_json::Value =
-            serde_json::from_slice(&fs::read(&t.journal).unwrap()).unwrap();
+        let mut journal = journal_of(&t.journal).0;
         let (name, bytes) = journal["entries"]
             .as_array()
             .unwrap()
