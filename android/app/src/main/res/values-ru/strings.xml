@@ -60,4 +60,9 @@
     <string name="about_rust">Крейты Rust</string>
     <string name="about_android_libs">Библиотеки Android и Kotlin</string>
     <string name="about_license_texts">Тексты лицензий</string>
+
+    <string name="split_folder_title">%1$s является одним томом архива</string>
+    <string name="split_folder_text">Выберите папку, в которой лежат все его тома. HatchZip открывает их через эту папку, извлекает на месте и удаляет каждый том, как только он опустеет. Доступ к папке возвращается, когда извлечение закончится.</string>
+    <string name="split_folder_choose">Выбрать папку</string>
+    <string name="split_folder_cancel">Отмена</string>
 </resources>

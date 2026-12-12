@@ -57,4 +57,9 @@
     <string name="about_rust">Rust crate</string>
     <string name="about_android_libs">Android 和 Kotlin 库</string>
     <string name="about_license_texts">许可证全文</string>
+
+    <string name="split_folder_title">%1$s 是压缩包的一个分卷</string>
+    <string name="split_folder_text">请选择包含其所有分卷的文件夹。HatchZip 通过该文件夹打开所有分卷，原地解压，并在每个分卷清空后将其删除。解压结束后会交还文件夹的访问权限。</string>
+    <string name="split_folder_choose">选择文件夹</string>
+    <string name="split_folder_cancel">取消</string>
 </resources>

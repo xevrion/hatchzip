@@ -82,7 +82,18 @@ fun HomeScreen(
     onMessageShown: () -> Unit,
     onForget: (UnfinishedRun) -> Unit = {},
     onKeepRun: () -> Unit = {},
+    onChooseFolder: () -> Unit = {},
+    onSkipFolder: () -> Unit = {},
 ) {
+    state.askFolder?.let { (name) ->
+        AlertDialog(
+            onDismissRequest = onSkipFolder,
+            title = { Text(stringResource(R.string.split_folder_title, name)) },
+            text = { Text(stringResource(R.string.split_folder_text)) },
+            confirmButton = { TextButton(onClick = onChooseFolder) { Text(stringResource(R.string.split_folder_choose)) } },
+            dismissButton = { TextButton(onClick = onSkipFolder) { Text(stringResource(R.string.split_folder_cancel)) } },
+        )
+    }
     state.forgetting?.let { run ->
         AlertDialog(
             onDismissRequest = onKeepRun,

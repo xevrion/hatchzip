@@ -1,5 +1,10 @@
 package dev.hatchzip.app
 
+import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.OpenedArchive
+import dev.hatchzip.app.engine.SetPart
+
 /** The grant modes, equal to Intent.FLAG_GRANT_READ_URI_PERMISSION and _WRITE_. */
 const val GRANT_READ = 1
 const val GRANT_WRITE = 2
@@ -41,7 +46,38 @@ data class PickedArchive(
      * which the Check screen says.
      */
     val sharedReadOnly: Boolean = false,
-)
+    /**
+     * For a split set: the folder grant its volumes were found through, and
+     * the volumes after the first. [uri], [fd] and [displayName] are the
+     * first volume's, and [grantModesTaken] the modes taken on the folder.
+     */
+    val set: PickedSet? = null,
+) {
+    /** The persisted grant this pick holds: the folder's for a split set. */
+    val grantUri: String get() = set?.treeUri ?: uri
+}
+
+data class PickedSet(val treeUri: String, val later: List<SetPart>)
+
+/** Opens [picked] in the engine, as one file or as a split set. */
+fun Engine.openPicked(picked: PickedArchive): EngineResult<OpenedArchive> = when (val set = picked.set) {
+    null -> open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)
+    else -> openSet(listOf(SetPart(picked.fd, picked.uri, picked.displayName)) + set.later, set.treeUri, picked.onPrimaryStorage)
+}
+
+/**
+ * Whether the picked document's name says it is one volume of a split set
+ * (`game.7z.001`, `game.zip.002`, `game.z01`), whose volumes are opened
+ * through one grant on their folder. Only by name, as the engine finds the
+ * volumes. A `.zip` is opened as a whole archive, so the split ZIP it ends
+ * is picked by one of its `.z01`, `.z02` volumes. RAR volumes are not
+ * extracted.
+ */
+fun isSplitSetPart(displayName: String): Boolean =
+    NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName)
+
+private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
+private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ]\d{2,}""")
 
 /** Opens a document for the engine, and undoes that if nobody takes the result. */
 interface DocumentOpener {
@@ -66,7 +102,31 @@ interface DocumentOpener {
      * replaced at the same URI (deleted and downloaded again) is left alone.
      */
     fun deleteIfEmptied(uri: String, inode: Long): Deletion
+
+    /**
+     * Takes the grant on the folder [treeUri] names when [takeGrant], and
+     * lists its files. Throws with a message the person can act on.
+     */
+    fun listFolder(treeUri: String, takeGrant: Boolean): Folder =
+        error("split archives are not supported here")
+
+    /**
+     * Opens the volumes of a split set "rw", first to last: [parts] maps each
+     * name to its document URI, null for one not in the folder, which gets
+     * fd -1 (the engine accepts that only for a volume the run emptied). The
+     * first must be there. [grantModesTaken] are the folder grant's modes
+     * this pick took, given back by [discard].
+     */
+    fun openSet(
+        treeUri: String,
+        parts: List<Pair<String, String?>>,
+        grantModesTaken: Int,
+        continuing: Boolean,
+    ): PickedArchive = error("split archives are not supported here")
 }
+
+/** A folder's files by display name, with their document URIs, and the grant modes listing it took. */
+data class Folder(val files: Map<String, String>, val grantModesTaken: Int)
 
 /** What [DocumentOpener.deleteIfEmptied] did. */
 sealed interface Deletion {

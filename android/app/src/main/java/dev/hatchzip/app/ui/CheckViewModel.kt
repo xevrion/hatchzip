@@ -13,6 +13,7 @@ import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.OpenedArchive
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.SpacePlan
+import dev.hatchzip.app.openPicked
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -53,6 +54,8 @@ data class StartedRun(
     val displayName: String,
     val uri: String,
     val outputDir: String,
+    /** The persisted grant the run holds: its folder's for a split set. */
+    val grantUri: String = uri,
 )
 
 class CheckViewModel(
@@ -91,7 +94,7 @@ class CheckViewModel(
     }
 
     private fun openAndPlan() {
-        val opened = when (val r = engine.open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)) {
+        val opened = when (val r = engine.openPicked(picked)) {
             is EngineResult.Ok -> r.value
             is EngineResult.Err -> {
                 synchronized(lock) {
@@ -178,7 +181,7 @@ class CheckViewModel(
             phase = if (r is EngineResult.Ok) Phase.Started else Phase.Open
         }
         return when (r) {
-            is EngineResult.Ok -> StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir)
+            is EngineResult.Ok -> StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir, picked.grantUri)
             is EngineResult.Err -> {
                 _state.value = askAgain(ready.archive, r.error) ?: CheckState.Failed(ready.archive.displayName, r.error)
                 null
@@ -216,6 +219,6 @@ class CheckViewModel(
         if (picked.continuing || picked.grantModesTaken == 0) return
         // Picking the archive of an unfinished run again continues that run.
         if (engine.listRuns().any { it.documentUri == picked.uri }) return
-        grants.release(picked.uri, picked.grantModesTaken)
+        grants.release(picked.grantUri, picked.grantModesTaken)
     }
 }

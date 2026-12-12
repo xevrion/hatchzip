@@ -58,4 +58,9 @@
     <string name="about_rust">Rust क्रेट</string>
     <string name="about_android_libs">Android और Kotlin लाइब्रेरी</string>
     <string name="about_license_texts">लाइसेंस के पूरे पाठ</string>
+
+    <string name="split_folder_title">%1$s एक आर्काइव का एक वॉल्यूम है</string>
+    <string name="split_folder_text">वह फ़ोल्डर चुनें जिसमें इसके सभी वॉल्यूम हों। HatchZip उसी फ़ोल्डर से सभी वॉल्यूम खोलता है, उन्हें उसी जगह एक्सट्रैक्ट करता है और हर वॉल्यूम खाली होते ही उसे हटा देता है। एक्सट्रैक्शन खत्म होने पर फ़ोल्डर की अनुमति लौटा दी जाती है।</string>
+    <string name="split_folder_choose">फ़ोल्डर चुनें</string>
+    <string name="split_folder_cancel">रद्द करें</string>
 </resources>

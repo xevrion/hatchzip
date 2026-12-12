@@ -59,4 +59,9 @@
     <string name="about_rust">Crates de Rust</string>
     <string name="about_android_libs">Bibliotecas de Android y Kotlin</string>
     <string name="about_license_texts">Textos de las licencias</string>
+
+    <string name="split_folder_title">%1$s es un volumen de un archivo</string>
+    <string name="split_folder_text">Elige la carpeta que contiene todos sus volúmenes. HatchZip los abre todos a través de esa carpeta, los extrae en su sitio y borra cada volumen en cuanto queda vacío. El acceso a la carpeta se devuelve cuando termina la extracción.</string>
+    <string name="split_folder_choose">Elegir carpeta</string>
+    <string name="split_folder_cancel">Cancelar</string>
 </resources>

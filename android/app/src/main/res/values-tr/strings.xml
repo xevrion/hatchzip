@@ -58,4 +58,9 @@
     <string name="about_rust">Rust paketleri</string>
     <string name="about_android_libs">Android ve Kotlin kütüphaneleri</string>
     <string name="about_license_texts">Lisans metinleri</string>
+
+    <string name="split_folder_title">%1$s, bir arşivin parçalarından biri</string>
+    <string name="split_folder_text">Tüm parçalarının bulunduğu klasörü seçin. HatchZip hepsini bu klasör üzerinden açar, yerinde çıkarır ve her parçayı boşaldığı anda siler. Klasör erişimi çıkarma bittiğinde geri verilir.</string>
+    <string name="split_folder_choose">Klasör seç</string>
+    <string name="split_folder_cancel">İptal</string>
 </resources>

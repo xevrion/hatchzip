@@ -58,4 +58,9 @@
     <string name="about_rust">Rust-crates</string>
     <string name="about_android_libs">Android- och Kotlin-bibliotek</string>
     <string name="about_license_texts">Licenstexter</string>
+
+    <string name="split_folder_title">%1$s är en volym av ett arkiv</string>
+    <string name="split_folder_text">Välj mappen som innehåller alla dess volymer. HatchZip öppnar dem genom den mappen, packar upp dem på plats och tar bort varje volym när den är tömd. Åtkomsten till mappen lämnas tillbaka när uppackningen är klar.</string>
+    <string name="split_folder_choose">Välj mapp</string>
+    <string name="split_folder_cancel">Avbryt</string>
 </resources>

@@ -8,6 +8,7 @@ import dev.hatchzip.app.Grants
 import dev.hatchzip.app.Incoming
 import dev.hatchzip.app.PickedArchive
 import dev.hatchzip.app.R
+import dev.hatchzip.app.isSplitSetPart
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
@@ -39,7 +40,16 @@ data class HomeState(
      * the archive can't be given back after that.
      */
     val forgetting: UnfinishedRun? = null,
+    /**
+     * A picked volume of a split set, waiting for the person to grant its
+     * folder ([HomeViewModel.folderChosen]), which covers every volume with
+     * one grant.
+     */
+    val askFolder: FolderAsk? = null,
 )
+
+/** The picked volume [name] at [uri], where the folder picker starts. */
+data class FolderAsk(val name: String, val uri: String)
 
 /**
  * Releases every persisted grant no run names, once per process: a grant left
@@ -53,7 +63,7 @@ class OrphanGrants(private val engine: Engine, private val grants: Grants) {
     @Synchronized
     fun sweepOnce() {
         if (done) return
-        grants.keepOnly(engine.listRuns().map { it.documentUri }.toSet())
+        grants.keepOnly(engine.listRuns().map { it.grantUri }.toSet())
         done = true
     }
 }
@@ -105,9 +115,58 @@ class HomeViewModel(
         _state.update { it.copy(loading = false, runs = runs.filter { r -> r.run != going }) }
     }
 
-    /** Opens [uri] for the Check screen; [state]'s `opened` says when it is ready. */
-    fun open(uri: String, takeGrant: Boolean, continuing: Boolean) =
-        openWith { documents.open(uri, takeGrant, continuing) }
+    /**
+     * Opens [uri] for the Check screen; [state]'s `opened` says when it is
+     * ready. A picked volume of a split set asks for its folder first
+     * ([HomeState.askFolder]); continuing a split set's run finds its
+     * volumes again through the folder grant it kept.
+     */
+    fun open(uri: String, takeGrant: Boolean, continuing: Boolean) {
+        val set = _state.value.runs.firstOrNull { continuing && it.documentUri == uri && it.treeUri != null }
+        openWith {
+            if (set != null) return@openWith openFromFolder(set.treeUri!!, set.displayName, set.partNames, continuing = true)
+            val picked = documents.open(uri, takeGrant, continuing)
+            if (continuing || !isSplitSetPart(picked.displayName)) return@openWith picked
+            // The volumes are opened through one grant on their folder, so
+            // this one's own grant goes back at once.
+            documents.discard(picked)
+            _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
+            null
+        }
+    }
+
+    /**
+     * The person granted the folder [treeUri] for [HomeState.askFolder], or
+     * declined when null.
+     */
+    fun folderChosen(treeUri: String?) {
+        val name = _state.value.askFolder?.name ?: return
+        _state.update { it.copy(askFolder = null) }
+        if (treeUri == null) return
+        openWith { openFromFolder(treeUri, name, null, continuing = false) }
+    }
+
+    /**
+     * Finds the volumes of [name]'s set in the folder [treeUri] names, or
+     * takes [names] when a run recorded them, and opens them. Throws with a
+     * message the person can act on when they are not a set the engine can
+     * open, and gives back the folder grant it took.
+     */
+    private fun openFromFolder(treeUri: String, name: String, names: List<String>?, continuing: Boolean): PickedArchive {
+        val folder = documents.listFolder(treeUri, takeGrant = !continuing)
+        val volumes = names ?: when (val r = engine.volumeNames(name, folder.files.keys.toList())) {
+            is EngineResult.Ok -> r.value
+            is EngineResult.Err -> {
+                if (folder.grantModesTaken != 0) grants.release(treeUri, folder.grantModesTaken)
+                throw IllegalStateException(r.error.message)
+            }
+        }
+        if (volumes == null) {
+            if (folder.grantModesTaken != 0) grants.release(treeUri, folder.grantModesTaken)
+            throw IllegalStateException("$name is not in that folder. Choose the folder that holds every part of the archive.")
+        }
+        return documents.openSet(treeUri, volumes.map { it to folder.files[it] }, folder.grantModesTaken, continuing)
+    }
 
     /** Opens [uri], which another app handed over ([Incoming.open]), for the Check screen. */
     fun openShared(uri: String, type: String?) = openWith { Incoming.open(uri, type, documents) }
@@ -121,13 +180,18 @@ class HomeViewModel(
      * dropped with a message instead of leaving the run stuck.
      */
     fun continueRun(run: UnfinishedRun) {
-        if (run.inPlace) return open(run.documentUri, takeGrant = false, continuing = true)
+        // A split set is found again through its folder grant, as open does.
+        if (run.inPlace || run.treeUri != null) return open(run.documentUri, takeGrant = false, continuing = true)
         openWith(onFail = { dropProgress(run, R.string.home_unreadable_dropped) }) {
             documents.openReadOnly(run.documentUri).copy(continuing = true, sharedReadOnly = false)
         }
     }
 
-    private fun openWith(onFail: (suspend (Exception) -> Unit)? = null, opener: () -> PickedArchive) {
+    /**
+     * Runs [opener], which makes a descriptor, and hands what it made to the
+     * Check screen. A null pick hands over nothing.
+     */
+    private fun openWith(onFail: (suspend (Exception) -> Unit)? = null, opener: () -> PickedArchive?) {
         synchronized(lock) {
             if (_state.value.opening || pending != null) return
             _state.update { it.copy(opening = true) }
@@ -146,6 +210,10 @@ class HomeViewModel(
                         onFail(e)
                         refreshNow()
                     }
+                    return@withContext
+                }
+                if (picked == null) {
+                    _state.update { it.copy(opening = false) }
                     return@withContext
                 }
                 synchronized(lock) {
@@ -173,7 +241,7 @@ class HomeViewModel(
             when (val attempt = withContext(io) { restoreOpen(run) }) {
                 is RestoreAttempt.Done -> when (val result = attempt.result) {
                     is EngineResult.Ok -> {
-                        withContext(io) { grants.release(run.documentUri) }
+                        withContext(io) { grants.release(run.grantUri) }
                         val message = when (result.value) {
                             Restored.Rebuilt -> Message.Text(R.string.home_restored, listOf(run.displayName))
                             Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName))
@@ -212,7 +280,7 @@ class HomeViewModel(
         val result = withContext(io) { engine.forget(run.run) }
         val message = when (result) {
             is EngineResult.Ok -> {
-                withContext(io) { grants.release(run.documentUri) }
+                withContext(io) { grants.release(run.grantUri) }
                 if (why == null) {
                     Message.Text(R.string.home_progress_dropped, listOf(run.displayName))
                 } else {
@@ -238,7 +306,7 @@ class HomeViewModel(
      */
     private fun settleFinished(run: UnfinishedRun): Boolean {
         if (engine.finish(run.run) is EngineResult.Err) return false
-        grants.release(run.documentUri)
+        grants.release(run.grantUri)
         if (!run.started) {
             _state.update {
                 it.copy(message = Message.Text(R.string.home_closed_before_start, listOf(run.displayName)))

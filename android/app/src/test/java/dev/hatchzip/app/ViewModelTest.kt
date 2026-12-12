@@ -13,6 +13,7 @@ import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.CheckViewModel
+import dev.hatchzip.app.ui.FolderAsk
 import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.ProgressViewModel
@@ -523,6 +524,37 @@ class ViewModelTest {
 
         assertTrue(home.state.value.runs.isEmpty())
         assertEquals(setOf("content://docs/photos.zip"), grants.held)
+    }
+
+    @Test
+    fun aPickedPartOfASplitSetAsksForItsFolder() = runTest(dispatcher) {
+        for (name in listOf("game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02")) {
+            assertTrue(name, isSplitSetPart(name))
+        }
+        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.part2.rar")) {
+            assertFalse(name, isSplitSetPart(name))
+        }
+
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        runCurrent()
+        home.open("content://docs/game.7z.002", takeGrant = true, continuing = false)
+        runCurrent()
+        assertEquals(FolderAsk("game.7z.002", "content://docs/game.7z.002"), home.state.value.askFolder)
+        assertNull(home.state.value.opened)
+        // The volume's own grant and descriptor go back: one grant on the
+        // folder covers every volume.
+        assertTrue(grants.held.isEmpty())
+        assertEquals(listOf("content://docs/game.7z.002"), documents.discarded.map { it.uri })
+        home.folderChosen(null)
+        assertNull(home.state.value.askFolder)
+
+        // A whole archive goes straight to the Check screen.
+        home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        runCurrent()
+        assertNull(home.state.value.askFolder)
+        assertNotNull(home.takeOpened())
     }
 
     @Test

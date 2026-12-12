@@ -84,8 +84,19 @@ class RunController(
     }
 
     private suspend fun poll(run: StartedRun) {
+        val deleted = mutableSetOf<String>()
         while (true) {
             val p = withContext(io) { engine.progress(run.run) }
+            // A split set's volumes go as the run empties them, as on the
+            // desktop. Each is deleted only while it is still the emptied
+            // file; one left is named once, and the run goes on.
+            p.partsEmptied.filter { deleted.add(it.uri) }.forEach { part ->
+                when (val d = withContext(io) { deleteEmptied(part.uri, part.inode) }) {
+                    is Deletion.Deleted -> d.path?.let { withContext(io) { scan(listOf(it)) } }
+                    Deletion.NotTheArchive, Deletion.Failed ->
+                        say(run, "A part of ${run.displayName} is empty now but could not be deleted. Delete it yourself.")
+                }
+            }
             _state.update { current ->
                 if (current?.run != run) current
                 else current.copy(progress = p, pausing = current.pausing && p.state == RunState.Running)
@@ -130,7 +141,8 @@ class RunController(
                 engine.release(run.archive)
                 val r = engine.finish(run.run)
                 if (r is EngineResult.Err) _state.update { if (it?.run == run) it.copy(message = Message.Failed(r.error)) else it }
-                grants.release(run.uri)
+                // A split set's folder grant goes with the run.
+                grants.release(run.grantUri)
                 scan(filesUnder(run.outputDir))
             }
             // A failed or paused run keeps its journal and its grant, so it
