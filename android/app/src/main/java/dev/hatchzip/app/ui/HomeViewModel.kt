@@ -148,7 +148,7 @@ class HomeViewModel(
             val set = run?.takeIf { it.treeUri != null }
             if (set != null) {
                 return@openWith openFromFolder(set.treeUri!!, set.displayName, set.partNames, continuing = true)
-                    .copy(outputTreeUri = outputTree)
+                    ?.copy(outputTreeUri = outputTree)
             }
             val picked = documents.open(uri, takeGrant, continuing).copy(outputTreeUri = outputTree)
             if (!continuing && isMisnamedSplitZipPart(picked.displayName)) {
