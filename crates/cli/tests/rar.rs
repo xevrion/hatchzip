@@ -1426,6 +1426,39 @@ fn a_changed_continuation_header_is_never_damage() {
     assert_ne!(fs::read(&second).unwrap(), vol, "the knob changed nothing");
 }
 
+/// A damaged file whose volume's end of archive header still reads once the
+/// run is under way but says something else, its checksum written anew:
+/// the volume no longer holds the headers it held when the archive was
+/// checked, so the failure is never taken for damage, and nothing is cut.
+#[test]
+fn a_changed_end_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(tmp.path(), Version::Five, &entries, None, Naming::Old);
+    // `b.bin` is the last file, so it is decoded first, with the end header
+    // still behind it.
+    damage_stored(tmp.path(), &files["b.bin"], 10_000);
+    let vol = fs::read(&archive).unwrap();
+    let end = vol.len() - 8;
+    assert_eq!(vol[end..], block5(&[5, 0, 0])[..], "the end header");
+    let out = tmp.path().join("out");
+    // Its end flags.
+    let knob = format!("set.rar:{}:{end}", vol.len() - 1);
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(text(&run).contains("b.bin"), "{}", text(&run));
+    let now = fs::read(&archive).unwrap();
+    assert_ne!(now, vol, "the knob changed nothing");
+    assert_eq!(now.len(), vol.len(), "the archive was cut");
+}
+
 /// A continuation header that no longer reads once the run is under way:
 /// UnRAR goes on without it, and the file that spans into that volume fails
 /// its checksum with every byte of its data still readable. That is never
