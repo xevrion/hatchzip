@@ -68,16 +68,18 @@ where
                             && head[4..] == local));
                 let e = anyhow::Error::new(e);
                 match entry_first {
-                // Damage, so front ends report it as such (exit 4).
-                true => super::Damaged(e.context(super::CutShort(
-                    "this ZIP archive has no index HatchZip can read: it may be cut short, \
+                    // Damage, so front ends report it as such (exit 4).
+                    // The zip crate's own words ("Could not find EOCD") add
+                    // nothing to that explanation, so they are left out.
+                    true => super::Damaged(anyhow::Error::new(super::CutShort(
+                        "this ZIP archive has no index HatchZip can read: it may be cut short, \
                      like a download that stopped early. `hatchzip extract --salvage` recovers \
                      the entries that are complete without modifying it"
-                        .into(),
-                )))
-                .into(),
-                false => e.context("this is not a ZIP archive HatchZip can read"),
-            }
+                            .into(),
+                    )))
+                    .into(),
+                    false => e.context("this is not a ZIP archive HatchZip can read"),
+                }
             })
         }
     }

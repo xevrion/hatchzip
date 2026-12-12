@@ -1368,6 +1368,13 @@ fn a_damaged_7z_file_is_saved_and_the_rest_come_out() {
             said.contains("1 entry is damaged in the archive and was not extracted whole"),
             "{said}"
         );
+        assert!(
+            said.contains(
+                "Its data was removed from the archive with the rest, so the .damaged file is \
+                 all that is left of it."
+            ),
+            "{said}"
+        );
         let saved = fs::read(damaged_file(out, BIG)).unwrap();
         let original = &files[BIG];
         assert_eq!(saved.len(), original.len());
