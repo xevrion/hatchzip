@@ -457,10 +457,16 @@ fn post(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     });
 }
 
-pub fn run(archive: Option<PathBuf>, drops: Rc<Drops>) -> Result<()> {
+/// With `pick_pack`, the window opens asking for a folder to pack.
+pub fn run(archive: Option<PathBuf>, pick_pack: bool, drops: Rc<Drops>) -> Result<()> {
     let file = settings::file();
     let saved = file.as_deref().map(Settings::load_from).unwrap_or_default();
     let ui = build(archive, &drops, saved, file)?;
+    if pick_pack {
+        Timer::single_shot(Duration::ZERO, || {
+            with_app(|app| app.pick_pack_folder());
+        });
+    }
     // Opening only reads, so it needn't wait for the first frame like a
     // task does; this only arms the switch to software drawing.
     crate::backend::when_drawn(ui.window(), || {});
@@ -577,8 +583,13 @@ pub fn build(
         // Reading the registry or the menu folders is disk work; the box
         // fills in a moment later.
         std::thread::spawn(|| {
-            let on =
-                hatchzip_shell::Dirs::current().is_ok_and(|d| hatchzip_shell::is_registered(&d));
+            let dirs = hatchzip_shell::Dirs::current();
+            let mut on = dirs.as_ref().is_ok_and(hatchzip_shell::is_registered);
+            // Entries from before an update that added more: installers
+            // re-register on Windows, but nothing does on macOS and Linux.
+            if !on && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated) {
+                on = shell::register().is_ok();
+            }
             post(move |app| {
                 if !app.shell_touched.get() {
                     app.ui().set_shell_menu_on(on);

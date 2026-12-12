@@ -1,6 +1,7 @@
 //! Puts HatchZip in the file manager's right-click menu, per user, without
-//! admin rights. Every entry runs the GUI with one of the command line flags
-//! in [`ACTIONS`], which the GUI treats as already confirmed.
+//! admin rights. Every archive entry runs the GUI with one of the command
+//! line flags in [`ACTIONS`], which the GUI treats as already confirmed.
+//! Folders get one entry, [`PACK`], which only opens the pack screen.
 //!
 //! Registration only ever writes entries under names HatchZip owns, and
 //! [`unregister`] removes exactly those.
@@ -47,6 +48,17 @@ pub const ACTIONS: &[Action] = &[
         flag: "--test",
     },
 ];
+
+/// The one entry on folders. It opens the main window's pack screen with
+/// the folder filled in, the same screen as File, Pack a folder: the folder
+/// is kept unless the person ticks the box and types the confirmation, so
+/// the entry itself never removes anything. A label of its own, since it
+/// sits at the top level of the menu, not in a HatchZip submenu.
+pub const PACK: Action = Action {
+    id: "pack",
+    label: "Pack with HatchZip",
+    flag: "--pack",
+};
 
 /// File types the menu appears on. `.001` covers the first part of split
 /// archives, which is the part HatchZip is opened with. Windows sees only the
@@ -120,6 +132,15 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
     platform::unregister(dirs)
 }
 
+/// Whether every entry this version writes is there, the folder entry
+/// included.
 pub fn is_registered(dirs: &Dirs) -> bool {
     platform::is_registered(dirs)
+}
+
+/// Whether an older version's entries are there without the ones added
+/// since. Nothing re-registers on macOS and Linux when the app is updated,
+/// so the app checks this when it starts and registers again.
+pub fn is_outdated(dirs: &Dirs) -> bool {
+    platform::has_archive_entries(dirs) && !platform::is_registered(dirs)
 }

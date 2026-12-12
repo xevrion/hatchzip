@@ -17,6 +17,7 @@ use clap::{ArgGroup, Parser};
         "extract_to",
         "extract_files",
         "test",
+        "pack",
         "register_shell",
         "unregister_shell",
     ])),
@@ -37,6 +38,10 @@ pub struct Args {
     /// Check every file for damage, without writing anything
     #[arg(long, value_name = "ARCHIVE", num_args = 1..)]
     pub test: Option<Vec<PathBuf>>,
+    /// Open the pack screen for each folder, keeping the folder unless
+    /// removing its files is chosen and confirmed there
+    #[arg(long, value_name = "FOLDER", num_args = 1..)]
+    pub pack: Option<Vec<PathBuf>>,
     /// With an extract option: keep the archive, removing nothing
     #[arg(long, requires = "extracting")]
     pub keep_archive: bool,
@@ -74,6 +79,9 @@ pub enum Launch {
     Main(Option<PathBuf>),
     /// A small window that runs one task, started from a right-click.
     Task(TaskArgs),
+    /// The main window's pack screen for each folder, one window apiece,
+    /// started from a right-click on folders.
+    Pack(Vec<PathBuf>),
     /// Installers run these; no window opens.
     RegisterShell,
     UnregisterShell,
@@ -100,9 +108,25 @@ impl Args {
             task(TaskKind::ExtractFiles(None), a)
         } else if let Some(a) = self.test {
             task(TaskKind::Test, a)
+        } else if let Some(folders) = self.pack {
+            Launch::Pack(folders.into_iter().map(drive_root).collect())
         } else {
             Launch::Main(self.archive)
         }
+    }
+}
+
+/// Explorer passes the folder whose background was clicked as `"%V"`, and
+/// for a drive that is `"D:\"`, which Windows' command line rules read as
+/// `D:"`: the backslash escaped the closing quote. A path ending in a quote
+/// that isn't a folder gets its backslash back.
+fn drive_root(path: PathBuf) -> PathBuf {
+    if path.is_dir() {
+        return path;
+    }
+    match path.to_str().and_then(|p| p.strip_suffix('"')) {
+        Some(p) => PathBuf::from(format!("{p}{}", std::path::MAIN_SEPARATOR)),
+        None => path,
     }
 }
 
@@ -184,6 +208,28 @@ mod tests {
         assert!(parse(&["--keep-archive"]).is_err());
         assert!(parse(&["--keep-archive", "--test", "a.zip"]).is_err());
         assert!(parse(&["--keep-archive", "a.zip"]).is_err());
+    }
+
+    /// What the folder entries run. Several folders at once is how Dolphin,
+    /// Nemo, Thunar and GNOME Files hand over a selection.
+    #[test]
+    fn pack_parses() {
+        assert_eq!(
+            parse(&["--pack", "a b/My folder"]).unwrap(),
+            Launch::Pack(vec!["a b/My folder".into()])
+        );
+        assert_eq!(
+            parse(&["--pack", "one", "two"]).unwrap(),
+            Launch::Pack(vec!["one".into(), "two".into()])
+        );
+        // A drive's background in Explorer, after Windows' quoting rules.
+        assert_eq!(
+            parse(&["--pack", "D:\""]).unwrap(),
+            Launch::Pack(vec![format!("D:{}", std::path::MAIN_SEPARATOR).into()])
+        );
+        assert!(parse(&["--pack"]).is_err());
+        assert!(parse(&["--keep-archive", "--pack", "one"]).is_err());
+        assert!(parse(&["--pack", "one", "--extract-here", "a.zip"]).is_err());
     }
 
     #[test]

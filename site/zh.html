@@ -206,7 +206,7 @@
 <li>适用于任何能够缩短文件的文件系统：ext4、btrfs、XFS、NTFS、APFS，以及 exFAT 和 FAT32 格式的 U 盘。</li>
 <li>也能反过来用：<code>hatchzip pack folder -o folder.zip --keep-source</code> 把一个文件夹打包成新的 ZIP，HatchZip、7-Zip 和 <code>unzip</code> 都能打开，之后也可以用 HatchZip 就地解压。原文件夹保持不变。</li>
 <li>没有空间复制的文件夹也能打包：<code>hatchzip pack folder -o folder.zip --remove-sources</code> 会在每个文件写入压缩包、刷新到磁盘、读回并逐字节比较之后，再删除该文件。无论在哪一步中断，再次运行同一条命令都会继续；<code>hatchzip pack --restore folder.zip</code> 则彻底停止打包并把文件放回原处，不会替换文件夹中已有的任何文件。它不是备份：完成后压缩包是唯一的副本，因此在终端中运行时，开始前需要输入文件夹的名称确认。FAT 和 exFAT 上会拒绝运行；在 Windows 上，只支持 NTFS 和 ReFS。</li>
-<li>在应用中，“文件”菜单的“打包文件夹…”会把文件夹打包成 ZIP，并显示两种方式各需要多少空间。默认保留文件夹；勾选“打包时逐步从文件夹中删除文件”后，需要先输入文件夹的名称确认，删除文件的打包可以暂停、稍后继续，或用“放回文件”撤销。</li>
+<li>在应用中，“文件”菜单的“打包文件夹…”会把文件夹打包成 ZIP，并显示两种方式各需要多少空间。右键单击文件夹并选择“Pack with HatchZip”，会为该文件夹打开同一个界面。默认保留文件夹；勾选“打包时逐步从文件夹中删除文件”后，需要先输入文件夹的名称确认，删除文件的打包可以暂停、稍后继续，或用“放回文件”撤销。</li>
 </ul>
 </section>
 
