@@ -1097,46 +1097,124 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
-/// Reads at `offset` from the disk, past the system's cache, and says
-/// whether it did. A decoding that fails is done a second time before
-/// HatchZip calls the entry damaged, and a second read answered from the
-/// cache would return whatever wrong bytes a bad read left there.
+/// How much one unbuffered read of [`Uncached`] takes in, at least.
+const UNCACHED_CHUNK: usize = 1 << 20;
+
+/// One pass of reads of one file from the disk, past the system's cache. A
+/// decoding that fails is done a second time before HatchZip calls the
+/// entry damaged, and a second read answered from the cache would return
+/// whatever wrong bytes a bad read left there.
 ///
 /// Windows has no call that drops one file's cached pages. Opening it with
 /// `FILE_FLAG_NO_BUFFERING` purges them only when no other handle reads it
 /// through the cache, and the run's own handle on the archive always does.
-/// So the read is made on a second handle that bypasses the cache, made with
-/// `ReOpenFile` from the one held, which works for an archive with no path
-/// and keeps its sharing. Such reads must start and end on a sector boundary
-/// and land in a buffer aligned to one; 4096 bytes is a multiple of every
-/// sector size Windows supports on a fixed disk, so the read covers whole
-/// 4096-byte blocks, into a buffer of its own.
-///
-/// The read is made through the cache instead, and returns `false`, for a
-/// file not on a disk of this computer ([`on_local_disk`]): a network share,
-/// whose server keeps a cache of its own that no flag here reaches, `\\wsl$`
-/// or a virtual machine's shared folder. Also where the file system refuses
-/// unbuffered reads. The
-/// engine then takes nothing that read for proof of damage. Any other
-/// error, a bad sector among them, is returned as `read_at` would return it.
-pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
-    use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-    };
-    if !on_local_disk(file) {
-        return Ok((read_at(file, buf, offset)?, false));
-    }
-    match unbuffered_read_at(file, buf, offset) {
-        Ok(n) => Ok((n, true)),
-        Err(e)
-            if matches!(
-                e.raw_os_error().map(|c| c as u32),
-                Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
-            ) =>
-        {
-            Ok((read_at(file, buf, offset)?, false))
+/// So the reads are made on a second handle that bypasses the cache, made
+/// with `ReOpenFile` from the one held, which works for an archive with no
+/// path and keeps its sharing. It is made once for the pass, and closed with
+/// it. Such reads must start and end on a sector boundary and land in a
+/// buffer aligned to one; 4096 bytes is a multiple of every sector size
+/// Windows supports on a fixed disk, so each read covers whole 4096-byte
+/// blocks, into a buffer of its own. An unbuffered read gets no readahead
+/// from the system, so each one takes in at least [`UNCACHED_CHUNK`], and
+/// later reads inside it are answered from that buffer, which was read from
+/// the disk in this pass. Make a new one for each pass and each file.
+#[derive(Default)]
+pub struct Uncached {
+    /// Whether the file is on a disk of this computer, asked once.
+    local: Option<bool>,
+    direct: Option<File>,
+    /// What the last unbuffered read took in, and the offset it starts at.
+    chunk: Chunk,
+}
+
+#[derive(Default)]
+struct Chunk {
+    bounce: Vec<u8>,
+    /// Where the aligned part of `bounce` starts.
+    aligned: usize,
+    at: u64,
+    len: usize,
+}
+
+impl Uncached {
+    /// Reads at `offset` and says whether the read went to the disk.
+    ///
+    /// The read is made through the cache instead, and returns `false`, for
+    /// a file not on a disk of this computer ([`on_local_disk`]): a network
+    /// share, whose server keeps a cache of its own that no flag here
+    /// reaches, `\\wsl$` or a virtual machine's shared folder. Also where the
+    /// file system refuses unbuffered reads. The engine then takes nothing
+    /// that read for proof of damage. Any other error, a bad sector among
+    /// them, is returned as `read_at` would return it.
+    pub fn read_at(
+        &mut self,
+        file: &File,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> io::Result<(usize, bool)> {
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        if !*self.local.get_or_insert_with(|| on_local_disk(file)) {
+            return Ok((read_at(file, buf, offset)?, false));
         }
-        Err(e) => Err(e),
+        match self.unbuffered_read_at(file, buf, offset) {
+            Ok(n) => Ok((n, true)),
+            Err(e)
+                if matches!(
+                    e.raw_os_error().map(|c| c as u32),
+                    Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+                ) =>
+            {
+                Ok((read_at(file, buf, offset)?, false))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn unbuffered_read_at(
+        &mut self,
+        file: &File,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> io::Result<usize> {
+        use std::os::windows::fs::FileExt;
+        const ALIGN: usize = 4096;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let c = &self.chunk;
+        // A read that starts inside the chunk gets what the chunk holds from
+        // there, which may be less than asked, as `read_at` may return.
+        if offset < c.at || offset - c.at >= c.len as u64 {
+            if self.direct.is_none() {
+                self.direct = Some(reopen_unbuffered(file)?);
+            }
+            let Some(direct) = &self.direct else {
+                unreachable!("made above")
+            };
+            let skip = (offset % ALIGN as u64) as usize;
+            let len = (skip + buf.len())
+                .max(UNCACHED_CHUNK)
+                .next_multiple_of(ALIGN);
+            let c = &mut self.chunk;
+            if c.bounce.len() < len + ALIGN {
+                c.bounce = vec![0u8; len + ALIGN];
+                c.aligned = c.bounce.as_ptr().align_offset(ALIGN);
+            }
+            c.at = offset - skip as u64;
+            c.len = 0;
+            // At the end of the file the read stops there, wherever that is.
+            c.len = direct.seek_read(&mut c.bounce[c.aligned..c.aligned + len], c.at)?;
+            if c.len <= skip {
+                return Ok(0);
+            }
+        }
+        let c = &self.chunk;
+        let from = (offset - c.at) as usize;
+        let n = c.len.saturating_sub(from).min(buf.len());
+        buf[..n].copy_from_slice(&c.bounce[c.aligned + from..][..n]);
+        Ok(n)
     }
 }
 
@@ -1192,20 +1270,17 @@ fn on_local_disk(file: &File) -> bool {
     )
 }
 
-fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    use std::os::windows::fs::FileExt;
+/// A second handle on `file` that reads past the system's cache: see
+/// [`Uncached`].
+fn reopen_unbuffered(file: &File) -> io::Result<File> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_NO_BUFFERING, FILE_SHARE_WRITE, ReOpenFile,
     };
-    const ALIGN: usize = 4096;
-    if buf.is_empty() {
-        return Ok(0);
-    }
     // SAFETY: `file` is an open handle for the whole call; the new one is
     // owned by the `File` made from it and closed when that drops.
-    let direct = unsafe {
+    unsafe {
         let h = ReOpenFile(
             file.as_raw_handle(),
             GENERIC_READ,
@@ -1215,18 +1290,8 @@ fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<us
         if h == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        File::from_raw_handle(h)
-    };
-    let skip = (offset % ALIGN as u64) as usize;
-    let len = (skip + buf.len()).next_multiple_of(ALIGN);
-    let mut bounce = vec![0u8; len + ALIGN];
-    let at = bounce.as_ptr().align_offset(ALIGN);
-    let window = &mut bounce[at..at + len];
-    // At the end of the file the read stops there, wherever that is.
-    let got = direct.seek_read(window, offset - skip as u64)?;
-    let n = got.saturating_sub(skip).min(buf.len());
-    buf[..n].copy_from_slice(&window[skip..skip + n]);
-    Ok(n)
+        Ok(File::from_raw_handle(h))
+    }
 }
 
 pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
@@ -1995,9 +2060,9 @@ mod tests {
     /// bypasses the cache, in whole aligned blocks. Whatever the offset and
     /// length asked, the unbuffered read itself (no fallback) returns the
     /// bytes `read_at` does, on the archive's own handle, written or kept,
-    /// and `read_at_uncached` says it went to the disk. Windows offers no way
-    /// to ask which pages of a file are cached, so this cannot show the read
-    /// missed the cache; `FILE_FLAG_NO_BUFFERING` is what makes it.
+    /// and `Uncached` says it went to the disk. Windows offers no way to ask
+    /// which pages of a file are cached, so this cannot show the read missed
+    /// the cache; `FILE_FLAG_NO_BUFFERING` is what makes it.
     #[test]
     fn an_uncached_read_returns_what_a_cached_one_does() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2008,25 +2073,55 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         let held = super::open_exclusive(&path).unwrap();
         let kept = File::open(&path).unwrap();
+        let cases = [
+            (0, 1),
+            (0, 4096),
+            (7, 4096),
+            (4095, 2),
+            (12_345, 300_000),
+            ((1 << 20) - 100, 4096),
+            (bytes.len() - 10, 4096),
+            (bytes.len(), 10),
+        ];
         for file in [&*held, &kept] {
-            for (from, len) in [
-                (0, 1),
-                (0, 4096),
-                (7, 4096),
-                (4095, 2),
-                (12_345, 300_000),
-                (bytes.len() - 10, 4096),
-                (bytes.len(), 10),
-            ] {
+            for (from, len) in cases {
                 let mut buf = vec![0xaa; len];
-                let n = super::unbuffered_read_at(file, &mut buf, from as u64).unwrap();
+                let mut pass = super::Uncached::default();
+                let n = pass
+                    .unbuffered_read_at(file, &mut buf, from as u64)
+                    .unwrap();
                 let mut want = vec![0xaa; len];
                 let m = super::read_at(file, &mut want, from as u64).unwrap();
                 assert_eq!((n, &buf[..n]), (m, &want[..m]), "{from} {len}");
                 assert_eq!(buf[..n], bytes[from..from + n]);
                 let mut again = vec![0xaa; len];
-                let read = super::read_at_uncached(file, &mut again, from as u64).unwrap();
+                let read = super::Uncached::default()
+                    .read_at(file, &mut again, from as u64)
+                    .unwrap();
                 assert_eq!((read, again), ((n, true), buf));
+            }
+            // One pass reads the file in order, as a decoder does, across
+            // the end of the first chunk and on to the end of the file.
+            let mut pass = super::Uncached::default();
+            let mut got = Vec::new();
+            let mut buf = vec![0; 100_000];
+            loop {
+                match pass.read_at(file, &mut buf, got.len() as u64).unwrap() {
+                    (0, _) => break,
+                    (n, past) => {
+                        assert!(past);
+                        got.extend_from_slice(&buf[..n]);
+                    }
+                }
+            }
+            assert!(got == bytes, "a pass read other bytes than the file's");
+            // And answers a read back inside what it took in.
+            for (from, len) in cases {
+                let mut buf = vec![0xaa; len];
+                let (n, past) = pass.read_at(file, &mut buf, from as u64).unwrap();
+                assert!(past && n <= len);
+                assert_eq!(buf[..n], bytes[from..from + n], "{from} {len}");
+                assert!(n > 0 || from == bytes.len(), "{from} {len}");
             }
         }
     }

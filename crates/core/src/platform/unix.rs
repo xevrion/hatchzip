@@ -399,17 +399,50 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, offset)
 }
 
-/// Reads at `offset` from the disk, past the system's cache, and says
-/// whether it did. A decoding that fails is done a second time before
-/// HatchZip calls the entry damaged, and a second read answered from the
-/// cache would return whatever wrong bytes a bad read left there. The
-/// range's pages are dropped right before the read, so it has to go to the
-/// disk. Where they can't be dropped (see [`super::drop_cached`]) the read
-/// is made through the cache and returns `false`, and the engine then takes
-/// nothing that read for proof of damage.
-pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
-    let dropped = super::drop_cached(file, offset, buf.len() as u64).is_ok();
-    Ok((read_at(file, buf, offset)?, dropped))
+/// How much of the file one drop of its cached pages covers in [`Uncached`].
+const UNCACHED_STRIDE: u64 = 64 << 20;
+
+/// One pass of reads of one file from the disk, past the system's cache. A
+/// decoding that fails is done a second time before HatchZip calls the entry
+/// damaged, and a second read answered from the cache would return whatever
+/// wrong bytes a bad read left there.
+///
+/// The pages of the next [`UNCACHED_STRIDE`] bytes are dropped before a read
+/// that starts outside what this pass dropped already, so the read has to go
+/// to the disk. Reads inside it are plain reads: any page of it cached since
+/// the drop was read from the disk during this pass. Dropping per stride
+/// rather than per read keeps the kernel's readahead, which a drop around
+/// every read of a few KiB threw away, so each read faulted and read ahead
+/// again. Make a new one for each pass and each file.
+#[derive(Default)]
+pub struct Uncached {
+    /// The range this pass dropped last, and whether it could.
+    dropped: Option<(u64, u64, bool)>,
+}
+
+impl Uncached {
+    /// Reads at `offset` and says whether the read went to the disk. Where
+    /// the pages can't be dropped (see [`super::drop_cached`]) the read is
+    /// made through the cache and returns `false`, and the engine then takes
+    /// nothing that read for proof of damage.
+    pub fn read_at(
+        &mut self,
+        file: &File,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> io::Result<(usize, bool)> {
+        let end = offset.saturating_add(buf.len() as u64);
+        let past = match self.dropped {
+            Some((from, to, past)) if from <= offset && end <= to => past,
+            _ => {
+                let span = (buf.len() as u64).max(UNCACHED_STRIDE);
+                let past = super::drop_cached(file, offset, span).is_ok();
+                self.dropped = Some((offset, offset.saturating_add(span), past));
+                past
+            }
+        };
+        Ok((read_at(file, buf, offset)?, past))
+    }
 }
 
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -1124,18 +1157,58 @@ mod tests {
         // The read drops the same pages first, and says it did.
         assert_eq!(fs::read(&path).unwrap(), bytes);
         let mut buf = vec![0; len];
-        let read = read_at_uncached(&file, &mut buf, from as u64).unwrap();
+        let read = Uncached::default()
+            .read_at(&file, &mut buf, from as u64)
+            .unwrap();
         assert_eq!(read, (len, true));
         assert_eq!(buf, bytes[from..from + len]);
 
         // Past the end it reads what is there, as `read_at` does.
         let mut buf = vec![0; 3 * page];
         let end = bytes.len() - page;
-        let (n, past) = read_at_uncached(&file, &mut buf, end as u64).unwrap();
+        let (n, past) = Uncached::default()
+            .read_at(&file, &mut buf, end as u64)
+            .unwrap();
         assert_eq!(buf[..n], bytes[end..]);
         assert!(
             past,
             "a read that runs past the end was taken from the cache"
         );
+    }
+
+    /// One pass drops a stride ahead of its first read, not the pages around
+    /// every read: pages far past the first read are gone after it, and a
+    /// later read inside the stride leaves the pages cached since alone,
+    /// since they came from the disk in this pass. A new pass drops again.
+    #[test]
+    fn an_uncached_pass_drops_a_stride_once() {
+        let dir = disk_dir();
+        let path = dir.path().join("archive");
+        let bytes: Vec<u8> = (0..8u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        let file = File::open(&path).unwrap();
+        file.sync_all().unwrap();
+        let last = |file: &File| *cached_pages(file, bytes.len()).last().unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(last(&file), "the test file was not cached");
+        let mut pass = Uncached::default();
+        let mut buf = vec![0; 4096];
+        let from = 1 << 20;
+        assert_eq!(pass.read_at(&file, &mut buf, from).unwrap(), (4096, true));
+        assert_eq!(buf, bytes[from as usize..][..4096]);
+        assert!(!last(&file), "the stride ahead of the read was kept");
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let at = from + (4 << 20);
+        assert_eq!(pass.read_at(&file, &mut buf, at).unwrap(), (4096, true));
+        assert_eq!(buf, bytes[at as usize..][..4096]);
+        assert!(last(&file), "a read inside the stride dropped it again");
+
+        let mut next = Uncached::default();
+        assert_eq!(next.read_at(&file, &mut buf, at).unwrap(), (4096, true));
+        assert!(!last(&file), "a new pass did not drop the stride");
     }
 }
