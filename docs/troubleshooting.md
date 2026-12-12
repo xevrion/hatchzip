@@ -75,7 +75,7 @@ A damaged 7z header is refused before anything is extracted:
 
 > this 7z archive's header is inconsistent, so the archive is damaged. Copy or download it again; 7-Zip may still extract the entries it can read
 
-A damaged `.tar.zst` stops with a message that names the problem and ends with what to do: copy or download the archive again, and from a copy HatchZip has not extracted from, `zstd -dc ARCHIVE | tar -x` recovers the files before the damage.
+A cut-off `.tar.gz`, and a damaged or cut-off `.tar.bz2` or `.tar.zst`, stops with a message that names the problem and ends with what to do: copy or download the archive again, and from a copy HatchZip has not extracted from, `gzip -dc ARCHIVE | tar -x` (`bzip2 -dc` for `.tar.bz2`, `zstd -dc` for `.tar.zst`) recovers the files before the damage.
 
 ## Unsupported methods and features
 

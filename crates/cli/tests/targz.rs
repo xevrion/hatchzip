@@ -811,6 +811,16 @@ fn a_damaged_tar_gz_is_refused_before_anything_is_touched() {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(stderr.contains(expect), "{expect}: {stderr}");
         assert!(stderr.contains("nothing was changed"), "{stderr}");
+        if expect == "ends early" {
+            assert!(
+                stderr.contains(
+                    "To get the files, copy or download the archive again. From a copy \
+                     HatchZip has not extracted from, `gzip -dc ARCHIVE | tar -x` recovers the \
+                     files before the damage"
+                ),
+                "{stderr}"
+            );
+        }
         assert_eq!(fs::read(&archive).unwrap(), bytes, "{expect}: changed");
         assert!(!side_files(&archive)[0].exists());
         assert!(!out.exists());
