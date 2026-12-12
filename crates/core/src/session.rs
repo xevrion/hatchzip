@@ -586,6 +586,15 @@ pub(crate) fn load_held(
     run_lock: Option<crate::platform::Exclusive>,
 ) -> Result<(Journal, Arc<storage::Tail>)> {
     let (mut journal, tail) = Journal::load(paths)?;
+    // As in `open_any`: only the front end that started such a run goes on
+    // with it, restores it or finishes it.
+    if journal.leave_archive && !deletes_archives() {
+        bail!(
+            "{} is being extracted by the app that started it, which deletes the archive \
+             itself. Continue or finish the extraction in that app. Nothing was modified",
+            name.display()
+        );
+    }
     let identity = HeldIdentity::load(paths)?;
     if journal.shared || journal.selected_volumes() || journal.parts.len() != 1 {
         bail!(

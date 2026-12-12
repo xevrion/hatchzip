@@ -5435,8 +5435,10 @@ fn meddle(out: &Path, on_disk: &Path) {
 /// one over only once every entry is journaled as extracted.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished> {
     // The name proves nothing about which file is there now, so only the
-    // front end that holds the archive open empties it.
-    if journal.leave_archive && !journal.emptied {
+    // front end that holds the archive open empties it: a held run through
+    // the file it was opened with, a run by path through
+    // [`finish_orphaned_leaving`].
+    if journal.leave_archive && !journal.emptied && !journal.held_run {
         bail!(
             "every entry of {} is extracted, and the archive is left for the app that started \
              the extraction to empty with the file it holds open. Finish it in that app. Nothing \
@@ -5464,6 +5466,15 @@ pub fn finish_orphaned_leaving(
             journal.active_parts()[0].0.display()
         );
     }
+    // That one is emptied through the file it was opened with, whose
+    // identity was checked; see [`finish_orphaned`].
+    if journal.held_run {
+        bail!(
+            "the extraction of {} was handed its archive open, and is finished with the file \
+             it is handed again. Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
     // Only a run with every entry out is finished; one with entries left
     // still needs what the archive holds.
     if !journal.done {
@@ -5485,15 +5496,6 @@ fn finish_orphaned_with(
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
     }
-    // An archive handed over open is held locked and checked once more for
-    // the rest, but never cut or emptied here: past the last commit
-    // nothing tells it from another file closely enough, and whoever
-    // handed it over deletes it.
-    let _held = if journal.held_run {
-        Some(journal.reopen_storage(true)?)
-    } else {
-        None
-    };
     let out = journal.output.clone();
     // Everything was done; only the front end's part is left, and nothing
     // here can do it or would ever clean up after it.
@@ -5507,13 +5509,42 @@ fn finish_orphaned_with(
             journal.side_files(paths)
         );
     }
+    // An archive handed over open is held locked and checked once more for
+    // the rest. It is never cut here unless its run leaves it to the front
+    // end, which asked for it emptied: past the last commit too little of
+    // it is left to tell it from another file by its bytes, and whoever
+    // handed it over deletes it.
+    let held = if journal.held_run {
+        Some(journal.reopen_storage(true)?)
+    } else {
+        None
+    };
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out);
-    if let Some(archive) = archive {
+    if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
-        empty_archive(journal, archive)?;
+        match (archive, &held) {
+            (Some(file), _) => empty_archive(journal, file)?,
+            (None, Some(storage)) => {
+                if let Some(path) = storage.hard_linked() {
+                    bail!(
+                        "every entry is extracted, but {} has another hard link now, which \
+                         emptying it would empty as well. Nothing was modified",
+                        path.display()
+                    );
+                }
+                storage.cut_to(0).context("emptying the archive")?;
+                storage.sync_first().context("emptying the archive")?;
+            }
+            (None, None) => bail!(
+                "the archive of {} is emptied only through the file the app holds open. \
+                 Nothing was modified",
+                journal.active_parts()[0].0.display()
+            ),
+        }
+        drop(held);
         mark_emptied(journal, paths)?;
         return Ok(done);
     }
