@@ -231,6 +231,40 @@ fn keep_both_nested_extracts_the_archives_copy() {
     }
 }
 
+/// `--keep-both` and `--skip-existing` hold for the nested archives too: a
+/// file of the person's where a nested archive extracts stays as it was, and
+/// the run goes on instead of stopping at it.
+#[test]
+fn keep_both_and_skip_existing_apply_to_nested_archives() {
+    for flag in ["--keep-both", "--skip-existing"] {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(out.join("inner")).unwrap();
+        fs::write(out.join("inner/x.txt"), b"mine").unwrap();
+
+        let inner = zip_bytes(&[("x.txt", b"from the archive"), ("y.txt", b"y")]);
+        let outer = zip_bytes(&[("inner.zip", &inner)]);
+        let archive = tmp.path().join("outer.zip");
+        fs::write(&archive, outer).unwrap();
+
+        let run = extract_nested(&archive, &out, &[flag]);
+        assert_ok(&run);
+        assert_eq!(
+            fs::read(out.join("inner/x.txt")).unwrap(),
+            b"mine",
+            "{flag}"
+        );
+        assert_eq!(fs::read(out.join("inner/y.txt")).unwrap(), b"y", "{flag}");
+        assert!(!out.join("inner.zip").exists(), "{flag}");
+        let beside = out.join("inner/x (2).txt");
+        if flag == "--keep-both" {
+            assert_eq!(fs::read(&beside).unwrap(), b"from the archive");
+        } else {
+            assert!(!beside.exists());
+        }
+    }
+}
+
 /// A `.zip` this run wrote next to the person's own `.z01` names a split set
 /// whose first part is theirs. Extracting it in place would remove their
 /// file, so it is not offered.
