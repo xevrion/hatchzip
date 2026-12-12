@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
+use winreg::types::ToRegValue;
 
 use crate::{ACTIONS, ALL_EXTENSIONS, Dirs, EXTENSIONS, PACK};
 
@@ -47,34 +48,60 @@ pub fn register(_dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
         // Items are numbered in their key names, so an older registration
         // whose numbers have shifted would leave duplicates behind.
         let _ = hkcu.delete_subkey_all(&path);
-        let (menu, _) = hkcu
-            .create_subkey(&path)
-            .with_context(|| format!("creating HKCU\\{path}"))?;
-        menu.set_value("MUIVerb", &"HatchZip")?;
-        menu.set_value("Icon", &format!("\"{exe}\",0"))?;
+        let menu = create(&hkcu, &path)?;
+        set(&menu, &path, "MUIVerb", &"HatchZip")?;
+        set(&menu, &path, "Icon", &format!("\"{exe}\",0"))?;
         // An empty SubCommands value turns the entry into a submenu built
         // from its own `shell` key.
-        menu.set_value("SubCommands", &"")?;
+        set(&menu, &path, "SubCommands", &"")?;
         for (i, a) in ACTIONS.iter().enumerate() {
             // Explorer orders submenu items by key name.
-            let (item, _) = menu.create_subkey(format!(r"shell\{:02}{}", i + 1, a.id))?;
-            item.set_value("MUIVerb", &a.label)?;
-            let (command, _) = item.create_subkey("command")?;
-            command.set_value("", &format!("\"{exe}\" {} \"%1\"", a.flag))?;
+            let item_path = format!(r"{path}\shell\{:02}{}", i + 1, a.id);
+            let item = create(&hkcu, &item_path)?;
+            set(&item, &item_path, "MUIVerb", &a.label)?;
+            let command_path = format!(r"{item_path}\command");
+            let command = create(&hkcu, &command_path)?;
+            set(
+                &command,
+                &command_path,
+                "",
+                &format!("\"{exe}\" {} \"%1\"", a.flag),
+            )?;
         }
         written.push(format!("Explorer: .{ext} files"));
     }
     for (path, arg) in FOLDER_KEYS {
-        let (verb, _) = hkcu
-            .create_subkey(path)
-            .with_context(|| format!("creating HKCU\\{path}"))?;
-        verb.set_value("MUIVerb", &PACK.label)?;
-        verb.set_value("Icon", &format!("\"{exe}\",0"))?;
-        let (command, _) = verb.create_subkey("command")?;
-        command.set_value("", &format!("\"{exe}\" {} \"{arg}\"", PACK.flag))?;
+        let verb = create(&hkcu, path)?;
+        set(&verb, path, "MUIVerb", &PACK.label)?;
+        set(&verb, path, "Icon", &format!("\"{exe}\",0"))?;
+        let command_path = format!(r"{path}\command");
+        let command = create(&hkcu, &command_path)?;
+        set(
+            &command,
+            &command_path,
+            "",
+            &format!("\"{exe}\" {} \"{arg}\"", PACK.flag),
+        )?;
     }
     written.push("Explorer: folders".to_owned());
     Ok(written)
+}
+
+/// Creates `HKCU\<path>`. A bare `?` would show only "Access is denied.
+/// (os error 5)", with nothing to say which key a policy or another tool
+/// locked.
+fn create(hkcu: &RegKey, path: &str) -> Result<RegKey> {
+    hkcu.create_subkey(path)
+        .map(|(key, _)| key)
+        .with_context(|| format!("creating HKCU\\{path}"))
+}
+
+/// Writes the value `name` of `key`, which lives at `HKCU\<path>`.
+fn set<T: ToRegValue>(key: &RegKey, path: &str, name: &str, value: &T) -> Result<()> {
+    key.set_value(name, value).with_context(|| {
+        let name = if name.is_empty() { "(Default)" } else { name };
+        format!("writing {name} in HKCU\\{path}")
+    })
 }
 
 pub fn unregister(_dirs: &Dirs) -> Result<Vec<String>> {
