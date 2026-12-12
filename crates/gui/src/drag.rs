@@ -476,16 +476,16 @@ fn only_our_layout(work: &Path) -> bool {
 
 /// Moves an extracted entry into `dest`, refusing if something took the path
 /// while the extraction ran. The Finder chooses the path before the request
-/// reaches this process, and on macOS a rename replaces whatever is there
-/// without a word, so the path is checked again right before the move.
+/// reaches this process, and on macOS a plain rename replaces whatever is
+/// there without a word, so the move itself refuses a name already taken,
+/// a dangling link included.
 fn move_into_place(from: &Path, dest: &Path) -> Result<()> {
-    // A dangling symlink counts: moving over it would put a file where the
-    // Finder is showing a link.
-    if dest.symlink_metadata().is_ok() {
-        bail!("{} already exists", dest.display());
+    match crate::platform::rename_no_replace(from, dest) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("{} already exists", dest.display())
+        }
+        moved => moved.with_context(|| format!("moving {} to {}", from.display(), dest.display())),
     }
-    fs::rename(from, dest)
-        .with_context(|| format!("moving {} to {}", from.display(), dest.display()))
 }
 
 /// Removes this process's folder of dragged entries. Called when the app
@@ -826,6 +826,33 @@ mod tests {
             })
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn the_move_itself_never_replaces_what_is_at_the_drop_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("extracted");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("a.txt"), b"dragged\n").unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"in the way\n").unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        for dest in [&file, &folder] {
+            let err = crate::platform::rename_no_replace(&from, dest).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "{err}");
+        }
+        assert_eq!(fs::read(&file).unwrap(), b"in the way\n");
+        assert_eq!(
+            fs::read_dir(&folder).unwrap().count(),
+            0,
+            "the folder is untouched"
+        );
+        assert_eq!(fs::read(from.join("a.txt")).unwrap(), b"dragged\n");
+        let dest = dir.path().join("free");
+        crate::platform::rename_no_replace(&from, &dest).unwrap();
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"dragged\n");
+        assert!(!from.exists());
     }
 
     #[test]

@@ -50,6 +50,30 @@ pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Resu
     Ok(())
 }
 
+/// Renames `from` to `to`, failing with `AlreadyExists` if anything is at
+/// `to` when the rename happens, where a plain rename would replace it.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    };
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: both strings are NUL-terminated and outlive the call, which
+    // keeps neither.
+    if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        // A volume with no exclusive rename, such as some network and FAT
+        // volumes.
+        Some(libc::ENOTSUP | libc::EINVAL) => super::rename_checked(from, to),
+        _ => Err(e),
+    }
+}
+
 /// Characters an entry name can't hold here. Only `/` and NUL are special,
 /// and the path is already split on `/`, so `notes: 2024.txt` is a plain name.
 pub(crate) const NAME_REFUSED_CHARS: &[char] = &[];
