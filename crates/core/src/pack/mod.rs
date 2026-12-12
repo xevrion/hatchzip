@@ -165,7 +165,9 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
         Ok(m) if m.is_file() && left_by_another_pack(&temp)? => true,
         Ok(_) => bail!(not_ours(&temp)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading {}", platform::shown_path(&temp)));
+        }
     };
 
     let mut walk = Walk {
@@ -255,7 +257,7 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
                 "{} holds {}, a system folder or the home folder, which pack does not take \
                  whole. Pack a folder inside it instead",
                 platform::shown_path(source),
-                system.display()
+                platform::shown_path(&system)
             );
         }
     }
@@ -490,9 +492,9 @@ impl Walk {
     /// inside it. `rel` is the components from the source to `dir`.
     fn dir(&mut self, dir: &Path, rel: &mut Vec<String>) -> Result<()> {
         let mut children: Vec<fs::DirEntry> = fs::read_dir(dir)
-            .with_context(|| format!("reading the folder {}", dir.display()))?
+            .with_context(|| format!("reading the folder {}", platform::shown_path(dir)))?
             .collect::<io::Result<_>>()
-            .with_context(|| format!("reading the folder {}", dir.display()))?;
+            .with_context(|| format!("reading the folder {}", platform::shown_path(dir)))?;
         children.sort_by_key(|c| c.file_name());
         self.case_clashes(dir, rel, &children);
         for child in children {
@@ -500,7 +502,7 @@ impl Walk {
             let Some(name) = child.file_name().to_str().map(str::to_owned) else {
                 self.refused.push(format!(
                     "{}: the name is not valid Unicode, which ZIP cannot hold",
-                    path.display()
+                    platform::shown_path(&path)
                 ));
                 continue;
             };
@@ -519,8 +521,8 @@ impl Walk {
             self.refused.push(format!("{name}: {why}"));
             return Ok(());
         }
-        let meta =
-            fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+        let meta = fs::symlink_metadata(path)
+            .with_context(|| format!("reading {}", platform::shown_path(path)))?;
         if let Some(why) = platform::special_file(path, &meta) {
             self.refused.push(format!("{name}: {why}"));
             return Ok(());
@@ -535,7 +537,7 @@ impl Walk {
         let id = match &self.checks {
             Some(_) => Some(
                 platform::meta_identity(path, &meta)
-                    .with_context(|| format!("reading {}", path.display()))?,
+                    .with_context(|| format!("reading {}", platform::shown_path(path)))?,
             ),
             None => None,
         };
@@ -544,7 +546,7 @@ impl Walk {
         let ft = meta.file_type();
         if ft.is_symlink() {
             let target = fs::read_link(path)
-                .with_context(|| format!("reading the link {}", path.display()))?;
+                .with_context(|| format!("reading the link {}", platform::shown_path(path)))?;
             let Some(text) = platform::zip_link_target(&target) else {
                 self.refused.push(format!(
                     "{name}: the link's target is not valid Unicode, which ZIP cannot hold"
@@ -775,7 +777,7 @@ pub fn pack(
 /// and [`pack`] then says another run is writing it.
 fn left_by_another_pack(temp: &Path) -> Result<bool> {
     let f = platform::open_read_no_follow(temp)
-        .with_context(|| format!("opening {}", temp.display()))?;
+        .with_context(|| format!("opening {}", platform::shown_path(temp)))?;
     match left_by_pack(&f, temp) {
         Err(e) if e.downcast_ref().is_some_and(platform::is_locked) => Ok(true),
         r => r,
@@ -794,7 +796,9 @@ fn left_by_pack(mut f: &fs::File, temp: &Path) -> Result<bool> {
             Ok(0) => break,
             Ok(k) => n += k,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e).with_context(|| format!("reading {}", temp.display())),
+            Err(e) => {
+                return Err(e).with_context(|| format!("reading {}", platform::shown_path(temp)));
+            }
         }
     }
     Ok(n == 0 || (n == 4 && start == *b"PK\x03\x04"))
@@ -804,7 +808,7 @@ fn not_ours(temp: &Path) -> String {
     format!(
         "{} already exists and is not an archive HatchZip was writing. Move it away and run the \
          command again. Nothing was written",
-        temp.display()
+        platform::shown_path(temp)
     )
 }
 
@@ -816,15 +820,20 @@ fn remove_leftover(temp: &Path) -> Result<()> {
     let lock = match platform::open_existing_no_follow(temp) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", temp.display())),
+        Err(e) => {
+            return Err(e).with_context(|| format!("opening {}", platform::shown_path(temp)));
+        }
     };
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => {
-            bail!("another HatchZip run is writing {}", temp.display())
+            bail!(
+                "another HatchZip run is writing {}",
+                platform::shown_path(temp)
+            )
         }
         Err(fs::TryLockError::Error(e)) => {
-            return Err(e).with_context(|| format!("locking {}", temp.display()));
+            return Err(e).with_context(|| format!("locking {}", platform::shown_path(temp)));
         }
     }
     // It may have changed since the plan looked.
@@ -834,7 +843,7 @@ fn remove_leftover(temp: &Path) -> Result<()> {
     let removed = match fs::remove_file(temp) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("removing {}", temp.display())),
+        Err(e) => Err(e).with_context(|| format!("removing {}", platform::shown_path(temp))),
     };
     drop(lock);
     removed
@@ -869,12 +878,12 @@ fn write(
             Kind::Link(target) => w.add_link(&meta, target),
             Kind::File(_) => {
                 let mut src = platform::open_read_no_follow(&e.path)
-                    .with_context(|| format!("opening {}", e.path.display()))?;
+                    .with_context(|| format!("opening {}", platform::shown_path(&e.path)))?;
                 let size = src.metadata()?.len();
                 w.add_file(&meta, &mut src, size, method, stop, read)
             }
         };
-        done.with_context(|| format!("adding {}", e.path.display()))?;
+        done.with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
     }
     let file = w.finish().context("writing the archive's index")?;
     file.sync_all().context("flushing the archive to disk")?;
@@ -992,6 +1001,29 @@ mod tests {
         let back_out = src.join("d/../../elsewhere");
         assert!(!inside(&[], back_out.to_str().unwrap()));
         assert!(!inside(&[], src.to_str().unwrap()));
+    }
+
+    /// Pack walks the canonical folder, which on Windows starts with
+    /// `\\?\`. A folder that can't be read is named the way the user wrote
+    /// it.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_named_without_the_verbatim_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = fs::canonicalize(tmp.path()).unwrap();
+        let gone = source.join("gone");
+        let mut walk = Walk {
+            source: source.clone(),
+            device: None,
+            entries: Vec::new(),
+            outside: Vec::new(),
+            refused: Vec::new(),
+            checks: None,
+            notes: Notes::default(),
+        };
+        let err = walk.dir(&gone, &mut Vec::new()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(!msg.contains(r"\\?\"), "{msg}");
+        assert!(msg.contains(&platform::shown_path(&gone)), "{msg}");
     }
 
     #[test]
