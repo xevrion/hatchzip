@@ -259,19 +259,40 @@ fn list_shows_every_entry_without_touching_anything() {
     assert_eq!(fs::read(&archive).unwrap(), before);
 }
 
+/// A ZIP with one entry whose name holds a newline and a tab.
+fn zip_with_a_newline_in_a_name(dir: &Path) -> PathBuf {
+    let mut files = Files::new();
+    files.insert("a\nfake.txt\tend".into(), b"x".to_vec());
+    zip_of(dir, "nl.zip", &files)
+}
+
 /// A newline in an entry name is shown escaped, so the entry stays on one
 /// line and can't pass for a second entry.
+#[cfg(unix)]
 #[test]
 fn list_keeps_each_entry_on_one_line() {
     let tmp = TempDir::new().unwrap();
-    let mut files = Files::new();
-    files.insert("a\nfake.txt\tend".into(), b"x".to_vec());
-    let archive = zip_of(tmp.path(), "nl.zip", &files);
+    let archive = zip_with_a_newline_in_a_name(tmp.path());
     let run = hatchzip(&["list", archive.to_str().unwrap()], &[]);
     assert_ok(&run);
     let text = stdout(&run);
     assert!(text.contains("a\\nfake.txt\\tend"), "{text}");
     assert!(!text.lines().any(|l| l.starts_with("fake.txt")), "{text}");
+}
+
+/// Windows allows neither character in a name, so the archive is refused
+/// before anything is listed, and left as it was.
+#[cfg(windows)]
+#[test]
+fn list_refuses_a_name_windows_does_not_allow() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_with_a_newline_in_a_name(tmp.path());
+    let before = fs::read(&archive).unwrap();
+    let run = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+    assert!(!run.status.success(), "{}", stdout(&run));
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(err.contains("Windows does not allow"), "{err}");
+    assert_eq!(fs::read(&archive).unwrap(), before);
 }
 
 #[test]
