@@ -363,6 +363,7 @@ fn run(mut command: Command) -> Result<u8> {
                 only: (!only.is_empty()).then_some(only),
                 replace: replace.replace,
                 skip_existing: replace.skip_existing,
+                keep_both: replace.keep_both,
                 verify_first,
                 sha256,
                 no_checksum_file,
@@ -1060,6 +1061,8 @@ fn check(
                         "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
                         existing_files(found.len())
                     );
+                } else if replace.keep_both {
+                    say!("  {DIM}note: {}{DIM:#}", keeping_both(found.len()));
                 } else if replace.replace {
                     say!(
                         "  {DIM}note: {} will be replaced{DIM:#}",
@@ -1885,6 +1888,17 @@ fn existing_files(n: usize) -> String {
     }
 }
 
+/// The note for `--keep-both`, with the naming `hatchzip_core::replace`
+/// uses for the archive's copies.
+fn keeping_both(n: usize) -> String {
+    format!(
+        "{} will be kept, and the archive's {} added beside {} as name (2).ext",
+        existing_files(n),
+        if n == 1 { "copy" } else { "copies" },
+        if n == 1 { "it" } else { "them" },
+    )
+}
+
 fn already_exist(n: usize) -> String {
     if n == 1 {
         "1 file already exists".into()
@@ -2044,6 +2058,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (target.archives.len() > 1, "other archives"),
         (keep.keep_archive, "--keep-archive"),
         (replace.replace, "--replace"),
+        (replace.keep_both, "--keep-both"),
         (verify_first, "--verify-first"),
         (sha256.is_some(), "--sha256"),
         (nested, "--nested"),
@@ -2351,6 +2366,8 @@ struct Options {
     only: Option<Vec<PathBuf>>,
     replace: bool,
     skip_existing: bool,
+    /// Existing files stay, and the archive's copies go beside them.
+    keep_both: bool,
     verify_first: bool,
     /// The SHA-256 the archive has to have before anything is modified.
     sha256: Option<Sha256Sum>,
@@ -2499,6 +2516,7 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
             // skip choices must not touch the files it left.
             nested_opts.replace = false;
             nested_opts.skip_existing = false;
+            nested_opts.keep_both = false;
             // The parts given were the parent's, never a nested archive's.
             nested_opts.parts.clear();
             // One summary for the phase, not one per archive.
@@ -2803,10 +2821,12 @@ fn extract(
                 );
             }
             let found = session::existing(&job, &out)?;
-            if opts.skip_existing {
+            // The files at these paths are the person's, not the archive's,
+            // so --nested must not take them for extracted archives.
+            if opts.skip_existing || opts.keep_both {
                 kept.clone_from(&found);
             }
-            if !found.is_empty() && !opts.replace && !opts.skip_existing {
+            if !found.is_empty() && !opts.replace && !opts.skip_existing && !opts.keep_both {
                 return Err(refuse_existing(&out, &found));
             }
             if opts.skip_damaged {
@@ -2820,6 +2840,8 @@ fn extract(
                     "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
                     existing_files(found.len())
                 );
+            } else if !found.is_empty() && opts.keep_both {
+                say!("  {DIM}note: {}{DIM:#}", keeping_both(found.len()));
             } else if !found.is_empty() {
                 say!(
                     "  {DIM}note: {} will be replaced, and deleted when the extraction completes{DIM:#}",
@@ -2890,15 +2912,16 @@ fn extract(
                 let skips = opts.skip_damaged.then(|| job.has_solid_units());
                 confirm(&display_name(&job), &out, skips)?;
             }
-            let choices = hatchzip_core::replace::Choices {
-                keep: if opts.skip_existing {
-                    found
-                } else {
-                    Vec::new()
-                },
-                both: Vec::new(),
+            let (keep, both) = if opts.skip_existing {
+                (found, Vec::new())
+            } else if opts.keep_both {
+                (Vec::new(), found)
+            } else {
+                (Vec::new(), Vec::new())
             };
-            let replace = (opts.replace || opts.skip_existing).then_some(&choices);
+            let choices = hatchzip_core::replace::Choices { keep, both };
+            let replace =
+                (opts.replace || opts.skip_existing || opts.keep_both).then_some(&choices);
             let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
             if opts.skip_damaged
                 && let Err(e) = session::skip_damaged(&mut job, &mut journal, &paths)

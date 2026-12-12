@@ -192,7 +192,12 @@ fn check_untouched(archive: &Path, out: &Path, flags: &[&str]) -> Output {
 fn check_describes_the_existing_file_policy() {
     for count in [0, 1, 3] {
         let (_tmp, archive, out) = check_setup(count);
-        for flag in [None, Some("--replace"), Some("--skip-existing")] {
+        for flag in [
+            None,
+            Some("--replace"),
+            Some("--skip-existing"),
+            Some("--keep-both"),
+        ] {
             let flags: Vec<_> = flag.into_iter().collect();
             let checked = check_untouched(&archive, &out, &flags);
             let said = String::from_utf8_lossy(&checked.stdout);
@@ -210,6 +215,17 @@ fn check_describes_the_existing_file_policy() {
                     "note: {count} existing {noun} will be kept instead of the archive's copies"
                 ),
                 Some("--replace") => format!("note: {count} existing {noun} will be replaced"),
+                Some("--keep-both") => {
+                    let (copies, them) = if count == 1 {
+                        ("copy", "it")
+                    } else {
+                        ("copies", "them")
+                    };
+                    format!(
+                        "note: {count} existing {noun} will be kept, and the archive's {copies} \
+                         added beside {them} as name (2).ext"
+                    )
+                }
                 _ => {
                     let verb = if count == 1 { "exists" } else { "exist" };
                     format!(
@@ -716,4 +732,133 @@ fn a_skipped_file_at_a_link_path_resumes() {
     assert_eq!(fs::read(out.join("d")).unwrap(), b"the person's d\n");
     assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"the archive's a\n");
     assert_consumed(&archive);
+}
+
+fn keep_both(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
+    run(
+        &["extract", "--keep-both", "--keep-free", "0", "--yes"],
+        archive,
+        out,
+        env,
+    )
+}
+
+/// Every file of the archive, with the ones that were in the way under
+/// `name (2).ext`, and the person's files under their own names.
+fn expected_both() -> Files {
+    let old = old();
+    let mut all = Files::new();
+    for (name, data) in files() {
+        if old.contains_key(&name) {
+            let path = Path::new(&name);
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            let beside = match path.extension() {
+                Some(ext) => format!("{stem} (2).{}", ext.to_str().unwrap()),
+                None => format!("{stem} (2)"),
+            };
+            let beside = path.with_file_name(beside);
+            all.insert(beside.to_str().unwrap().replace('\\', "/"), data);
+        } else {
+            all.insert(name, data);
+        }
+    }
+    all.extend(old);
+    all
+}
+
+#[test]
+fn keeping_both_adds_the_archives_copies_beside_existing_files() {
+    let (_tmp, archive, out) = setup();
+    let run = keep_both(&archive, &out, &[]);
+    assert_ok(&run);
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        said.contains(
+            "3 existing files will be kept, and the archive's copies added beside them as \
+             name (2).ext"
+        ),
+        "{said}"
+    );
+    let expected = expected_both();
+    assert_eq!(expected["game/readme (2).txt"], b"new readme\n");
+    assert_eq!(expected["game/many/f3 (2)"], b"file 3\n");
+    assert_tree(&out, &expected);
+    assert!(!out.join(ASIDE).exists());
+    assert_consumed(&archive);
+}
+
+#[test]
+fn keeping_both_takes_the_first_free_number() {
+    let (_tmp, archive, out) = setup();
+    fs::write(out.join("game/readme (2).txt"), b"taken\n").unwrap();
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(
+        fs::read(out.join("game/readme.txt")).unwrap(),
+        b"old readme\n"
+    );
+    assert_eq!(
+        fs::read(out.join("game/readme (2).txt")).unwrap(),
+        b"taken\n"
+    );
+    assert_eq!(
+        fs::read(out.join("game/readme (3).txt")).unwrap(),
+        b"new readme\n"
+    );
+    assert_consumed(&archive);
+}
+
+/// Killed at both commit points and between the two renames that put each
+/// kept file back, a run resumes to the same files.
+#[test]
+fn a_crashed_keep_both_run_resumes() {
+    let points = [
+        ("set-aside", 1),
+        ("after-extract", 0),
+        ("after-extract", 3),
+        ("after-journal", 0),
+        ("after-journal", 3),
+        ("settle", 0),
+        ("settle", 1),
+    ];
+    for (point, after) in points {
+        let (_tmp, archive, out) = setup();
+        let after_s = after.to_string();
+        let crashed = keep_both(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ],
+        );
+        assert!(!crashed.status.success(), "{point}#{after} should crash");
+        // The journal remembers the choice; the option is not needed again.
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_tree(&out, &expected_both());
+        assert!(!out.join(ASIDE).exists(), "{point}#{after}");
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn keep_both_cannot_be_combined_with_the_other_choices() {
+    let (_tmp, archive, out) = setup();
+    let before = fs::read(&archive).unwrap();
+    for other in ["--replace", "--skip-existing", "--skip-damaged"] {
+        let run = run(
+            &["extract", "--keep-both", other, "--yes"],
+            &archive,
+            &out,
+            &[],
+        );
+        assert!(!run.status.success(), "{other}");
+        assert!(
+            stderr(&run).contains("cannot be used with"),
+            "{}",
+            stderr(&run)
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert_no_side_files(&archive);
+    }
 }
