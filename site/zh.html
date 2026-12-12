@@ -31,8 +31,8 @@
 {"@type":"WebSite","@id":"https://hatchzip.dev/#website","name":"HatchZip","alternateName":"hatchzip.dev","url":"https://hatchzip.dev/","inLanguage":"zh-Hans"},
 {"@type":"SoftwareApplication","@id":"https://hatchzip.dev/#software","name":"HatchZip","alternateName":"hatchzip","description":"一款免费、开源的压缩包解压工具，可就地解压 ZIP、7z、RAR、tar 和分卷压缩包，只需要为解压后的文件预留空间，无需同时为压缩包和解压后的文件留出双倍空间。","applicationCategory":"UtilitiesApplication","applicationSubCategory":"压缩包解压工具","operatingSystem":"Windows 10, Windows 11, macOS, Linux","softwareVersion":"0.1.14","url":"https://hatchzip.dev/","downloadUrl":"https://github.com/xevrion/hatchzip/releases/latest","installUrl":"https://hatchzip.dev/#download","license":["https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT","https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://hatchzip.dev/img/og.png","screenshot":"https://hatchzip.dev/img/app-light.png","author":{"@type":"Person","@id":"https://hatchzip.dev/#author","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"codeRepository":"https://github.com/xevrion/hatchzip","sameAs":["https://github.com/xevrion/hatchzip","https://crates.io/crates/hatchzip"]},
 {"@type":"FAQPage","@id":"https://hatchzip.dev/#faq","mainEntity":[
-{"@type":"Question","name":"HatchZip 安全吗？","acceptedAnswer":{"@type":"Answer","text":"HatchZip 会在开始解压前检查解压后能否放得下。每个文件都会先写入并刷新到磁盘，然后才截掉压缩包中存放它的部分，因此即使崩溃，每个文件要么已经解压出来，要么仍在压缩包中。每个文件的 CRC-32 都会经过校验，遇到损坏的文件会停止解压。它是开源软件，不进行任何网络连接。Mac 应用使用 Developer ID 签名并经过 Apple 公证，每个下载文件都附有 SHA-256 校验值和签名的构建来源证明。如需确认下载的文件是否为官方原版，请参阅“校验下载文件”页面（英文）。"}},
-{"@type":"Question","name":"HatchZip 需要联网吗？","acceptedAnswer":{"@type":"Answer","text":"不需要。HatchZip 没有任何网络代码和网络库，没有遥测，也没有账户，从不自行检查更新。它读取磁盘上的压缩包，并把文件写到压缩包旁边。如果依赖项中引入了 HTTP、TLS 或 socket 库，它的 CI 就会失败。桌面应用中只有两个链接，分别指向源代码和最新版本（位于“帮助”菜单的“检查更新”），都会在你的浏览器中打开。如需直接从网址解压压缩包，可以使用独立的开源工具 HatchZip Link：它会在下载前检查能否放得下，支持断点续传，然后用 HatchZip 的引擎就地解压；HatchZip 本身仍不联网。"}},
+{"@type":"Question","name":"HatchZip 安全吗？","acceptedAnswer":{"@type":"Answer","text":"HatchZip 会在开始解压前检查解压后能否放得下。每个文件都会先写入并刷新到磁盘，然后才截掉压缩包中存放它的部分，因此即使崩溃，每个文件要么已经解压出来，要么仍在压缩包中。截掉压缩包中存放某个文件的部分之前，会先读回该文件，并与写入的内容比较。每个文件的 CRC-32 都会经过校验，遇到损坏的文件会停止解压。它是开源软件，不进行任何网络连接。Mac 应用使用 Developer ID 签名并经过 Apple 公证，每个下载文件都附有 SHA-256 校验值和签名的构建来源证明。如需确认下载的文件是否为官方原版，请参阅“校验下载文件”页面（英文）。"}},
+{"@type":"Question","name":"HatchZip 需要联网吗？","acceptedAnswer":{"@type":"Answer","text":"不需要。HatchZip 没有任何网络代码和网络库，没有遥测，也没有账户，从不自行检查更新。它读取磁盘上的压缩包，并把文件写到压缩包旁边。如果依赖项中引入了 HTTP、TLS 或 socket 库，它的 CI 就会失败。桌面应用中只有两个链接，分别指向源代码和适合你所装版本的下载文件（位于“帮助”菜单的“检查更新”），都会在你的浏览器中打开。如需直接从网址解压压缩包，可以使用独立的开源工具 HatchZip Link：它会在下载前检查能否放得下，支持断点续传，然后用 HatchZip 的引擎就地解压；HatchZip 本身仍不联网。"}},
 {"@type":"Question","name":"AI 智能体能使用 HatchZip 吗？","acceptedAnswer":{"@type":"Answer","text":"可以。HatchZip 提供一个智能体技能（Agent Skill），适用于 Claude Code 以及其他支持 Agent Skills 格式的智能体。在 Claude Code 中用 /plugin install hatchzip --marketplace xevrion/hatchzip 安装。当压缩包放不下，或者 unzip、tar 报错 No space left on device 时，智能体会先运行 hatchzip check；空间足够时保留压缩包，需要就地解压时会先征求你的同意，因为就地解压会删除压缩包。"}},
 {"@type":"Question","name":"HatchZip 能解压哪些压缩格式？","acceptedAnswer":{"@type":"Answer","text":"HatchZip 可以解压 ZIP（包括 ZIP64 和自解压 .exe 文件）、7z、RAR 5 和 RAR 4、普通 tar、.tar.gz 和 .tgz、.tar.bz2、.tbz2 和 .tbz、.tar.xz 和 .txz、.tar.zst 和 .tzst、ZIP 或 7z 的 .001 分卷压缩包、原生 ZIP 分卷（.z01、...、.zip），以及 RAR 分卷。它可以打开有密码保护的 ZIP、7z 和 RAR 压缩包。固实 RAR 只能在保留压缩包的情况下解压；以单个帧创建的 .tar.zst 也是如此，而 zstd 命令默认生成的就是这种文件。"}},
 {"@type":"Question","name":"HatchZip 需要多少可用空间？","acceptedAnswer":{"@type":"Answer","text":"解压过程中，磁盘占用的峰值约等于解压出的文件大小，再加上 HatchZip 一次能释放的最大部分：ZIP、tar 和 RAR 为一个文件，7z 为一个固实块。一个 180 GB、解压后为 200 GB 的压缩包，只占用略多于 200 GB 的磁盘空间，而不是 380 GB。压缩包本身的 180 GB 已经在磁盘上，所以需要的可用空间约为 20 GB 加上那个最大部分，HatchZip 默认还会预留 2 GB 可用空间。hatchzip check 会显示确切数字，且不做任何改动。想在浏览器中查看某个压缩包需要的可用空间，无需安装任何软件，可以在 hatchzip.dev/zh-space.html 页面中选择它。"}},
@@ -184,20 +184,29 @@
 <li>桌面应用提供英语、阿拉伯语、西班牙语、印地语、俄语、简体中文、瑞典语和土耳其语界面，默认跟随系统语言，也可以在“设置”的“语言”中选择其他语言。</li>
 <li>桌面应用的所有选项都集中在一个“设置”窗口中，可以从“文件”菜单、窗口右上角的齿轮图标或 Ctrl+,（Mac 上为 Command+,）打开。其中包括语言和外观、解压完成后的操作、是否在解压时删除压缩包、预留空间、默认目标位置、文件已存在时的处理方式，以及右键菜单。</li>
 <li>空间足够同时容纳两者时，也可以常规解压并保留压缩包：使用 <code>--keep-archive</code>、应用中的选项，或右键菜单中的 Extract here (keep archive)。如果保留压缩包放不下，它会告诉你改用就地解压需要多少空间。</li>
+<li>可以解压各部分位于不同文件夹或不同驱动器上的分卷压缩包：<code>hatchzip extract --parts C:\Dl\game.7z.001 E:\More\game.7z.003</code>，顺序不限。每个分卷清空后会在其所在的驱动器上删除。在应用中，打开 RAR 分卷的第一个分卷时，会逐个询问找不到的分卷。</li>
+<li>可以从管道解压 tar，压缩包不会存到磁盘上：<code>curl -L URL | hatchzip extract - -o src</code> 支持 tar、<code>.tar.gz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code> 和 <code>.tar.zst</code>；HatchZip 本身仍不打开任何网址。每个文件都会先刷新到磁盘，再获得自己的名称；在 Linux 上，文件在此之前根本没有名称，因此中断的任务不会留下写了一半的文件。再次运行只会补上缺少的内容。ZIP 和 7z 的索引在末尾，因此会被拒绝。</li>
 <li>可以依次解压多个压缩包，每个开始前都会检查所需空间。一旦某个压缩包未能完成，整个任务就会停止，并列出哪些已解压、哪些未解压。</li>
 <li>使用 <code>hatchzip extract --nested</code> 时，还会解压它写出的文件中的压缩包，只深入一层，每个都解压到其旁边的文件夹中。只有扩展名和文件内容都表明是压缩包的文件才会被当作压缩包，因此 <code>.jar</code> 或 <code>.docx</code> 文件不会被处理。它会先列出这些压缩包，并在解压前只询问一次；<code>--yes</code> 可跳过询问。桌面应用在解压完成的界面中也提供同样的选项。</li>
 <li><code>hatchzip list --json</code> 和 <code>hatchzip check --json</code> 会输出一个供脚本使用的 JSON 文档，包含每个压缩包的条目或磁盘空间方案，大小以字节为单位，时间为 UTC。</li>
 <li>可以只解压需要的内容：在应用的内容列表中按住 Ctrl 或 Command 点击、按住 Shift 点击或按空格键选择文件或文件夹，再选择“解压所选项”，或者使用 <code>hatchzip extract game.zip --only game/saves</code>。部分解压时，压缩包始终会被保留。</li>
 <li>在 Windows 和 macOS 上，还可以把文件和文件夹从内容列表拖到文件资源管理器或“访达”中的文件夹里，只解压这些内容，压缩包会被保留。在 Windows 上，一次最多可拖出 1 GB；更多内容请使用“解压所选项…”。Linux 暂不支持拖出。</li>
 <li>默认预留 2 GB 可用空间，确保磁盘不会被完全占满。可以用 <code>--keep-free</code> 修改，也可以在应用设置的“预留空间”中修改。</li>
-<li>随时可以用 Ctrl+C 停止，即使中途崩溃也不要紧。再次运行同一条命令，它会从中断处继续。</li>
-<li>解压时逐个检查文件的 CRC-32。遇到损坏的文件会停止解压，该文件仍保留在压缩包中。</li>
+<li>随时可以用 Ctrl+C 停止，即使中途崩溃也不要紧。再次运行同一条命令，它会从中断处继续。使用 <code>--wait-for-space</code> 时，磁盘写满后会等待出现可用空间并自动继续，而不是停止。</li>
+<li><code>--writers</code> 会用多个线程写出来自 7z 固实块、压缩的 tar 或 RAR 的大文件。默认值 <code>auto</code> 在 Android 的主共享存储上使用 4 个线程（那里每次写文件都要经过一次较慢的往返），在其他位置不启用；<code>off</code> 或 2 到 16 之间的数字可以手动设置。</li>
+<li>一次解压释放 5 GB 或更多空间后，应用和命令行会显示一行请求支持的提示，每 30 天最多一次，且不会出现在脚本或 JSON 输出中。在“设置”中关闭“大型解压后请求支持”，或设置 <code>HATCHZIP_NO_SUPPORT=1</code>，即可关闭。显示这行提示不会进行任何网络连接。</li>
+<li>解压时逐个检查文件的 CRC-32。遇到损坏的文件会停止解压，该文件仍保留在压缩包中。使用 <code>hatchzip extract --skip-damaged</code> 时，会跳过 ZIP、7z 和 RAR（包括加密的 RAR 5）中损坏的条目继续解压：每个损坏条目能解码出的部分保存为 <code>NAME.damaged</code>，所有损坏条目都会列出，也写入输出文件夹中的 <code>hatchzip-damaged-entries.txt</code>，最后以退出码 6 结束。这些条目的数据会像其他条目一样从压缩包中删除，因此不会在未经要求时这样做。在应用中，“跳过损坏的条目并继续”的作用相同。</li>
+<li>每个文件刷新到磁盘后会被重新读回，并与写入的内容比较，然后才截掉压缩包中对应的部分。如果某个文件被杀毒软件拦截或隔离，或被其他程序改动，解压会在截掉更多压缩包内容之前停止，并说明压缩包中还剩哪些内容。</li>
+<li>能从末尾缺失的 ZIP（例如中途停止的下载）中尽量恢复内容：<code>hatchzip extract partial.zip --salvage</code> 会写出数据完整且通过 CRC-32 校验的每个条目，列出其余条目，并且从不改动压缩包。</li>
 <li>如果压缩包旁边有与其同名的 <code>.sfv</code> 文件，会在开始解压前用它校验每个分卷。</li>
 <li>在做任何改动之前检查压缩包的 SHA-256，避免用掉不完整或不同的下载文件：如果旁边的 <code>game.zip.sha256</code>、<code>SHA256SUMS</code> 或 <code>sha256sums.txt</code> 按名称列出了该压缩包，就用它校验；也可以用 <code>--sha256</code> 给出校验值。不一致时会停止解压，不修改任何内容；<code>--no-checksum-file</code> 可跳过该文件。</li>
 <li>从不覆盖已存在的文件，因此“解压到此处”是安全的。</li>
-<li>可以打开有密码保护的 ZIP、7z 和 RAR 压缩包。它会在删除任何内容之前验证密码，并且从不保存密码。</li>
+<li>可以打开有密码保护的 ZIP、7z 和 RAR 压缩包。它会在删除任何内容之前验证密码，并且从不保存密码。为一个压缩包输入的密码，会在同一条命令中的后续压缩包上优先尝试；<code>--password-file</code> 或 <code>--password-stdin</code> 可以避免把密码写在命令行中。</li>
+<li>在日文、中文、韩文或俄文 Windows 上创建的 ZIP，只要文件名足以判断，就会按其创建时的代码页（CP932、GBK、Big5、EUC-KR 或 CP866）读取文件名，不再显示乱码；<code>--name-encoding</code> 可以手动指定。在应用中，这类 ZIP 的内容视图会显示“文件名编码”，选择其他编码会在解压前重新读取文件名。</li>
 <li>适用于任何能够缩短文件的文件系统：ext4、btrfs、XFS、NTFS、APFS，以及 exFAT 和 FAT32 格式的 U 盘。</li>
-<li>也能反过来用：<code>hatchzip pack folder -o folder.zip --keep-source</code> 把一个文件夹打包成新的 ZIP，HatchZip、7-Zip 和 <code>unzip</code> 都能打开，之后也可以用 HatchZip 就地解压。目前会保留原文件夹不变；打包时在每个文件安全写入压缩包后再删除它的功能还在计划中。</li>
+<li>也能反过来用：<code>hatchzip pack folder -o folder.zip --keep-source</code> 把一个文件夹打包成新的 ZIP，HatchZip、7-Zip 和 <code>unzip</code> 都能打开，之后也可以用 HatchZip 就地解压。原文件夹保持不变。</li>
+<li>没有空间复制的文件夹也能打包：<code>hatchzip pack folder -o folder.zip --remove-sources</code> 会在每个文件写入压缩包、刷新到磁盘、读回并逐字节比较之后，再删除该文件。无论在哪一步中断，再次运行同一条命令都会继续；<code>hatchzip pack --restore folder.zip</code> 则彻底停止打包并把文件放回原处，不会替换文件夹中已有的任何文件。它不是备份：完成后压缩包是唯一的副本，因此在终端中运行时，开始前需要输入文件夹的名称确认。FAT 和 exFAT 上会拒绝运行；在 Windows 上，只支持 NTFS 和 ReFS。</li>
+<li>在应用中，“文件”菜单的“打包文件夹…”会把文件夹打包成 ZIP，并显示两种方式各需要多少空间。默认保留文件夹；勾选“打包时逐步从文件夹中删除文件”后，需要先输入文件夹的名称确认，删除文件的打包可以暂停、稍后继续，或用“放回文件”撤销。</li>
 </ul>
 </section>
 
@@ -223,7 +232,7 @@
 <section aria-labelledby="limits">
 <h2 id="limits">限制</h2>
 <ul>
-<li>用 7-Zip 默认设置创建的 7z 可能只有一个固实块。HatchZip 只有在这个块全部解压出来后才能释放它，因此需要能容纳整个块的可用空间。<code>hatchzip check</code> 会在开始解压前告诉你。</li>
+<li>用 7-Zip 默认设置创建的 7z 可能只有一个固实块。对大多数块，HatchZip 只有在整个块全部解压出来后才能释放它，因此需要能容纳整个块的可用空间。<code>hatchzip check</code> 会在开始解压前告诉你。例外是解压后 512 MiB 及以上、带有重启点的 LZMA2 块（7-Zip 使用 4 个或更多线程时就会这样写）：在支持释放文件部分空间的磁盘上，它会边解压边释放空间。对于这样的块，<code>check</code> 会说明它有多少个重启点，或者为什么没有。</li>
 <li>以单个帧创建的 <code>.tar.zst</code>（即使使用 <code>-T0</code>，<code>zstd</code> 命令生成的也是这种文件），或者帧中没有校验和的 <code>.tar.zst</code>，只能在保留压缩包的情况下解压：使用 <code>--keep-archive</code>，或在应用中关闭“解压时逐步删除压缩包”。用 <code>pzstd</code> 创建、采用可寻址（seekable）格式或由多个文件拼接而成的 <code>.tar.zst</code> 包含多个帧，会边解压边释放空间。</li>
 <li>以单个块创建（<code>xz -T1</code> 生成的就是这种）或没有完整性校验的 <code>.tar.xz</code>，只能在保留压缩包的情况下解压。</li>
 <li>固实 RAR 只能从头到尾一次性解码，因此无法边解压边释放空间；只能在保留压缩包的情况下解压。包含符号链接或硬链接的 RAR 压缩包会在解压前被拒绝；加密了文件名的 RAR 压缩包在部分解压后无法恢复，只能继续完成解压。</li>
@@ -234,9 +243,9 @@
 <section aria-labelledby="faq">
 <h2 id="faq">常见问题</h2>
 <h3>HatchZip 安全吗？</h3>
-<p>HatchZip 会在开始解压前检查解压后能否放得下。每个文件都会先写入并刷新到磁盘，然后才截掉压缩包中存放它的部分，因此即使崩溃，每个文件要么已经解压出来，要么仍在压缩包中。每个文件的 CRC-32 都会经过校验，遇到损坏的文件会停止解压。它是开源软件，不进行任何网络连接。Mac 应用使用 Developer ID 签名并经过 Apple 公证，每个下载文件都附有 SHA-256 校验值和签名的构建来源证明。如需确认下载的文件是否为官方原版，请参阅<a href="verify.html">校验下载文件（英文）</a>。</p>
+<p>HatchZip 会在开始解压前检查解压后能否放得下。每个文件都会先写入并刷新到磁盘，然后才截掉压缩包中存放它的部分，因此即使崩溃，每个文件要么已经解压出来，要么仍在压缩包中。截掉压缩包中存放某个文件的部分之前，会先读回该文件，并与写入的内容比较。每个文件的 CRC-32 都会经过校验，遇到损坏的文件会停止解压。它是开源软件，不进行任何网络连接。Mac 应用使用 Developer ID 签名并经过 Apple 公证，每个下载文件都附有 SHA-256 校验值和签名的构建来源证明。如需确认下载的文件是否为官方原版，请参阅<a href="verify.html">校验下载文件（英文）</a>。</p>
 <h3>HatchZip 需要联网吗？</h3>
-<p>不需要。HatchZip 没有任何网络代码和网络库，没有遥测，也没有账户，从不自行检查更新。它读取磁盘上的压缩包，并把文件写到压缩包旁边。如果依赖项中引入了 HTTP、TLS 或 socket 库，它的 CI 就会失败。桌面应用中只有两个链接，分别指向源代码和最新版本（位于“帮助”菜单的“检查更新”），都会在你的浏览器中打开。如需直接从网址解压压缩包，可以使用独立的开源工具 <a href="https://github.com/xevrion/hatchzip-link">HatchZip Link</a>（英文）：它会在下载前检查能否放得下，支持断点续传，然后用 HatchZip 的引擎就地解压；HatchZip 本身仍不联网。</p>
+<p>不需要。HatchZip 没有任何网络代码和网络库，没有遥测，也没有账户，从不自行检查更新。它读取磁盘上的压缩包，并把文件写到压缩包旁边。如果依赖项中引入了 HTTP、TLS 或 socket 库，它的 CI 就会失败。桌面应用中只有两个链接，分别指向源代码和适合你所装版本的下载文件（位于“帮助”菜单的“检查更新”），都会在你的浏览器中打开。如需直接从网址解压压缩包，可以使用独立的开源工具 <a href="https://github.com/xevrion/hatchzip-link">HatchZip Link</a>（英文）：它会在下载前检查能否放得下，支持断点续传，然后用 HatchZip 的引擎就地解压；HatchZip 本身仍不联网。</p>
 <h3>AI 智能体能使用 HatchZip 吗？</h3>
 <p>可以。HatchZip 提供一个<a href="https://github.com/xevrion/hatchzip/blob/main/skills/hatchzip/SKILL.md">智能体技能</a>（英文），适用于 Claude Code 以及其他支持 Agent Skills 格式的智能体。在 Claude Code 中用 <code>/plugin install hatchzip --marketplace xevrion/hatchzip</code> 安装。当压缩包放不下，或者 <code>unzip</code>、<code>tar</code> 报错“No space left on device”时，智能体会先运行 <code>hatchzip check</code>；空间足够时保留压缩包，需要就地解压时会先征求你的同意，因为就地解压会删除压缩包。</p>
 <h3>HatchZip 能解压哪些压缩格式？</h3>

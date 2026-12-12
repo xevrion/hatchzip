@@ -265,7 +265,7 @@ hatchzip man > ~/.local/share/man/man1/hatchzip.1    # then: man hatchzip
 
 ## Android
 
-There is no official HatchZip app for Android yet. Work on one is in progress and has no release date: [hatchzip.dev/android.html](https://hatchzip.dev/android.html) has the status, and progress is posted in [#117](https://github.com/xevrion/hatchzip/issues/117).
+There is no official HatchZip app for Android yet. A test build is coming, with no release date: [hatchzip.dev/android.html](https://hatchzip.dev/android.html) has the status, and progress is posted in [#117](https://github.com/xevrion/hatchzip/issues/117).
 
 ### Community ports
 
