@@ -296,9 +296,12 @@ pub enum Command {
             nothing is removed, so nothing is lost by it.\n\n\
             Before an entry is given up on, it is decoded a second time and has to fail at the \
             same byte in the same way. That rules out a fault that does not repeat on a second \
-            read. It does not rule out one that does: the second pass reads through the \
-            operating system's cache, so a misread kept there is read again, and a failing \
-            drive can return the same wrong bytes every time.\n\n\
+            read, including a misread the operating system's cache kept: on a local drive \
+            the second pass reads the archive from the disk, past the cache. On a network \
+            share, a FUSE or overlay file system, or where the system refuses to read past \
+            its cache, it cannot, so an entry that fails there stops the run with nothing \
+            cut. It does not rule out a failing drive that returns the same wrong bytes \
+            every time.\n\n\
             It covers ZIP entries that are stored or deflated, and 7z blocks that are stored \
             or in LZMA, LZMA2, bzip2, Deflate or PPMd, with or without a BCJ or Delta filter. \
             Other methods are never taken for damaged, and stop the extraction as without it. \
