@@ -325,16 +325,6 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
             (name.to_os_string(), folder)
         }
     };
-    let as_named = Path::new(&name);
-    if !as_named
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-    {
-        bail!(
-            "pack writes a ZIP archive; name it {}.zip. Nothing was written",
-            as_named.file_stem().unwrap_or(&name).to_string_lossy()
-        );
-    }
     let folder = match fs::canonicalize(folder) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(missing_folder(folder)),
@@ -347,7 +337,20 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
             });
         }
     };
-    let archive = folder.join(name);
+    let archive = folder.join(&name);
+    let as_named = Path::new(&name);
+    // A pack that removes its sources, started before names were checked,
+    // has files only in that archive: it must still resume or restore.
+    if !as_named
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        && !removing_into(&archive)
+    {
+        bail!(
+            "pack writes a ZIP archive; name it {}.zip. Nothing was written",
+            as_named.file_stem().unwrap_or(&name).to_string_lossy()
+        );
+    }
     if folder.ancestors().any(|a| fsutil::same_path(a, source)) {
         bail!(
             "{} is inside the folder being packed. Put the archive somewhere else, such as next \
@@ -356,6 +359,18 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
         );
     }
     Ok(archive)
+}
+
+/// Whether a pack that removes its sources left its journal or its
+/// unfinished archive next to `archive`.
+fn removing_into(archive: &Path) -> bool {
+    [remove::JOURNAL_SUFFIX, remove::WORK_SUFFIX]
+        .iter()
+        .any(|suffix| {
+            let mut p = archive.as_os_str().to_owned();
+            p.push(suffix);
+            fs::symlink_metadata(PathBuf::from(p)).is_ok()
+        })
 }
 
 fn missing_folder(folder: &Path) -> String {
@@ -1153,6 +1168,46 @@ mod tests {
                 archive_path(&root.join(name), &source).unwrap(),
                 root.join(name)
             );
+        }
+    }
+
+    /// A pack that removes its sources into `out.7z`, started on a build
+    /// that took any name, has files only in that archive. Its journal or
+    /// unfinished archive lets the name through, so the resume or restore
+    /// is reached.
+    #[test]
+    fn a_pack_that_removes_its_sources_under_another_name_still_resumes() {
+        for suffix in [remove::JOURNAL_SUFFIX, remove::WORK_SUFFIX] {
+            let (_tmp, root, source) = place();
+            fs::write(source.join("a.txt"), b"a").unwrap();
+            let archive = root.join("out.7z");
+            let mut left = archive.as_os_str().to_owned();
+            left.push(suffix);
+            fs::write(PathBuf::from(left), b"left by an interrupted run").unwrap();
+            assert_eq!(archive_place(&archive, &source).unwrap(), archive);
+            let opts = remove::Options {
+                method: Method::Store,
+                keep_free: 0,
+                keep_hard_links: false,
+                drop_metadata: false,
+                allow_sparse: false,
+            };
+            // The planted file is not a journal this computer recorded, so
+            // the plan is refused for that, not for the name.
+            let err = match remove::plan(&source, &archive, &opts) {
+                Ok(_) => String::new(),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(
+                !err.contains("pack writes a ZIP archive"),
+                "{suffix}: {err}"
+            );
+            // A pack that keeps its sources is told about the unfinished one.
+            let err = match plan(&source, &archive, Method::Store) {
+                Ok(_) => panic!("{suffix}: planned over an unfinished pack"),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(err.contains("is not complete"), "{suffix}: {err}");
         }
     }
 
