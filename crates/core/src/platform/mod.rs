@@ -36,6 +36,114 @@ pub use windows::*;
 #[cfg(not(windows))]
 pub use fs4::available_space;
 
+/// What is at a path inside a [`PipeTree`], without following a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Missing,
+    Folder,
+    Other,
+}
+
+/// A folder, inside the output, whose file system can't create a file with
+/// no name, met after the run had chosen to write files that way. Only
+/// Linux makes one.
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct NoUnnamedFiles(pub PathBuf);
+
+impl std::fmt::Display for NoUnnamedFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "'{}' is on a file system that cannot create a file without a name",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for NoUnnamedFiles {}
+
+/// What [`PipeTree::set_folder`] did with a folder's mode and time. Only
+/// Linux makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum FolderMeta {
+    Set,
+    /// The run created it, but its parent lets someone else rename entries
+    /// in it, so the folder there now may not be the one it made.
+    NotOwned,
+    /// It is gone, or another folder is in its place.
+    Changed,
+}
+
+/// `extract -` writes into the output through a [`PipeTree`] only on Linux,
+/// where a file can be created with no name and linked into place once it
+/// is whole. Everywhere else it keeps writing `NAME.hatchzip-pipe` and
+/// renaming it, so the tree is never opened.
+#[cfg(not(target_os = "linux"))]
+pub use no_pipe_tree::{PipeSource, PipeTree};
+
+#[cfg(not(target_os = "linux"))]
+mod no_pipe_tree {
+    use std::fs::File;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    use super::{FolderMeta, Lookup};
+
+    /// Never made: [`PipeTree::open`] always answers `None` here.
+    pub enum PipeTree {}
+
+    pub enum PipeSource {}
+
+    impl PipeTree {
+        pub fn open(_out: &Path) -> io::Result<Option<Self>> {
+            Ok(None)
+        }
+
+        pub fn lookup(&mut self, _rel: &Path) -> io::Result<Lookup> {
+            match *self {}
+        }
+
+        pub fn make_folders(&mut self, _rel: &Path) -> io::Result<Vec<PathBuf>> {
+            match *self {}
+        }
+
+        pub fn new_file(&mut self, _folder: &Path) -> io::Result<File> {
+            match *self {}
+        }
+
+        pub fn publish(&mut self, _file: &File, _rel: &Path) -> io::Result<()> {
+            match *self {}
+        }
+
+        pub fn symlink(&mut self, _target: &Path, _rel: &Path) -> io::Result<()> {
+            match *self {}
+        }
+
+        pub fn source(&mut self, _rel: &Path) -> io::Result<Option<PipeSource>> {
+            match *self {}
+        }
+
+        pub fn hard_link(&mut self, _source: &PipeSource, _rel: &Path) -> io::Result<bool> {
+            match *self {}
+        }
+
+        pub fn read(&self, _source: &PipeSource) -> io::Result<File> {
+            match *self {}
+        }
+
+        pub fn set_folder(
+            &mut self,
+            _rel: &Path,
+            _mode: Option<u32>,
+            _mtime: Option<(i64, u32)>,
+        ) -> io::Result<FolderMeta> {
+            match *self {}
+        }
+    }
+}
+
 /// `s` in the system's legacy code page (the "ANSI" one on Windows), or
 /// `None` when that is the same as UTF-8 or some character has no exact
 /// form there. 7-Zip on Windows decrypts ZIP entries with a password in it.

@@ -67,7 +67,10 @@ jobs:
           echo "$RUNNER_TEMP/musl/$TARGET/bin" >> "$GITHUB_PATH"
       - name: qemu
         if: matrix.run != ''
+        # The runner's Microsoft package source answers 403 at times, which
+        # fails `apt-get update`, and nothing here comes from it.
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-user-static
       - name: build
@@ -611,8 +614,10 @@ jobs:
           persist-credentials: false
       # The app links fontconfig; everything else Slint needs is loaded at
       # run time.
+      # Without the Microsoft package source, as in the qemu step.
       - name: packages
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig1-dev
       - name: build

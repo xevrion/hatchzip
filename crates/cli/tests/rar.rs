@@ -2732,3 +2732,110 @@ fn an_interrupted_restore_can_be_run_again() {
     assert_tree(&out, &sample());
     assert_consumed(&archive);
 }
+
+/// Stored files of 1.1 to 2.3 MB and small ones between them.
+fn writers_files() -> Files {
+    let mut files = Files::new();
+    for i in 0..5u64 {
+        let len = 1_100_000 + i as usize * 300_000;
+        files.insert(format!("game/big{i}.bin"), noise(len, 70 + i));
+        files.insert(format!("game/small{i}.txt"), format!("small {i}\n").into());
+    }
+    files
+}
+
+/// One RAR 5 file and RAR 4 volumes of 1 MB, of [`writers_files`].
+fn writers_builds(files: &Files) -> [(&'static str, Box<Build<'_>>); 2] {
+    [
+        (
+            "one rar 5 file",
+            Box::new(move |d: &Path| {
+                write_rar(d, Version::Five, &entries_of(files), None, Naming::Old)
+            }),
+        ),
+        (
+            "rar 4 volumes of 1 MB",
+            Box::new(move |d: &Path| {
+                write_rar(
+                    d,
+                    Version::Four,
+                    &entries_of(files),
+                    Some(1_000_000),
+                    Naming::Part,
+                )
+            }),
+        ),
+    ]
+}
+
+/// A RAR is decoded on one thread, so with `--writers` its files of 1 MiB
+/// or more are written by writer threads (`crates/core/src/writers.rs`).
+/// Extracted whole, and killed as one of them is finished with others in
+/// flight, a resumed run gives the same files, in one file and across
+/// volumes. `rar` writes solid archives of compressed files only, which are
+/// not extracted in place; these are of stored files, written here, which
+/// take the same path through the writers.
+#[test]
+fn writers_killed_in_flight_resume_to_the_same_result() {
+    let files = writers_files();
+    for (what, build) in writers_builds(&files) {
+        for after in [None, Some(0), Some(1), Some(2), Some(4)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path());
+            let out = tmp.path().join("out");
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let args = [
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--writers",
+                "4",
+            ];
+            if let Some(after) = after {
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_CRASH_AT", "writers-in-flight"),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = hatchzip(&args, &crash);
+                assert!(aborted(&crashed), "{what} #{after}: {}", text(&crashed));
+            }
+            assert_ok(&hatchzip(&args, &[]));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A stored file that fails its checksum, among files written by writers:
+/// saved whole with the one flipped byte as `.damaged`, every other file
+/// byte for byte, also when killed with files in flight and resumed.
+#[test]
+fn writers_go_past_a_damaged_file() {
+    let files = writers_files();
+    let name = "game/big2.bin";
+    for (what, build) in writers_builds(&files) {
+        for after in [None, Some(0), Some(1), Some(3)] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path());
+            let saved = damage_stored(tmp.path(), &files[name], 700_000);
+            let out = tmp.path().join("out");
+            let more = ["--writers", "4"];
+            if let Some(after) = after {
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_CRASH_AT", "writers-in-flight"),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = skip_with(&archive, &out, &more, &crash);
+                assert!(aborted(&crashed), "{what} #{after}: {}", text(&crashed));
+            }
+            let run = skip_with(&archive, &out, &more, &[]);
+            assert_skipped(&run, &archive, &out, &files, name, Some(&saved));
+        }
+    }
+}

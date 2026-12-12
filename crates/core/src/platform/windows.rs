@@ -944,6 +944,13 @@ pub const SYNC_EACH_FILE: bool = true;
 /// that name.
 pub const DEFER_FILE_SYNC: bool = true;
 
+/// How many threads write the large files of a unit decoded on one, for
+/// output to `out`, unless the run says; see `crate::writers`. None: no
+/// measured gain here.
+pub fn parallel_writers(_out: &Path) -> Option<usize> {
+    None
+}
+
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
 /// it is finished, and [`rename_flushed`] flushes the new name of every
 /// other rename.
@@ -1268,8 +1275,42 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     let mut part = link.as_os_str().to_owned();
     part.push(".hatchzip-part");
     let part = std::path::PathBuf::from(part);
-    let _ = fs::remove_file(&part);
-    fs::write(&part, target.to_string_lossy().as_bytes())?;
+    let text = target.to_string_lossy();
+    // What a crashed run left is a file holding the start of the text. Any
+    // other file at the name can be one another extraction into this folder
+    // is writing, and is never removed or written to.
+    if let Ok(meta) = fs::symlink_metadata(&part) {
+        let leftover = meta.is_file()
+            && meta.len() <= text.len() as u64
+            && fs::read(&part).is_ok_and(|b| text.as_bytes().starts_with(&b));
+        if !leftover {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} is in the way of this link, and it does not hold the start of its \
+                     target. Move it, then run the extraction again",
+                    part.display()
+                ),
+            ));
+        }
+        fs::remove_file(&part)?;
+    }
+    let mut file = create_new_no_follow(&part).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(
+            e.kind(),
+            format!(
+                "{} appeared while the link was being made, so it was left in place. Run again",
+                part.display()
+            ),
+        ),
+        _ => e,
+    })?;
+    let written = io::Write::write_all(&mut file, text.as_bytes());
+    drop(file);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
     fs::rename(&part, link)
 }
 

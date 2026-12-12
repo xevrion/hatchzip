@@ -42,6 +42,7 @@ FEATURES = [
     "gui-split-parts",
     "7z-solid-single-block",
     "rar-skip-damaged",
+    "tar-links-and-stray-part",
     "held-extract",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
@@ -1498,6 +1499,88 @@ def drive_rar_skip_damaged(r: Run) -> dict:
     return {"batches": batches, "comparison": results}
 
 
+def drive_tar_links_and_stray_part(r: Run) -> dict:
+    """A hard link made as a copy (the FAT32 and exFAT path) next to a file of
+    another run's at its part name, then a `.tar.001` set with a stray part."""
+    hz = str(binary())
+    make_tree(r.src)
+    # tarfile stores the second name of an inode as a hard link to the first.
+    os.link(r.src / "data/random2.bin", r.src / "data/random2.copy.bin")
+    link = "data/random2.copy.bin"
+    archive = r.work / "links.tar"
+    how = make_tar(r.src, archive)
+    with tarfile.open(archive) as t:
+        kinds = {m.name: m.type for m in t.getmembers()}
+    r.check("the tar holds the second name as a hard link", kinds.get(link) == tarfile.LNKTYPE, {link: str(kinds.get(link))})
+    r.notes.append(f"archive written by {how}: {archive.stat().st_size} bytes")
+    r.save("source-manifest.txt", manifest(r.src))
+    cmd = [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"]
+    crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "1"}
+    r.run("extract, killed after the 2nd journal write", cmd, env_extra=crash, expect="nonzero")
+    r.check("archive and journal survive the crash", archive.exists() and f"{archive.name}.hatchzip" in progress_files(archive), progress_files(archive))
+    # What another extraction into the same folder would have there while
+    # it writes a file of that name: its only copy of bytes it cut.
+    part = r.out / (link + ".hatchzip-part")
+    theirs = b"bytes another run already cut from its archive\n"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(theirs)
+    copy = {"HATCHZIP_NO_HARD_LINKS": "1"}
+    run = r.run("resume with no hard links, the part name taken", cmd, env_extra=copy, expect=(1,))
+    r.check("the run names the file at the part name", f"{Path(link).name}.hatchzip-part is in the way" in run.stderr, run.stderr[-600:])
+    r.check("the file at the part name is unchanged", part.exists() and part.read_bytes() == theirs)
+    r.check("the link was not made", not (r.out / link).exists())
+    kept = r.work / "theirs.bin"
+    part.rename(kept)
+    # What a run stopped partway through the copy leaves: the start of the
+    # target. That one is the run's own and is replaced.
+    part.write_bytes((r.src / "data/random2.bin").read_bytes()[:300_000])
+    r.run("resume with no hard links, the part name free", cmd, env_extra=copy)
+    r.check("archive is gone after the resume", not archive.exists())
+    r.check("no progress files left", progress_files(archive) == [], progress_files(archive))
+    r.check("the other file was never touched", kept.read_bytes() == theirs)
+    out_link, out_target = r.out / link, r.out / "data/random2.bin"
+    r.check("the link was made as a copy, not a hard link", out_link.exists() and out_link.stat().st_ino != out_target.stat().st_ino)
+    r.check("no part file left: the unfinished copy was replaced", not part.exists())
+    links = compare_trees(r.src, r.out)
+    r.check("output equals the generating files byte for byte", links["identical"], {k: links[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+
+    # A `.tar.001` set, then a file named like a fifth part that is not one.
+    sets = r.work / "set"
+    sets.mkdir()
+    whole = r.work / "game.tar"
+    make_tar(r.src, whole)
+    data = whole.read_bytes()
+    whole.unlink()
+    size = -(-len(data) // 4)
+    parts = []
+    for i in range(4):
+        p = sets / f"game.tar.{i + 1:03}"
+        p.write_bytes(data[i * size:(i + 1) * size])
+        parts.append(p)
+    stray = sets / "game.tar.005"
+    stray.write_bytes(b"stale-data")
+    before = {p.name: sha256_file(p) for p in parts + [stray]}
+    out2 = r.dir / "out-set"
+    first = parts[0]
+    for name, argv in [
+        ("check the set with a stray fifth part", [hz, "check", first, "-o", out2]),
+        ("extract the set with a stray fifth part", [hz, "extract", first, "-o", out2, "-y", "--keep-free", "1MB"]),
+    ]:
+        run = r.run(name, argv, expect=(1,))
+        r.check(f"{name}: refused, naming the stray part", "game.tar.005 is named as a part" in run.stderr and "holds data after the tar's end" in run.stderr and "Nothing was modified" in run.stderr, run.stderr[-600:])
+    after = {p.name: sha256_file(p) for p in parts + [stray] if p.exists()}
+    r.check("every part and the stray file are unchanged", after == before, after)
+    r.check("nothing was extracted", not out2.exists())
+    stray.rename(r.work / "stray-kept")
+    r.run("extract the set once the stray file is moved", [hz, "extract", first, "-o", out2, "-y", "--keep-free", "1MB"])
+    r.check("every part is gone", not any(p.exists() for p in parts))
+    r.check("the moved stray file is untouched", (r.work / "stray-kept").read_bytes() == b"stale-data")
+    split = compare_trees(r.src, out2)
+    r.check("set output equals the generating files byte for byte", split["identical"], {k: split[k] for k in ("missing", "extra", "differ")})
+    return {"links": links, "split_set": split}
+
+
 def drive_held_extract(r: Run) -> dict:
     """An archive opened and renamed away at once, then extracted through the
     open handle while it is kept. A run killed mid-way is refused when run
@@ -1571,6 +1654,7 @@ DRIVERS = {
     "tar-stdin": drive_tar_stdin,
     "7z-solid-single-block": drive_7z_single_block,
     "rar-skip-damaged": drive_rar_skip_damaged,
+    "tar-links-and-stray-part": drive_tar_links_and_stray_part,
 }
 
 

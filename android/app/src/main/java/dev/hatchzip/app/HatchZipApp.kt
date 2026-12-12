@@ -2,14 +2,41 @@ package dev.hatchzip.app
 
 import android.app.Application
 import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.ui.OrphanGrants
+import dev.hatchzip.app.ui.StartedRun
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import java.io.File
 
 class HatchZipApp : Application() {
-    // Debug builds run on FakeEngine (src/debug). The engine bridge replaces
-    // it, and calls session::set_state_dir from here before anything else
-    // (docs/android.md). Until then there is no release build.
-    val engine: Engine by lazy { createEngine() }
+    // Release builds run the engine through the JNI bridge (src/release),
+    // debug builds FakeEngine (src/debug).
+    val engine: Engine by lazy { createEngine(this) }
 
     val grants: Grants by lazy { AndroidGrants(contentResolver) }
 
-    val documents: Documents by lazy { Documents(contentResolver) }
+    val documents: Documents by lazy { Documents(contentResolver, grants) }
+
+    val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) }
+
+    val outputs: OutputFolder by lazy { OutputFolder(outputParent()) { File(it).exists() } }
+
+    /** Lives as long as the process, like the run it watches. */
+    private val processScope: CoroutineScope = MainScope()
+
+    val runs: RunController by lazy {
+        RunController(engine, grants, Dispatchers.IO, processScope) { ExtractionService.showEnd(this, it) }
+    }
+
+    /**
+     * Hands a run the Check screen just started to the controller and the
+     * foreground service. If Android refuses the service (the app went to
+     * the background while the run started), the run is paused rather than
+     * left going without it.
+     */
+    fun runStarted(run: StartedRun) {
+        runs.adopt(run)
+        if (!ExtractionService.start(this)) runs.pause()
+    }
 }

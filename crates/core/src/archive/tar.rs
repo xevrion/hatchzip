@@ -87,6 +87,9 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             .context("reading the tar headers")?;
     }
     super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
+    if resuming.is_none() {
+        refuse_parts_after_the_end(storage, end)?;
+    }
 
     Ok(Opened {
         name: "tar",
@@ -97,6 +100,47 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         units,
         tail_start: resuming.unwrap_or(end),
     })
+}
+
+/// After its last entry a tar holds only zeros: the two blocks that mark
+/// its end and the padding to a whole record, at most 1 MiB with the
+/// largest blocking factor tar writes. A numbered part that starts at or
+/// past `end` and holds anything else, or runs on further, only has the
+/// set's name, like a leftover part of another download, and extracting
+/// would delete it with the rest. An empty one holds nothing to lose.
+fn refuse_parts_after_the_end(storage: &Storage, end: u64) -> Result<()> {
+    const MOST_AFTER_END: u64 = (1 << 20) + 1024;
+    for part in storage.parts().iter().skip(1).filter(|p| p.start >= end) {
+        let stray = |data_after_end| super::StrayVolume {
+            path: part.path.clone(),
+            first: storage.primary().to_path_buf(),
+            data_after_end,
+        };
+        if part.start + part.len - end > MOST_AFTER_END {
+            return Err(stray(false).into());
+        }
+        let mut reader = storage.reader(None);
+        reader
+            .seek(SeekFrom::Start(part.start))
+            .with_context(|| format!("reading {}", part.path.display()))?;
+        let zeros = only_zeros(reader.take(part.len))
+            .with_context(|| format!("reading {}", part.path.display()))?;
+        if !zeros {
+            return Err(stray(true).into());
+        }
+    }
+    Ok(())
+}
+
+fn only_zeros(mut r: impl Read) -> std::io::Result<bool> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match r.read(&mut buf)? {
+            0 => return Ok(true),
+            n if buf[..n].iter().any(|&b| b != 0) => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>) -> Result<bool> {

@@ -81,8 +81,17 @@ def scratch_root() -> Path:
     return base / "android"
 
 
-def adb(*args: str, check: bool = True) -> str:
-    r = subprocess.run(["adb", *args], capture_output=True, text=True)
+# How long one archive's walk through the app may take before the driver
+# gives up on it. WalkTest's own limit is 300 s; this covers install-free
+# startup of the instrumentation on a slow emulator on top of that.
+WALK_TIMEOUT = 600
+
+
+def adb(*args: str, check: bool = True, timeout: float | None = None) -> str:
+    try:
+        r = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"adb {' '.join(args)} did not finish within {timeout} s") from None
     if check and r.returncode != 0:
         raise RuntimeError(f"adb {' '.join(args)} failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
     return r.stdout.replace("\r", "")
@@ -180,7 +189,12 @@ def generate(kinds: list, work: Path) -> list:
         files = ctl.make_tree(src)
         name = f"{run_id}-{kind}.{ext}"
         archive = work / kind / name
-        how = writer(src, archive)
+        try:
+            how = writer(src, archive)
+        except subprocess.CalledProcessError as e:
+            stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            detail = stderr.strip()
+            raise RuntimeError(f"making the {kind} archive failed ({e.returncode}): {detail or e}") from None
         target = f"{DEVICE_DIR}/{name}"
         if device_exists(target) or device_exists(expected_output(name)):
             raise RuntimeError(f"{target} or its output folder already exists on the device; not overwriting it")
@@ -206,7 +220,12 @@ def generate(kinds: list, work: Path) -> list:
 def walk(name: str, evidence: Path) -> dict:
     """Opens [name] in the app through the system picker and extracts it (WalkTest)."""
     command = f"am instrument -w -e class {PACKAGE}.WalkTest -e archive {shlex.quote(name)} {RUNNER}"
-    out = adb("shell", command, check=False)
+    try:
+        out = adb("shell", command, check=False, timeout=WALK_TIMEOUT)
+    except RuntimeError:
+        # A hung walk: stop the app and its instrumentation so the next archive starts clean.
+        adb("shell", f"am force-stop {PACKAGE}", check=False)
+        raise
     (evidence / f"instrument-{name}.txt").write_text(out)
     # The test's result lines, from its file in the app's storage (debug
     # builds allow run-as); logcat would cut a long line in two.
@@ -287,7 +306,12 @@ def cmd_doctor(args) -> None:
 
 
 def cmd_generate(args) -> None:
-    made = generate(args.kinds, scratch_root())
+    try:
+        made = generate(args.kinds, scratch_root())
+    except ctl.Blocked as e:
+        emit({"ok": False, "error": str(e), "next": "install 7-Zip, or pass --kinds without 7z"}, 2)
+    except RuntimeError as e:
+        emit({"ok": False, "error": str(e)}, 1)
     emit({"ok": True, "device_dir": DEVICE_DIR, "archives": made})
 
 

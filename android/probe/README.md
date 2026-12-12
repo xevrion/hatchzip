@@ -110,7 +110,7 @@ Folder checks (suite `dir`):
 
 Speed (suite `bench`): `small_files_fsync` and `small_files_no_fsync` time N small files with and without a flush per file, the case where flushing through FUSE costs most.
 
-Flush speed (suite `flush`, command `flush-bench`, `run.sh --flush`): the same files made durable five ways, to decide how the engine flushes output on Android (`DEFER_FILE_SYNC`, [docs/android.md](../../docs/android.md#flushes-on-fuse)). Each runs on 2,000 files of 100 bytes (`small_*`) and on 200 files of 1 MiB (`large_*`):
+Flush speed (suite `flush`, command `flush-bench`, `run.sh --flush`): the same files made durable six ways, to decide how the engine flushes and writes output on Android (`DEFER_FILE_SYNC` and the writer threads, [docs/android.md](../../docs/android.md#flushes-on-fuse)). Each runs on 2,000 files of 100 bytes (`small_*`) and on 200 files of 1 MiB (`large_*`):
 
 | Mode | What it does |
 |---|---|
@@ -118,9 +118,12 @@ Flush speed (suite `flush`, command `flush-bench`, `run.sh --flush`): the same f
 | `deferred` | Write and close every file, then reopen each by name and flush it, as `DEFER_FILE_SYNC` does at the end of a batch. |
 | `parallel` | As `deferred`, with the flushes spread over 4 threads (`--threads`). |
 | `parallel_each` | 4 threads, each writing and flushing its share one file at a time, like the engine's worker threads. |
+| `parallel_each_wide` | The same on 8 threads (`--wide`), as the engine's worker threads write a batch on a phone with 8 cores. Against `each`, whether many threads are slower than one for small files on FUSE. |
 | `end` | No flush per file, one `syncfs` at the end. Not durable through FUSE; the floor for the others. |
 
-Every mode ends with one flush of the folder. A line gives `files_per_s`, `ms`, `write_ms` (including per-file flushes in the `*each` modes) and `flush_ms`; the `summary` line has `files_per_s` for every mode on one line. It runs as the shell user (`adb-shell` in shared storage, `adb-tmp` without FUSE) and in the app (`app-download`, `app-private`).
+Every mode ends with one flush of the folder. A line gives `files_per_s`, `ms`, `write_ms` (including per-file flushes in the `*each` modes) and `flush_ms`; the `summary` line has `files_per_s` for every mode on one line.
+
+Then one file of 64 MiB (`--one-size`, 0 leaves it out) is written in 1 MiB chunks and flushed once, two ways: `one_serial`, the chunks one after another on one thread, and `one_parallel`, each chunk written at its offset (`pwrite`) by one of 4 threads (`--threads`), thread `t` taking every 4th chunk. Their lines give `mb_per_s`, `write_ms` and `flush_ms`, and the `summary` line `one_serial_mb_per_s` and `one_parallel_mb_per_s`. This decides whether the engine should split a single large file between its writer threads. It runs as the shell user (`adb-shell` in shared storage, `adb-tmp` without FUSE) and in the app (`app-download`, `app-private`).
 
 App checks (suite `java`):
 
