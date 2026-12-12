@@ -13,6 +13,7 @@ mod pack;
 mod password;
 mod platform;
 mod replace;
+pub mod report;
 mod runner;
 pub mod settings;
 mod settings_window;

@@ -58,6 +58,9 @@ pub fn shell_menu() -> bool {
     true
 }
 
+/// Whether stderr reaches the user, or at least a terminal or log.
+pub const HAS_CONSOLE: bool = true;
+
 /// The menu bar is the system's, at the top of the screen.
 pub const IN_WINDOW_MENU: bool = false;
 

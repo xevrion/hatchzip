@@ -39,6 +39,9 @@ pub fn shell_menu() -> bool {
     true
 }
 
+/// Whether stderr reaches the user, or at least a terminal or log.
+pub const HAS_CONSOLE: bool = true;
+
 /// The menu bar is drawn inside the window here, so the content gets an
 /// edge under it.
 pub const IN_WINDOW_MENU: bool = true;

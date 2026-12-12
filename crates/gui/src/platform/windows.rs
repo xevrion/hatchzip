@@ -157,6 +157,10 @@ pub fn packaged() -> bool {
     status != APPMODEL_ERROR_NO_PACKAGE
 }
 
+/// Release builds have no console (`windows_subsystem` in `main.rs`), so
+/// stderr goes nowhere there.
+pub const HAS_CONSOLE: bool = cfg!(debug_assertions);
+
 /// The menu bar is a native Win32 menu, with its own edge.
 pub const IN_WINDOW_MENU: bool = false;
 
