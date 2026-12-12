@@ -1,6 +1,7 @@
 //! Compare the archive with a SHA-256 the person has, before anything is
 //! modified: the one a download page lists, to tell a whole file from a
-//! partial or different one.
+//! partial or different one. A checksum file next to the archive may list
+//! SHA-512 instead, which is told apart by the length of the hash.
 
 use std::fmt;
 use std::fs;
@@ -10,7 +11,7 @@ use std::str::FromStr;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::archive::storage::{Storage, split_suffix};
 use crate::fsutil::text_of;
@@ -23,22 +24,127 @@ impl FromStr for Sha256Sum {
     type Err = anyhow::Error;
 
     fn from_str(text: &str) -> Result<Self> {
-        let text = text.trim();
-        if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("a SHA-256 is 64 hexadecimal digits, and {text:?} is not");
-        }
-        let mut sum = [0u8; 32];
-        for (byte, pair) in sum.iter_mut().zip(text.as_bytes().chunks(2)) {
-            // Every character was checked above.
-            *byte = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
-        }
-        Ok(Self(sum))
+        Ok(Self(from_hex(text, "SHA-256")?))
     }
 }
 
 impl fmt::Display for Sha256Sum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+        write_hex(f, &self.0)
+    }
+}
+
+/// A SHA-512 digest, written as 128 hex digits in either case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sha512Sum([u8; 64]);
+
+impl FromStr for Sha512Sum {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        Ok(Self(from_hex(text, "SHA-512")?))
+    }
+}
+
+impl fmt::Display for Sha512Sum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_hex(f, &self.0)
+    }
+}
+
+fn from_hex<const N: usize>(text: &str, kind: &str) -> Result<[u8; N]> {
+    let text = text.trim();
+    if text.len() != 2 * N || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!(
+            "a {kind} is {} hexadecimal digits, and {text:?} is not",
+            2 * N
+        );
+    }
+    let mut sum = [0u8; N];
+    for (byte, pair) in sum.iter_mut().zip(text.as_bytes().chunks(2)) {
+        // Every character was checked above.
+        *byte = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
+    }
+    Ok(sum)
+}
+
+fn write_hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
+    bytes.iter().try_for_each(|b| write!(f, "{b:02x}"))
+}
+
+/// A hash a checksum file lists: SHA-256 or SHA-512, by its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checksum {
+    Sha256(Sha256Sum),
+    Sha512(Sha512Sum),
+}
+
+impl Checksum {
+    /// The algorithm's name as people write it, `SHA-256` or `SHA-512`.
+    pub fn algorithm(&self) -> &'static str {
+        match self {
+            Self::Sha256(_) => "SHA-256",
+            Self::Sha512(_) => "SHA-512",
+        }
+    }
+
+    /// A hex string of either length, or `None` for any other text.
+    fn from_hex(text: &str) -> Option<Self> {
+        match text.len() {
+            64 => text.parse().ok().map(Self::Sha256),
+            128 => text.parse().ok().map(Self::Sha512),
+            _ => None,
+        }
+    }
+
+    fn hasher(&self) -> Hasher {
+        match self {
+            Self::Sha256(_) => Hasher::Sha256(Sha256::new()),
+            Self::Sha512(_) => Hasher::Sha512(Sha512::new()),
+        }
+    }
+}
+
+impl fmt::Display for Checksum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sha256(sum) => sum.fmt(f),
+            Self::Sha512(sum) => sum.fmt(f),
+        }
+    }
+}
+
+impl From<Sha256Sum> for Checksum {
+    fn from(sum: Sha256Sum) -> Self {
+        Self::Sha256(sum)
+    }
+}
+
+impl From<Sha512Sum> for Checksum {
+    fn from(sum: Sha512Sum) -> Self {
+        Self::Sha512(sum)
+    }
+}
+
+/// Hashes with whichever algorithm the expected hash is in.
+enum Hasher {
+    Sha256(Sha256),
+    Sha512(Sha512),
+}
+
+impl Hasher {
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha256(h) => h.update(bytes),
+            Self::Sha512(h) => h.update(bytes),
+        }
+    }
+
+    fn finish(self) -> Checksum {
+        match self {
+            Self::Sha256(h) => Checksum::Sha256(Sha256Sum(h.finalize().into())),
+            Self::Sha512(h) => Checksum::Sha512(Sha512Sum(h.finalize().into())),
+        }
     }
 }
 
@@ -52,7 +158,13 @@ pub fn check_sha256(
     expected: &Sha256Sum,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    check(storage, Some(expected), &[], None, cancelled)
+    check(
+        storage,
+        Some(&Checksum::Sha256(*expected)),
+        &[],
+        None,
+        cancelled,
+    )
 }
 
 /// One pass over the volumes for both kinds of hash: `whole` is of all of
@@ -61,8 +173,8 @@ pub fn check_sha256(
 /// the message.
 fn check(
     storage: &Storage,
-    whole: Option<&Sha256Sum>,
-    volumes: &[Option<Sha256Sum>],
+    whole: Option<&Checksum>,
+    volumes: &[Option<Checksum>],
     listed_in: Option<&str>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
@@ -77,16 +189,21 @@ fn check(
     );
     let reads = storage.reads();
     let source = listed_in.map_or(String::new(), |file| format!(", as {file} lists it"));
-    let mut joined = Sha256::new();
+    // What the messages call the check before any hash is compared. A file
+    // that mixes both kinds still names one.
+    let kind = whole
+        .or(volumes.iter().flatten().next())
+        .map_or("SHA-256", Checksum::algorithm);
+    let mut joined = whole.map(Checksum::hasher);
     let mut buf = vec![0u8; 1 << 20];
     for (i, part) in parts.iter().enumerate() {
         if !wanted(i) {
             continue;
         }
-        let mut alone = Sha256::new();
+        let mut alone = own(i).as_ref().map(Checksum::hasher);
         let mut file = storage.checksum_reader(i).with_context(|| {
             format!(
-                "opening {} to check its SHA-256. Nothing was modified",
+                "opening {} to check its {kind}. Nothing was modified",
                 part.path.display()
             )
         })?;
@@ -95,44 +212,45 @@ fn check(
         let mut left = part.len;
         while left > 0 {
             if cancelled() {
-                bail!("the SHA-256 check was cancelled. Nothing was modified");
+                bail!("the {kind} check was cancelled. Nothing was modified");
             }
             let want = left.min(buf.len() as u64) as usize;
             let n = file.read(&mut buf[..want]).with_context(|| {
                 format!(
-                    "reading {} to check its SHA-256. Nothing was modified",
+                    "reading {} to check its {kind}. Nothing was modified",
                     part.path.display()
                 )
             })?;
             if n == 0 {
                 bail!(
-                    "{} is shorter than it was when it was opened, so its SHA-256 cannot match. \
+                    "{} is shorter than it was when it was opened, so its {kind} cannot match. \
                      Nothing was modified",
                     part.path.display()
                 );
             }
-            if whole.is_some() {
-                joined.update(&buf[..n]);
+            if let Some(h) = &mut joined {
+                h.update(&buf[..n]);
             }
-            if own(i).is_some() {
-                alone.update(&buf[..n]);
+            if let Some(h) = &mut alone {
+                h.update(&buf[..n]);
             }
             left -= n as u64;
             reads.done.fetch_add(n as u64, Ordering::Relaxed);
         }
-        if let Some(expected) = own(i) {
-            let found = Sha256Sum(alone.finalize().into());
+        if let (Some(expected), Some(h)) = (own(i), alone) {
+            let found = h.finish();
             if found != expected {
                 bail!(
-                    "the SHA-256 of {} does not match: a partial or different download? \
+                    "the {} of {} does not match: a partial or different download? \
                      Expected {expected}{source}, found {found}. Nothing was modified",
+                    expected.algorithm(),
                     file_name(&part.path)
                 );
             }
         }
     }
-    if let Some(expected) = whole {
-        let found = Sha256Sum(joined.finalize().into());
+    if let (Some(expected), Some(h)) = (whole, joined) {
+        let found = h.finish();
         if found != *expected {
             let joined = if parts.len() > 1 {
                 ", taken over all volumes joined in order"
@@ -140,8 +258,9 @@ fn check(
                 ""
             };
             bail!(
-                "the archive's SHA-256 does not match: a partial or different download? \
-                 Expected {expected}{source}, found {found}{joined}. Nothing was modified"
+                "the archive's {} does not match: a partial or different download? \
+                 Expected {expected}{source}, found {found}{joined}. Nothing was modified",
+                expected.algorithm()
             );
         }
     }
@@ -156,14 +275,16 @@ fn file_name(path: &Path) -> String {
 }
 
 /// A checksum file found next to the archive that lists it: `SHA256SUMS`,
-/// `sha256sums.txt` or `<archive>.sha256`, as `sha256sum` writes them. It
+/// `sha256sums.txt` or `<archive>.sha256`, as `sha256sum` writes them, or
+/// the same for SHA-512 (`SHA512SUMS`, `<archive>.sha512`). Each hash is
+/// read as SHA-256 or SHA-512 by its length, whatever the file is named. It
 /// can only stop a run. Anyone who can change the archive can change the
 /// file next to it, so a match proves nothing more than a whole download.
 #[derive(Debug)]
 pub struct ChecksumFile {
     path: PathBuf,
-    whole: Option<Sha256Sum>,
-    volumes: Vec<Option<Sha256Sum>>,
+    whole: Option<Checksum>,
+    volumes: Vec<Option<Checksum>>,
 }
 
 /// Larger than any list of hashes for one folder, and small enough to read
@@ -196,17 +317,17 @@ impl ChecksumFile {
 
         // A hash alone on a line names no file, so it is only taken from
         // the file named after the one it is of.
-        let mut candidates = vec![(format!("{}.sha256", file_name(primary)), parts.first())];
-        if let Some(joined) = &joined {
-            candidates.push((format!("{joined}.sha256"), Some(joined)));
+        let mut candidates = Vec::new();
+        for ext in ["sha256", "sha512"] {
+            candidates.push((format!("{}.{ext}", file_name(primary)), parts.first()));
+            if let Some(joined) = &joined {
+                candidates.push((format!("{joined}.{ext}"), Some(joined)));
+            }
         }
-        for name in [
-            "SHA256SUMS",
-            "sha256sums.txt",
-            "SHA256SUMS.txt",
-            "sha256sums",
-        ] {
-            candidates.push((name.to_string(), None));
+        for bits in ["256", "512"] {
+            for name in ["SHA{}SUMS", "sha{}sums.txt", "SHA{}SUMS.txt", "sha{}sums"] {
+                candidates.push((name.replace("{}", bits), None));
+            }
         }
 
         for (name, bare) in candidates {
@@ -265,7 +386,7 @@ impl ChecksumFile {
     }
 
     /// The hash the file has for the whole archive, if it has one.
-    pub fn whole(&self) -> Option<&Sha256Sum> {
+    pub fn whole(&self) -> Option<&Checksum> {
         self.whole.as_ref()
     }
 
@@ -287,19 +408,19 @@ impl ChecksumFile {
     }
 }
 
-/// The lines `sha256sum` writes: the hash, a space, then a space (text) or a
-/// `*` (binary) and the name. Lines of anything else are passed over, and so
-/// are names in another folder. `bare` is the name a hash alone on its line
-/// is given.
-fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Sha256Sum)> {
+/// The lines `sha256sum` and `sha512sum` write: the hash, a space, then a
+/// space (text) or a `*` (binary) and the name. Lines of anything else are
+/// passed over, and so are names in another folder. `bare` is the name a
+/// hash alone on its line is given.
+fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
     let mut sums = Vec::new();
     for line in content.lines() {
         // Notepad and PowerShell start a file with a byte order mark.
         let line = line.trim_start_matches('\u{feff}').trim_end();
-        let Some((hex, rest)) = line.split_at_checked(64) else {
-            continue;
-        };
-        let Ok(sum) = hex.parse::<Sha256Sum>() else {
+        // Hex digits are ASCII, so this is a character boundary.
+        let digits = line.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let (hex, rest) = line.split_at(digits);
+        let Some(sum) = Checksum::from_hex(hex) else {
             continue;
         };
         if rest.is_empty() {
@@ -430,11 +551,18 @@ mod tests {
             names(Some("game.zip")),
             ["text.zip", "binary.zip", "one space.zip", "game.zip"]
         );
-        assert_eq!(parse(&content, None)[1].1, b.parse().unwrap());
+        assert_eq!(
+            parse(&content, None)[1].1,
+            Checksum::Sha256(b.parse().unwrap())
+        );
     }
 
-    fn sum_of(bytes: &[u8]) -> Sha256Sum {
-        Sha256Sum(Sha256::digest(bytes).into())
+    fn sum_of(bytes: &[u8]) -> Checksum {
+        Checksum::Sha256(Sha256Sum(Sha256::digest(bytes).into()))
+    }
+
+    fn sha512_of(bytes: &[u8]) -> Checksum {
+        Checksum::Sha512(Sha512Sum(Sha512::digest(bytes).into()))
     }
 
     fn names(content: &str) -> Vec<String> {
@@ -528,5 +656,173 @@ mod tests {
             "a".repeat(1 << 20),
         );
         assert_eq!(names(&content), [name.as_str(), "b.zip"]);
+    }
+
+    #[test]
+    fn parses_sha512_hex_in_either_case() {
+        let lower = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
+                     47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e";
+        let a: Sha512Sum = lower.parse().unwrap();
+        let b: Sha512Sum = lower.to_uppercase().parse().unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.to_string(), lower);
+        assert_eq!(Checksum::Sha512(a), sha512_of(b""));
+        for bad in [&"a".repeat(64), &"a".repeat(127), &"a".repeat(129)] {
+            assert!(bad.parse::<Sha512Sum>().is_err(), "{bad:?}");
+        }
+    }
+
+    /// The length of the hash says which algorithm it is, in any file, and
+    /// SHA-512 lines follow the same rules as SHA-256 ones.
+    #[test]
+    fn reads_the_lines_sha512sum_writes() {
+        let (a, b) = ("a".repeat(128), "B".repeat(128));
+        let short = "c".repeat(64);
+        let content = format!(
+            "\u{feff}{a}  text.zip\r\n{b} *binary.zip\r\n{a}  My Game  v2.zip\n\
+             {a}\t*tab.zip\n{short}  short.zip\n{a}  sub/elsewhere.zip\n\
+             {}  odd.zip\n{}  long.zip\n{a}\r\n",
+            "a".repeat(96),
+            "a".repeat(129),
+        );
+        let sums = parse(&content, Some("bare.zip"));
+        let names: Vec<&str> = sums.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "text.zip",
+                "binary.zip",
+                "My Game  v2.zip",
+                "tab.zip",
+                "short.zip",
+                "bare.zip"
+            ]
+        );
+        let kinds: Vec<&str> = sums.iter().map(|(_, sum)| sum.algorithm()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "SHA-512", "SHA-512", "SHA-512", "SHA-512", "SHA-256", "SHA-512"
+            ]
+        );
+        assert_eq!(sums[1].1, Checksum::Sha512(b.parse().unwrap()));
+    }
+
+    #[test]
+    fn a_sha512_sidecar_matches_and_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("game.zip");
+        fs::write(&archive, b"archive").unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        let sidecar = dir.path().join("game.zip.sha512");
+
+        fs::write(&sidecar, format!("{}  game.zip\n", sha512_of(b"archive"))).unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        assert_eq!(file.path(), sidecar);
+        assert_eq!(file.whole(), Some(&sha512_of(b"archive")));
+        file.check(&storage, &|| false).unwrap();
+
+        // The hash alone, as some download pages give it.
+        fs::write(&sidecar, format!("{}\n", sha512_of(b"other"))).unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        let error = file.check(&storage, &|| false).unwrap_err().to_string();
+        assert!(
+            error.contains("the archive's SHA-512 does not match"),
+            "{error}"
+        );
+        assert!(error.contains("as game.zip.sha512 lists it"), "{error}");
+        assert!(
+            error.contains(&sha512_of(b"archive").to_string()),
+            "{error}"
+        );
+    }
+
+    /// `<archive>.sha256` comes first, then `.sha512`, then the lists, and a
+    /// file that does not name the archive is passed over.
+    #[test]
+    fn sha512_files_are_found_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("game.zip");
+        fs::write(&archive, b"archive").unwrap();
+        let storage = Storage::open(&archive, false).unwrap();
+        let line = format!("{}  game.zip\n", sha512_of(b"archive"));
+
+        // Only names that differ in more than case, for macOS and Windows.
+        for name in ["SHA512SUMS", "sha512sums.txt"] {
+            let path = dir.path().join(name);
+            fs::write(&path, &line).unwrap();
+            let found = ChecksumFile::find(&storage).unwrap();
+            assert_eq!(found.path(), path);
+            found.check(&storage, &|| false).unwrap();
+            fs::remove_file(&path).unwrap();
+        }
+
+        fs::write(
+            dir.path().join("SHA256SUMS"),
+            format!("{}  else.zip\n", sum_of(b"x")),
+        )
+        .unwrap();
+        fs::write(dir.path().join("SHA512SUMS"), &line).unwrap();
+        assert!(
+            ChecksumFile::find(&storage)
+                .unwrap()
+                .path()
+                .ends_with("SHA512SUMS")
+        );
+
+        fs::write(dir.path().join("game.zip.sha512"), &line).unwrap();
+        assert!(
+            ChecksumFile::find(&storage)
+                .unwrap()
+                .path()
+                .ends_with("game.zip.sha512")
+        );
+
+        fs::write(
+            dir.path().join("game.zip.sha256"),
+            format!("{}\n", sum_of(b"archive")),
+        )
+        .unwrap();
+        let found = ChecksumFile::find(&storage).unwrap();
+        assert!(found.path().ends_with("game.zip.sha256"));
+        assert_eq!(found.whole().unwrap().algorithm(), "SHA-256");
+    }
+
+    /// Volumes of a split set may each have a hash of either kind, and the
+    /// joined name its own, all checked in one read.
+    #[test]
+    fn split_sets_mix_sha256_and_sha512() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.7z.001");
+        fs::write(&first, b"first").unwrap();
+        fs::write(first.with_extension("002"), b"second").unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        let sums = dir.path().join("SHA512SUMS");
+
+        fs::write(
+            &sums,
+            format!(
+                "{}  game.7z\n{}  game.7z.001\n{}  game.7z.002\n",
+                sha512_of(b"firstsecond"),
+                sum_of(b"first"),
+                sha512_of(b"second")
+            ),
+        )
+        .unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        assert_eq!(file.volumes(), 2);
+        file.check(&storage, &|| false).unwrap();
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 11);
+
+        fs::write(&sums, format!("{}  game.7z.002\n", sha512_of(b"other"))).unwrap();
+        let error = ChecksumFile::find(&storage)
+            .unwrap()
+            .check(&storage, &|| false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("the SHA-512 of game.7z.002 does not match"),
+            "{error}"
+        );
     }
 }
