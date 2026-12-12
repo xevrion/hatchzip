@@ -930,10 +930,12 @@ fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
     let bytes = fs::read(&whole).unwrap();
     fs::remove_file(&whole).unwrap();
     // The whole tar in `.001`, so it opens as the volumes that are there,
-    // and `.003` on disk with `.002` gone.
+    // and `.007` on disk with `.002` to `.006` gone: far enough past the
+    // gap that opening the set doesn't look that far, so only the .sfv
+    // names it.
     let first = tmp.path().join("game.tar.001");
     fs::write(&first, &bytes).unwrap();
-    let later = tmp.path().join("game.tar.003");
+    let later = tmp.path().join("game.tar.007");
     let junk = bytes[bytes.len() - 4096..].to_vec();
     fs::write(&later, &junk).unwrap();
 
@@ -941,7 +943,7 @@ fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
     let crc3 = crc32fast::hash(&junk);
     fs::write(
         tmp.path().join("game.tar.sfv"),
-        format!("; Generated SFV\r\ngame.tar.001 {crc1:08X}\r\ngame.tar.003 {crc3:08X}\r\n"),
+        format!("; Generated SFV\r\ngame.tar.001 {crc1:08X}\r\ngame.tar.007 {crc3:08X}\r\n"),
     )
     .unwrap();
 
@@ -952,7 +954,7 @@ fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
         stderr.contains(
-            "game.tar.003 listed in game.tar.sfv comes after game.tar.002, which is missing"
+            "game.tar.007 listed in game.tar.sfv comes after game.tar.002, which is missing"
         ),
         "{stderr}"
     );

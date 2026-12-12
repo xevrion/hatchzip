@@ -1829,11 +1829,24 @@ fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
     loop {
         let next = numbered(&base, width, parts.len() as u64 + 1);
         if !next.exists() {
+            // A later part on disk means this one is missing from the middle
+            // of the set, not that the set ends here. Without this the
+            // archive reads as cut short, and the format's message points
+            // at its later parts or at salvage instead of the gap.
+            let resumes = (1..=GAP_LOOKAHEAD)
+                .any(|k| numbered(&base, width, parts.len() as u64 + 1 + k).exists());
+            if resumes {
+                return Err(super::MissingVolume::new(next).into());
+            }
             return Ok(parts);
         }
         parts.push(next);
     }
 }
+
+/// How many numbers past a missing part to look for a later one. A few
+/// covers a part or two lost from a set without listing the folder.
+const GAP_LOOKAHEAD: u64 = 4;
 
 /// `game.7z.001` is `("game.7z", 3, 1)`. Only names with a real extension
 /// before the number count, so a file that just happens to end in digits
