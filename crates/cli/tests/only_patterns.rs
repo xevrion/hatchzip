@@ -301,23 +301,25 @@ fn a_crashed_pattern_selection_resumes_with_the_same_entries() {
         assert!(!crashed.status.success(), "{name} should have crashed");
         let j = journal(&archive);
         assert_eq!(j["keep"], true, "{name}");
-        let recorded: Vec<&str> = j["only"]
+        // The journal holds paths as this system writes them, `\` between
+        // folders on Windows, as for a plain --only.
+        let recorded: Vec<PathBuf> = j["only"]
             .as_array()
             .unwrap_or_else(|| panic!("{name}: {j}"))
             .iter()
-            .map(|v| v.as_str().unwrap())
+            .map(|v| PathBuf::from(v.as_str().unwrap()))
             .collect();
-        assert_eq!(
-            recorded,
-            [
-                "game/config",
-                "game/data",
-                "game/empty.txt",
-                "game/naïve résumé",
-                "game/saves"
-            ],
-            "{name}"
-        );
+        let expected: Vec<PathBuf> = [
+            "game/config",
+            "game/data",
+            "game/empty.txt",
+            "game/naïve résumé",
+            "game/saves",
+        ]
+        .iter()
+        .map(|p| p.split('/').collect())
+        .collect();
+        assert_eq!(recorded, expected, "{name}");
         assert_unchanged(&before);
 
         for (other, said) in [
