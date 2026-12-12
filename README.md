@@ -77,7 +77,7 @@ The app is in English, Arabic, Spanish, Hindi, Russian, Simplified Chinese, Swed
 | Extraction | **Verify archive before extracting** | Off |
 | Extraction | **Reserved space**: free space left untouched on the destination drive, in GB | 2 GB |
 | Extraction | **Default destination**: next to the archive, or always inside a chosen folder, each archive in a folder named after it. **Extract here** in the right-click menu still extracts next to the archive. A chosen folder that no longer exists, or is on a drive that is not connected, is not used: the archive is extracted next to itself | Next to the archive |
-| Extraction | **When a file already exists**: ask, replace (as `--replace`), or skip (as `--skip-existing`) | Ask |
+| Extraction | **When a file already exists**: ask, replace (as `--replace`), skip (as `--skip-existing`), or keep both (as `--keep-both`) | Ask |
 | Integration | **Show in the Explorer context menu** on Windows, **Show in the Finder context menu** on macOS, **Show in the file manager's context menu** on Linux: the right-click menu entries. macOS adds its Quick Actions turned off, so tick them once under **Quick Actions**, **Customize…** in Finder | As installed |
 | Advanced | The settings file's location, and **Reset all settings** | |
 

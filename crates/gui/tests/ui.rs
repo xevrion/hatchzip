@@ -663,6 +663,69 @@ fn keep_setting_flow() {
     ui.hide().unwrap();
 }
 
+/// "Keep both" picked in Settings answers for every file already there
+/// without asking: the person's file stays at its path and the archive's
+/// copy lands beside it with a number, as the prompt's Keep both does.
+fn keep_both_setting_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let drops = Drops::default();
+    let file = dir.path().join("config/settings.json");
+    let ui = main_window::build(None, &drops, Settings::default(), Some(file.clone())).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    settings.window().set_size(LogicalSize::new(720.0, 520.0));
+    settings.set_section(1);
+    settings.set_existing_index(3);
+    settings.invoke_choose_existing(3);
+    wait_until("Keep both to be saved", move || {
+        std::fs::read_to_string(&file).is_ok_and(|s| s.contains(r#""existing_files": "keep_both""#))
+    });
+    shot(settings.window(), "settings-keep-both-en");
+    // Arabic, right to left, from the Language list as a person would.
+    settings.set_section(0);
+    settings.set_language_index(2);
+    settings.invoke_choose_language(2);
+    settings.set_section(1);
+    assert_eq!(settings.get_existing_index(), 3);
+    shot(settings.window(), "settings-keep-both-ar");
+    settings.set_section(0);
+    settings.set_language_index(1);
+    settings.invoke_choose_language(1);
+    settings.hide().unwrap();
+
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    let out = PathBuf::from(ui.get_output().as_str());
+    let readme = out.join("Northwind/README.txt");
+    std::fs::create_dir_all(readme.parent().unwrap()).unwrap();
+    std::fs::write(&readme, "mine").unwrap();
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert!(!ui.get_replace_shown(), "Keep both never asks");
+    assert_eq!(std::fs::read(&readme).unwrap(), b"mine");
+    assert_eq!(
+        std::fs::read(out.join("Northwind/README (2).txt")).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    assert_eq!(
+        std::fs::read(out.join("Northwind/bin/northwind")).unwrap(),
+        vec![7u8; 300_000]
+    );
+    assert!(!archive.exists());
+    assert!(!hatchzip_core::replace::folder(&out).exists());
+    ui.hide().unwrap();
+}
+
 /// Unticking "Remove the archive during extraction" plans for every file,
 /// remembers the choice, and extracts without touching the archive.
 fn keep_flow(scheme: ColorScheme, tag: &str) {
@@ -2801,6 +2864,7 @@ fn windows_end_to_end() {
     close_flow();
     here_flow();
     keep_setting_flow();
+    keep_both_setting_flow();
     nested_flow();
     nested_task_window_flow();
     support_line_flow();

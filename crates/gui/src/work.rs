@@ -642,6 +642,10 @@ fn extract(
                         keep: found.clone(),
                         both: Vec::new(),
                     }),
+                    Existing::KeepBoth => Some(hatchzip_core::replace::Choices {
+                        keep: Vec::new(),
+                        both: found.clone(),
+                    }),
                 }
             };
             kept = choices
@@ -2010,11 +2014,12 @@ mod tests {
         assert!(!hatchzip_core::replace::folder(dir.path()).exists());
     }
 
-    /// "When a file already exists" set to Replace or Skip answers for every
-    /// file without asking, as `--replace` and `--skip-existing` do.
+    /// "When a file already exists" set to Replace, Skip or Keep both answers
+    /// for every file without asking, as `--replace`, `--skip-existing` and
+    /// `--keep-both` do.
     #[test]
     fn existing_files_are_replaced_or_kept_without_asking_when_set() {
-        for existing in [Existing::Replace, Existing::Skip] {
+        for existing in [Existing::Replace, Existing::Skip, Existing::KeepBoth] {
             let dir = tempfile::tempdir().unwrap();
             let archive = make_zip(dir.path(), None);
             let out = dir.path().join("out");
@@ -2030,8 +2035,18 @@ mod tests {
             assert_eq!(updates, ["checking", "planned", "working", "extracted"]);
             let kept = std::fs::read(out.join("data/file3.bin")).unwrap();
             match existing {
-                Existing::Skip => assert_eq!(kept, b"old"),
+                Existing::Skip | Existing::KeepBoth => assert_eq!(kept, b"old"),
                 _ => assert_eq!(kept, vec![3u8; 10_300]),
+            }
+            assert_eq!(
+                out.join("data/file3 (2).bin").exists(),
+                existing == Existing::KeepBoth
+            );
+            if existing == Existing::KeepBoth {
+                assert_eq!(
+                    std::fs::read(out.join("data/file3 (2).bin")).unwrap(),
+                    vec![3u8; 10_300]
+                );
             }
             assert!(out.join("data/file19.bin").exists());
             assert!(!hatchzip_core::replace::folder(&out).exists());

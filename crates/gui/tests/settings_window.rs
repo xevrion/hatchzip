@@ -241,6 +241,7 @@ fn every_setting_applies_at_once_and_is_saved() {
     });
 
     for (index, choice) in [
+        (3, Existing::KeepBoth),
         (2, Existing::Skip),
         (1, Existing::Replace),
         (0, Existing::Ask),

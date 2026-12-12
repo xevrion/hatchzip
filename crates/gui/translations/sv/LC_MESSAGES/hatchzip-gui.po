@@ -557,6 +557,9 @@ msgstr "Befintliga filer ersätts. De gamla kopiorna sparas tills uppackningen �
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "De befintliga filerna behålls. Motsvarande filer i arkivet sparas inte."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "De befintliga filerna behålls. Arkivets kopior sparas bredvid dem, med ett nummer efter namnet."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "För varje fil som redan finns i målmappen får du välja om du vill ersätta den, hoppa över den eller behålla båda."
 
