@@ -104,4 +104,19 @@ class StringsTest {
         }
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
     }
+
+    /**
+     * Since the output folder can be chosen and in place covers any folder
+     * of the phone's storage, texts about where files are left don't say
+     * Download.
+     */
+    @Test
+    fun whereFilesAreLeftIsNotAssumedToBeDownload() {
+        val keys = listOf("forget_text", "run_emptied_left", "home_finished_while_closed")
+        val problems = (pluralForms.keys.map { "values-$it" } + "values").flatMap { dir ->
+            val texts = read(dir)
+            keys.filter { (texts[it] as? Entry.Text)?.value?.contains("Download") != false }.map { "$dir: $it" }
+        }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
 }

@@ -194,7 +194,7 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             }
             val (firstName, firstUri) = parts.first()
             if (fds.first() < 0 || firstUri == null) {
-                throw OpenFailed(R.string.open_failed, IllegalStateException("$firstName is missing."))
+                throw OpenFailed(R.string.error_missing_part, args = listOf(firstName))
             }
             val later = parts.drop(1).zip(fds.drop(1)) { (name, uri), fd -> SetPart(fd, uri ?: "", name) }
             return PickedArchive(

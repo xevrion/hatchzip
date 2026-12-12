@@ -24,13 +24,13 @@
     <string name="home_unreadable_dropped">HatchZip ya no puede leer %1$s, así que se ha descartado su progreso; la carpeta extraída se queda en %2$s</string>
     <string name="home_unreachable_kept">HatchZip no puede acceder a %1$s. Si está en una tarjeta SD o una unidad USB, vuelve a conectarla e inténtalo de nuevo. La extracción se conserva.</string>
     <string name="home_closed_before_start">HatchZip se cerró antes de que empezara la extracción de %1$s. No se ha cambiado nada.</string>
-    <string name="home_finished_while_closed">%1$s terminó antes de que HatchZip se cerrara. Si todavía hay un %1$s vacío en Download, bórralo tú.</string>
+    <string name="home_finished_while_closed">%1$s terminó antes de que HatchZip se cerrara. Si todavía hay un %1$s vacío en su carpeta, bórralo tú.</string>
     <string name="home_try_again_kept">Vuelve a intentarlo; la extracción se conserva.</string>
     <string name="run_emptied_not_deleted">%1$s está vacío ahora, pero no se ha podido borrar. Bórralo tú.</string>
-    <string name="run_emptied_left">El %1$s vaciado se ha quedado en Download. Bórralo tú.</string>
+    <string name="run_emptied_left">El %1$s vaciado se ha quedado donde estaba. Bórralo tú.</string>
     <string name="run_archive_left">%1$s se ha extraído, pero todavía contiene bytes que HatchZip no puede distinguir de otro fichero, así que se ha dejado. Bórralo tú.</string>
     <string name="forget_title">No se puede restaurar %1$s</string>
-    <string name="forget_text">Se estaba extrayendo en su sitio, así que parte de él ya no está, y no se encuentra tal como quedó. Olvidar la extracción no se puede deshacer: lo que queda del archivo ya no se podrá recuperar. Los ficheros ya extraídos se quedan en Download/HatchZip. Si has movido el archivo, vuelve a ponerlo en su sitio y restáuralo.</string>
+    <string name="forget_text">Se estaba extrayendo en su sitio, así que parte de él ya no está, y no se encuentra tal como quedó. Olvidar la extracción no se puede deshacer: lo que queda del archivo ya no se podrá recuperar. Los ficheros ya extraídos se quedan donde están. Si has movido el archivo, vuelve a ponerlo en su sitio y restáuralo.</string>
     <string name="action_forget">Olvidar</string>
     <string name="action_keep">Conservar</string>
     <string name="run_part_not_deleted">Un volumen de %1$s está vacío ahora, pero no se ha podido borrar. Bórralo tú.</string>
