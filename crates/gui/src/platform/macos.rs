@@ -399,6 +399,25 @@ fn start_drag(window: &slint::winit_030::winit::window::Window, drag: &Drag) -> 
     true
 }
 
+/// "45%" on the Dock icon while a run works, nothing otherwise. The Dock
+/// tile belongs to the app, not the window, and the app runs one task at a
+/// time.
+pub fn show_progress(_window: &slint::Window, shown: crate::progress::Indicator) {
+    use crate::progress::Indicator;
+
+    // Off the main thread there is no app to badge, as in the tests.
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let label = match shown {
+        Indicator::Normal(p) | Indicator::Paused(p) => Some(NSString::from_str(&format!("{p}%"))),
+        Indicator::None | Indicator::Busy => None,
+    };
+    NSApplication::sharedApplication(mtm)
+        .dockTile()
+        .setBadgeLabel(label.as_deref());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

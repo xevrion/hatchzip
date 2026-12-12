@@ -471,6 +471,84 @@ fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
     Ok(block)
 }
 
+thread_local! {
+    // Created on first use and kept: the taskbar is asked again on every
+    // percent, and the window and the COM apartment last as long as the app.
+    static TASKBAR: RefCell<Option<windows::Win32::UI::Shell::ITaskbarList3>> =
+        const { RefCell::new(None) };
+}
+
+/// The run's percent on the taskbar button: green while it works, yellow
+/// while it pauses or waits for space, a moving bar while it checks, and
+/// nothing once it stops.
+pub fn show_progress(window: &slint::Window, shown: crate::progress::Indicator) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let hwnd = window.with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    });
+    let Some(Some(hwnd)) = hwnd else {
+        return;
+    };
+    TASKBAR.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.is_none() {
+            *t = taskbar();
+        }
+        if let Some(taskbar) = t.as_ref() {
+            // Failing here only leaves the button as it was.
+            let _ = set_progress(taskbar, hwnd, shown);
+        }
+    });
+}
+
+fn taskbar() -> Option<windows::Win32::UI::Shell::ITaskbarList3> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+
+    // SAFETY: plain COM calls on the UI thread. winit has usually set up the
+    // apartment already, which makes this a counted no-op; it is never
+    // undone, as the taskbar object is kept for the life of the app.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let taskbar: ITaskbarList3 =
+            CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok()?;
+        taskbar.HrInit().ok()?;
+        Some(taskbar)
+    }
+}
+
+fn set_progress(
+    taskbar: &windows::Win32::UI::Shell::ITaskbarList3,
+    hwnd: HWND,
+    shown: crate::progress::Indicator,
+) -> windows_core::Result<()> {
+    use crate::progress::Indicator;
+    use windows::Win32::UI::Shell::{
+        TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    };
+
+    // SAFETY: `hwnd` is this app's live window, read from winit just now.
+    unsafe {
+        match shown {
+            Indicator::None => taskbar.SetProgressState(hwnd, TBPF_NOPROGRESS),
+            Indicator::Busy => taskbar.SetProgressState(hwnd, TBPF_INDETERMINATE),
+            Indicator::Normal(p) => {
+                taskbar.SetProgressState(hwnd, TBPF_NORMAL)?;
+                taskbar.SetProgressValue(hwnd, u64::from(p), 100)
+            }
+            Indicator::Paused(p) => {
+                taskbar.SetProgressState(hwnd, TBPF_PAUSED)?;
+                taskbar.SetProgressValue(hwnd, u64::from(p), 100)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
