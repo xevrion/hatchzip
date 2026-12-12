@@ -1,0 +1,27 @@
+Extract large archives on your phone without needing room for the archive and its files at the same time.
+
+Extracting an archive normally needs free space for the archive and for everything in it, both at once. HatchZip extracts in place: it works through the archive from the end and cuts each finished part off the archive file as it goes, so the space the archive gives back is reused for the next files. When it finishes, only the extracted files are left, and you never needed room for two copies.
+
+How it works
+- Pick an archive with Android's own file picker.
+- HatchZip checks the free space and tells you whether the files will fit before it changes anything.
+- Tap Extract. The files go into Download/HatchZip, in a folder named after the archive.
+- Pause at any time. If Android closes the app or the phone restarts, open HatchZip again and choose Continue to pick up where it stopped, or Restore to turn the half-extracted archive back into a normal archive holding the files that are still in it.
+
+Formats
+- ZIP, 7z and tar, including .tar.gz, .tar.bz2, .tar.xz and .tar.zst.
+
+Not in this version
+- RAR, split archives and password-protected archives.
+- Extracting to a folder other than Download/HatchZip, or to an SD card.
+- Opening an archive from another app through Open with or Share.
+- Extracting several archives at once.
+- Languages other than English.
+
+Permissions and privacy
+- No storage permission and no All files access. HatchZip opens only the archive you pick, through Android's file picker, and writes only to Download/HatchZip.
+- No internet permission. The app cannot connect to any network, so nothing you extract leaves your phone.
+- No ads, no accounts, no analytics.
+- It asks to show a notification, so you can see progress and pause while the screen is off.
+
+HatchZip is open source (MIT or Apache-2.0): github.com/xevrion/hatchzip. The desktop app for Windows, macOS and Linux is at hatchzip.dev.
