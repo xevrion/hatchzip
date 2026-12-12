@@ -120,36 +120,10 @@ component EntryList inherits VerticalLayout {
         if y + root.row-height > list.visible-height { list.content-y -= y + root.row-height - list.visible-height; }
     }
 
-    HorizontalLayout {
-        padding-left: Theme.gutter;
-        padding-right: Theme.gutter;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        filter-box := LineEdit {
-            text <=> root.filter-text;
-            placeholder-text: @tr("Filter by name");
-            // Named for a screen reader and Tab, as the other fields are.
-            accessible-label: @tr("Filter by name");
-            horizontal-alignment: Theme.text-lead;
-            edited => { root.filtered(); }
-            key-pressed(event) => {
-                // Escape empties the box, then a second one goes back to
-                // the rows, as Down does.
-                if event.text == Key.Escape && self.text != "" {
-                    self.text = "";
-                    root.filtered();
-                    return accept;
-                }
-                if event.text == Key.Escape || event.text == Key.DownArrow {
-                    scope.focus();
-                    return accept;
-                }
-                reject
-            }
-        }
-    }
+    // The filter sits in the column header, between its labels, so it
+    // costs the list almost no height in a small window.
     Rectangle {
-        height: 30px;
+        height: 40px;
         background: Theme.panel;
         FlexboxLayout {
             flex-direction: Theme.flow;
@@ -157,14 +131,38 @@ component EntryList inherits VerticalLayout {
             alignment: stretch;
             padding-left: Theme.gutter;
             padding-right: Theme.gutter;
-            spacing: 8px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 12px;
             Text {
                 text: @tr("Name");
                 color: Theme.muted;
                 font-size: Theme.small-size;
                 vertical-alignment: center;
                 horizontal-alignment: Theme.text-lead;
+            }
+            filter-box := LineEdit {
+                text <=> root.filter-text;
+                placeholder-text: @tr("Filter by name");
+                // Named for a screen reader and Tab, as the other fields are.
+                accessible-label: @tr("Filter by name");
+                horizontal-alignment: Theme.text-lead;
                 horizontal-stretch: 1;
+                edited => { root.filtered(); }
+                key-pressed(event) => {
+                    // Escape empties the box, then a second one goes back to
+                    // the rows, as Down does.
+                    if event.text == Key.Escape && self.text != "" {
+                        self.text = "";
+                        root.filtered();
+                        return accept;
+                    }
+                    if event.text == Key.Escape || event.text == Key.DownArrow {
+                        scope.focus();
+                        return accept;
+                    }
+                    reject
+                }
             }
             Text {
                 text: @tr("Size");
