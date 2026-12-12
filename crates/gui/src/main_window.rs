@@ -451,9 +451,13 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if error.is::<drag::NoSpace>() {
+        let text = if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            // TODO(#458): say where the temporary copy goes and point to
+            // Extract selected… once the catalogs can take a new message;
+            // until then that part reaches only the log.
+            eprintln!("dragging entries out: {error:#}");
             ui.global::<Messages>()
-                .invoke_task_heading(Phase::NoSpace, false, false, "".into())
+                .invoke_task_no_space(human(space.short()).into())
                 .to_string()
         } else {
             sentence(&format!("{error:#}"))
