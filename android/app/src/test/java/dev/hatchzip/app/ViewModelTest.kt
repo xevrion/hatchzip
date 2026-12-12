@@ -718,6 +718,33 @@ class ViewModelTest {
     }
 
     @Test
+    fun nothingStartsWhileARunIsGoing() = runTest(dispatcher) {
+        val grants = TestGrants("content://docs/photos.zip")
+        val runs = RunController(engine, grants, dispatcher, backgroundScope)
+        var started = 0
+        val shown = mutableListOf<StartedRun>()
+        assertTrue(runs.startIfIdle(shown::add) { started++ })
+        assertEquals(1, started)
+
+        val run = started(picked(3, "photos.zip", 100 * MB), grants)
+        runs.adopt(run)
+        runCurrent()
+        // Pick, Continue, a share and Extract show the going run instead.
+        assertFalse(runs.startIfIdle(shown::add) { started++ })
+        assertEquals(1, started)
+        assertEquals(listOf(run), shown)
+
+        // A pausing run still holds the service until it stops.
+        runs.pause()
+        assertFalse(runs.startIfIdle(shown::add) { started++ })
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertNull(runs.going)
+        assertTrue(runs.startIfIdle(shown::add) { started++ })
+        assertEquals(2, started)
+    }
+
+    @Test
     fun aPickedPartOfASplitSetAsksForItsFolder() = runTest(dispatcher) {
         for (name in listOf("game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02")) {
             assertTrue(name, isSplitSetPart(name))
