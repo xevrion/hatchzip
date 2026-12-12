@@ -321,12 +321,9 @@ fn read_entries(
                 })?;
             // A pax record whose lengths don't add up is a broken tar; left to
             // `describe`, it would read as some other failure.
-            if let Some(records) = e
-                .pax_extensions()
-                .map_err(|err| Damaged(anyhow!("reading the tar headers: {err}")))?
-            {
+            if let Some(records) = e.pax_extensions().map_err(broken_header)? {
                 for r in records {
-                    r.map_err(|err| Damaged(anyhow!("reading the tar headers: {err}")))?;
+                    r.map_err(broken_header)?;
                 }
             }
             first = false;
@@ -421,12 +418,17 @@ fn header_error(e: anyhow::Error, headers: &[u8], first: bool) -> anyhow::Error 
         return Damaged(e).into();
     }
     if !valid_header(&headers[headers.len().saturating_sub(512)..]) {
-        return Damaged(anyhow!(
-            "reading the tar headers: a header's checksum does not add up"
-        ))
-        .into();
+        return broken_header("a header's checksum does not add up");
     }
     e
+}
+
+/// A header record that does not add up, with what to do about it.
+fn broken_header(err: impl std::fmt::Display) -> anyhow::Error {
+    Damaged(anyhow!(
+        "reading the tar headers: {err}. The tar is damaged; download or create it again"
+    ))
+    .into()
 }
 
 /// Whether `held` starts with a tar header block whose checksum adds up,

@@ -965,7 +965,7 @@ def make_tar_packed(src: Path, archive: Path, mode: str) -> str:
 
 
 def oversized_record_stream(kind: bytes, size: int):
-    """A tar whose first record (`L`, `K` or `x`) claims `size` bytes of data,
+    """A tar whose first record (`L`, `K`, `x` or `g`) claims `size` bytes of data,
     then a file f.txt, yielded in 1 MiB pieces so it is never on disk."""
     info = tarfile.TarInfo("././@LongLink")
     info.type = kind
