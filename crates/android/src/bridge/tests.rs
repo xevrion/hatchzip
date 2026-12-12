@@ -634,7 +634,7 @@ fn a_finished_run_the_app_never_forgot_is_listed_after_a_restart() {
     let restarted = Bridge::new(s.bridge.state_dir.clone());
     let listed = restarted.list_runs();
     assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(listed[0].finished);
+    assert!(listed[0].finished && listed[0].started);
     assert!(listed[0].in_place);
     assert_eq!(listed[0].document_uri, URI);
     let other = s.parent.join("someplace else");
@@ -806,14 +806,51 @@ fn a_record_without_a_journal_is_a_finished_run() {
             name: "old.zip".into(),
             output: s.parent.join("old"),
             keep: false,
+            started: false,
         },
     )
     .unwrap();
     let listed = s.bridge.list_runs();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert!(listed[0].finished && listed[0].in_place);
+    // Killed before the journal: the app says nothing was changed, not
+    // that the run finished.
+    assert!(!listed[0].started);
     let chosen = s.parent.join("new");
     assert_eq!(s.bridge.output_for(&key, &chosen), chosen);
     s.bridge.finish(&key).unwrap();
     assert!(!dir.exists());
+}
+
+/// A record from before `started` existed is of a run that began.
+#[test]
+fn an_old_record_is_of_a_run_that_began() {
+    let record: Record =
+        serde_json::from_str(r#"{"uri":"u","name":"a.zip","output":"/o","keep":false}"#).unwrap();
+    assert!(record.started);
+}
+
+/// A run that failed after the core dropped its journal is listed as
+/// finished, and finish ends it instead of refusing a run it listed so.
+#[test]
+fn a_failed_run_without_its_journal_can_be_finished() {
+    let (s, _) = setup(5);
+    let out = s.parent.join("failed");
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "failed.zip", true)
+        .unwrap();
+    let run = s.bridge.start(opened.handle, &out).unwrap();
+    assert_eq!(wait(&s.bridge, &run).state, RunState::Finished);
+    *lock(&s.bridge.slot(&run).unwrap().end) = (
+        RunState::Failed,
+        Some(BridgeError::new(ErrorKind::Io, "failed at the end")),
+        Ended::default(),
+    );
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].finished && listed[0].started);
+    s.bridge.finish(&run).unwrap();
+    assert!(s.bridge.list_runs().is_empty());
+    s.bridge.release(opened.handle);
 }

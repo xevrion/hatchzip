@@ -205,7 +205,11 @@ class HomeViewModel(
     private fun settleFinished(run: UnfinishedRun): Boolean {
         if (engine.finish(run.run) is EngineResult.Err) return false
         grants.release(run.documentUri)
-        if (run.inPlace) {
+        if (!run.started) {
+            _state.update {
+                it.copy(message = "HatchZip was closed before extracting ${run.displayName} began. Nothing was changed.")
+            }
+        } else if (run.inPlace) {
             _state.update {
                 it.copy(
                     message = "${run.displayName} finished before HatchZip was closed. If an empty " +
@@ -222,7 +226,7 @@ class HomeViewModel(
         /** The document is gone and the run cut its archive: ask before dropping it. */
         data object Gone : RestoreAttempt
 
-        /** The document could not be opened for another reason; the run is kept. */
+        /** The document could not be opened or read for another reason; the run is kept. */
         data class Failed(val message: String) : RestoreAttempt
 
         /** Opened, but the engine can't restore what it is: offered to drop. */
@@ -246,7 +250,14 @@ class HomeViewModel(
         }
         val handle = when (val opened = engine.open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)) {
             is EngineResult.Ok -> opened.value.handle
-            is EngineResult.Err -> return RestoreAttempt.Unrestorable(opened.error.message)
+            // Only a document that is not a file this app may change stays
+            // that way; reading it can fail for a moment (Io), and a cut
+            // archive is not offered to drop for that.
+            is EngineResult.Err -> return if (opened.error.kind == ErrorKind.NotInPlace) {
+                RestoreAttempt.Unrestorable(opened.error.message)
+            } else {
+                RestoreAttempt.Failed("${opened.error.message}. Try again; the extraction is kept.")
+            }
         }
         try {
             val result = engine.restore(run.run)

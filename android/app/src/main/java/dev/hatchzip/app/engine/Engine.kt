@@ -158,6 +158,8 @@ data class UnfinishedRun(
      * restore.
      */
     val finished: Boolean = false,
+    /** False for a [finished] run that never began: the app was stopped before anything was changed. */
+    val started: Boolean = true,
     /** The run was to cut its archive, so it can't be given up without asking, and a finished one may have left an empty document. */
     val inPlace: Boolean = false,
 )

@@ -144,6 +144,9 @@ pub struct Unfinished {
     /// forgot it: its record is there and its journal is not. All that is
     /// left is [`Bridge::finish`].
     pub finished: bool,
+    /// False for a finished run that never began: the app was killed
+    /// between writing its record and its journal, so nothing was changed.
+    pub started: bool,
     /// The run was to cut its archive, so a finished one may have left the
     /// emptied document behind. After a restart nothing ties a document to
     /// the run closely enough to delete it, so the app tells the person.
@@ -182,6 +185,15 @@ struct Record {
     name: String,
     output: PathBuf,
     keep: bool,
+    /// Set once the journal is written, before the engine runs, and only
+    /// read when the journal is gone: false then means the run never began.
+    /// Records written before this field were all of runs that began.
+    #[serde(default = "began")]
+    started: bool,
+}
+
+fn began() -> bool {
+    true
 }
 
 struct Archive {
@@ -504,11 +516,12 @@ impl Bridge {
                 archive.vouch(&job);
                 let keep = !archive.in_place(self.in_place, &job);
                 fits(core(session::plan(&job, &out, false, 0, keep))?)?;
-                let record = Record {
+                let mut record = Record {
                     uri: archive.uri.clone(),
                     name: archive.name.clone(),
                     output: out.clone(),
                     keep,
+                    started: false,
                 };
                 write_record(&self.run_dir(&key), &record)
                     .map_err(|e| BridgeError::from_core(&e))?;
@@ -520,10 +533,24 @@ impl Bridge {
                         return Err(BridgeError::from_core(&e));
                     }
                 };
+                // Killed before this, the journal says the run is there to
+                // continue, and the Resume branch marks it.
+                record.started = true;
+                write_record(&self.run_dir(&key), &record)
+                    .map_err(|e| BridgeError::from_core(&e))?;
                 (job, journal)
             }
             State::Resume(job, journal) => {
                 archive.vouch(&job);
+                // A kill between the journal and the record's mark above
+                // leaves a run that can finish with its record unmarked.
+                if let Ok(mut record) = read_record(&self.run_dir(&key))
+                    && !record.started
+                {
+                    record.started = true;
+                    write_record(&self.run_dir(&key), &record)
+                        .map_err(|e| BridgeError::from_core(&e))?;
+                }
                 fits(core(session::plan(
                     &job,
                     &journal.output,
@@ -591,18 +618,19 @@ impl Bridge {
     /// the app was killed ([`Unfinished::finished`]).
     pub fn finish(&self, run: &str) -> BridgeResult<()> {
         let _changing = lock(&self.changing);
-        match self.slot(run) {
-            Some(slot) if slot.state() != RunState::Finished => {
+        match self.slot(run).map(|s| s.state()) {
+            Some(RunState::Finished) => {}
+            Some(RunState::Running) => {
                 return Err(BridgeError::new(
                     ErrorKind::Internal,
                     "the run has not finished",
                 ));
             }
-            Some(_) => {}
-            None => {
-                let ended = read_record(&self.run_dir(run))
-                    .is_ok_and(|r| !self.paths(run, &r.name).journal.exists());
-                if !ended {
+            // Ended in this process (failed after the core dropped its
+            // journal) or in an earlier one: what decides is the journal,
+            // as in list_runs.
+            _ => {
+                if !self.ended(run) {
                     return Err(BridgeError::new(
                         ErrorKind::Internal,
                         format!("no run {run} has finished"),
@@ -634,6 +662,8 @@ impl Bridge {
                 }
                 let record = read_record(&self.run_dir(&key)).ok()?;
                 let paths = self.paths(&key, &record.name);
+                // A run with no journal is one finish can end, a failed
+                // one of this process included.
                 if !paths.journal.exists() {
                     return Some(Unfinished {
                         run: key,
@@ -643,6 +673,7 @@ impl Bridge {
                         bytes_done: 0,
                         bytes_total: 0,
                         finished: true,
+                        started: record.started,
                         in_place: !record.keep,
                     });
                 }
@@ -656,6 +687,7 @@ impl Bridge {
                     bytes_done: total.saturating_sub(journal.committed_len),
                     bytes_total: total,
                     finished: false,
+                    started: true,
                     in_place: !journal.keep,
                 })
             })
@@ -770,6 +802,12 @@ impl Bridge {
 
     fn paths(&self, key: &str, name: &str) -> Paths {
         Paths::held(Path::new(name), &self.run_dir(key))
+    }
+
+    /// Whether `run` is recorded with no journal: it finished, or never
+    /// began, and only [`Bridge::finish`] is left.
+    fn ended(&self, run: &str) -> bool {
+        read_record(&self.run_dir(run)).is_ok_and(|r| !self.paths(run, &r.name).journal.exists())
     }
 
     /// The folder a recorded run writes to, which it keeps, or `chosen`.
