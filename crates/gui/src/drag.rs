@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use hatchzip_core::archive::{Kind, storage::Reads};
+use hatchzip_core::archive::{Kind, names::NameEncoding, storage::Reads};
 use hatchzip_core::engine::{Outcome, Progress, Run};
 use hatchzip_core::journal::Paths;
 use hatchzip_core::session::{self, Output, State};
@@ -38,6 +38,9 @@ pub struct Source {
     pub password: Option<String>,
     /// Free space the extraction leaves alone, as for any other.
     pub keep_free: u64,
+    /// What the window read the ZIP's names as, which the dragged paths
+    /// are in; `None` detects it, as the window did.
+    pub names: Option<NameEncoding>,
 }
 
 /// One row being dragged: its path inside the archive.
@@ -177,6 +180,7 @@ fn extract_temporary(
         tail: work.join("tail"),
         folders: work.join("folders"),
         stub: None,
+        identity: None,
     };
     let reads = Arc::new(Reads::default());
     // Read-only: no lock, so the window's own handle on it stays valid,
@@ -184,36 +188,27 @@ fn extract_temporary(
     // out, so it vouches for no journal; with this run's journal kept in
     // `work`, away from the archive, none is recorded as chosen either, and
     // one left in `work` by a crash is refused rather than resumed.
-    let output = Output::Computed(output(work));
-    let state = if one_file {
-        let archive_name = primary.file_name().unwrap_or_default().to_string_lossy();
-        session::open_encrypted(
-            &primary,
-            &paths,
-            output,
-            Some(entries),
-            false,
-            source.password.clone(),
-            &reads,
-            |wrong| {
-                if stop.load(Ordering::Acquire) {
-                    return None;
-                }
-                crate::password::ask(&archive_name, wrong)
-            },
-        )?
-        .0
-    } else {
-        session::open(
-            &primary,
-            &paths,
-            output,
-            Some(entries),
-            false,
-            source.password.as_deref(),
-            &reads,
-        )?
-    };
+    // Only a preview can ask for a password. A drag uses the one the
+    // window already has, without opening a dialog during a drop.
+    let (state, _) = session::open_encrypted_noting(
+        &primary,
+        &paths,
+        Output::Computed(output(work)),
+        Some(entries),
+        false,
+        source.password.clone(),
+        source.names,
+        session::Volumes::default(),
+        &reads,
+        |wrong| {
+            if !one_file || stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let archive_name = primary.file_name().unwrap_or_default().to_string_lossy();
+            crate::password::ask(&archive_name, wrong)
+        },
+        |_, _| {},
+    )?;
     let State::Fresh(job, out) = state else {
         bail!(
             "this archive is partially extracted. Resume or restore it first. Nothing was modified"
@@ -228,8 +223,6 @@ fn extract_temporary(
         {
             bail!("the selection does not identify exactly one regular file");
         }
-    } else {
-        job.check_password()?;
     }
     let plan = session::plan(&job, &out, false, source.keep_free, true)?;
     if !plan.fits {
@@ -393,6 +386,7 @@ mod tests {
             archive: archive.to_path_buf(),
             password: None,
             keep_free: 0,
+            names: None,
         }
     }
 
@@ -444,6 +438,70 @@ mod tests {
         assert!(!recorded_in(dir.path()), "no folder is recorded as chosen");
     }
 
+    /// A stored ZIP holding one file whose name is `name` as given, without
+    /// the UTF-8 flag: `あ.txt` in CP932, which says too little to be
+    /// detected and reads as `éá.txt` in CP437.
+    fn legacy_zip(dir: &Path) -> PathBuf {
+        let (name, data) = (b"\x82\xa0.txt", b"hiragana");
+        let mut fixed = Vec::new();
+        for v in [20u16, 0, 0, 0, 0x21] {
+            fixed.extend_from_slice(&v.to_le_bytes());
+        }
+        fixed.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        fixed.extend_from_slice(&0u16.to_le_bytes());
+        let mut out = b"PK\x03\x04".to_vec();
+        out.extend_from_slice(&fixed);
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        let start = out.len() as u32;
+        let mut central = b"PK\x01\x02".to_vec();
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&fixed);
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&0x20u32.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(name);
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&start.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        let path = dir.join("legacy.zip");
+        fs::write(&path, out).unwrap();
+        path
+    }
+
+    /// The rows dragged are names as the window read them, so the drag
+    /// reads the archive's names the same way.
+    #[test]
+    fn a_drag_reads_names_in_the_encoding_picked() {
+        state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = legacy_zip(dir.path());
+        let picked = Source {
+            names: Some(NameEncoding::Cp932),
+            ..source(&archive)
+        };
+        let work = dir.path().join(format!("{PREFIX}picked"));
+        extract(&picked, &["あ.txt".into()], &work).unwrap();
+        assert_eq!(
+            fs::read(extracted(&work, Path::new("あ.txt"))).unwrap(),
+            b"hiragana"
+        );
+        // Detected, the same row is CP437, and the Japanese one is no entry.
+        let work = dir.path().join(format!("{PREFIX}detected"));
+        assert!(extract(&source(&archive), &["あ.txt".into()], &work).is_err());
+        let work = dir.path().join(format!("{PREFIX}detected-cp437"));
+        extract(&source(&archive), &["éá.txt".into()], &work).unwrap();
+        assert_eq!(
+            fs::read(extracted(&work, Path::new("éá.txt"))).unwrap(),
+            b"hiragana"
+        );
+    }
+
     #[test]
     fn a_journal_left_in_the_work_folder_is_not_resumed() {
         state_dir();
@@ -458,6 +516,7 @@ mod tests {
             tail: work.join("tail"),
             folders: work.join("folders"),
             stub: None,
+            identity: None,
         };
         let state = session::open(
             &paths.archive,

@@ -7,8 +7,10 @@ export global Messages {
     public function shell-files() -> string { return @tr("Show in the file manager's context menu"); }
     public function shell-finder() -> string { return @tr("Show in the Finder context menu"); }
     public function open-archive-title() -> string { return @tr("Open archive"); }
-    public function select-rar-volume(name: string) -> string { return @tr("Select RAR volume {}", name); }
-    public function rar-volume-needed(name: string) -> string { return @tr("RAR volume {} is still missing. Reopen the archive to try again.", name); }
+    public function select-part(name: string) -> string { return @tr("Select part {}", name); }
+    public function part-needed(name: string) -> string { return @tr("Part {} is still missing. Reopen the archive to try again.", name); }
+    public function part-wrong-file(picked: string, name: string) -> string { return @tr("The file {} is not part {}. Reopen the archive and select that part.", picked, name); }
+    public function part-not-found(name: string) -> string { return @tr("The archive does not read whole without part {}. If it has that part, reopen the archive and select it.", name); }
     public function archives-filter() -> string { return @tr("Archives"); }
     public function all-files-filter() -> string { return @tr("All files"); }
     public function destination-title() -> string { return @tr("Select destination folder"); }
@@ -39,6 +41,7 @@ export global Messages {
     public function pack-files(size: string, number: string, n: int) -> string { return @tr("{} in {} file" | "{} in {} files" % n, size, number); }
     public function pack-left(number: string, n: int) -> string { return @tr("{} file is still in the folder." | "{} files are still in the folder." % n, number); }
     public function pack-both(number: string, n: int) -> string { return @tr("{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name." | "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names." % n, number); }
+    public function names-unreadable() -> string { return @tr("The file names can't be read in that encoding, so they are still shown as before."); }
     public function drag-busy() -> string { return @tr("Entries dragged out of the archive are still being extracted. Try again when they are done."); }
     public function open-entry-failed() -> string { return @tr("Could not open a temporary copy. The archive was not changed."); }
     public pure function open-entry-preparing() -> string { return @tr("Preparing a temporary copy…"); }

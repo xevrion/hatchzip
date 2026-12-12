@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Every string the app shows. The translations in values-es, values-hi,
+  values-ru, values-sv, values-tr and values-zh-rCN take their terms from the
+  desktop catalogs (crates/gui/translations). StringsTest fails if a locale
+  misses a key or changes a placeholder.
+-->
+<resources>
+    <string name="app_name" translatable="false">HatchZip</string>
+
+    <!-- Start -->
+    <string name="home_intro">Extract an archive in place: it shrinks as the files come out, so you only need space for the files.</string>
+    <string name="home_pick">Pick an archive</string>
+    <string name="home_about">About</string>
+    <string name="home_unfinished">Unfinished</string>
+    <!-- Bytes out, bytes in all, percent. -->
+    <string name="run_out">%1$s of %2$s out (%3$s)</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_restore">Restore</string>
+
+    <!-- Check -->
+    <string name="check_title">Check</string>
+    <string name="check_nothing_changed">Nothing was changed.</string>
+    <string name="action_back">Back</string>
+    <string name="check_size">Size</string>
+    <string name="check_output">Output</string>
+    <string name="check_needed">Space needed</string>
+    <string name="check_free">Free</string>
+    <string name="check_refused_names">Android refuses these names, so nothing was changed:</string>
+    <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
+    <string name="check_kept_whole">This archive stays whole until the end.</string>
+    <string name="action_extract">Extract</string>
+    <string name="check_fits">Fits</string>
+    <string name="check_needs_more">Needs %1$s more</string>
+    <string name="check_cannot">Can\'t be extracted</string>
+
+    <!-- Progress -->
+    <string name="progress_title">Extracting</string>
+    <!-- Percent, bytes out, bytes in all. -->
+    <string name="progress_bytes">%1$s, %2$s of %3$s</string>
+    <!-- Files out, files in all; the form follows the second. -->
+    <plurals name="progress_files">
+        <item quantity="one">%1$d of %2$d file</item>
+        <item quantity="other">%1$d of %2$d files</item>
+    </plurals>
+    <string name="progress_freed">%1$s freed</string>
+    <string name="progress_into">Into %1$s</string>
+    <string name="action_pausing">Pausing</string>
+    <string name="action_pause">Pause</string>
+    <string name="progress_paused">Paused. Continue it from the start screen. Uninstalling the app now would lose the record of this run.</string>
+    <string name="action_done">Done</string>
+    <string name="progress_finished">Finished</string>
+    <string name="progress_stopped">Stopped</string>
+    <string name="progress_failed_hint">What is already out is kept. Continue or restore the archive from the start screen.</string>
+
+    <!-- Notifications -->
+    <string name="notification_paused">Paused. Open HatchZip to continue.</string>
+    <string name="notification_channel">Extraction</string>
+
+    <!-- About -->
+    <string name="about_title">About</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_summary">Extracts archives in place.</string>
+    <string name="about_permissions">No internet permission, no storage permission.</string>
+    <string name="about_license">Licensed under MIT or Apache-2.0.</string>
+    <string name="about_thanks">Thanks</string>
+    <!-- The name is @Xnick417x, twice. -->
+    <string name="about_credits">Hatch, an unofficial Android port of HatchZip by %1$s, showed early that the engine runs on Android. %1$s also ran the storage probes on two phones that this app is designed on.</string>
+    <string name="about_licenses">Open-source licences</string>
+    <string name="about_licenses_intro">The app includes these libraries, each under the licence shown.</string>
+    <string name="about_rust">Rust crates</string>
+    <string name="about_android_libs">Android and Kotlin libraries</string>
+    <string name="about_license_texts">Licence texts</string>
+</resources>

@@ -135,19 +135,99 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// What to say in place of the general advice, where the check that
+    /// found the gap knows more about it.
+    why: Option<String>,
+}
+
+impl MissingVolume {
+    pub(crate) fn new(expected: PathBuf) -> Self {
+        Self {
+            expected,
+            why: None,
+        }
+    }
+
+    pub(crate) fn because(expected: PathBuf, why: String) -> Self {
+        Self {
+            expected,
+            why: Some(why),
+        }
+    }
 }
 
 impl std::fmt::Display for MissingVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} is missing. Put every volume in one folder and try again. Nothing was modified",
-            self.expected.display()
-        )
+        match &self.why {
+            Some(why) => f.write_str(why),
+            None => write!(
+                f,
+                "{} is missing. Put every volume in one folder and try again. Nothing was modified",
+                self.expected.display()
+            ),
+        }
     }
 }
 
 impl std::error::Error for MissingVolume {}
+
+/// The archive's data ends before the index its headers point at, or
+/// before an end record that names it: a file cut short, or a split set
+/// whose later parts are not among those found. Its message is the format's
+/// own. Damage of any other kind is not this, so it gets no advice about
+/// parts kept elsewhere.
+#[derive(Debug)]
+pub struct CutShort(pub String);
+
+impl std::fmt::Display for CutShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CutShort {}
+
+/// Whether `error` says the archive's data ended early: a [`CutShort`],
+/// also inside a [`Damaged`] or [`DamagedData`], which hold their cause
+/// rather than chain it, or a read that met the end of the data before it
+/// was done.
+pub fn reads_cut_short(error: &anyhow::Error) -> bool {
+    error.is::<CutShort>()
+        || error
+            .downcast_ref::<DamagedData>()
+            .is_some_and(|d| reads_cut_short(&d.error))
+        || error
+            .downcast_ref::<Damaged>()
+            .is_some_and(|d| reads_cut_short(&d.0))
+        || error.chain().any(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+        })
+}
+
+/// A split set whose names don't say how many parts it has (`.7z.001`)
+/// did not read whole from the parts found, so it may go on in a part
+/// that is somewhere else. Added as context to the reason it did not read,
+/// which may be damage instead.
+#[derive(Debug)]
+pub struct PartsEndEarly {
+    /// The part after the last one found, by name, next to the first part.
+    pub next: PathBuf,
+}
+
+impl std::fmt::Display for PartsEndEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was not found next to the first part or next to a part given. If the archive \
+             has more parts, give the path of the next one too. Nothing was modified",
+            match self.next.file_name() {
+                Some(name) => name.to_string_lossy(),
+                None => self.next.to_string_lossy(),
+            }
+        )
+    }
+}
 
 /// A file named like a part of the set starts where the archive's own data
 /// has already ended. The set is whole without it, so no advice about more
@@ -156,14 +236,20 @@ impl std::error::Error for MissingVolume {}
 pub struct StrayVolume {
     pub path: PathBuf,
     pub first: PathBuf,
+    /// Found holding something other than zeros after a tar's end.
+    pub data_after_end: bool,
 }
 
 impl std::fmt::Display for StrayVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match self.data_after_end {
+            true => "it holds data after the tar's end",
+            false => "the archive ends before it",
+        };
         write!(
             f,
-            "{} is named as a part of {}, but the archive ends before it, so it belongs to \
-             something else. Move it away and try again. Nothing was modified",
+            "{} is named as a part of {}, but {why}, so it belongs to something else. Move it \
+             away and try again. Nothing was modified",
             self.path.display(),
             self.first.display()
         )
@@ -202,6 +288,22 @@ impl std::fmt::Display for Damaged {
 }
 
 impl std::error::Error for Damaged {}
+
+/// An entry's name, or the names together, can't be extracted here: a name
+/// outside the destination, one this system can't create, one listed twice,
+/// or a file where a folder must be. Found while opening, before anything
+/// was touched. With names read in another encoding, this is the reading
+/// that fails, so the app says so instead of showing the error.
+#[derive(Debug)]
+pub struct NameRefused(pub anyhow::Error);
+
+impl std::fmt::Display for NameRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NameRefused {}
 
 /// An entry's data does not decode, or decodes to something other than what
 /// the archive records for it. Unlike [`Damaged`], this is found while the
@@ -290,6 +392,21 @@ impl std::fmt::Display for WrongChecksum {
 
 impl std::error::Error for WrongChecksum {}
 
+/// A decoder that takes a unit of one entry and checks it itself, as UnRAR
+/// does a RAR file, found that entry's data damaged: it fails its checksum
+/// or does not decode. What it handed out before that is what decoded, and
+/// it reads no further. It prints as what the decoder said.
+#[derive(Debug)]
+pub struct UnitDamaged(pub String);
+
+impl std::fmt::Display for UnitDamaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnitDamaged {}
+
 /// What the zip crate says when an entry it read to the end fails its CRC-32.
 const ZIP_CHECKSUM: &str = "Invalid checksum";
 /// What lzma-rust2 says about a match that reaches back before the data.
@@ -321,6 +438,9 @@ pub fn read_fault(e: &io::Error, proof: Proof) -> Option<Fault> {
     let inner = e.get_ref();
     if inner.is_some_and(|i| i.is::<WrongChecksum>()) {
         return Some(Fault::Checksum);
+    }
+    if inner.is_some_and(|i| i.is::<UnitDamaged>()) {
+        return Some(Fault::UnitChecksum);
     }
     if let Some(bz) = inner.and_then(|i| i.downcast_ref::<bzip2::Error>()) {
         return matches!(bz, bzip2::Error::Data | bzip2::Error::DataMagic).then_some(Fault::Decode);
@@ -467,6 +587,14 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// Why no run may save this archive's damaged entries and go on, where
+    /// that is the format's to say. The engine refuses the cases every
+    /// format shares, such as encrypted entries whose password is not
+    /// proven for each of them by its headers.
+    fn skip_refusal(&self) -> Option<&'static str> {
+        None
+    }
+
     fn password_check(&self) -> PasswordCheck {
         PasswordCheck::Sample
     }
@@ -600,16 +728,14 @@ pub fn open(
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
-    // A set picked from several folders commits whole units, and its
-    // journal never holds a resume point inside one. A compressed tar is one
-    // stream that records such points as it goes, so it is refused here,
-    // before anything is touched, rather than left unable to resume.
-    if storage.selected_volumes()
-        && [targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&name.as_str())
-    {
+    if storage.selected_volumes() && parts_in_one_folder_only(&name) {
+        return Err(parts_in_one_folder(storage.primary(), &name));
+    }
+    // UnRAR opens archives only by name, which an archive handed over open
+    // may not have, or may now be another file's.
+    if name == RAR && storage.is_held() {
         bail!(
-            "{} is a compressed tar, whose parts can only be extracted from one folder. Put \
-             every part next to the first one and try again. Nothing was modified",
+            "{} is a RAR archive, which HatchZip can only open by its path. Nothing was modified",
             storage.primary().display()
         );
     }
@@ -1003,6 +1129,37 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     None
 }
 
+/// Whether the parts of an archive in `format` can only be extracted from
+/// one folder: a tar, plain or compressed. See [`parts_in_one_folder`].
+pub fn parts_in_one_folder_only(format: &str) -> bool {
+    ["tar", targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&format)
+}
+
+/// Why the parts of the tar in `format` whose first part is `primary` can't
+/// be picked from several folders, refused before anything is touched.
+///
+/// A set picked so commits whole units, and its journal never holds a
+/// resume point inside one, which the one stream of a compressed tar
+/// records as it goes. A plain tar has no checksum of its data, so a part
+/// of another archive with the name and size of one of its own would be
+/// extracted as its own, and cut and deleted with the rest; parts found
+/// next to each other at least came together.
+pub fn parts_in_one_folder(primary: &Path, format: &str) -> anyhow::Error {
+    if format == "tar" {
+        return anyhow::anyhow!(
+            "{} is a tar archive, which has no checksums to tell its own parts from those of \
+             another archive, so its parts can only be extracted from one folder. Put every \
+             part next to the first one and try again. Nothing was modified",
+            primary.display()
+        );
+    }
+    anyhow::anyhow!(
+        "{} is a compressed tar, whose parts can only be extracted from one folder. Put every \
+         part next to the first one and try again. Nothing was modified",
+        primary.display()
+    )
+}
+
 /// The format `path` holds if its name claims an archive format and its
 /// signature agrees. Both matter: `.jar`, `.docx`, `.pk3` and `.apk` are
 /// ZIPs, and `.ova` and `.gem` are tars, and none of them should be offered.
@@ -1014,6 +1171,13 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     if storage::is_split_zip(path) {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
     }
+    let expected = named_format(path)?;
+    (detect(path)? == expected).then_some(expected)
+}
+
+/// The archive format the name of `path` claims, the first part of a
+/// numbered set (`game.7z.001`) included, without reading the file.
+pub fn named_format(path: &Path) -> Option<&'static str> {
     let base = match storage::split_suffix(path) {
         Some((base, _, 1)) => std::borrow::Cow::Owned(base),
         Some(_) => return None,
@@ -1045,7 +1209,7 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     } else {
         return None;
     };
-    (detect(path)? == expected).then_some(expected)
+    Some(expected)
 }
 
 /// Whether the file at `path` starts the way the split reader takes a first

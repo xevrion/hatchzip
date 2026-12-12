@@ -1,0 +1,232 @@
+package dev.hatchzip.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import dev.hatchzip.app.engine.RunState
+import dev.hatchzip.app.ui.formatBytes
+import dev.hatchzip.app.ui.formatPercent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * The foreground service (type dataSync) that keeps the process alive while
+ * a run goes, holds a partial wake lock so the screen turning off does not
+ * stall it, and shows the run in a notification with Pause.
+ *
+ * The run itself belongs to [RunController]; the service only mirrors it
+ * and stops itself once the run is no longer going. It is never restarted
+ * by the system (START_NOT_STICKY): after the process dies, the run is
+ * continued from the Start screen, by the person (docs/android.md).
+ */
+class ExtractionService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var watching: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var shownPercent = -1
+    private var shownState: RunState? = null
+
+    private val runs get() = (application as HatchZipApp).runs
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_PAUSE) {
+            Log.i(TAG, "pause from the notification")
+            runs.pause()
+            return START_NOT_STICKY
+        }
+        // Called for every startForegroundService, so it comes first: the
+        // system ends the app if it does not come within a few seconds.
+        val active = runs.state.value
+        try {
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException and its kind: the
+            // app was not in front by the time the service came up. A run
+            // must not go on without the service, so it is paused, to be
+            // continued from the Start screen.
+            Log.w(TAG, "could not start in the foreground; pausing the run", e)
+            runs.pause()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (active == null || !active.running) {
+            stop()
+            return START_NOT_STICKY
+        }
+        holdWakeLock()
+        if (watching == null) {
+            watching = scope.launch {
+                runs.state.collect { a ->
+                    if (a == null || !a.running) {
+                        stop()
+                        return@collect
+                    }
+                    refreshNotification()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Android 15 and later allow dataSync services 6 hours in 24, then call
+     * this, and the service has a few seconds to stop. It is treated exactly
+     * like Pause: the engine stops at the next batch boundary, after the
+     * journal commit, and the run is continued from the Start screen.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.i(TAG, "onTimeout fgsType=$fgsType: pausing the run")
+        runs.pause()
+        stop()
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun stop() {
+        releaseWakeLock()
+        watching?.cancel()
+        watching = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun holdWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java)
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hatchzip:run").apply {
+            setReferenceCounted(false)
+            // Longer than the 6 hours a dataSync service may run, so the
+            // timeout only guards against a lock never released.
+            acquire(WAKE_LOCK_MILLIS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+    }
+
+    /** Posts the notification again only when what it says changed; Android throttles frequent updates. */
+    private fun refreshNotification() {
+        val p = runs.state.value?.progress ?: return
+        val percent = (p.fraction * 100).toInt()
+        if (percent == shownPercent && p.state == shownState) return
+        shownPercent = percent
+        shownState = p.state
+        manager().notify(NOTIFICATION_ID, notification())
+    }
+
+    private fun notification(): Notification {
+        ensureChannel(this)
+        val a = runs.state.value
+        val builder = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp())
+        // Without this, Android 12 and later may hold the notification back for 10 seconds.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        if (a == null) return builder.setContentTitle(getString(R.string.app_name)).build()
+        val p = a.progress
+        return builder
+            .setContentTitle(a.run.displayName)
+            .setContentText(getString(R.string.progress_bytes, formatPercent(p.fraction), formatBytes(p.bytesDone), formatBytes(p.bytesTotal)))
+            .setProgress(1000, (p.fraction * 1000).toInt(), p.bytesTotal <= 0)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(R.string.action_pause),
+                    PendingIntent.getService(
+                        this,
+                        0,
+                        Intent(this, ExtractionService::class.java).setAction(ACTION_PAUSE),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                ).build(),
+            )
+            .build()
+    }
+
+    private fun openApp(): PendingIntent = openApp(this)
+
+    private fun manager() = getSystemService(NotificationManager::class.java)
+
+    companion object {
+        const val TAG = "HatchZipService"
+        private const val ACTION_PAUSE = "dev.hatchzip.app.PAUSE"
+        private const val CHANNEL = "run"
+        private const val NOTIFICATION_ID = 1
+        private const val END_NOTIFICATION_ID = 2
+        private const val WAKE_LOCK_MILLIS = 7L * 60 * 60 * 1000
+
+        /**
+         * Starts the service for the run [RunController] has just adopted.
+         * False when Android refused because the app is no longer in front
+         * (ForegroundServiceStartNotAllowedException from Android 12).
+         */
+        fun start(context: Context): Boolean = try {
+            context.startForegroundService(Intent(context, ExtractionService::class.java))
+            true
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "could not start the service", e)
+            false
+        }
+
+        /**
+         * Once a run has stopped and settled, a notification that says how,
+         * which the person can dismiss. Posted for every end, a Pause from
+         * onTimeout included, when the service is already gone.
+         */
+        fun showEnd(context: Context, a: ActiveRun) {
+            val text = when (a.progress.state) {
+                RunState.Finished -> context.getString(R.string.progress_finished)
+                RunState.Paused -> context.getString(R.string.notification_paused)
+                RunState.Failed -> a.progress.error?.message ?: context.getString(R.string.progress_stopped)
+                RunState.Running -> return
+            }
+            ensureChannel(context)
+            val n = Notification.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(a.run.displayName)
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(openApp(context))
+                .build()
+            context.getSystemService(NotificationManager::class.java).notify(END_NOTIFICATION_ID, n)
+        }
+
+        private fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        private fun ensureChannel(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            // Also for an existing channel: it renames it after a language change.
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
+        }
+    }
+}

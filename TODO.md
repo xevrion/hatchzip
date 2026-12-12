@@ -86,12 +86,12 @@ Ticked when it is merged and tested, not when it is started.
 
 - [x] ZIP, ZIP64, self-extracting `.exe` ZIPs
 - [x] ZIP names without the UTF-8 flag in CP932, GBK, Big5, EUC-KR or CP866, detected per archive, CP437 when unsure, `--name-encoding` to choose; recorded in the journal (version 14) so a resume reads them the same way
-- [ ] The app: show the encoding ZIP names were read as in the contents view, and let it be changed
+- [x] The app: show the encoding ZIP names were read as in the contents view, and let it be changed
 - [x] 7z, freed one solid block at a time
 - [x] Uncompressed tar, including long names, symlinks and hard links
 - [x] Split archives (`.001`, `.002`, ...), volumes deleted as they empty
 - [x] Free space inside one large file while extracting it (hole punching plus durable resume points): stored and Deflate ZIP entries, tar entries; space really freed on ext4, APFS and NTFS (CI requires it)
-- [ ] The same inside a 7z solid block (LZMA2 resume points); fixes 7z made with 7-Zip's default settings
+- [x] The same inside a 7z solid block (LZMA2 resume points); fixes 7z made with 7-Zip's default settings (#327)
 - [x] `.tar.gz` and `.tgz`, freeing the compressed bytes behind the decoder, with resume points at deflate block and gzip member boundaries; space really freed on ext4, APFS and NTFS (CI)
 - [x] `.tar.xz`: every xz block start is a free resume point (xz 5.8 writes 24 MiB blocks by default); a single-block file needs the LZMA state saved. See `docs/formats.md`
 - [x] `.tar.zst`: a frame start is a free resume point, so multi-frame files are freed frame by frame and the usual single frame is extracted only while the archive is kept. See `docs/formats.md`
@@ -116,9 +116,9 @@ Ticked when it is merged and tested, not when it is started.
 ## Safety and polish
 
 - [x] `--skip-damaged`: save what can be saved as `name.damaged` and keep going: ZIP entries stored or deflated (streamed ones too) and 7z, where a solid block goes on past a file that only fails its checksum and loses what follows a decoder failure; refused for compressed tar, RAR, encrypted archives and with `--replace`; journal version 10, exit status 6, a list left in the output folder, `damaged_entries` in `check --json`
-- [ ] Have the second decoding of a damaged entry bypass the system's cache (`F_NOCACHE` with an invalidated mapping on macOS, `posix_fadvise` or `O_DIRECT` on Linux, `FILE_FLAG_NO_BUFFERING` on Windows), so a misread the cache holds is told from damage
+- [x] Have the second decoding of a damaged entry bypass the system's cache (`msync(MS_INVALIDATE)` on macOS, `posix_fadvise(POSIX_FADV_DONTNEED)` on Linux, a `FILE_FLAG_NO_BUFFERING` handle on Windows), so a misread the cache holds is told from damage
 - [x] Show a `--skip-damaged` extraction in the app with its list, in every language, so it can be completed there: a run that stops at a damaged entry offers to go past it (confirmed first when the archive is removed as it is extracted), and the finished run lists the entries and where the list is saved; "Restore archive" for such an extraction is still refused in the app
-- [ ] `--skip-damaged` for RAR (UnRAR reports damaged data apart from a failed read) and for encrypted RAR 5, whose headers prove the password for every file
+- [x] `--skip-damaged` for RAR (UnRAR reports damaged data apart from a failed read) and for encrypted RAR 5, whose headers prove the password for every file; solid RAR and encrypted RAR 4 stay refused
 - [x] Read each file back before cutting its bytes from the archive, to catch antivirus quarantine and bad writes: by path, against a CRC-32 of what was written, at every commit and every resume point of a streamed file ([How it works](docs/how-it-works.md#reading-files-back))
 - [x] Windows: reserved names (`CON`, `NUL`, ...), trailing dots and spaces, and forbidden characters are refused before anything is touched
 - [x] Paths over 260 characters extract and resume (test runs on Windows CI too)

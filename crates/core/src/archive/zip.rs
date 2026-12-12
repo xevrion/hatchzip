@@ -49,21 +49,28 @@ where
         make(),
     ) {
         Ok(zip) => Ok(zip),
-        Err(_) => ZipArchive::new(make()).with_context(|| {
+        Err(_) => ZipArchive::new(make()).map_err(|e| {
             // An archive that starts with an entry but has no index HatchZip
-            // can read is most often a download that stopped early.
-            let mut sig = [0; 4];
+            // can read is most often a download that stopped early. The
+            // entry may follow the marker a spanned or split ZIP starts with
+            // (`PK\x07\x08`, or `PK00` from a split that needed one part).
+            let mut head = [0; 8];
             let mut r = make();
-            let entry_first = r.seek(SeekFrom::Start(0)).is_ok()
-                && r.read_exact(&mut sig).is_ok()
-                && sig == *b"PK\x03\x04";
+            let read = r.seek(SeekFrom::Start(0)).is_ok() && r.read_exact(&mut head).is_ok();
+            let local = *b"PK\x03\x04";
+            let entry_first = read
+                && (head[..4] == local
+                    || ((head[..4] == *b"PK\x07\x08" || head[..4] == *b"PK00")
+                        && head[4..] == local));
+            let e = anyhow::Error::new(e);
             match entry_first {
-                true => {
+                true => e.context(super::CutShort(
                     "this ZIP archive has no index HatchZip can read: it may be cut short, \
-                         like a download that stopped early. `hatchzip extract --salvage` \
-                         recovers the entries that are complete without modifying it"
-                }
-                false => "this is not a ZIP archive HatchZip can read",
+                     like a download that stopped early. `hatchzip extract --salvage` recovers \
+                     the entries that are complete without modifying it"
+                        .into(),
+                )),
+                false => e.context("this is not a ZIP archive HatchZip can read"),
             }
         }),
     }
@@ -208,11 +215,47 @@ fn units<R: Read + Seek>(
             None => e.name().map(|n| n.into_owned()).unwrap_or_default(),
         };
         // The crate tells a folder by a trailing `/` or `\` in the raw
-        // bytes, but in CP932 and Big5 `\` is also the second byte of
-        // characters such as `表`.
-        let is_dir = match &decoded {
-            Some(name) => name.ends_with(['/', '\\']),
+        // bytes, as it does for every UTF-8 name here. A name in a code page
+        // is told by its raw bytes too, before any reading of them: `/`
+        // (0x2F) is never part of a character in these encodings, so a
+        // trailing one is always a folder's. `\` (0x5C) is also the second
+        // byte of characters such as `表` in CP932 and Big5, and a name read
+        // in another encoding than it was written in still ends with it. It
+        // marks a folder when the entry says it is one, with the DOS folder
+        // attribute or a Unix folder mode, as Windows tools set on `Müll\`
+        // even when they record a size for it. Otherwise only when the
+        // reading ends in `\` and the entry holds nothing: as a folder, a
+        // file's bytes would be dropped and the archive cut behind it.
+        let marked_dir = e.external_attributes() & 0x10 != 0
+            || e.unix_mode().is_some_and(|m| m & 0o170000 == 0o040000);
+        // Marked as a folder and holding data, under a name whose reading
+        // doesn't end in `\`: in CP932 `表` or `許`, whose second byte is
+        // 0x5C. Neither a folder, which would drop the bytes and let the
+        // archive be cut behind them, nor a file, which the archive says it
+        // isn't, so it is refused before anything is touched.
+        if let Some(raw) = raw.as_deref()
+            && raw.ends_with(b"\\")
+            && marked_dir
+            && e.size() > 0
+            && decoded.as_ref().is_some_and(|n| !n.ends_with('\\'))
+        {
+            return Err(super::NameRefused(anyhow!(
+                "'{name}' is marked as a folder but holds {} bytes, and read this way its name \
+                 does not end like a folder's. Read the names in another encoding with \
+                 --name-encoding. The archive was not modified",
+                e.size()
+            ))
+            .into());
+        }
+        let is_dir = match raw.as_deref() {
             None => e.is_dir(),
+            Some(raw) => {
+                raw.ends_with(b"/")
+                    || (raw.ends_with(b"\\")
+                        && (marked_dir
+                            || (e.size() == 0
+                                && decoded.as_ref().is_none_or(|n| n.ends_with('\\')))))
+            }
         };
         // A name such as `dir/..` resolves to the destination folder itself,
         // where no file or link can be made. From zip 9.1 on, `enclosed_name`
@@ -234,14 +277,14 @@ fn units<R: Read + Seek>(
                         crate::platform::name_problem(&part.to_string_lossy())
                     })
                 });
-                match why {
+                anyhow::Error::new(super::NameRefused(match why {
                     Some(why) => anyhow!(
                         "'{name}' cannot be created at this location: {why}. The archive was not modified"
                     ),
                     None => anyhow!(
                         "'{name}' would be written outside the destination folder; extraction refused"
                     ),
-                }
+                }))
             })?;
         let kind = if is_dir {
             Kind::Dir
@@ -1064,13 +1107,14 @@ fn check_part_count(parts: &[Part], this: u64) -> Result<()> {
     let first = &parts[0].path;
     if this > n as u64 {
         let missing = storage::split_zip_segment(first, n).unwrap_or_else(|| first.clone());
-        bail!(
+        let why = format!(
             "{} is missing: this split ZIP has {} parts. Put the \
              missing parts next to {} and try again. Nothing was modified",
             missing.display(),
             this + 1,
             first.display()
         );
+        return Err(super::MissingVolume::because(missing, why).into());
     }
     if this < n as u64 {
         bail!(
@@ -1169,6 +1213,11 @@ fn parse_end_record(
         let field = |i| u64_at(l, i).unwrap_or(0);
         let disk = u64::from(u32_at(l, 4).unwrap_or(0));
         let disks = u64::from(u32_at(l, 16).unwrap_or(0));
+        // The ZIP64 record is on a part past the last one here: the set
+        // has a gap, which can't place the record. Name the gap instead.
+        if disk >= parts.len() as u64 {
+            check_part_count(parts, disk)?;
+        }
         let record = joined(parts, disk, field(8))
             .ok_or_else(|| damaged("the ZIP64 end record is outside the set"))?;
         let loc = eocd - 20;

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="home_intro">Bir arşivi yerinde çıkarın: dosyalar çıktıkça arşiv küçülür, bu yüzden sadece dosyalar kadar alan gerekir.</string>
+    <string name="home_pick">Arşiv seç</string>
+    <string name="home_about">Hakkında</string>
+    <string name="home_unfinished">Tamamlanmamış</string>
+    <string name="run_out">%2$s içinden %1$s çıkarıldı (%3$s)</string>
+    <string name="action_continue">Devam et</string>
+    <string name="action_restore">Geri yükle</string>
+    <string name="check_title">Kontrol</string>
+    <string name="check_nothing_changed">Hiçbir şey değiştirilmedi.</string>
+    <string name="action_back">Geri</string>
+    <string name="check_size">Boyut</string>
+    <string name="check_output">Hedef</string>
+    <string name="check_needed">Gereken alan</string>
+    <string name="check_free">Kullanılabilir</string>
+    <string name="check_refused_names">Android bu adları kabul etmiyor, bu yüzden hiçbir şey değiştirilmedi:</string>
+    <string name="check_solid_block">Bu arşivdeki büyük bir blok ancak tamamen çıkarıldıktan sonra boşaltılabilir.</string>
+    <string name="check_kept_whole">Bu arşiv sonuna kadar bütün kalır.</string>
+    <string name="action_extract">Çıkar</string>
+    <string name="check_fits">Sığıyor</string>
+    <string name="check_needs_more">%1$s daha gerekiyor</string>
+    <string name="check_cannot">Çıkarılamıyor</string>
+    <string name="progress_title">Çıkarılıyor</string>
+    <string name="progress_bytes">%1$s, %3$s içinden %2$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d / %2$d dosya</item>
+        <item quantity="other">%1$d / %2$d dosya</item>
+    </plurals>
+    <string name="progress_freed">%1$s boşaltıldı</string>
+    <string name="progress_into">Hedef: %1$s</string>
+    <string name="action_pausing">Duraklatılıyor</string>
+    <string name="action_pause">Duraklat</string>
+    <string name="progress_paused">Duraklatıldı. Başlangıç ekranından devam edin. Uygulamayı şimdi kaldırırsanız bu çıkarma işleminin kaydı kaybolur.</string>
+    <string name="action_done">Tamam</string>
+    <string name="progress_finished">Tamamlandı</string>
+    <string name="progress_stopped">Durdu</string>
+    <string name="progress_failed_hint">Çıkarılmış olanlar korunur. Başlangıç ekranından devam edin veya arşivi geri yükleyin.</string>
+    <string name="notification_paused">Duraklatıldı. Devam etmek için HatchZip\'i açın.</string>
+    <string name="notification_channel">Çıkarma</string>
+    <string name="about_title">Hakkında</string>
+    <string name="about_version">Sürüm %1$s</string>
+    <string name="about_summary">Arşivleri yerinde çıkarır.</string>
+    <string name="about_permissions">İnternet izni yok, depolama izni yok.</string>
+    <string name="about_license">MIT veya Apache-2.0 lisanslı.</string>
+    <string name="about_thanks">Teşekkürler</string>
+    <string name="about_credits">%1$s tarafından geliştirilen, HatchZip\'in resmi olmayan Android sürümü Hatch, motorun Android\'de çalıştığını erkenden gösterdi. %1$s, bu uygulamanın dayandığı depolama testlerini de iki telefonda yaptı.</string>
+    <string name="about_licenses">Açık kaynak lisansları</string>
+    <string name="about_licenses_intro">Uygulama bu kütüphaneleri içerir; her biri belirtilen lisansla kullanılır.</string>
+    <string name="about_rust">Rust paketleri</string>
+    <string name="about_android_libs">Android ve Kotlin kütüphaneleri</string>
+    <string name="about_license_texts">Lisans metinleri</string>
+</resources>

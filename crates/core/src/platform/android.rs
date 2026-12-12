@@ -22,8 +22,19 @@ pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
         .read(true)
         .write(true)
         .open(path)?;
+    hold_exclusive(file)
+}
+
+/// [`open_exclusive`] on an archive the caller already opened, such as a
+/// document picked through the system picker: `flock` where the storage has
+/// it, the stand-in lock in the state folder where it answers `ENOSYS`.
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    super::unix::refuse_append(&file)?;
     match lock(&file) {
-        Ok(()) => Ok(file.into()),
+        // A caller's copy of the descriptor shares this lock and may
+        // outlive the run.
+        Ok(()) => Ok(super::Exclusive::from(file).released_by(super::unix::unlock)),
+        // The stand-in is a file of its own, closed with the run.
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
             let stand_in = lock_in_state_dir(&file)?;
             Ok(super::Exclusive::new(file, Some(stand_in)))
@@ -49,6 +60,22 @@ fn lock(file: &File) -> io::Result<()> {
 }
 
 pub use super::unix::android_name_problem as name_problem;
+
+/// Never known to keep apart names that differ only in case. Samsung's
+/// `Download` folder treats `a.txt` and `A.TXT` as one file, and the FUSE
+/// layer in front of shared storage hides the casefold flag `linux.rs` reads.
+/// Deciding by path (`/storage/emulated`, a FUSE mount) was left out: SD cards
+/// and USB drives mount elsewhere and may fold case too, and only the app's
+/// private folder is known to keep it, which costs nothing to give up, since
+/// all it loses is an archive whose names differ only in case, refused before
+/// anything is touched instead of extracted.
+///
+/// `ignores_case` stays as `linux.rs` has it (unknown, so no): it decides
+/// whether two archive paths are one record, and on a phone whose `Download`
+/// keeps case, `a.zip` and `A.zip` are two archives.
+pub fn case_sensitive(_dir: &Path) -> bool {
+    false
+}
 
 /// Shared storage is a FUSE file system that refuses symbolic links, and
 /// they are made last, after the archive is gone, so an archive holding one
@@ -94,6 +121,18 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Four on the primary shared storage (`/storage/emulated`), a FUSE file
+/// system where every create and flush is a round trip: four threads each
+/// writing their own 1 MiB files were about twice as fast as one there on a
+/// OnePlus 15 and a Samsung S25. Four is the only number of threads
+/// measured. SD cards and USB drives are FUSE too, but were not measured,
+/// so none there. In app-private storage, plain f2fs, four were slower on
+/// the OnePlus and faster on the S25, so none there either.
+pub fn parallel_writers(out: &Path) -> Option<usize> {
+    let primary = std::fs::canonicalize(out).is_ok_and(|p| p.starts_with("/storage/emulated"));
+    (primary && unreliable_filesystem(out) == Some(super::FUSE)).then_some(4)
+}
+
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
 /// `Ok(false)` when the filesystem can't, as Android 11's shared storage
 /// can't. The kernel zeroes partial blocks at either end and frees the
@@ -120,6 +159,25 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
             Some(libc::EOPNOTSUPP | libc::ENOSYS) => return Ok(false),
             _ => return Err(e),
         }
+    }
+}
+
+/// As on Linux (see `linux.rs`), with `posix_fadvise64` for the same reason
+/// as `fallocate64` above: 32-bit Android's `off_t` would leave any range
+/// past 2 GiB in the cache.
+pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    super::linux::droppable(file)?;
+    let (start, end) = super::linux::folio_bounds(offset, len);
+    let (Ok(at), Ok(span)) = (i64::try_from(start), i64::try_from(end - start)) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: plain call on an open descriptor.
+    match unsafe { libc::posix_fadvise64(file.as_raw_fd(), at, span, libc::POSIX_FADV_DONTNEED) } {
+        0 => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e)),
     }
 }
 

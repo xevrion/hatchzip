@@ -28,6 +28,13 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
     })
 }
 
+/// One flush for the whole filesystem a descriptor is on: what the engine
+/// does per batch on Linux. Through FUSE it may not reach the disk below.
+pub fn syncfs(file: &File) -> io::Result<()> {
+    // SAFETY: the descriptor is open for as long as `file` is borrowed.
+    sys::check(unsafe { libc::syncfs(file.as_raw_fd()) })
+}
+
 /// `fstatfs`, not `fstatvfs`: it also gives the filesystem's magic number
 /// (FUSE or the filesystem below it), both halves of the id, and its fields
 /// are 64 bits wide on 32-bit Android too. bionic builds `statvfs` from the

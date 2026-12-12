@@ -2020,6 +2020,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hatchzip-android"
+version = "0.1.14"
+dependencies = [
+ "anyhow",
+ "hatchzip-core",
+ "jni",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "hatchzip-core"
 version = "0.1.14"
 dependencies = [
@@ -2056,6 +2070,8 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "clap",
+ "crc32fast",
+ "encoding_rs",
  "hatchzip-core",
  "hatchzip-shell",
  "i-slint-backend-testing",
@@ -2067,6 +2083,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "slint",
  "slint-build",
  "sys-locale",

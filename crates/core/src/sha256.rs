@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::archive::storage::{Storage, split_suffix};
+use crate::fsutil::text_of;
 
 /// A SHA-256 digest, written as 64 hex digits in either case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +176,10 @@ impl ChecksumFile {
     /// the name its volumes join to (`game.7z` for `game.7z.001`), or for
     /// single volumes.
     pub fn find(storage: &Storage) -> Option<Self> {
+        // An archive handed over open has a name, not a folder to look in.
+        if storage.is_held() {
+            return None;
+        }
         let primary = storage.primary();
         let dir = primary.parent().unwrap_or(Path::new(""));
         let parts: Vec<String> = storage
@@ -218,7 +223,7 @@ impl ChecksumFile {
             };
             let mut whole = None;
             let mut volumes = vec![None; parts.len()];
-            let sums = parse(&String::from_utf8_lossy(&bytes), bare.map(String::as_str));
+            let sums = parse(&text_of(&bytes), bare.map(String::as_str));
             // Names spelled exactly as on disk first, so a file that lists
             // both game.zip and GAME.zip gives each its own hash. Ignoring
             // case only fills what is still missing.

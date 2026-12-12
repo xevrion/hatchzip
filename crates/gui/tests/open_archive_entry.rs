@@ -103,7 +103,8 @@ fn readonly_copies_survive_switching_archives_and_extracting_until_quit() {
     .unwrap();
     let w = ui.as_weak();
     wait_until("the archive to open", move || {
-        w.unwrap().get_screen() == Screen::Opened
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
     });
     assert_eq!(ui.get_entries().row_count(), 3);
 

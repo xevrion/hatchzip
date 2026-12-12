@@ -1,0 +1,1 @@
+Extract ZIP, 7z and tar archives in place, when there is no room for both.

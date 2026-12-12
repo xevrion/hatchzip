@@ -122,6 +122,13 @@ pub fn open(
     let password = password.map_or_else(Password::empty, Password::new);
     let archive = Archive::read(&mut reader, &password).map_err(|e| match e {
         Error::PasswordRequired => anyhow::Error::new(PasswordNeeded),
+        // The header the start header points at lies past the end of the
+        // data: the file is cut short, or a set is missing its later parts.
+        // Matched by sevenz-rust2's own words; should they change, this is
+        // read as damage instead, and the app asks for no part.
+        Error::Other(ref m) if m == "next header offset out of range" => {
+            anyhow::Error::new(super::CutShort(format!("not a readable 7z archive: {e}")))
+        }
         Error::BadSignature(_) | Error::UnsupportedVersion { .. } => {
             anyhow!("not a readable 7z archive: {e}")
         }

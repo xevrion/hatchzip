@@ -1,0 +1,36 @@
+package dev.hatchzip.app.engine
+
+/**
+ * The external functions of libhatchzip_android.so (crates/android). Each
+ * returns JSON, `{"ok": value}` or `{"err": {"kind", "message"}}`, which
+ * [NativeEngine] reads; nothing else calls these.
+ */
+internal object Native {
+    init {
+        System.loadLibrary("hatchzip_android")
+    }
+
+    /** Names the folder for run records. Only the first call counts. */
+    @JvmStatic external fun init(stateDir: String): String
+
+    /** Takes ownership of [fd], also when it refuses it. */
+    @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
+
+    @JvmStatic external fun plan(handle: Long, outputDir: String): String
+
+    @JvmStatic external fun start(handle: Long, outputDir: String): String
+
+    @JvmStatic external fun progress(run: String): String
+
+    @JvmStatic external fun cancel(run: String): String
+
+    @JvmStatic external fun finish(run: String): String
+
+    @JvmStatic external fun listRuns(): String
+
+    @JvmStatic external fun restore(run: String): String
+
+    @JvmStatic external fun forget(run: String): String
+
+    @JvmStatic external fun release(handle: Long): String
+}

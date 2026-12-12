@@ -116,9 +116,9 @@ pub(super) fn refuse_if_packing(archive: &Path) -> Result<()> {
                 "a pack that removes its sources was started for {} and is not complete (see \
                  {}). Run that command again to finish it, or `hatchzip pack --restore {}` to \
                  put the files back. Nothing was written",
-                archive.display(),
-                p.display(),
-                archive.display()
+                platform::shown_path(archive),
+                platform::shown_path(p),
+                platform::shown_path(archive)
             );
         }
     }
@@ -221,9 +221,9 @@ fn open_journal(places: &Places) -> Result<Option<Journal>> {
     if !fsutil::same_path(&journal.archive, &places.archive) {
         bail!(
             "{} is the journal of a pack into {}, not into {}. Nothing was modified",
-            places.journal.display(),
-            journal.archive.display(),
-            places.archive.display()
+            platform::shown_path(&places.journal),
+            platform::shown_path(&journal.archive),
+            platform::shown_path(&places.archive)
         );
     }
     if !recorded {
@@ -257,11 +257,11 @@ fn unrecorded(places: &Places, journal: &Journal) -> anyhow::Error {
          and `hatchzip pack --restore {archive} --into <folder>` puts them back into the \
          folder you name. Neither deletes, writes over or changes anything already in a \
          folder",
-        places.journal.display(),
-        journal.source.display(),
-        journal.archive.display(),
-        work = places.work.display(),
-        archive = places.archive.display(),
+        platform::shown_path(&places.journal),
+        platform::shown_path(&journal.source),
+        platform::shown_path(&journal.archive),
+        work = platform::shown_path(&places.work),
+        archive = platform::shown_path(&places.archive),
     )
 }
 
@@ -329,14 +329,17 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
             if let Some(plan) = finishing(source, archive, opts)? {
                 return Ok(plan);
             }
-            return Err(e).with_context(|| format!("cannot open the folder {}", source.display()));
+            return Err(e).with_context(|| {
+                format!("cannot open the folder {}", platform::shown_path(source))
+            });
         }
     };
-    let meta = fs::metadata(&source).with_context(|| format!("reading {}", source.display()))?;
+    let meta = fs::metadata(&source)
+        .with_context(|| format!("reading {}", platform::shown_path(&source)))?;
     if !meta.is_dir() {
         bail!(
             "{} is not a folder. pack takes a folder and packs everything inside it",
-            source.display()
+            platform::shown_path(&source)
         );
     }
     super::check_source(&source, &meta)?;
@@ -350,9 +353,9 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                 bail!(
                     "{} is already being packed from {}. Run that pack again to complete it, \
                      or `hatchzip pack --restore {}` to put its files back. Nothing was modified",
-                    archive.display(),
-                    journal.source.display(),
-                    archive.display()
+                    platform::shown_path(&archive),
+                    platform::shown_path(&journal.source),
+                    platform::shown_path(&archive)
                 );
             }
             if journal.source_id != source_id {
@@ -360,14 +363,14 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                     "{} is not the folder this pack was taking files from: a folder of the same \
                      name, or a link on the way to it, was put there since. Put the original \
                      folder back at that path and run the command again. Nothing was modified",
-                    source.display()
+                    platform::shown_path(&source)
                 );
             }
             if journal.restoring {
                 bail!(
                     "a restore of this pack was started, which puts the files back. Run \
                      `hatchzip pack --restore {}` again to complete it. Nothing was modified",
-                    archive.display()
+                    platform::shown_path(&archive)
                 );
             }
         }
@@ -376,7 +379,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                 bail!(
                     "{} already exists. pack never overwrites a file; choose another name or \
                      remove it. Nothing was modified",
-                    archive.display()
+                    platform::shown_path(&archive)
                 );
             }
             if let Some(other) = chosen::packing_into(&source)
@@ -387,7 +390,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                 bail!(
                     "{} is already being packed into {}. Run that command again to finish it, \
                      or `hatchzip pack --restore {}` to put the files back. Nothing was modified",
-                    source.display(),
+                    platform::shown_path(&source),
                     other.display(),
                     other.display()
                 );
@@ -402,7 +405,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                     "{} already exists and has no journal, so it is not a pack this command \
                      can go on with. Move it away and run the command again. Nothing was \
                      modified",
-                    places.work.display()
+                    platform::shown_path(&places.work)
                 );
             }
         }
@@ -420,8 +423,8 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
             "{} is on another drive than {}. Removing sources is only done when the archive is \
              on the folder's own drive; put the archive there, or pack with --keep-source. \
              {untouched}",
-            archive.display(),
-            source.display()
+            platform::shown_path(&archive),
+            platform::shown_path(&source)
         );
     }
     let kind = knob("HATCHZIP_PACK_FS");
@@ -437,7 +440,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         bail!(
             "{} is on {what}. HatchZip removes no files there; pack with --keep-source. \
              {untouched}",
-            source.display()
+            platform::shown_path(&source)
         );
     }
     if let Some(root) = platform::sync_root(&source) {
@@ -445,7 +448,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
             "{} is inside {root}, a folder a cloud service keeps in sync. Removing a file there \
              can remove it from the cloud and from every other device, so no files are removed \
              there. Pack with --keep-source. {untouched}",
-            source.display()
+            platform::shown_path(&source)
         );
     }
 
@@ -522,7 +525,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
             } else {
                 "a folder"
             },
-            archive.display()
+            platform::shown_path(&archive)
         );
     }
     for e in entries {
@@ -584,7 +587,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
             "the archive can take up to {}, and the file system of {} holds no file over {}. \
              {untouched}",
             human(so_far.saturating_add(whole)),
-            folder.display(),
+            platform::shown_path(folder),
             human(limit)
         );
     }
@@ -796,35 +799,38 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
         // Removed by hand before anything was in it.
         Err(e) if e.kind() == io::ErrorKind::NotFound && journal.entries.is_empty() => {
             let file = platform::create_new_no_follow(&places.work)
-                .with_context(|| format!("creating {}", places.work.display()))?;
+                .with_context(|| format!("creating {}", platform::shown_path(&places.work)))?;
             fsutil::sync_dir(places.folder())?;
             file
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
             "{} is missing: it holds the {} files this pack already removed from {}. Put it \
              back and run the command again. Nothing was modified",
-            places.work.display(),
+            platform::shown_path(&places.work),
             journal.entries.len(),
-            journal.source.display()
+            platform::shown_path(&journal.source)
         ),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", places.work.display())),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("opening {}", platform::shown_path(&places.work)));
+        }
     };
     lock(&file, &places.work)?;
     let len = file
         .metadata()
-        .with_context(|| format!("reading {}", places.work.display()))?
+        .with_context(|| format!("reading {}", platform::shown_path(&places.work)))?
         .len();
     if len < journal.committed_len {
         bail!(
             "{} is {len} bytes, shorter than the {} its journal says were committed, so it is \
              not the archive this pack wrote. Nothing was removed",
-            places.work.display(),
+            platform::shown_path(&places.work),
             journal.committed_len
         );
     }
     refuse_stale(&file, places, journal, len)?;
     cut(&file, &places.work, journal.committed_len)
-        .with_context(|| format!("cutting {} back", places.work.display()))?;
+        .with_context(|| format!("cutting {} back", platform::shown_path(&places.work)))?;
     Ok(file)
 }
 
@@ -930,15 +936,15 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
              the folder was moved, name where it is now: `hatchzip pack --finish {archive} \
              --into <folder>` makes the archive a normal ZIP of what was packed and removes \
              nothing",
-            work = places.work.display(),
+            work = platform::shown_path(&places.work),
             more = match missing.len() - 1 {
                 0 => String::new(),
                 1 => " and 1 other file".into(),
                 n => format!(" and {n} other files"),
             },
             committed = journal.committed_len,
-            source = places.source.display(),
-            archive = places.archive.display(),
+            source = platform::shown_path(&places.source),
+            archive = platform::shown_path(&places.archive),
         );
     }
     bail!(
@@ -951,14 +957,14 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
          such as `zip -FF`, can read the files out of a copy of it. If you removed '{one}' \
          from the folder yourself, put an empty file at its path and run the same command \
          again",
-        work = places.work.display(),
+        work = platform::shown_path(&places.work),
         more = match missing.len() - 1 {
             0 => String::new(),
             1 => " and 1 other file".into(),
             n => format!(" and {n} other files"),
         },
         committed = journal.committed_len,
-        source = places.source.display(),
+        source = platform::shown_path(&places.source),
     )
 }
 
@@ -1311,7 +1317,7 @@ fn remove_source(source: &Path, name: &str, compared: &Identity) -> Removal {
 fn flush_folders(source: &Path, folders: &BTreeSet<PathBuf>) -> Result<()> {
     if !platform::SYNC_EACH_FILE {
         return platform::sync_batch(source)
-            .with_context(|| format!("flushing {}", source.display()));
+            .with_context(|| format!("flushing {}", platform::shown_path(source)));
     }
     for dir in folders {
         match fsutil::sync_dir(dir) {
@@ -1401,7 +1407,7 @@ impl Run<'_> {
             match compare(archive, e, &path, None).with_context(|| {
                 format!(
                     "{} does not hold what its journal says. Nothing more was removed",
-                    places.work.display()
+                    platform::shown_path(&places.work)
                 )
             })? {
                 Compared::Gone => {}
@@ -1738,7 +1744,7 @@ fn name_archive(places: &Places, len: u64) -> Result<()> {
         Ok(_) => bail!(
             "{} is not the {len} bytes this pack finished, so it was left alone. Nothing was \
              modified",
-            places.work.display()
+            platform::shown_path(&places.work)
         ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             if fs::symlink_metadata(&places.archive).is_ok_and(|m| m.is_file() && m.len() == len) {
@@ -1747,11 +1753,14 @@ fn name_archive(places: &Places, len: u64) -> Result<()> {
             bail!(
                 "the finished archive is missing: neither {} nor {} is the {len} bytes this \
                  pack wrote. Put it back and run the command again. Nothing was modified",
-                places.work.display(),
-                places.archive.display()
+                platform::shown_path(&places.work),
+                platform::shown_path(&places.archive)
             );
         }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", places.work.display())),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("reading {}", platform::shown_path(&places.work)));
+        }
     }
     match platform::rename_no_replace(&places.work, &places.archive) {
         Ok(()) => {}
@@ -1759,15 +1768,15 @@ fn name_archive(places: &Places, len: u64) -> Result<()> {
             "{} appeared while the folder was packed, and pack never overwrites a file. The \
              finished archive is {}; move the other file away and run the same command again \
              to give the archive its name",
-            places.archive.display(),
-            places.work.display()
+            platform::shown_path(&places.archive),
+            platform::shown_path(&places.work)
         ),
         Err(e) => {
             return Err(e).with_context(|| {
                 format!(
                     "renaming {} to {}",
-                    places.work.display(),
-                    places.archive.display()
+                    platform::shown_path(&places.work),
+                    platform::shown_path(&places.archive)
                 )
             });
         }
@@ -1826,7 +1835,8 @@ fn remaining(source: &Path) -> Vec<String> {
 fn forget(places: &Places) -> Result<()> {
     match fs::remove_file(&places.journal) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| format!("removing {}", places.journal.display()));
+            return Err(e)
+                .with_context(|| format!("removing {}", platform::shown_path(&places.journal)));
         }
         _ => {}
     }
@@ -1938,25 +1948,26 @@ fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
         // Left empty by a run that stopped here; the plan checked.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let file = platform::open_existing_no_follow(&places.work)
-                .with_context(|| format!("opening {}", places.work.display()))
+                .with_context(|| format!("opening {}", platform::shown_path(&places.work)))
                 .map_err(unheld)?;
             let len = file
                 .metadata()
-                .with_context(|| format!("reading {}", places.work.display()))
+                .with_context(|| format!("reading {}", platform::shown_path(&places.work)))
                 .map_err(unheld)?
                 .len();
             if len != 0 {
                 return Err(unheld(anyhow!(
                     "{} appeared since the folder was checked. Nothing was modified",
-                    places.work.display()
+                    platform::shown_path(&places.work)
                 )));
             }
             file
         }
         Err(e) => {
-            return Err(unheld(
-                anyhow::Error::from(e).context(format!("creating {}", places.work.display())),
-            ));
+            return Err(unheld(anyhow::Error::from(e).context(format!(
+                "creating {}",
+                platform::shown_path(&places.work)
+            ))));
         }
     };
     lock(&file, &places.work).map_err(unheld)?;
@@ -2047,7 +2058,7 @@ pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Out
     let resumed = !journal.entries.is_empty();
     let records = journal.entries.iter().map(record).collect();
     let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
-        .with_context(|| format!("opening {}", places.work.display()))?;
+        .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
     let mut run = Run {
         places: &places,
         method: journal.method(),
@@ -2127,10 +2138,10 @@ pub enum RestoreOutcome {
 /// The places of the pack `archive` names: the archive itself, the file
 /// that is there while it is packed, or its journal.
 fn named(archive: &Path) -> Result<Places> {
-    let given =
-        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let given = std::path::absolute(archive)
+        .with_context(|| format!("resolving {}", platform::shown_path(archive)))?;
     let (Some(name), Some(folder)) = (given.file_name(), given.parent()) else {
-        bail!("{} is not an archive's name", archive.display());
+        bail!("{} is not an archive's name", platform::shown_path(archive));
     };
     let name = name.to_string_lossy();
     let name = [WORK_SUFFIX, JOURNAL_SUFFIX]
@@ -2138,7 +2149,7 @@ fn named(archive: &Path) -> Result<Places> {
         .find_map(|s| name.strip_suffix(s))
         .unwrap_or(&name);
     let folder = fs::canonicalize(folder)
-        .with_context(|| format!("the folder {} does not exist", folder.display()))?;
+        .with_context(|| format!("the folder {} does not exist", platform::shown_path(folder)))?;
     Ok(Places::of(Path::new(""), &folder.join(name)))
 }
 
@@ -2151,15 +2162,16 @@ fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
             lock(&file, &places.work)?;
             let len = file
                 .metadata()
-                .with_context(|| format!("reading {}", places.work.display()))?
+                .with_context(|| format!("reading {}", platform::shown_path(&places.work)))?
                 .len();
             refuse_stale(&file, places, journal, len)?;
             fs::remove_file(&places.work)
-                .with_context(|| format!("removing {}", places.work.display()))?;
+                .with_context(|| format!("removing {}", platform::shown_path(&places.work)))?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(e).with_context(|| format!("opening {}", places.work.display()));
+            return Err(e)
+                .with_context(|| format!("opening {}", platform::shown_path(&places.work)));
         }
     }
     forget(places)
@@ -2181,7 +2193,7 @@ fn finish_as_it_is(
     let file = open_work(places, &journal)?;
     let records = journal.entries.iter().map(record).collect();
     let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
-        .with_context(|| format!("opening {}", places.work.display()))?;
+        .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
     let mut run = Run {
         places,
         method: journal.method(),
@@ -2265,15 +2277,15 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
         bail!(
             "{} is not being packed with --remove-sources (there is no {}), so there is nothing \
              to finish",
-            places.archive.display(),
-            places.journal.display()
+            platform::shown_path(&places.archive),
+            platform::shown_path(&places.journal)
         );
     };
     if journal.restoring {
         bail!(
             "a restore of this pack was started, which puts the files back. Run `hatchzip pack \
              --restore {}` again to complete it. Nothing was modified",
-            places.archive.display()
+            platform::shown_path(&places.archive)
         );
     }
     places.source = match into {
@@ -2332,8 +2344,8 @@ pub fn restore(
         bail!(
             "{} is not being packed with --remove-sources (there is no {}), so there is nothing \
              to put back",
-            archive.display(),
-            places.journal.display()
+            platform::shown_path(&archive),
+            platform::shown_path(&places.journal)
         );
     };
     match (recorded, into) {
@@ -2344,8 +2356,8 @@ pub fn restore(
                 bail!(
                     "{} was packed from {}, and its files go back there. Leave --into out. \
                      Nothing was modified",
-                    archive.display(),
-                    journal.source.display()
+                    platform::shown_path(&archive),
+                    platform::shown_path(&journal.source)
                 );
             }
         }
@@ -2377,7 +2389,7 @@ pub fn restore(
             "{} is not the folder that was packed any more: it, or a folder above it, is now a \
              link or a file. Nothing was put back through it and nothing was modified. Move \
              what is there away and run this command again; the folder is made again",
-            places.source.display()
+            platform::shown_path(&places.source)
         );
     }
     let entries = journal.entries.len() as u64;
@@ -2527,9 +2539,9 @@ fn put_back(
             bail!(
                 "{} is missing, and {missing} of the {} files packed into it are not in {}. If \
                  it was moved, put it back and run this command again. Nothing was modified",
-                places.archive.display(),
+                platform::shown_path(&places.archive),
                 journal.entries.len(),
-                places.source.display()
+                platform::shown_path(&places.source)
             );
         }
     } else {
@@ -2545,7 +2557,7 @@ fn put_back(
                 human(plan.needed),
                 human(plan.keep_free),
                 human(plan.free),
-                places.archive.display()
+                platform::shown_path(&places.archive)
             ))
             .into())
         };
@@ -2571,7 +2583,7 @@ fn put_back(
                             "{} is being extracted by `hatchzip extract`, not put back by this \
                              command. Run that extraction again to complete it. Nothing was \
                              modified",
-                            places.archive.display()
+                            platform::shown_path(&places.archive)
                         );
                     }
                     // Its own part files, before the space is counted.
@@ -2583,7 +2595,7 @@ fn put_back(
                         bail!(
                             "{} is not the {len} bytes this pack finished, so nothing was \
                              extracted from it",
-                            places.archive.display()
+                            platform::shown_path(&places.archive)
                         );
                     }
                     job.share();

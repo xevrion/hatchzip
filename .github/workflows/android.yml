@@ -1,0 +1,199 @@
+name: android
+
+# Builds the Android app (android/app): its unit tests, the Paparazzi
+# screenshots of its screens, the debug APK (there is no release build until
+# the engine bridge lands, see build.gradle.kts), and a check that the merged manifest asks for no permission outside the
+# allowlist. Then runs the app on emulators: its instrumented tests and
+# hatchzip-android-ctl. docs/android.md is the design.
+on:
+  pull_request:
+    paths:
+      - 'android/app/**'
+      - 'crates/android/**'
+      - 'crates/core/**'
+      - 'Cargo.lock'
+      - '.github/workflows/android.yml'
+      # hatchzip-android-ctl uses its archive generators.
+      - '.claude/skills/verify/bin/hatchzip-ctl'
+  workflow_dispatch:
+
+# Reading the code is all this needs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android/app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Paparazzi needs Java 21; the SDK comes from the runner image.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      # No wrapper in the repo: setup-gradle installs this version, so there
+      # is no wrapper jar to review.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '9.3.1'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-app
+      # The engine bridge: its host tests, then the Android targets and
+      # cargo-ndk, which the Gradle build runs to build it per ABI.
+      - name: Bridge tests on the host
+        working-directory: .
+        run: |
+          cargo clippy -p hatchzip-android --all-targets --locked -- -D warnings
+          cargo test -p hatchzip-android --locked
+      - name: NDK and cargo-ndk
+        working-directory: .
+        run: |
+          ndk=${ANDROID_NDK_LATEST_HOME:?the runner image has no NDK}
+          echo "NDK $(sed -n 's/^Pkg.Revision *= *//p' "$ndk/source.properties") at $ndk"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Unit tests and screenshots
+        # Compares against src/test/snapshots. After a deliberate UI change,
+        # run recordPaparazziDebug and commit the new images.
+        run: gradle --no-daemon --stacktrace verifyPaparazziDebug
+      - name: Build the APKs
+        run: gradle --no-daemon --stacktrace assembleDebug assembleDebugAndroidTest
+      - name: Collect the APKs
+        run: |
+          mkdir -p build/out
+          cp build/outputs/apk/debug/*-debug.apk build/out/hatchzip-debug.apk
+          (cd build/out && sha256sum ./*.apk >SHA256SUMS)
+          # Kept apart from build/out: the test APK is not the app, and the
+          # permission check below is about the app.
+          mkdir -p build/test-apks
+          cp build/out/hatchzip-debug.apk build/test-apks/
+          cp build/outputs/apk/androidTest/debug/*-debug-androidTest.apk build/test-apks/hatchzip-debug-androidTest.apk
+          (cd build/test-apks && sha256sum ./*.apk >SHA256SUMS)
+      - name: Permissions in the merged manifest
+        run: |
+          ls "$ANDROID_HOME/build-tools"
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)
+          bash ci/check-permissions.sh "$aapt2" build/out/*.apk
+      - name: APK and library sizes
+        run: |
+          {
+            echo '| file | bytes |'
+            echo '|---|---|'
+            for apk in build/out/*.apk; do echo "| $(basename "$apk") | $(stat -c %s "$apk") |"; done
+            for so in src/main/jniLibs/*/*.so; do echo "| $so | $(stat -c %s "$so") |"; done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # Every APK has the bridge for both ABIs and no other ABI. Compose
+          # brings a library of its own (libandroidx.graphics.path.so).
+          for apk in build/out/*.apk; do
+            libs=$(unzip -Z1 "$apk" 'lib/*' | sort)
+            echo "$(basename "$apk"):" $libs
+            abis=$(echo "$libs" | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            [ "$abis" = "arm64-v8a x86_64 " ] || { echo "unexpected ABIs in $apk: $abis" >&2; exit 1; }
+            for abi in arm64-v8a x86_64; do
+              grep -qx "lib/$abi/libhatchzip_android.so" <<<"$libs" \
+                || { echo "no bridge for $abi in $apk" >&2; exit 1; }
+            done
+            if grep -q sevenz <<<"$libs"; then echo "stray library in $apk" >&2; exit 1; fi
+          done
+          # The bridge links nothing but the system's C libraries.
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for so in src/main/jniLibs/*/libhatchzip_android.so; do
+            needed=$("$readelf" -d "$so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+            echo "$so needs:" $needed
+            [ -n "$needed" ] || { echo "no NEEDED entries read from $so" >&2; exit 1; }
+            for lib in $needed; do
+              case "$lib" in
+                libc.so|libm.so|libdl.so|liblog.so) ;;
+                *) echo "$so needs $lib" >&2; exit 1 ;;
+              esac
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hatchzip-android-apks
+          path: android/app/build/out
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hatchzip-android-test-apks
+          path: android/app/build/test-apks
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots
+          path: |
+            android/app/src/test/snapshots
+            android/app/build/paparazzi
+            android/app/build/reports/paparazzi
+            android/app/build/reports/tests
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The instrumented tests and the driver, on Android 11 (the oldest version
+  # the app supports, whose FUSE has no fallocate) and Android 16 (the
+  # target), the two levels the probe measures too.
+  emulator:
+    name: emulator (API ${{ matrix.api }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      # One image failing says nothing about the other.
+      fail-fast: false
+      matrix:
+        api: [30, 36]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hatchzip-android-test-apks
+          path: android/app/build/test-apks
+      - name: Check the APKs are the ones the build job made
+        working-directory: android/app/build/test-apks
+        run: sha256sum -c SHA256SUMS
+      - name: Archive tools for the driver
+        run: command -v 7z 7zz 7za zip || true
+      # Without this the emulator runs unaccelerated and takes ten times
+      # longer to boot.
+      - name: Let the runner use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          API: ${{ matrix.api }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          script: bash android/app/ci/emulator.sh android/app/build/test-apks "android/app/build/emulator/api$API"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: emulator-evidence-api${{ matrix.api }}
+          path: |
+            android/app/build/emulator
+            .verify-artifacts/android
+          if-no-files-found: warn
+          # The driver's evidence is under .verify-artifacts, a hidden folder.
+          include-hidden-files: true
+          retention-days: 30

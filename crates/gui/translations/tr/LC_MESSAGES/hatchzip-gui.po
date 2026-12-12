@@ -76,6 +76,39 @@ msgstr "Tüm öğeler çıkarıldı."
 msgid "This archive is empty."
 msgstr "Bu arşiv boş."
 
+msgid "File name encoding"
+msgstr "Dosya adı kodlaması"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Bu arşiv kısmen çıkarıldı, bu yüzden adları çıkarmanın başladığı kodlamada kalır."
+
+msgid "Western, DOS (CP437)"
+msgstr "Batı, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japonca (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Basitleştirilmiş Çince (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Geleneksel Çince (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Korece (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Kiril, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Kiril, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Dosya adları bu kodlamayla okunamıyor, bu yüzden önceki gibi gösterilmeye devam ediyor."
+
 msgid "Extract to"
 msgstr "Şuraya çıkar"
 
@@ -629,11 +662,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunları bir kez işaretleyin."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "{} adlı RAR parçasını seçin"
+msgid "Select part {}"
+msgstr "{} adlı parçayı seçin"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "{} RAR parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "{} parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "{0} dosyası {1} parçası değil. Arşivi yeniden açıp o parçayı seçin."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Arşiv, {} parçası olmadan tam okunamıyor. Bu parça varsa arşivi yeniden açıp seçin."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "Çıkarma, hasarlı öğeler dışında tamamlandı."

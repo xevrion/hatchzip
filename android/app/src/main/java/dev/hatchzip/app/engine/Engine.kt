@@ -1,0 +1,175 @@
+package dev.hatchzip.app.engine
+
+/**
+ * What the app asks of the extraction engine.
+ *
+ * Each function maps to one JNI call of the bridge in docs/android.md (open,
+ * plan, start, progress, cancel, finish, list runs, release, plus restore), so
+ * the bridge only has to implement this interface. Every call blocks and none
+ * is called in a tight loop: the app calls them off the main thread and polls
+ * [progress] every 250 ms.
+ */
+interface Engine {
+    /**
+     * Takes ownership of [fd], a descriptor opened read and write on a picked
+     * document, and checks it can be extracted in place. The descriptor is the
+     * engine's from here on, whether this succeeds or not. [documentUri] goes
+     * into the run's record, so the run can be reopened after a restart.
+     * [onPrimaryStorage]: the document is on the phone's own shared storage
+     * (StorageVolume.isPrimary), the only place a new run extracts in place;
+     * anywhere else it keeps the archive.
+     */
+    fun open(
+        fd: Int,
+        documentUri: String,
+        displayName: String,
+        onPrimaryStorage: Boolean = false,
+    ): EngineResult<OpenedArchive>
+
+    /**
+     * The space plan for extracting [archive] into [outputDir]. The app
+     * chooses the folder (OutputFolder); the engine checks it, as session
+     * checks a folder the desktop was given.
+     */
+    fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan>
+
+    /**
+     * Starts extracting in place into [outputDir] on the engine's own thread,
+     * or continues an unfinished run, which keeps the folder it started in.
+     */
+    fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId>
+
+    /** A snapshot of the run. Cheap; never blocks on the extraction. */
+    fun progress(run: RunId): Progress
+
+    /** Asks the run to stop at the next batch boundary, after the journal commit. */
+    fun cancel(run: RunId)
+
+    /** Ends a finished run: forgets its journal and records. */
+    fun finish(run: RunId): EngineResult<Unit>
+
+    /** Runs with a journal on disk, which the app offers to continue or restore. */
+    fun listRuns(): List<UnfinishedRun>
+
+    /** Turns an unfinished run's archive back into a normal one with what is left in it. */
+    fun restore(run: RunId): EngineResult<Restored>
+
+    /**
+     * Drops a run's progress without its archive. Only for an archive the
+     * person confirmed is gone: what was left of an archive extracted in
+     * place can't be given back after this.
+     */
+    fun forget(run: RunId): EngineResult<Unit>
+
+    /** Closes the archive's descriptor and frees what the engine holds for it. */
+    fun release(archive: ArchiveHandle)
+}
+
+@JvmInline
+value class ArchiveHandle(val id: Long)
+
+@JvmInline
+value class RunId(val id: String)
+
+sealed interface EngineResult<out T> {
+    data class Ok<T>(val value: T) : EngineResult<T>
+
+    data class Err(val error: EngineError) : EngineResult<Nothing>
+}
+
+/** The core's English message, with a kind the app can act on without reading it. */
+data class EngineError(val kind: ErrorKind, val message: String)
+
+enum class ErrorKind {
+    /** A pipe, a cached copy or a read-only document: "Copy the archive to this phone first". */
+    NotInPlace,
+    /** Names Android refuses, links, or anything else refused before the archive is touched. */
+    Refused,
+    NotEnoughSpace,
+    /** The archive no longer matches the run's journal. */
+    Mismatch,
+    Io,
+    Internal,
+}
+
+data class OpenedArchive(
+    val handle: ArchiveHandle,
+    val displayName: String,
+    val sizeBytes: Long,
+)
+
+data class SpacePlan(
+    /** Where the files go, for example /storage/emulated/0/Download/HatchZip/photos. */
+    val outputDir: String,
+    /** What the run needs free, the engine's reserve included. */
+    val neededBytes: Long,
+    val freeBytes: Long,
+    /** One large solid block can only be freed once it is fully out. */
+    val solidBlockBound: Boolean = false,
+    /** A compressed stream on storage that cannot punch holes stays whole until the end. */
+    val archiveKeptWhole: Boolean = false,
+    /** The first names Android refuses; when not empty, nothing can be extracted. */
+    val refusedNames: List<String> = emptyList(),
+) {
+    val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
+
+    val shortBy: Long get() = (neededBytes - freeBytes).coerceAtLeast(0)
+}
+
+enum class RunState { Running, Paused, Finished, Failed }
+
+data class Progress(
+    val state: RunState,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+    val filesDone: Long,
+    val filesTotal: Long,
+    val bytesFreed: Long,
+    val error: EngineError? = null,
+    /**
+     * The run finished in place and the archive is empty. The app deletes
+     * the document, then calls [Engine.finish].
+     */
+    val archiveEmptied: Boolean = false,
+    /** The emptied archive's file number, which the document must still have to be deleted. */
+    val archiveInode: Long = 0,
+    /**
+     * The run finished in place past its last commit, and the document still
+     * holds bytes it did not cut. It is not an archive any more, but nothing
+     * tells it from another file closely enough to delete it.
+     */
+    val archiveLeft: Boolean = false,
+) {
+    val fraction: Float
+        get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
+}
+
+data class UnfinishedRun(
+    val run: RunId,
+    val displayName: String,
+    /** The persisted SAF grant the run continues through. */
+    val documentUri: String,
+    val outputDir: String,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+    /**
+     * The run finished, or never began, and the app stopped before it forgot
+     * it: all that is left is [Engine.finish]. Not offered to continue or
+     * restore.
+     */
+    val finished: Boolean = false,
+    /** The run was to cut its archive, so it can't be given up without asking, and a finished one may have left an empty document. */
+    val inPlace: Boolean = false,
+)
+
+/** How [Engine.restore] ended. */
+enum class Restored {
+    /** The archive is a normal one again, with what is left in it. */
+    Rebuilt,
+    /**
+     * Only the progress was dropped: the archive could not be handed over
+     * (gone, or no longer the file the run began on). The files already
+     * extracted stay in the output folder.
+     */
+    Forgotten,
+}

@@ -50,7 +50,7 @@ The two differ in scope and in how they reach storage:
 | Scope | File manager, archive creation, network | Extractor only |
 | Storage access | All files access, real paths | SAF, no storage permission |
 | Journal | Next to the archive | App-private storage |
-| Bridge | JNI passing JSON (`crates/android`, `crates/driver`) | JNI with a small typed surface (see below) |
+| Bridge | JNI passing JSON (`crates/hatch-android`, package `hatch-android`; `crates/driver`) | JNI with a small typed surface (see below) |
 | RAR | Included in its Full flavor | Not in milestone 1 |
 
 Hatch's workspace declares `MIT OR Apache-2.0`, the same as HatchZip. This design copies no code from it. Any later reuse of a file from Hatch is checked against that licence first, keeps its notice, and credits @Xnick417x in the commit and in the app's About screen.
@@ -105,7 +105,7 @@ The application ID is `dev.hatchzip.app`, next to the probe's `dev.hatchzip.prob
 1. `ACTION_OPEN_DOCUMENT` with `CATEGORY_OPENABLE` and the MIME types `application/zip`, `application/x-7z-compressed`, `application/x-tar` and `application/octet-stream`, since many providers report archives as the latter.
 2. `takePersistableUriPermission(uri, READ | WRITE)`. A run can only continue after a restart if the grant persists.
 3. `contentResolver.openFileDescriptor(uri, "rw")`, then `detachFd()`. The descriptor goes to Rust, which owns it from then on.
-4. Before anything is written, Rust checks that the descriptor is a regular file (`fstat`), opened read and write (`fcntl(F_GETFL)`), and that `ftruncate` to its current length succeeds. A provider that hands out a pipe or a cached copy (cloud storage) fails one of these and is refused with "Copy the archive to this phone first".
+4. Before anything is written, Rust checks that the descriptor is a regular file (`fstat`) opened read and write (`fcntl(F_GETFL)`). For an extraction in place only, it then checks that `ftruncate` to the current length succeeds, before anything is recorded; an archive that is kept is never written to, not even that way. A provider that hands out a pipe or a cached copy (cloud storage) fails one of these and is refused.
 
 ### Grants and their release
 
@@ -121,11 +121,13 @@ The output goes to `Download/HatchZip/<archive name>/`, created by path. Keeping
 
 The path comes from `Environment.getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)`, never a hard-coded `/sdcard`.
 
-To be confirmed on a phone in milestone 1: whether files created by path show up in other apps without a `MediaScannerConnection.scanFile`.
+The app chooses the folder (`OutputFolder.kt`) and passes it to the engine's `plan` and `start`, which check it as `session` checks a folder the desktop was given. An unfinished run's folder counts as taken for other archives even before it exists, compared without case.
+
+Files created by path do not show up in other apps right away: on Hatch, Google Photos refused to open a photo it had just written until it was scanned (from @Xnick417x's notes on #117). So when a run finishes, the app passes every file in its output folder to `MediaScannerConnection.scanFile`. Once the app deletes an emptied archive, it scans the archive's old path too, so MediaStore drops its row instead of keeping a stale one.
 
 ### Deleting the emptied archive
 
-The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start sees an emptied archive and a finished journal and only deletes the document.
+The engine deletes the archive by name at the end of a run on the desktop. A SAF document has no name the app can delete, so on Android the engine stops at "archive emptied" and records that in the journal; the app then calls `DocumentsContract.deleteDocument` (confirmed working by the probe) and the run record is removed after that. If the app is killed in between, the next start finishes the run without touching the archive again and the app deletes the document: past the last commit nothing is left of the archive to tell it from another file closely enough to cut it.
 
 ## Journal, state and lock
 
@@ -154,10 +156,17 @@ A run is matched to its archive by, in order:
 
 1. The document URI in `run.json`, reopened through the persisted grant.
 2. `st_ino`, which stayed the same across a reboot on both phones.
-3. The length, which must equal the journal's committed length.
-4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here.
+3. The length, which must lie between the journal's committed length and the archive's original length: a crash between a journal save and the cut that follows leaves it longer than the committed length, never shorter. A run that keeps the archive needs the original length exactly.
+4. The journal's volume binding (`archive/bound_volume.rs`): a saved prefix of the archive and SHA-256 fingerprints of samples. It is built to survive truncation and to recognise a volume after the file system gives it a new ID, which is the case here. Only bytes nothing has changed are compared: below the committed length, and below the unit being streamed.
+5. A SHA-256 of 16 KiB near where the run has got to: just below the committed length, or just past a stream's resume point, sampled again before every journal save that moves either. It covers what the prefix cannot: a compressed tar half streamed from its first byte, a run whose last unit is smaller than the prefix's first fingerprint, and another version of the file that shares its first 64 KiB.
 
-`st_dev` is not compared. A mismatch in any of the four refuses to continue and says which, as on the desktop.
+The file must also have one link. `st_dev` is recorded but not compared. A mismatch in any field refuses to continue and says which, as on the desktop. A writable run checks the file once before it takes the lock and again after, before anything is cut.
+
+A run past its last commit has nothing left to compare in fields 4 and 5, so the engine finishes it (links, folder times, progress files) without cutting or emptying the archive; the app deletes the document.
+
+FAT and exFAT, as on most SD cards, have no inode numbers: the kernel makes them up and can give the same file another one after a remount, which would strand a half-cut archive with nothing able to continue or restore it. So an extraction in place of a held archive needs storage known to keep file numbers. The engine refuses it where `fstatfs` says FAT or exFAT, and also where it says FUSE, which is how Android serves both its own shared storage and SD cards: there it goes ahead only if the bridge calls `Storage::vouch_file_numbers` for a document on primary storage (`StorageVolume.isPrimary`). Elsewhere the archive is kept. To be measured on both phones in milestone 1: what `fstatfs` reports for a document on an SD card, and for one on primary storage.
+
+In the core, `journal::Paths::held(name, runs/<run-id>)` names the progress files, with the identity record of fields 2, 4 and 5 in `runs/<run-id>/identity`, written before the journal. `session::open_held` checks it and resumes or finishes the run; `restore::restore_held` gives back a half-extracted archive through the same checks; `session::discard_held` drops the progress of a run whose document is gone, putting back the files it replaced. Field 1 is the app's.
 
 ### Lock
 
@@ -219,8 +228,9 @@ All numbers come from the engine, so the app and the command line never disagree
 The probe showed about 3 ms per small file on shared storage on the S25 with or without a flush, so the cost is the FUSE layer, not the flush. Batching cannot remove it, but it keeps flushes from adding to it:
 
 - `platform::android::SYNC_EACH_FILE` stays true: `syncfs` does not reach the disk through FUSE.
-- Files are flushed at the end of each batch rather than as each is written (`DEFER_FILE_SYNC`, as on Windows), so the engine's worker threads overlap FUSE round trips. Whether FUSE serves them in parallel is measured on both phones before this is turned on.
+- Each file is flushed as it is written (`DEFER_FILE_SYNC` stays false, as on Linux), not at the end of each batch as on Windows. Measured on both phones, deferring was slower for small files (OnePlus 15: 212 files a second deferred against 437 flushed each; S25: 219 against 346) and mixed for 1 MiB files (S25: 269 against 210, faster; OnePlus 15: 144 against 168, slower), from @Xnick417x's notes on #117. Hatch flushes each file too.
 - Each output folder is flushed once per batch, not once per file.
+- Files of 1 MiB or more that one decoder hands over in turn (a solid 7z block, or a compressed tar) are written by 4 threads, each creating, writing, flushing and naming its own files, when the output is on the primary shared storage (`/storage/emulated`, FUSE; SD cards and USB drives were not measured) ([Several writers](how-it-works.md#several-writers)). The flush bench measured four threads at 325 files of 1 MiB a second against 168 on one on the OnePlus 15, and 472 against 210 on the S25; with 100 byte files four threads were slower on both, so smaller files stay on the decoder's thread. Each resume point of a compressed tar waits for them first.
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
 - Batches keep the engine's limits (512 units or 2 GiB).
 
@@ -258,7 +268,7 @@ Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZI
 ### Signing and distribution
 
 - Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.
-- The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: CI builds the unsigned release APK, the maintainer signs it with `apksigner` offline, and the signed APK and its checksum are attached to the release.
+- The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: `android-release.yml` builds the release APK unsigned, the maintainer signs it with `apksigner` offline, and attaches the signed APK and its checksum to the release. The only key CI may hold is the Play upload key, in the `android-signing` environment that only `v*` tags can use; with it CI signs the AAB. Pull requests sign both files with a throwaway key made in the job. The tag build is off until the app runs the real engine. [packaging/play/signing.md](../packaging/play/signing.md) has the steps.
 - **Google Play** later: Play App Signing with an upload key. The app needs no restricted permission, so no All files access review. The `dataSync` foreground service needs a declaration in the Play Console, and the Data safety form states that no data is collected.
 - **F-Droid** later: without RAR the app has no non-free dependency. The build is made reproducible, so F-Droid rebuilds it, checks it matches the maintainer-signed APK, and ships that signature. The GitHub and F-Droid APKs then carry the same signature and update each other. The Play build is signed by Play App Signing, so moving between it and the others still needs an uninstall.
 
@@ -305,7 +315,7 @@ Phones for milestone 1: the maintainer's phone, and the OnePlus 15 and Samsung S
 The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/app/verify/`. Same rules: it only works on archives it generates, every subcommand prints one JSON object, and evidence goes to `.verify-artifacts/`. It drives a phone or emulator over `adb`:
 
 1. **generate**: makes ZIP, 7z (default and `-ms=<size>`) and tar archives on the host from random files, with the same generators as `hatchzip-ctl`, and pushes them to `Download/hatchzip-verify/`.
-2. **open**: hands the archive to the debug build through the real SAF path. The intended route is an `ACTION_VIEW` intent with a `content://` URI for the pushed file and the grant flags; if the shell user cannot grant one on a given Android version, the driver picks the file in the system picker through UiAutomator instead. The driver pull request establishes which works on API 30, API 36 and the test phones.
+2. **open**: hands the archive to the debug build through the real SAF path: the driver picks the file in the system picker through UiAutomator (the instrumented `WalkTest`). On the API 30 and API 36 emulators (`GrantRoutesTest`, run by `android.yml`), the shell cannot hand the app a grant on a shared file: `am start` with the grant flags fails with "UID 2000 does not have permission", and the same through `su 0` is refused by the system ("cannot issue a Uri permission grant"). A documents provider in the test APK can grant its own private files, which is no use for archives in `Download`. The picker returns a `com.android.providers.downloads.documents` URI when the file is reached through Downloads. Not yet checked on the test phones.
 3. **extract**: confirms the Check screen and starts the run.
 4. **kill**: kills the app process mid-run, either at a random time or at a chosen point through the engine's crash knobs (`HATCHZIP_CRASH_AT`, `HATCHZIP_CRASH_AFTER`), which the debug build passes to the engine from an intent extra.
 5. **resume**: starts the app, taps "Continue", repeats kill and resume a given number of times.
@@ -318,7 +328,7 @@ The app's counterpart of `.claude/skills/verify/bin/hatchzip-ctl`, in `android/a
 | Core: open from a held descriptor | Linux tests above; `hatchzip-ctl drive resume-after-crash` still passes. |
 | Core: journal in the state folder for a held archive, identity without `st_dev` | Linux crash and resume tests; refusal tests for each identity field. |
 | Core: "emptied" end state for front ends that delete the archive themselves | Linux tests including a kill before the deletion. |
-| Core: Android case handling and deferred per-file flushes | Linux tests with the knobs; timings from both phones pasted in the pull request before `DEFER_FILE_SYNC` is turned on. |
+| Core: Android case handling | Linux tests with the knobs. Per-file flushes stay on Android: deferring them was measured slower for small files on both phones (see [Flushes on FUSE](#flushes-on-fuse)). |
 | `crates/android` and the `android/app` skeleton | CI builds the APKs; host tests for the bridge; the manifest permission check; the measured APK and library sizes in the description. |
 | Picker, grants, output folder, Check screen | Emulator job; screenshots of the Check screen for a fitting and a non-fitting archive. |
 | Foreground service, Pause, `onTimeout`, resume on start | Emulator job with kill and resume; `onTimeout` forced with `adb shell cmd activity` on API 36 if the image allows it, otherwise stated as not verified. |
@@ -336,19 +346,19 @@ In:
 - Pause, and continue after the app is killed or the phone restarts.
 - Restore a half-extracted archive.
 - Deleting the emptied archive and releasing the grant.
-- English only. The app's strings follow the desktop catalogs' terms in milestone 2.
+- The screens and notifications in English, Spanish, Hindi, Russian, Swedish, Turkish and Simplified Chinese (`android/app/src/main/res/values-*`), in the desktop catalogs' terms. `StringsTest` fails if a language misses a string or changes a placeholder. Errors from the engine and the Start screen's messages are still English.
 - `arm64-v8a` and `x86_64`.
 - A signed test APK in a GitHub release.
 
 Out:
 
 - RAR.
-- Split archives (each volume needs its own grant, and the 512 grant cap needs a plan first).
+- Split archives. Each volume picked on its own would need its own grant, against the 512 grant cap; one `ACTION_OPEN_DOCUMENT_TREE` grant on the folder covers every volume, so a split set costs one grant.
 - Encrypted archives.
-- "Open with" and the share sheet (milestone 2).
+- "Open with" and the share sheet (milestone 2). Most URIs other apps hand over (chat apps, mail attachments, browsers) are read only, so those archives can only be extracted while kept. URIs from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) can usually be resolved to the real file.
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.
 - Renaming entries Android refuses.
 - A notification after a reboot.
 - `armeabi-v7a`.
-- Translations, Google Play and F-Droid.
+- Google Play and F-Droid.

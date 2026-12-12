@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""hatchzip-android-ctl: drive the HatchZip Android app on a phone or emulator.
+
+The app's counterpart of .claude/skills/verify/bin/hatchzip-ctl, described in
+docs/android.md. Same rules: it only works on archives it generates, every
+subcommand prints one JSON object on stdout, progress goes to stderr, and
+evidence goes to .verify-artifacts/android/.
+
+It talks to the device over adb (set ANDROID_SERIAL to pick one) and needs
+the debug APK and the test APK installed: the instrumented WalkTest is what
+opens an archive in the app, through the real system picker, since the shell
+cannot hand the app a persistable grant on a shared file (GrantRoutesTest
+measures that on every run of the android workflow).
+
+Subcommands:
+  doctor    what is connected and installed
+  generate  make archives on the host and push them to Download/hatchzip-verify
+  drive     generate, open each in the app, extract, pull the output, compare
+  cleanup   remove what this tool put on the device (only paths in its
+            ledger) and its scratch folder on the host
+
+The comparison is pluggable (--engine): "fake" for the app on FakeEngine,
+which writes nothing and leaves the archive alone; "real" for the engine
+bridge, which must reproduce the sources byte for byte and remove the
+archive. Kill and resume come with the real engine.
+"""
+
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+ARTIFACTS = REPO / ".verify-artifacts" / "android"
+PACKAGE = "dev.hatchzip.app"
+RUNNER = "dev.hatchzip.app.test/androidx.test.runner.AndroidJUnitRunner"
+DEVICE_DIR = "/sdcard/Download/hatchzip-verify"
+# FakeEngine and the real engine both put a run's output here.
+OUTPUT_PARENT = "/storage/emulated/0/Download/HatchZip"
+PREFIX = "ctl-"
+# The archive suffixes the app strips to name the output folder (FakeEngine.stem).
+SUFFIXES = (".zip", ".7z", ".tar")
+
+
+def load_desktop_ctl():
+    """The desktop driver, for its generators and comparison, so both test the same archives."""
+    path = REPO / ".claude" / "skills" / "verify" / "bin" / "hatchzip-ctl"
+    # No __pycache__ left next to it in the repo.
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("hatchzip_ctl", str(path))
+    spec = importlib.util.spec_from_loader("hatchzip_ctl", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ctl = load_desktop_ctl()
+
+
+def emit(obj: dict, code: int = 0) -> None:
+    print(json.dumps(obj, indent=2))
+    sys.exit(code)
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def scratch_root() -> Path:
+    env = os.environ.get("HATCHZIP_VERIFY_SCRATCH")
+    base = Path(env).resolve() if env else Path(tempfile.gettempdir()) / f"hatchzip-verify-{os.getuid()}"
+    return base / "android"
+
+
+# How long one archive's walk through the app may take before the driver
+# gives up on it. WalkTest's own limit is 300 s; this covers install-free
+# startup of the instrumentation on a slow emulator on top of that.
+WALK_TIMEOUT = 600
+
+
+def adb(*args: str, check: bool = True, timeout: float | None = None) -> str:
+    try:
+        r = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"adb {' '.join(args)} did not finish within {timeout} s") from None
+    if check and r.returncode != 0:
+        raise RuntimeError(f"adb {' '.join(args)} failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout.replace("\r", "")
+
+
+def device_exists(path: str) -> bool:
+    """Whether a path exists on the device. Raises when adb cannot tell, rather than answering no."""
+    answer = adb("shell", f"if [ -e {shlex.quote(path)} ]; then echo yes; else echo no; fi").strip()
+    if answer not in ("yes", "no"):
+        raise RuntimeError(f"could not tell whether {path} exists on the device: {answer!r}")
+    return answer == "yes"
+
+
+# ---------------------------------------------------------------- what this tool made
+#
+# Every path this tool puts on the device, or makes the app create, goes in a
+# ledger on the host. Cleanup removes those paths and nothing else, so a file
+# a person keeps in Download is never touched, whatever its name.
+
+
+def ledger_path() -> Path:
+    return scratch_root() / "device-ledger.json"
+
+
+def ledger() -> list:
+    try:
+        return json.loads(ledger_path().read_text())
+    except FileNotFoundError:
+        return []
+
+
+def remember(path: str) -> None:
+    paths = ledger()
+    if path not in paths:
+        paths.append(path)
+        ledger_path().parent.mkdir(parents=True, exist_ok=True)
+        ledger_path().write_text(json.dumps(paths, indent=2))
+
+
+def forget(path: str) -> None:
+    ledger_path().parent.mkdir(parents=True, exist_ok=True)
+    ledger_path().write_text(json.dumps([p for p in ledger() if p != path], indent=2))
+
+
+def remove_from_device(path: str) -> None:
+    """Removes a path this tool made. Anything not in the ledger is refused."""
+    if path not in ledger():
+        raise RuntimeError(f"refusing to remove {path}: this tool did not create it")
+    adb("shell", f"rm -rf {shlex.quote(path)}")
+    forget(path)
+
+
+def expected_output(name: str) -> str:
+    """The folder the app extracts [name] into: its name without the archive suffix."""
+    stem = next((name[: -len(s)] for s in SUFFIXES if name.endswith(s)), name)
+    return f"{OUTPUT_PARENT}/{stem}"
+
+
+# ---------------------------------------------------------------- archives
+
+
+def make_7z_solid(src: Path, archive: Path) -> str:
+    """7-Zip's defaults: often one solid block, which can only be freed at the end."""
+    tool = next((t for t in ("7zz", "7z", "7za") if shutil.which(t)), None)
+    if tool is None:
+        raise ctl.Blocked("no 7zz, 7z or 7za on PATH")
+    subprocess.run([tool, "a", "-t7z", "-mx=1", "-bd", "-y", str(archive), "."], cwd=src, check=True, capture_output=True)
+    return f"{tool} defaults"
+
+
+KINDS = {
+    "zip": ("zip", ctl.make_zip),
+    "7z": ("7z", ctl.make_7z),
+    "7z-solid": ("7z", make_7z_solid),
+    "tar": ("tar", ctl.make_tar),
+}
+
+
+def generate(kinds: list, work: Path) -> list:
+    """
+    Makes each archive from its own copy of the desktop driver's tree and
+    pushes it. Names carry a fresh run id, so they cannot be a file the
+    picker would confuse them with, and a name already on the device is
+    refused rather than overwritten.
+    """
+    adb("shell", f"mkdir -p {DEVICE_DIR}")
+    run_id = f"{PREFIX}{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
+    made = []
+    for kind in kinds:
+        ext, writer = KINDS[kind]
+        src = work / kind / "src"
+        if src.parent.exists():
+            shutil.rmtree(src.parent)
+        src.mkdir(parents=True)
+        files = ctl.make_tree(src)
+        name = f"{run_id}-{kind}.{ext}"
+        archive = work / kind / name
+        try:
+            how = writer(src, archive)
+        except subprocess.CalledProcessError as e:
+            stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            detail = stderr.strip()
+            raise RuntimeError(f"making the {kind} archive failed ({e.returncode}): {detail or e}") from None
+        target = f"{DEVICE_DIR}/{name}"
+        if device_exists(target) or device_exists(expected_output(name)):
+            raise RuntimeError(f"{target} or its output folder already exists on the device; not overwriting it")
+        remember(target)
+        adb("push", str(archive), target)
+        log(f"generate: {name}, {archive.stat().st_size} bytes, {len(files)} files, {how}")
+        made.append({
+            "kind": kind,
+            "name": name,
+            "writer": how,
+            "files": len(files),
+            "bytes": archive.stat().st_size,
+            "sha256": ctl.sha256_file(archive),
+            "src": str(src),
+            "archive": str(archive),
+        })
+    return made
+
+
+# ---------------------------------------------------------------- the app
+
+
+def walk(name: str, evidence: Path) -> dict:
+    """Opens [name] in the app through the system picker and extracts it (WalkTest)."""
+    command = f"am instrument -w -e class {PACKAGE}.WalkTest -e archive {shlex.quote(name)} {RUNNER}"
+    try:
+        out = adb("shell", command, check=False, timeout=WALK_TIMEOUT)
+    except RuntimeError:
+        # A hung walk: stop the app and its instrumentation so the next archive starts clean.
+        adb("shell", f"am force-stop {PACKAGE}", check=False)
+        raise
+    (evidence / f"instrument-{name}.txt").write_text(out)
+    # The test's result lines, from its file in the app's storage (debug
+    # builds allow run-as); logcat would cut a long line in two.
+    results = adb("exec-out", "run-as", PACKAGE, "cat", "files/results.jsonl", check=False)
+    lines = [json.loads(l) for l in results.splitlines() if l.startswith("{")]
+    line = next((l for l in reversed(lines) if l.get("check") == "walk" and l.get("archive") == name), None)
+    return {"instrument_ok": "\nOK (" in "\n" + out, "app": line}
+
+
+# ---------------------------------------------------------------- comparing
+
+
+def compare_fake(made: dict, out: Path, archive: Path) -> dict:
+    """FakeEngine extracts nothing: no output files, and the archive is byte for byte the one pushed."""
+    files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()) if out.exists() else []
+    archive_sha = ctl.sha256_file(archive) if archive.exists() else None
+    unchanged = archive_sha == made["sha256"]
+    return {"comparator": "fake", "output_files": files, "archive_unchanged": unchanged, "ok": not files and unchanged}
+
+
+def compare_real(made: dict, out: Path, archive: Path) -> dict:
+    """The engine: the output equals the sources byte for byte, and the archive is gone."""
+    cmp = ctl.compare_trees(Path(made["src"]), out)
+    gone = not archive.exists()
+    return {"comparator": "real", **cmp, "archive_gone": gone, "ok": cmp["identical"] and gone}
+
+
+COMPARATORS = {"fake": compare_fake, "real": compare_real}
+
+
+def pull(device_path: str, dest: Path) -> Path:
+    """Pulls a file or folder to dest/<its name>, or returns that path absent if it does not exist."""
+    target = dest / Path(device_path).name
+    if target.exists():
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+    if device_exists(device_path):
+        dest.mkdir(parents=True, exist_ok=True)
+        adb("pull", device_path, str(dest))
+    return target
+
+
+# ---------------------------------------------------------------- subcommands
+
+
+def evidence_dir(label: str) -> Path:
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    d = ARTIFACTS / f"{stamp}-{label}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def device_info() -> dict:
+    return {
+        "serial": adb("get-serialno", check=False).strip(),
+        "api": adb("shell", "getprop ro.build.version.sdk", check=False).strip(),
+        "model": adb("shell", "getprop ro.product.model", check=False).strip(),
+    }
+
+
+def cmd_doctor(args) -> None:
+    checks = {
+        "adb": shutil.which("adb") is not None,
+        "device": False,
+        "app_installed": False,
+        "test_apk_installed": False,
+        "7z": any(shutil.which(t) for t in ("7zz", "7z", "7za")),
+    }
+    info = {}
+    if checks["adb"]:
+        checks["device"] = adb("get-state", check=False).strip() == "device"
+    if checks["device"]:
+        info = device_info()
+        packages = adb("shell", "pm list packages dev.hatchzip.app", check=False).split()
+        checks["app_installed"] = f"package:{PACKAGE}" in packages
+        checks["test_apk_installed"] = f"package:{PACKAGE}.test" in packages
+    ok = all(v for k, v in checks.items() if k != "7z")
+    emit({"ok": ok, "checks": checks, "device": info}, 0 if ok else 1)
+
+
+def cmd_generate(args) -> None:
+    try:
+        made = generate(args.kinds, scratch_root())
+    except ctl.Blocked as e:
+        emit({"ok": False, "error": str(e), "next": "install 7-Zip, or pass --kinds without 7z"}, 2)
+    except RuntimeError as e:
+        emit({"ok": False, "error": str(e)}, 1)
+    emit({"ok": True, "device_dir": DEVICE_DIR, "archives": made})
+
+
+def cmd_drive(args) -> None:
+    evidence = evidence_dir(f"drive-{args.engine}")
+    work = scratch_root()
+    compare = COMPARATORS[args.engine]
+    results = []
+    try:
+        made_all = generate(args.kinds, work)
+    except ctl.Blocked as e:
+        emit({"ok": False, "error": str(e), "next": "install 7-Zip, or pass --kinds without 7z"}, 2)
+    except RuntimeError as e:
+        emit({"ok": False, "error": str(e), "evidence": str(evidence)}, 1)
+    for made in made_all:
+        try:
+            results.append(drive_one(made, work, evidence, compare, args.keep))
+        except RuntimeError as e:
+            # One archive's adb failure is that archive's result, not the end of the run.
+            results.append({"archive": made["name"], "ok": False, "error": str(e)})
+    ok = bool(results) and all(r["ok"] for r in results)
+    summary = {"ok": ok, "engine": args.engine, "device": device_info(), "evidence": str(evidence), "results": results}
+    (evidence / "result.json").write_text(json.dumps(summary, indent=2))
+    emit(summary, 0 if ok else 1)
+
+
+def drive_one(made: dict, work: Path, evidence: Path, compare, keep: bool) -> dict:
+    log(f"drive: {made['name']}")
+    expected = expected_output(made["name"])
+    # generate checked it did not exist, so whatever is there now is the app's.
+    remember(expected)
+    w = walk(made["name"], evidence)
+    app = w["app"] or {}
+    output_dir = app.get("output_dir")
+    pulled = work / made["kind"] / "pulled"
+    # The comparison reads the folder the app should have used, not the
+    # one it reported, and a missing or different report fails the run.
+    out = pull(expected, pulled / "out")
+    archive = pull(f"{DEVICE_DIR}/{made['name']}", pulled / "archive")
+    cmp = compare(made, out, archive)
+    ok = (
+        w["instrument_ok"]
+        and bool(app.get("ok"))
+        and app.get("grant_released") is True
+        and output_dir == expected
+        and cmp["ok"]
+    )
+    result = {
+        "archive": made["name"],
+        "writer": made["writer"],
+        "bytes": made["bytes"],
+        "ok": ok,
+        "picked_by": app.get("picked_by"),
+        "output_dir": output_dir,
+        "output_dir_expected": expected,
+        "grant_released": app.get("grant_released"),
+        "comparison": cmp,
+        "app": app,
+    }
+    if not keep:
+        remove_from_device(f"{DEVICE_DIR}/{made['name']}")
+        remove_from_device(expected)
+    return result
+
+
+def cmd_cleanup(args) -> None:
+    removed = []
+    for path in ledger():
+        remove_from_device(path)
+        removed.append(path)
+    shutil.rmtree(scratch_root(), ignore_errors=True)
+    emit({"ok": True, "removed_from_device": removed, "removed_on_host": str(scratch_root())})
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(required=True)
+
+    sub.add_parser("doctor", help="what is connected and installed").set_defaults(fn=cmd_doctor)
+
+    def kinds(sp):
+        sp.add_argument("--kinds", type=lambda s: s.split(","), default=list(KINDS), help=f"comma-separated, from {','.join(KINDS)}")
+
+    g = sub.add_parser("generate", help="make archives and push them to the device")
+    kinds(g)
+    g.set_defaults(fn=cmd_generate)
+
+    d = sub.add_parser("drive", help="generate, open in the app, extract, pull and compare")
+    kinds(d)
+    d.add_argument("--engine", choices=list(COMPARATORS), default="fake", help="what to compare the output against")
+    d.add_argument("--keep", action="store_true", help="leave the archives and output on the device")
+    d.set_defaults(fn=cmd_drive)
+
+    sub.add_parser("cleanup", help="remove what this tool put on the device and the host").set_defaults(fn=cmd_cleanup)
+
+    args = p.parse_args()
+    for k in getattr(args, "kinds", []):
+        if k not in KINDS:
+            p.error(f"unknown kind {k}; choose from {', '.join(KINDS)}")
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

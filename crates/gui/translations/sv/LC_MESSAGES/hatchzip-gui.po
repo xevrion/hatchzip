@@ -76,6 +76,39 @@ msgstr "Alla poster har packats upp."
 msgid "This archive is empty."
 msgstr "Arkivet är tomt."
 
+msgid "File name encoding"
+msgstr "Teckenkodning för filnamn"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Arkivet har delvis packats upp, så namnen behåller den teckenkodning som uppackningen började med."
+
+msgid "Western, DOS (CP437)"
+msgstr "Västerländsk, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japansk (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Förenklad kinesiska (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Traditionell kinesiska (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Koreansk (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Kyrillisk, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Kyrillisk, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Filnamnen kan inte läsas med den teckenkodningen, så de visas som tidigare."
+
 msgid "Extract to"
 msgstr "Packa upp till"
 
@@ -629,11 +662,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Välj Snabbåtgärder och sedan Anpassa… i Finder. Markera HatchZip-åtgärderna för att visa dem. Det behöver du bara göra en gång."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "Välj RAR-volym {}"
+msgid "Select part {}"
+msgstr "Välj volym {}"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "RAR-volymen {} saknas fortfarande. Öppna arkivet igen för att försöka på nytt."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "Volymen {} saknas fortfarande. Öppna arkivet igen för att försöka på nytt."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "Filen {0} är inte volymen {1}. Öppna arkivet igen och välj den volymen."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Arkivet kan inte läsas helt utan volymen {}. Om den volymen finns, öppna arkivet igen och välj den."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "Uppackningen är klar, förutom de skadade posterna."

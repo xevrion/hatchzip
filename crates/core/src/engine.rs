@@ -58,6 +58,7 @@ use crate::archive::{
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
+use crate::writers::{self, Pool, Writers};
 use crate::{folders, fsutil, platform, replace};
 
 /// Larger batches extract in parallel better, smaller ones redo less work
@@ -125,6 +126,9 @@ pub struct Job {
     /// Whether the archive's filesystem can free bytes inside a file, and
     /// what punching costs around a range there. Probed once, on first use.
     punch: OnceLock<Option<Punch>>,
+    /// For an archive handed over open, the folder to try punching in: see
+    /// [`Self::punch_beside`].
+    punch_probe: Option<PathBuf>,
     /// The streamed unit a previous run left half done, if any.
     resume: Option<Resume>,
     /// Whether a run may have extracted anything yet. Until it has, what
@@ -157,11 +161,17 @@ pub struct Job {
     /// not flushed yet, where [`platform::DEFER_FILE_SYNC`] leaves that to
     /// [`Job::flush_finished`]. Each run keeps its own: the tests run
     /// extractions side by side in one process.
-    unflushed: Mutex<Vec<Unflushed>>,
+    unflushed: Unflushed,
+    /// How many threads write the large files of a unit decoded on one.
+    writers: Writers,
 }
 
+/// Files waiting for [`Job::flush_finished`], shared with the writer
+/// threads that finish some of them ([`crate::writers`]).
+pub(crate) type Unflushed = Arc<Mutex<Vec<Deferred>>>;
+
 /// A file waiting for [`Job::flush_finished`].
-struct Unflushed {
+pub(crate) struct Deferred {
     /// The entry, as the archive names it.
     name: PathBuf,
     at: PathBuf,
@@ -189,16 +199,27 @@ impl std::error::Error for InTheWay {}
 
 /// Whether an output rename must flush its new name: when the output is on
 /// another volume from the journal, or on a file system whose journal save
-/// does not order the rename.
-fn names_need_flush(job: &Job, out: &Path) -> bool {
-    !(fsutil::same_filesystem(job.storage.primary(), out)
-        && platform::journal_save_orders_renames(out))
+/// does not order the rename. The journal is next to the archive unless a
+/// front end keeps it elsewhere, as one handed the archive open must.
+fn names_need_flush(paths: &Paths, out: &Path) -> bool {
+    !(fsutil::same_filesystem(&paths.journal, out) && platform::journal_save_orders_renames(out))
+}
+
+/// See [`Job::defer_flush`].
+pub(crate) fn defer_flush(list: &Mutex<Vec<Deferred>>, item: &Item, at: &Path) {
+    list.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Deferred {
+            name: item.path.clone(),
+            at: at.to_path_buf(),
+            len: item.size,
+        });
 }
 
 /// Gives a finished file its name. In a shared folder nothing already at
 /// that name is replaced. `flush` flushes the new name; see
 /// [`names_need_flush`].
-fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Result<()> {
+pub(crate) fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Result<()> {
     if !shared {
         return Ok(platform::rename_flushed(part, dest, flush)?);
     }
@@ -544,17 +565,19 @@ pub(crate) fn check_units(
     for item in units.iter().flat_map(|u| &u.items) {
         for part in item.path.iter() {
             if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
-                bail!(
+                return Err(archive::NameRefused(anyhow!(
                     "'{}' cannot be created at this location: {why}. The archive was not modified",
                     item.path.display()
-                );
+                ))
+                .into());
             }
         }
         if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
-            bail!(
+            return Err(archive::NameRefused(anyhow!(
                 "'{}' appears more than once in the archive; extraction refused",
                 item.path.display()
-            );
+            ))
+            .into());
         }
     }
     Ok(())
@@ -753,6 +776,22 @@ impl Job {
         Ok(job)
     }
 
+    /// [`Job::open_names`] for an archive of one file the caller already
+    /// opened, called `name` (see [`Storage::open_held`]).
+    pub fn open_held(
+        file: &fs::File,
+        name: &Path,
+        writable: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        let storage = Storage::open_held(file, name, writable)?;
+        let mut job = Self::open_storage(storage, password, names, reads)?;
+        job.case_clashes = Box::new(job.check_layout()?);
+        Ok(job)
+    }
+
     /// [`Job::open`] without [`Job::check_layout`]. Restore checks what it
     /// rebuilt with this: an archive an older release started on may hold
     /// entries that collide, and giving it back is still the right thing to
@@ -764,6 +803,12 @@ impl Job {
         reads: Arc<Reads>,
     ) -> Result<Self> {
         Self::open_storage(Storage::open(path, writable)?, password, None, reads)
+    }
+
+    /// [`Self::open_as_is`] for an archive handed over open, read only.
+    pub(crate) fn open_held_as_is(file: &fs::File, name: &Path) -> Result<Self> {
+        let storage = Storage::open_held(file, name, false)?;
+        Self::open_storage(storage, None, None, Arc::default())
     }
 
     pub(crate) fn open_selected_volumes(
@@ -790,18 +835,9 @@ impl Job {
         // end is whole already, and that advice would be wrong.
         let after = storage.volume_after_last();
         let opened = Self::open_storage(storage, password, names, reads);
-        let mut job = opened.map_err(|e| match after.as_deref().and_then(Path::file_name) {
-            Some(next)
-                if !e.is::<archive::PasswordNeeded>()
-                    && !e.is::<archive::WrongPassword>()
-                    && !e.is::<archive::StrayVolume>() =>
-            {
-                e.context(format!(
-                    "{} was not found next to the first part or next to a part given. If the \
-                     archive has more parts, give the path of the next one too. Nothing was \
-                     modified",
-                    next.to_string_lossy()
-                ))
+        let mut job = opened.map_err(|e| match after {
+            Some(next) if archive::reads_cut_short(&e) => {
+                e.context(archive::PartsEndEarly { next })
             }
             _ => e,
         })?;
@@ -895,7 +931,7 @@ impl Job {
                 }
             }
         }
-        let mut storage = Storage::from_parts(journal.active_parts(), writable)?;
+        let mut storage = journal.reopen_storage(writable)?;
         if journal.selected_volumes() {
             storage = storage.with_volume_selection();
         }
@@ -1009,6 +1045,7 @@ impl Job {
             tail_start: opened.tail_start,
             top,
             punch: OnceLock::new(),
+            punch_probe: None,
             resume: None,
             started: false,
             case_clashes: Box::default(),
@@ -1018,8 +1055,15 @@ impl Job {
             skipped: false,
             found: Mutex::default(),
             pending_links: Vec::new(),
-            unflushed: Mutex::default(),
+            unflushed: Unflushed::default(),
+            writers: Writers::Auto,
         })
+    }
+
+    /// How many threads write the large files of a unit that one decoder
+    /// hands over in order; see [`crate::writers`].
+    pub fn set_writers(&mut self, writers: Writers) {
+        self.writers = writers;
     }
 
     /// Makes this an extraction into a folder its person goes on using.
@@ -1040,9 +1084,11 @@ impl Job {
                  extracted, so damage in it stops the extraction while the archive is still \
                  untouched, and there is never a damaged entry to save",
             )
-        } else if self.format_name == archive::RAR {
-            Some("saving damaged entries is not available for RAR archives")
-        } else if self.encrypted() {
+        } else if let Some(why) = self.format.skip_refusal() {
+            Some(why)
+        } else if self.encrypted() && self.format.password_check() != PasswordCheck::Headers {
+            // Where the headers prove the password for every encrypted
+            // entry, as RAR 5 does, data that fails with it is damage.
             Some(
                 "the archive is encrypted, and in an encrypted entry a wrong password cannot be \
                  told from damage",
@@ -1128,15 +1174,14 @@ impl Job {
 
     /// Notes a file finished at `at` without a flush, for the next commit or
     /// resume point to flush.
-    fn defer_flush(&self, item: &Item, at: &Path) {
-        self.unflushed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Unflushed {
-                name: item.path.clone(),
-                at: at.to_path_buf(),
-                len: item.size,
-            });
+    pub(crate) fn defer_flush(&self, item: &Item, at: &Path) {
+        defer_flush(&self.unflushed, item, at);
+    }
+
+    /// The list [`Job::defer_flush`] adds to, for threads that do not hold
+    /// the job.
+    pub(crate) fn unflushed(&self) -> Unflushed {
+        Arc::clone(&self.unflushed)
     }
 
     /// Flushes every file noted by [`Job::defer_flush`], before anything
@@ -1335,7 +1380,7 @@ impl Job {
     /// entries it has extracted, and one an older release started on has to
     /// stay resumable and restorable.
     fn check_layout(&self) -> Result<CaseClashes> {
-        check_layout(&self.units)
+        check_layout(&self.units).map_err(|e| archive::NameRefused(e).into())
     }
 
     /// `Some(punch)` if holes punched in the archive give its space back.
@@ -1346,15 +1391,33 @@ impl Job {
             if test_knob("HATCHZIP_NO_PUNCH").is_some() {
                 return None;
             }
-            let dir = match self.storage.primary().parent() {
-                Some(d) if !d.as_os_str().is_empty() => d,
-                _ => Path::new("."),
+            // An archive handed over open has a name, not a folder: the
+            // probe goes in the output folder, on the archive's file system
+            // or nowhere. One elsewhere frees no space by punching anyway.
+            let dir = if self.storage.is_held() {
+                let dir = self.punch_probe.as_deref()?;
+                if !self.storage.on_filesystem_of(dir) {
+                    return None;
+                }
+                fsutil::existing_ancestor(dir)
+            } else {
+                match self.storage.primary().parent() {
+                    Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+                    _ => PathBuf::from("."),
+                }
             };
+            let dir = dir.as_path();
             fsutil::can_punch(dir).then(|| Punch {
                 margin: platform::punch_margin(dir),
                 overlap: platform::punch_overlap(dir),
             })
         })
+    }
+
+    /// Where [`Self::punch_support`] tries punching for an archive handed
+    /// over open: `out`, the folder it extracts to. Before anything asks.
+    pub(crate) fn punch_beside(&mut self, out: &Path) {
+        self.punch_probe = Some(out.to_path_buf());
     }
 
     pub fn encrypted(&self) -> bool {
@@ -1439,14 +1502,42 @@ impl Job {
                     .into(),
             );
         }
-        self.format.refuses_in_place().or_else(|| {
-            self.storage.hard_linked().map(|path| {
-                format!(
-                    "{} has another hard link, which extracting in place would empty as well",
-                    path.display()
-                )
+        self.format
+            .refuses_in_place()
+            .or_else(|| {
+                self.storage.hard_linked().map(|path| {
+                    format!(
+                        "{} has another hard link, which extracting in place would empty as well",
+                        path.display()
+                    )
+                })
             })
-        })
+            .or_else(|| self.held_refusal())
+    }
+
+    /// Why an archive handed over open is not extracted in place: a run
+    /// that stopped is taken up only for a file with the same file number,
+    /// and FAT and exFAT, as on most SD cards, can give the same file
+    /// another one after a remount, which would leave it cut with nothing
+    /// able to continue or restore it.
+    fn held_refusal(&self) -> Option<String> {
+        if !self.storage.is_held() {
+            return None;
+        }
+        match self.storage.keeps_file_numbers() {
+            Ok(Some(true)) => None,
+            Ok(Some(false)) => Some(format!(
+                "{} is on a FAT or exFAT file system, which may give it another file number \
+                 after a restart, and a stopped extraction in place could then not be continued",
+                self.storage.primary().display()
+            )),
+            Ok(None) => Some(format!(
+                "{} is on storage that does not say whether it keeps a file's number after a \
+                 restart, and a stopped extraction in place could then not be continued",
+                self.storage.primary().display()
+            )),
+            Err(e) => Some(format!("{e:#}")),
+        }
     }
 
     /// What the solid blocks of at least `min` bytes of output say about
@@ -2311,7 +2402,7 @@ impl Tally {
 #[derive(Debug)]
 struct Skipped;
 
-fn is_skipped(e: &anyhow::Error) -> bool {
+pub(crate) fn is_skipped(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Skipped>())
 }
 
@@ -2379,6 +2470,20 @@ fn unreliable(e: anyhow::Error) -> anyhow::Error {
     )
 }
 
+/// The second decoding of a unit failed as the one before did, but some of
+/// what it read could not be read past the system's cache, so the failure
+/// repeating proves nothing about the archive.
+fn not_past_the_cache(what: &str) -> anyhow::Error {
+    anyhow!(
+        "{what} failed to decode twice in the same way, but the second time the archive could \
+         not be read past the system's cache, which may still hold the wrong bytes of a bad \
+         read, so this is not taken for damage and nothing was saved as damaged. Nothing was \
+         cut. This happens on a network share and on FUSE or overlay file systems, Android's \
+         shared storage among them: copy the archive to a local drive and run the command \
+         there"
+    )
+}
+
 /// The second decoding of a unit did not fail the way the one before did.
 fn not_the_same(what: &str, clean: bool) -> anyhow::Error {
     let again = match clean {
@@ -2397,7 +2502,7 @@ fn not_the_same(what: &str, clean: bool) -> anyhow::Error {
 /// already at that name was not made by this run: a file there is someone
 /// else's to keep, and a link there would send the data wherever it points.
 /// Fresh runs refuse both before the archive is touched.
-fn create_part(part: &Path) -> Result<File> {
+pub(crate) fn create_part(part: &Path) -> Result<File> {
     platform::create_new_no_follow(part).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             anyhow!(
@@ -2416,6 +2521,9 @@ fn create_part(part: &Path) -> Result<File> {
 struct Taken<'a> {
     /// How much of the file the point covers.
     written: u64,
+    /// The point lies inside this file, so the run that journaled it had
+    /// created its part file, even where it covers none of it yet.
+    resumed: bool,
     /// CRC-32 of those bytes, compared before anything after them is cut
     /// off. `None` when the run does not read its files back.
     head: Option<u32>,
@@ -2432,7 +2540,11 @@ struct Taken<'a> {
 /// anything written after that point.
 fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     let written = at.written;
-    if written == 0 {
+    // With nothing of it claimed, a file that is not there at all is begun
+    // as any other: nothing of it is lost.
+    let nothing_there =
+        || fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_err();
+    if written == 0 && (!at.resumed || nothing_there()) {
         return create_part(part);
     }
     let mut checked = false;
@@ -2719,17 +2831,7 @@ struct OpenFile {
 impl OpenFile {
     /// The stretch written since the last resume point, for the read back.
     fn unread(&self, part: bool) -> Option<Written> {
-        let (from, crc) = self.unread.as_ref()?;
-        Some(Written {
-            path: self.item.path.clone(),
-            at: if part { At::Part } else { At::Final },
-            from: *from,
-            len: self.written,
-            crc: crc.clone().finalize(),
-            // A tar's resume point holds no checksum of the open file.
-            head: None,
-            unreadable: !part && owner_cannot_read(&self.item),
-        })
+        unread_of(&self.item, self.written, self.unread.as_ref(), part)
     }
 
     /// Gives the finished file its metadata and its real name. `flush` is
@@ -2763,10 +2865,89 @@ impl OpenFile {
     }
 }
 
+/// The stretch of `item`'s file written since the last resume point, up to
+/// `written`, for the read back.
+fn unread_of(
+    item: &Item,
+    written: u64,
+    unread: Option<&(u64, crc32fast::Hasher)>,
+    part: bool,
+) -> Option<Written> {
+    let (from, crc) = unread?;
+    Some(Written {
+        path: item.path.clone(),
+        at: if part { At::Part } else { At::Final },
+        from: *from,
+        len: written,
+        crc: crc.clone().finalize(),
+        // A tar's resume point holds no checksum of the open file.
+        head: None,
+        unreadable: !part && owner_cannot_read(item),
+    })
+}
+
+/// A file a stream hands to a writer thread ([`crate::writers`]), as
+/// [`OpenFile`] is one this thread writes. Only a file the stream begins
+/// goes there; one a resumed run takes back stays with [`OpenFile`].
+struct Pooled<'p> {
+    item: Item,
+    part: PathBuf,
+    dest: PathBuf,
+    written: u64,
+    unread: Option<(u64, crc32fast::Hasher)>,
+    handle: writers::Handle<'p>,
+}
+
+/// The file a stream is writing.
+enum Open<'p> {
+    Here(OpenFile),
+    Pooled(Pooled<'p>),
+}
+
+impl Open<'_> {
+    fn item(&self) -> &Item {
+        match self {
+            Open::Here(f) => &f.item,
+            Open::Pooled(f) => &f.item,
+        }
+    }
+
+    fn part(&self) -> &Path {
+        match self {
+            Open::Here(f) => &f.part,
+            Open::Pooled(f) => &f.part,
+        }
+    }
+
+    fn unread(&self, part: bool) -> Option<Written> {
+        match self {
+            Open::Here(f) => f.unread(part),
+            Open::Pooled(f) => unread_of(&f.item, f.written, f.unread.as_ref(), part),
+        }
+    }
+
+    /// Starts the stretch the next resume point reads back.
+    fn claimed(&mut self) {
+        let (written, unread) = match self {
+            Open::Here(f) => (f.written, &mut f.unread),
+            Open::Pooled(f) => (f.written, &mut f.unread),
+        };
+        if unread.is_some() {
+            *unread = Some((written, crc32fast::Hasher::new()));
+        }
+    }
+}
+
 /// Whether two files hold the same bytes, read in chunks so a big target
 /// is not held in memory: the copy fallback for hard links makes a file
 /// that is the run's own without sharing its index.
 fn same_content(a: &Path, b: &Path) -> bool {
+    holds_start_of(a, b, true)
+}
+
+/// Whether the file at `a` holds the first bytes of the one at `b`, or with
+/// `whole`, all of them and nothing more.
+fn holds_start_of(a: &Path, b: &Path, whole: bool) -> bool {
     use std::io::Read;
 
     let (mut fa, mut fb) = match (fs::File::open(a), fs::File::open(b)) {
@@ -2777,7 +2958,7 @@ fn same_content(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => (a.len(), b.len()),
         _ => return false,
     };
-    if la != lb {
+    if la > lb || (whole && la != lb) {
         return false;
     }
     // A short read is not a difference: both buffers are filled before
@@ -2796,19 +2977,32 @@ fn same_content(a: &Path, b: &Path) -> bool {
     }
     let (mut ba, mut bb) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
     loop {
-        let na = match fill(&mut fa, &mut ba) {
-            Ok(n) => n,
-            Err(_) => return false,
+        let Ok(na) = fill(&mut fa, &mut ba) else {
+            return false;
         };
-        let nb = match fill(&mut fb, &mut bb) {
-            Ok(n) => n,
-            Err(_) => return false,
+        // As much of `b` as `a` gave, so `b` may go on past `a`'s end.
+        let Ok(nb) = fill(&mut fb, &mut bb[..na]) else {
+            return false;
         };
         if na != nb || ba[..na] != bb[..nb] {
             return false;
         }
         if na == 0 {
-            return true;
+            return !whole || fill(&mut fb, &mut bb[..1]).is_ok_and(|n| n == 0);
+        }
+    }
+}
+
+/// Copies in 1 MiB reads: `io::copy` reads 8 KiB at a time on some systems,
+/// slow for a large file on the FAT32 and exFAT drives that need the copy.
+fn copy_in_chunks(from: &mut File, to: &mut File) -> io::Result<()> {
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n])?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
 }
@@ -2976,7 +3170,7 @@ impl Run<'_> {
         flush_created_folders(&created)?;
         // On one NTFS or ReFS volume the journal save that follows each
         // rename flushes the same log; anywhere else each rename is flushed.
-        let flush_names = names_need_flush(&self.job, &out);
+        let flush_names = names_need_flush(&self.paths, &out);
 
         // Keeping the archive frees nothing, which is exactly the case of an
         // output on another disk: nothing is streamed or punched.
@@ -2990,7 +3184,7 @@ impl Run<'_> {
         // volume's punching support says nothing about the others.
         let reclaims = !self.journal.keep
             && !self.job.storage.selected_volumes()
-            && fsutil::same_filesystem(self.job.storage.primary(), &out);
+            && self.job.storage.on_filesystem_of(&out);
         if self.journal.keep {
             self.job.storage.protect();
         }
@@ -3022,7 +3216,17 @@ impl Run<'_> {
                     }
                 }
                 let walk = solid.walk(from)?;
-                let extracted = self.stream_solid(next, walk, reclaims, &out);
+                // The writers count progress, and the stream needs `self`
+                // whole: the counter is lent to both for the stream.
+                let on_bytes = std::mem::replace(&mut self.progress.on_bytes, Box::new(|_| {}));
+                let width = self.stream_writers(next, &out);
+                let extracted = match width {
+                    0 => self.stream_solid(next, walk, reclaims, &out, None, &*on_bytes),
+                    _ => writers::run(width, self.job.unflushed(), &*on_bytes, |pool| {
+                        self.stream_solid(next, walk, reclaims, &out, Some(pool), &*on_bytes)
+                    }),
+                };
+                self.progress.on_bytes = on_bytes;
                 let extracted =
                     extracted.map_err(|e| self.not_written(self.unskipped(next, e), &what));
                 let Some(extracted) = extracted? else {
@@ -3073,9 +3277,10 @@ impl Run<'_> {
     /// Before any of that stands, the unit is decoded a second time, writing
     /// nothing, and has to fail at the same entries, in the same way, after
     /// the same bytes. That catches a fault that does not repeat on a second
-    /// read. It does not catch one that does: the second pass reads through
-    /// the same system cache, which answers with whatever a bad read left in
-    /// it, and a drive may return the same wrong bytes every time.
+    /// read, including one the system's cache kept: the second pass reads
+    /// from the disk ([`Reads::from_disk`]), and where some of it could not
+    /// ([`Reads::cache_answered`]) the entry is not taken for damaged. It
+    /// does not catch a drive that returns the same wrong bytes every time.
     fn extract_unit(
         &self,
         worker: &mut dyn Worker,
@@ -3111,14 +3316,23 @@ impl Run<'_> {
             [one] => format!("'{}'", one.path.display()),
             items => format!("a block of {} entries", items.len()),
         };
-        let confirmed = match worker.extract(whole, &mut again) {
+        // From the disk: a bad read the system's cache kept would answer
+        // a second read through it with the same wrong bytes.
+        let reads = self.job.storage.reads();
+        let answered = reads.cache_answered();
+        let disk = reads.from_disk();
+        let second = worker.extract(whole, &mut again);
+        drop(disk);
+        let cached = reads.cache_answered() != answered;
+        let confirmed = match second {
             Err(e) if !is_skipped(&e) => Err(e),
             _ if !sink.watch.trusted() => Err(unreliable(anyhow!("{what} failed to decode"))),
             _ => {
                 let seen: Vec<Found> = again.found.into_iter().flatten().map(|f| f.0).collect();
-                match seen == sink.watch.found {
-                    true => Ok(()),
-                    false => Err(not_the_same(&what, seen.is_empty())),
+                match (seen == sink.watch.found, cached) {
+                    (true, false) => Ok(()),
+                    (true, true) => Err(not_past_the_cache(&what)),
+                    (false, _) => Err(not_the_same(&what, seen.is_empty())),
                 }
             }
         };
@@ -3296,6 +3510,7 @@ impl Run<'_> {
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
         self.job.resume = None;
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         crash_point("after-journal");
 
@@ -3433,7 +3648,13 @@ impl Run<'_> {
         // other entry.
         let failed = (stretch.len, stretch.crc.clone().finalize());
         let item = self.job.units[i].items[0].clone();
-        let again = match self.stream_once(i, stream, out, &mut stretch, true) {
+        let reads = self.job.storage.reads();
+        let answered = reads.cache_answered();
+        let disk = reads.from_disk();
+        let again = self.stream_once(i, stream, out, &mut stretch, true);
+        drop(disk);
+        let cached = reads.cache_answered() != answered;
+        let again = match again {
             Err(e) if is_damage(&e) => e,
             done => return done,
         };
@@ -3442,15 +3663,17 @@ impl Run<'_> {
         let part = part_path(&dest);
         let same = fault_of(&again) == Some(fault)
             && failed == (stretch.len, stretch.crc.clone().finalize());
-        if self.job.gaps() != gaps || !same {
+        if self.job.gaps() != gaps || !same || cached {
             if self.journal.resume.is_none() {
                 // Nothing was punched yet, so the next run starts this file
                 // over.
                 let _ = fs::remove_file(&part);
             }
-            return Err(match same {
-                true => unreliable(again),
-                false => not_the_same(&format!("'{}'", item.path.display()), false),
+            let name = format!("'{}'", item.path.display());
+            return Err(match (same, self.job.gaps() != gaps) {
+                (false, _) => not_the_same(&name, false),
+                (true, true) => unreliable(again),
+                (true, false) => not_past_the_cache(&name),
             });
         }
         // What decoded is in the part file, and the bytes it came from may
@@ -3504,6 +3727,7 @@ impl Run<'_> {
         // way of a new part file, it is not ours to remove.
         let taken = Taken {
             written: at.written,
+            resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
             // the run's own file from one the person put there.
             head: (self.reads_back() || self.job.shared).then_some(at.crc),
@@ -3541,7 +3765,7 @@ impl Run<'_> {
         stretch: &mut Stretch,
     ) -> Result<Option<Extracted>> {
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.job, out);
+        let flush_names = names_need_flush(&self.paths, out);
         *stretch = Stretch::after(&at);
         let window = match stream.codec {
             Codec::Stored => Vec::new(),
@@ -3707,6 +3931,7 @@ impl Run<'_> {
         }
 
         self.journal.resume = Some(point.clone());
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
@@ -3728,6 +3953,19 @@ impl Run<'_> {
         Ok(punching)
     }
 
+    /// How many writer threads the stream of `units[i]` gets: as for a
+    /// batch ([`Run::writers_for`]), when it holds 2 files or more of
+    /// [`writers::MIN_SIZE`].
+    fn stream_writers(&self, i: usize, out: &Path) -> usize {
+        let width = self.job.writers.width(out);
+        let large = self.job.units[i]
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::File && i.size >= writers::MIN_SIZE)
+            .count();
+        if width >= 2 && large >= 2 { width } else { 0 }
+    }
+
     /// Extracts a compressed tar, `units[i]`, front to back from `walk`,
     /// freeing the compressed bytes behind the decoder. Returns the links
     /// found since the last resume point, for the commit, or `None` if a
@@ -3740,18 +3978,27 @@ impl Run<'_> {
     /// to the byte it restarts in. Files finished after the last point are
     /// written again on resume, the half-written one is cut back to the
     /// point.
+    ///
+    /// Files of [`writers::MIN_SIZE`] or more that it begins go to `pool`
+    /// when there is one. Every point first waits for those writers: the
+    /// file they have open is written and flushed up to the point, and
+    /// every file finished before it is named, before the point is flushed,
+    /// read back and journaled.
+    #[allow(clippy::too_many_arguments)]
     fn stream_solid(
         &mut self,
         i: usize,
         mut walk: Box<dyn SolidWalker>,
         reclaims: bool,
         out: &Path,
+        pool: Option<&Pool>,
+        on_bytes: &(dyn Fn(u64) + Sync),
     ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
         let end = self.job.unit_end(i);
         let step = stream_step();
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.job, out);
+        let flush_names = names_need_flush(&self.paths, out);
         // Files finished since the last point, to read back at the next.
         let mut written = Vec::new();
         // With the output on another disk, freeing the archive's space
@@ -3774,13 +4021,27 @@ impl Run<'_> {
         let mut punched = unit;
         let mut since_point = 0u64;
         let mut checked = 0u64;
-        let mut open: Option<OpenFile> = None;
+        let mut open: Option<Open> = None;
+        // Files handed to writers whole since the last point.
+        let mut pending: Vec<writers::Finished> = Vec::new();
         let mut links = Vec::new();
         let mut dirs = HashSet::new();
         // The part file of the file a resumed run continues still holds
         // what the crashed run wrote past the point. It is cut back before
         // anything is written, and the space check counted it as free.
         let stale = self.job.past_resume_point(out);
+        // The file the point this run resumes from lies inside, if one: the
+        // walk hands it over first, with how much of it the point covers,
+        // which can be none of it.
+        let mut inside = self
+            .job
+            .resume
+            .as_ref()
+            .and_then(|r| r.stream.as_ref())
+            .and_then(|s| match &s.at {
+                TarAt::File { path, .. } => Some(path.clone()),
+                _ => None,
+            });
         self.ensure_room(
             out,
             "the archive",
@@ -3795,6 +4056,7 @@ impl Run<'_> {
             }
             match walk.next(BUF_SIZE)? {
                 Event::Entry { item, link, done } => {
+                    let resumed = inside.take().is_some_and(|p| p == item.path) || done > 0;
                     if self.job.selection().is_some_and(|o| !picks(o, &item.path)) {
                         skipping = item.kind == Kind::File;
                         continue;
@@ -3824,6 +4086,37 @@ impl Run<'_> {
                                 fs::create_dir_all(parent).with_context(what)?;
                             }
                             let part = part_path(&dest);
+                            // The file the resume point lies inside is taken
+                            // back here, by `open_part`, even with none of it
+                            // written: its part file is this extraction's.
+                            if let Some(pool) = pool
+                                && !resumed
+                                && item.size >= writers::MIN_SIZE
+                            {
+                                // Nothing of it is written: the writer
+                                // creates its part file where nothing is,
+                                // as `open_part` does here.
+                                let handle = pool
+                                    .start(
+                                        &item,
+                                        &dest,
+                                        &part,
+                                        out,
+                                        self.job.shared,
+                                        flush_names,
+                                        true,
+                                    )
+                                    .with_context(what)?;
+                                open = Some(Open::Pooled(Pooled {
+                                    item,
+                                    part,
+                                    dest,
+                                    written: 0,
+                                    unread: reads_back.then(|| (0, crc32fast::Hasher::new())),
+                                    handle,
+                                }));
+                                continue;
+                            }
                             // A 7z point holds the CRC-32 of what the open
                             // file has so far, and the part file has to
                             // match it before anything after it is cut off
@@ -3847,6 +4140,7 @@ impl Run<'_> {
                                 .map(|r| r.crc);
                             let taken = Taken {
                                 written: done,
+                                resumed,
                                 head,
                                 size: item.size,
                                 crc: None,
@@ -3860,14 +4154,14 @@ impl Run<'_> {
                                 Err(e) if is_interrupt(&e) => return Ok(None),
                                 Err(e) => return Err(e).with_context(what),
                             };
-                            open = Some(OpenFile {
+                            open = Some(Open::Here(OpenFile {
                                 item,
                                 dest,
                                 part,
                                 file,
                                 written: done,
                                 unread: reads_back.then(|| (done, crc32fast::Hasher::new())),
-                            });
+                            }));
                         }
                     }
                 }
@@ -3876,17 +4170,26 @@ impl Run<'_> {
                     let f = open
                         .as_mut()
                         .ok_or_else(|| anyhow!("the tar stream holds data outside a file"))?;
-                    f.file
-                        .write_all(bytes)
-                        .with_context(|| format!("extracting '{}'", f.item.path.display()))?;
-                    if let Some((_, crc)) = &mut f.unread {
+                    let what = format!("extracting '{}'", f.item().path.display());
+                    let n = bytes.len() as u64;
+                    let (written, unread) = match f {
+                        Open::Here(f) => {
+                            f.file.write_all(bytes).context(what)?;
+                            on_bytes(n);
+                            (&mut f.written, &mut f.unread)
+                        }
+                        // The writer counts the progress as it writes.
+                        Open::Pooled(f) => {
+                            f.handle.send(bytes.to_vec()).context(what)?;
+                            (&mut f.written, &mut f.unread)
+                        }
+                    };
+                    if let Some((_, crc)) = unread {
                         crc.update(bytes);
                     }
-                    let n = bytes.len() as u64;
-                    f.written += n;
+                    *written += n;
                     since_point += n;
                     left = left.saturating_sub(n);
-                    (self.progress.on_bytes)(n);
                     // A deflate block runs as long as its encoder likes, and
                     // until it ends there is nowhere to resume from, so nothing
                     // can be freed: stop before the disk fills.
@@ -3895,7 +4198,12 @@ impl Run<'_> {
                         && since_point - checked >= BUF_SIZE as u64
                     {
                         checked = since_point;
-                        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+                        // Bytes still with the writers are not on disk yet,
+                        // so the space they will take still shows as free.
+                        let queued = pool.map_or(0, Pool::in_flight);
+                        let avail = fsutil::available_space(out)?
+                            .saturating_sub(self.keep_free)
+                            .saturating_sub(queued);
                         if avail < 2 * BUF_SIZE as u64 {
                             return Err(NoRoom {
                                 message: format!(
@@ -3921,14 +4229,30 @@ impl Run<'_> {
                     let f = open
                         .take()
                         .ok_or_else(|| anyhow!("the tar stream ends a file it never began"))?;
-                    let pad = f.item.size.checked_next_multiple_of(4096).ok_or_else(|| {
-                        anyhow!("'{}' has a size HatchZip cannot pad", f.item.path.display())
-                    })? - f.item.size;
-                    let path = f.item.path.clone();
-                    let parent = f.dest.parent().map(Path::to_path_buf);
+                    let item = f.item();
+                    let pad = item.size.checked_next_multiple_of(4096).ok_or_else(|| {
+                        anyhow!("'{}' has a size HatchZip cannot pad", item.path.display())
+                    })? - item.size;
+                    let path = item.path.clone();
                     let whole = f.unread(false);
-                    f.finish(&self.job, out, flush_names)
-                        .with_context(|| format!("extracting '{}'", path.display()))?;
+                    let what = || format!("extracting '{}'", path.display());
+                    let parent = match f {
+                        Open::Here(f) => {
+                            let parent = f.dest.parent().map(Path::to_path_buf);
+                            f.finish(&self.job, out, flush_names).with_context(what)?;
+                            parent
+                        }
+                        Open::Pooled(f) => {
+                            if f.written != f.item.size {
+                                return Err(anyhow!("it is smaller than the archive records"))
+                                    .with_context(what);
+                            }
+                            // Named by its writer, which the next point or
+                            // the end waits for.
+                            pending.push(f.handle.done().with_context(what)?);
+                            f.dest.parent().map(Path::to_path_buf)
+                        }
+                    };
                     written.extend(whole);
                     dirs.extend(parent);
                     since_point += pad;
@@ -3945,9 +4269,28 @@ impl Run<'_> {
                     let mut point = walk.point()?;
                     point.unit = unit;
                     written.extend(open.as_ref().and_then(|f| f.unread(true)));
+                    // The point claims what the writers have: the file they
+                    // have open, up to here, written and flushed, and every
+                    // one finished before it named.
+                    if let Some(Open::Pooled(f)) = &mut open {
+                        f.handle
+                            .sync()
+                            .with_context(|| format!("extracting '{}'", f.item.path.display()))?;
+                    }
+                    if let Some(pool) = pool {
+                        pending.drain(..).for_each(writers::Finished::wait);
+                        pool.check()?;
+                    }
+                    if let Some(f) = &open {
+                        dirs.extend(f.part().parent().map(Path::to_path_buf));
+                    }
+                    let here = match &open {
+                        Some(Open::Here(f)) => Some(f),
+                        _ => None,
+                    };
                     punching = match self.solid_point(
                         point,
-                        open.as_ref(),
+                        here,
                         &mut links,
                         &mut dirs,
                         out,
@@ -3965,10 +4308,8 @@ impl Run<'_> {
                     // The point claims all of it, and the archive bytes
                     // behind it are gone.
                     written.clear();
-                    if let Some(f) = &mut open
-                        && f.unread.is_some()
-                    {
-                        f.unread = Some((f.written, crc32fast::Hasher::new()));
+                    if let Some(f) = &mut open {
+                        f.claimed();
                     }
                     since_point = 0;
                     checked = 0;
@@ -3985,6 +4326,11 @@ impl Run<'_> {
         }
         if open.is_some() {
             bail!("the tar stream ended inside a file");
+        }
+        // The commit claims every file: their writers are done first.
+        if let Some(pool) = pool {
+            pending.drain(..).for_each(writers::Finished::wait);
+            pool.check()?;
         }
         Ok(Some(Extracted { links, written }))
     }
@@ -4045,6 +4391,7 @@ impl Run<'_> {
         let start = point.unit;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
+        self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
@@ -4165,9 +4512,53 @@ impl Run<'_> {
     /// Returns `None` if a stop request interrupted the batch. Nothing in the
     /// archive has been touched at that point, so the batch simply reruns.
     fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Extracted>> {
+        let width = self.writers_for(batch, out);
+        if width < 2 {
+            return self.extract_with(batch, out, None);
+        }
+        let on_bytes = &*self.progress.on_bytes;
+        writers::run(width, self.job.unflushed(), on_bytes, |pool| {
+            self.extract_with(batch, out, Some(pool))
+        })
+    }
+
+    /// How many writer threads `batch` gets ([`crate::writers`]): none
+    /// unless files of 1 MiB or more come out of one decoder in turn,
+    /// which they do in a format decoded on one thread and in a unit
+    /// holding several, such as a solid 7z block. A batch of several units
+    /// is decoded on as many threads, each writing its own files, so it
+    /// only gets writers while fewer of its units than writers hold large
+    /// files.
+    fn writers_for(&self, batch: &[Unit], out: &Path) -> usize {
+        let width = self.job.writers.width(out);
+        if width < 2 {
+            return 0;
+        }
+        let large = |u: &Unit| {
+            u.items
+                .iter()
+                .filter(|i| i.kind == Kind::File && i.size >= writers::MIN_SIZE)
+                .count()
+        };
+        let worth = match self.job.format.serial() {
+            true => batch.iter().map(large).sum::<usize>() >= 2,
+            false => {
+                let heavy = batch.iter().filter(|u| large(u) > 0).count();
+                heavy < width && batch.iter().any(|u| large(u) >= 2)
+            }
+        };
+        if worth { width } else { 0 }
+    }
+
+    fn extract_with(
+        &self,
+        batch: &[Unit],
+        out: &Path,
+        pool: Option<&Pool>,
+    ) -> Result<Option<Extracted>> {
         let on_bytes = &*self.progress.on_bytes;
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.job, out);
+        let flush_names = names_need_flush(&self.paths, out);
         if self.job.format.serial() {
             let mut sink = DiskSink {
                 out,
@@ -4180,6 +4571,7 @@ impl Run<'_> {
                 shared: self.job.shared,
                 flush_names,
                 watch: Watch::over(&self.job),
+                pool,
             };
             let mut worker = self
                 .job
@@ -4215,6 +4607,7 @@ impl Run<'_> {
                         shared: self.job.shared,
                         flush_names,
                         watch: Watch::over(&self.job),
+                        pool,
                     };
                     (self.job.format.worker(threads), sink)
                 },
@@ -4237,6 +4630,7 @@ impl Run<'_> {
 
         let mut all = Extracted::default();
         let mut interrupted = false;
+        let mut failed: Option<anyhow::Error> = None;
         for r in results {
             match r {
                 Ok(e) => {
@@ -4244,10 +4638,28 @@ impl Run<'_> {
                     all.written.extend(e.written);
                 }
                 Err(e) if is_interrupt(&e) => interrupted = true,
-                Err(e) => return Err(e),
+                // Units decoded side by side can each meet a writer's
+                // failure: the one whose file it was gets the failure
+                // itself, the others only stand-ins for it. The failure is
+                // what the batch stops with, whatever the units' order.
+                Err(e) => writers::keep_failure(&mut failed, e),
             }
         }
+        if let Some(e) = failed {
+            return Err(e);
+        }
         Ok((!interrupted).then_some(all))
+    }
+
+    /// For an archive handed over open, samples the bytes near where the
+    /// journal about to be saved has got to (see
+    /// [`crate::journal::HeldIdentity::note`]). A kept archive never
+    /// changes, so its sample from the start stands.
+    fn note_held(&self) -> Result<()> {
+        if !self.job.storage.is_held() || self.journal.keep {
+            return Ok(());
+        }
+        crate::journal::HeldIdentity::note(&self.paths, &self.job.storage, &self.journal)
     }
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
@@ -4261,7 +4673,12 @@ impl Run<'_> {
             self.paths.remove()?;
             return Ok(done);
         }
-        let Self { job, paths, .. } = self;
+        let Self {
+            job,
+            paths,
+            mut journal,
+            ..
+        } = self;
         let Job {
             storage, format, ..
         } = job;
@@ -4269,12 +4686,130 @@ impl Run<'_> {
         drop(format);
         let storage = Arc::try_unwrap(storage)
             .map_err(|_| anyhow!("archive still in use at the end of extraction"))?;
+        if journal.leave_archive {
+            // A name given to it during the run is not the archive's to
+            // lose: emptying the file would empty it there too. Asked of the
+            // handle the run holds, before anything is cut.
+            if let Some(path) = storage.hard_linked() {
+                bail!(
+                    "every entry is extracted, but {} has another hard link now, which emptying \
+                     it would empty as well. Remove the other name, then continue the extraction",
+                    path.display()
+                );
+            }
+            // The front end deletes it; what is left of it goes now, and is
+            // flushed, so the journal's word that it holds nothing is true.
+            // It is one file (see `Journal::create`), cut and flushed through
+            // the handle the run holds: the last commit may have cut it to
+            // nothing already without a flush, and a front end holding only
+            // a descriptor has no name to open it by again.
+            storage.cut_to(0).context("emptying the archive")?;
+            storage.sync_first().context("emptying the archive")?;
+            drop(storage);
+            // Every unit is committed by now; an archive with none never
+            // commits, so nothing said so yet.
+            journal.done = true;
+            return mark_emptied(&mut journal, &paths).map(|()| done);
+        }
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
         storage.remove()?;
         paths.remove()?;
         Ok(done)
     }
+}
+
+/// Cuts a run's archive, which is one file (see `Journal::create`), to
+/// nothing and flushes that, through `file`, the archive as its front end
+/// holds it open. Not a file with another name, which an archive never has
+/// here (see `Job::in_place_refusal`): cutting it would cut that other file
+/// too.
+fn empty_archive(journal: &Journal, file: &File) -> Result<()> {
+    let part = &journal.parts[0].0;
+    if platform::file_link_count(file).is_ok_and(|n| n > 1) {
+        bail!(
+            "{} has another name now, so it is not the archive this extraction emptied. Nothing \
+             was modified",
+            part.display()
+        );
+    }
+    platform::set_len_now(file, 0)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("emptying {}", part.display()))
+}
+
+/// Journals that every entry is out and the archive holds nothing, which
+/// ends a run left to its front end; see [`finish_emptied`].
+fn mark_emptied(journal: &mut Journal, paths: &Paths) -> Result<()> {
+    // Only a run with every entry out is complete; its callers make sure,
+    // and this is the last line.
+    if !journal.done {
+        bail!("the extraction has entries left to extract, so it is not emptied");
+    }
+    journal.emptied = true;
+    journal.save(paths)?;
+    crash_point("after-emptied");
+    Ok(())
+}
+
+/// Ends a run that stopped at [`Journal::emptied`], once its front end has
+/// deleted the archive: removes the journal and the other progress files,
+/// in the same order as any other run. An archive still at its name may be
+/// left, but only with nothing in it.
+pub fn finish_emptied(paths: &Paths) -> Result<()> {
+    let journal = load_emptied(paths)?;
+    // Gone, or an empty file of its own at its name; anything else, or a
+    // name that can't be looked at, is not the front end's deletion.
+    for (part, _) in journal.active_parts() {
+        match fs::symlink_metadata(part) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(m) if m.is_file() && m.len() == 0 => {}
+            Ok(_) => bail!(
+                "{} is still there. Delete it, then finish the extraction. Nothing was modified",
+                part.display()
+            ),
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "checking that {} was deleted. Nothing was modified",
+                        part.display()
+                    )
+                });
+            }
+        }
+    }
+    paths.remove()
+}
+
+/// [`finish_emptied`] for a front end that holds the archive open, as an
+/// app holding only a descriptor does: `archive` is that file, and it must
+/// hold nothing. Its name is not looked at, since it may be another file by
+/// now.
+pub fn finish_emptied_held(paths: &Paths, archive: &File) -> Result<()> {
+    let journal = load_emptied(paths)?;
+    let len = archive
+        .metadata()
+        .context("checking the archive held open. Nothing was modified")?
+        .len();
+    if len > 0 {
+        bail!(
+            "{} still holds {len} bytes. Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    paths.remove()
+}
+
+fn load_emptied(paths: &Paths) -> Result<Journal> {
+    let (journal, _) = Journal::load(paths)?;
+    if !journal.emptied {
+        bail!(
+            "the extraction of {} is not emptied, so it is not finished this way. Nothing was \
+             modified",
+            paths.archive.display()
+        );
+    }
+    Ok(journal)
 }
 
 /// Checks that every file `batch` extracted is whole on disk under its final
@@ -4900,17 +5435,123 @@ fn meddle(out: &Path, on_disk: &Path) {
 /// has its links and side files left to deal with; `session::open` hands
 /// one over only once every entry is journaled as extracted.
 pub fn finish_orphaned(journal: &mut Journal, paths: &Paths) -> Result<Finished> {
+    // The name proves nothing about which file is there now, so only the
+    // front end that holds the archive open empties it: a held run through
+    // the file it was opened with, a run by path through
+    // [`finish_orphaned_leaving`].
+    if journal.leave_archive && !journal.emptied && !journal.held_run {
+        bail!(
+            "every entry of {} is extracted, and the archive is left for the app that started \
+             the extraction to empty with the file it holds open. Finish it in that app. Nothing \
+             was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    finish_orphaned_with(journal, paths, None)
+}
+
+/// [`finish_orphaned`] for a run whose front end deletes the archive itself
+/// ([`crate::session::begin_leaving_archive`]): `archive` is the archive as
+/// that front end holds it open, which is what gets emptied. Nothing is
+/// opened by the name in the journal, which may be another file by now.
+/// Stops at [`Journal::emptied`], as the run would have.
+pub fn finish_orphaned_leaving(
+    journal: &mut Journal,
+    paths: &Paths,
+    archive: &File,
+) -> Result<Finished> {
+    if !journal.leave_archive {
+        bail!(
+            "the extraction of {} deletes its archive itself, so it is finished without one. \
+             Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    // That one is emptied through the file it was opened with, whose
+    // identity was checked; see [`finish_orphaned`].
+    if journal.held_run {
+        bail!(
+            "the extraction of {} was handed its archive open, and is finished with the file \
+             it is handed again. Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    // Only a run with every entry out is finished; one with entries left
+    // still needs what the archive holds.
+    if !journal.done {
+        bail!(
+            "the extraction of {} has entries left to extract, so it is resumed, not finished. \
+             Nothing was modified",
+            journal.active_parts()[0].0.display()
+        );
+    }
+    finish_orphaned_with(journal, paths, Some(archive))
+}
+
+fn finish_orphaned_with(
+    journal: &mut Journal,
+    paths: &Paths,
+    archive: Option<&File>,
+) -> Result<Finished> {
     let volume_bindings = journal.volume_bindings()?;
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
     }
     let out = journal.output.clone();
+    // Everything was done; only the front end's part is left, and nothing
+    // here can do it or would ever clean up after it.
+    if journal.emptied {
+        bail!(
+            "every entry of {} is extracted into {}, and the archive was left for the app that \
+             started the extraction to delete. Finish it in that app, or delete {} and {}",
+            journal.active_parts()[0].0.display(),
+            out.display(),
+            journal.active_parts()[0].0.display(),
+            journal.side_files(paths)
+        );
+    }
+    // An archive handed over open is held locked and checked once more for
+    // the rest. It is never cut here unless its run leaves it to the front
+    // end, which asked for it emptied: past the last commit too little of
+    // it is left to tell it from another file by its bytes, and whoever
+    // handed it over deletes it.
+    let held = if journal.held_run {
+        Some(journal.reopen_storage(true)?)
+    } else {
+        None
+    };
     make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out);
+    if journal.leave_archive {
+        // Every entry is out, so what the archive still holds can go; the
+        // file itself is the front end's to delete.
+        match (archive, &held) {
+            (Some(file), _) => empty_archive(journal, file)?,
+            (None, Some(storage)) => {
+                if let Some(path) = storage.hard_linked() {
+                    bail!(
+                        "every entry is extracted, but {} has another hard link now, which \
+                         emptying it would empty as well. Nothing was modified",
+                        path.display()
+                    );
+                }
+                storage.cut_to(0).context("emptying the archive")?;
+                storage.sync_first().context("emptying the archive")?;
+            }
+            (None, None) => bail!(
+                "the archive of {} is emptied only through the file the app holds open. \
+                 Nothing was modified",
+                journal.active_parts()[0].0.display()
+            ),
+        }
+        drop(held);
+        mark_emptied(journal, paths)?;
+        return Ok(done);
+    }
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
-    if journal.done && !journal.keep {
+    if journal.done && !journal.keep && !journal.held_run {
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
@@ -5175,21 +5816,34 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     // holds. Opening it could follow a link or wait on a pipe.
     if let Ok(meta) = &existing {
         let target = out.join(&link.target);
-        let ours = if link.hard {
-            meta.is_file() && (platform::same_file(&path, &target) || same_content(&path, &target))
+        let target_len = fs::symlink_metadata(&target).map_or(0, |m| m.len());
+        let left = link.hard
+            && empty_name_left(&path, meta, target_len)
+            && holds_start_of(&part_path(&path), &target, true);
+        if left {
+            let id = platform::meta_identity(&path, meta)?;
+            let name: Vec<_> = link.path.iter().map(|c| c.to_string_lossy()).collect();
+            if !platform::remove_same(out, &name.join("/"), &id)? {
+                bail!("a file of yours is already there. Move it away, then run again");
+            }
         } else {
-            // A symlink on Unix, a small text file on Windows: the
-            // platform decides, so a run finds its own link again.
-            platform::symlink_is_ours(&path, &link.target)
-        };
-        if !ours {
-            bail!("a file of yours is already there. Move it away, then run again");
-        }
-        // A hard link already in place is the result wanted: re-making it
-        // would change its inode, mode and modified time, and on FAT32 or
-        // exFAT a copy would be repeated in full.
-        if link.hard {
-            return Ok(());
+            let ours = if link.hard {
+                meta.is_file()
+                    && (platform::same_file(&path, &target) || same_content(&path, &target))
+            } else {
+                // A symlink on Unix, a small text file on Windows: the
+                // platform decides, so a run finds its own link again.
+                platform::symlink_is_ours(&path, &link.target)
+            };
+            if !ours {
+                bail!("a file of yours is already there. Move it away, then run again");
+            }
+            // A hard link already in place is the result wanted: re-making
+            // it would change its inode, mode and modified time, and on
+            // FAT32 or exFAT a copy would be repeated in full.
+            if link.hard {
+                return Ok(());
+            }
         }
     }
     if let Some(parent) = path.parent() {
@@ -5203,7 +5857,7 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             );
         }
         let target = out.join(&link.target);
-        match fs::hard_link(&target, &path) {
+        match hard_link(out, link) {
             Ok(()) => {}
             // A file appeared at the path after the check above. Falling
             // back to a copy would replace it, so this is refused instead.
@@ -5216,30 +5870,54 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                     )
                 });
             }
+            // A folder on the way that is no longer a folder, or any other
+            // real failure: a copy made through the path would read
+            // whatever is there now.
+            Err(e)
+                if !platform::no_hard_links(&e)
+                    && test_knob("HATCHZIP_NO_HARD_LINKS").is_none() =>
+            {
+                return Err(e).with_context(|| {
+                    format!("linking {} to {}", path.display(), target.display())
+                });
+            }
             // FAT32 and exFAT have no hard links; a copy is the next best
             // thing. It is written under the part name and renamed without
-            // replacing a file that appeared meanwhile, so a crash or a
-            // race leaves nothing a resume could mistake for the person's
-            // file.
+            // replacing a file that appeared meanwhile, so a crash, or
+            // another program, leaves nothing a resume could mistake for the
+            // person's file.
             Err(_) => {
                 let part = part_path(&path);
-                // A leftover that can't be removed may share the target's
-                // data, and copying onto it would empty the target.
-                match fs::remove_file(&part) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        return Err(e).with_context(|| {
-                            format!("removing the leftover copy {}", part.display())
-                        });
+                // A copy a crashed run left: a file of its own that holds the
+                // start of the target. Anything else at the name can be a
+                // file another extraction into this folder is writing, the
+                // only copy of bytes it already cut from its archive, and is
+                // never removed or written to.
+                if let Ok(meta) = fs::symlink_metadata(&part) {
+                    let leftover = meta.is_file()
+                        && !platform::same_file(&part, &target)
+                        && holds_start_of(&part, &target, false);
+                    if !leftover {
+                        bail!(
+                            "{} is in the way of the copy made for this hard link, and it does \
+                             not hold the start of {}. Move it, then run the extraction again",
+                            part.display(),
+                            target.display()
+                        );
                     }
-                    _ => {}
+                    fs::remove_file(&part).with_context(|| {
+                        format!("removing the unfinished copy {}", part.display())
+                    })?;
                 }
-                // Linux flushes the copy with its folder's `syncfs`.
-                let copied =
-                    fs::copy(&target, &part).and_then(|_| match platform::SYNC_EACH_FILE {
-                        // Windows flushes only through a handle that can write.
-                        true => fs::OpenOptions::new().write(true).open(&part)?.sync_all(),
+                let mut file = create_part(&part)?;
+                let copied = fs::File::open(&target)
+                    .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
+                    // Linux flushes the copy with its folder's `syncfs`.
+                    .and_then(|()| match platform::SYNC_EACH_FILE {
+                        true => file.sync_all(),
                         false => Ok(()),
                     });
+                drop(file);
                 if let Err(e) = copied
                     .with_context(|| format!("copying {} to {}", target.display(), part.display()))
                 {
@@ -5256,12 +5934,42 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                         )
                     });
                 }
+                // Only now: on Windows a read-only part could not have been
+                // removed after a failed rename.
+                fs::metadata(&target)
+                    .and_then(|m| fs::set_permissions(&path, m.permissions()))
+                    .with_context(|| format!("setting the permissions of {}", path.display()))?;
             }
         }
     } else {
         platform::create_symlink(&path, &link.target)?;
     }
     Ok(())
+}
+
+/// Whether the file at `path` is the empty one a rename that must not
+/// replace takes the name with first on FAT and exFAT
+/// ([`platform::rename_no_replace`]), left by a run that stopped before the
+/// rename, at the path of an entry of `entry_len` bytes. Only with that
+/// rename's source, the finished part file, still beside it: an empty file
+/// alone may be one another program has just made and is writing.
+pub(crate) fn empty_name_left(path: &Path, meta: &fs::Metadata, entry_len: u64) -> bool {
+    entry_len > 0
+        && meta.is_file()
+        && meta.len() == 0
+        && platform::names(path, meta).is_ok_and(|n| n <= 1)
+        && fs::symlink_metadata(part_path(path)).is_ok_and(|p| p.is_file() && p.len() == entry_len)
+}
+
+/// Lets the tests take the copy that FAT32 and exFAT get instead of a hard
+/// link on a drive that has them. The link is made through the folders as
+/// walked from `out`, so one swapped for a link after [`link_on_the_way`]
+/// looked cannot send it elsewhere.
+fn hard_link(out: &Path, link: &Link) -> io::Result<()> {
+    if test_knob("HATCHZIP_NO_HARD_LINKS").is_some() {
+        return Err(io::Error::other("simulated: no hard links on this drive"));
+    }
+    platform::hard_link_beneath(out, &link.target, &link.path)
 }
 
 /// Makes a symbolic link where nothing is, and replaces nothing: the way a
@@ -5316,6 +6024,8 @@ struct DiskSink<'a> {
     /// Whether a finished file flushes its new name; see [`names_need_flush`].
     flush_names: bool,
     watch: Watch<'a>,
+    /// Threads that write the large files, when the batch has them.
+    pool: Option<&'a Pool<'a>>,
 }
 
 /// What a sink needs to tell damaged data from every other failure, and to
@@ -5502,40 +6212,20 @@ impl DiskSink<'_> {
             Kind::File => {}
         }
 
+        let part = part_path(&dest);
+        if let Some(pool) = self.pool
+            && item.size >= writers::MIN_SIZE
+        {
+            return self.write_pooled(pool, index, item, data, &dest, &part);
+        }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let part = part_path(&dest);
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &mut tally) {
-            // Damaged data is kept as far as it decoded, as
-            // `<name>.damaged` and never as the entry itself. Any other
-            // failure leaves nothing behind.
-            let mut saved = None;
-            let passed = self.past(index, item, e, &tally, |fault| {
-                saved = Some(keep_damaged(job, item, &part, &dest, fault, 0)?);
-                Ok(())
-            });
-            match (saved, &mut self.written) {
-                (None, _) => {
-                    let _ = fs::remove_file(&part);
-                }
-                // The read back holds the file against what was counted
-                // and summed as it was written.
-                (Some(1..), Some(written)) => written.push(Written {
-                    path: item.path.clone(),
-                    at: At::Damaged,
-                    from: 0,
-                    len: tally.bytes,
-                    crc: tally.sum(),
-                    head: None,
-                    unreadable: false,
-                }),
-                _ => {}
-            }
-            return passed;
+            return self.failed(index, item, e, &tally, &dest, &part);
         }
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
@@ -5547,6 +6237,92 @@ impl DiskSink<'_> {
         if platform::DEFER_FILE_SYNC {
             job.defer_flush(item, &dest);
         }
+        self.wrote(item, &tally);
+        Ok(())
+    }
+
+    /// Writes a file of `item` through a writer thread of `pool`, which
+    /// creates, flushes and names it as [`DiskSink::write`] does here. A
+    /// failure inside the file is dealt with here, as one in a file written
+    /// on this thread, once the writer has let go of the part file.
+    fn write_pooled(
+        &mut self,
+        pool: &Pool,
+        index: usize,
+        item: &Item,
+        data: &mut dyn Read,
+        dest: &Path,
+        part: &Path,
+    ) -> Result<()> {
+        let job = self.watch.job;
+        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        let mut file = pool.start(item, dest, part, self.out, self.shared, flush, false)?;
+        let mut tally = Tally::new(self.written.is_some() || job.skip);
+        let sent = self.pump(item, data, &mut tally, &mut |bytes| {
+            if !bytes.is_empty() {
+                file.send(bytes.to_vec())?;
+            }
+            Ok(())
+        });
+        match sent {
+            Ok(()) => {
+                // `run` waits for every writer before the batch goes on.
+                file.done()?;
+                self.wrote(item, &tally);
+                Ok(())
+            }
+            // Once the writer let go of the part file, the failure is dealt
+            // with as on this thread. One of the writer's own comes first:
+            // nothing of the entry is kept, and a part file it did not
+            // create, one that was in the way, is not touched.
+            Err(e) => match file.hold()? {
+                true => self.failed(index, item, e, &tally, dest, part),
+                false => Err(e),
+            },
+        }
+    }
+
+    /// What follows `e`, which stopped `item` after `tally` with its part
+    /// file closed. Damaged data is kept as far as it decoded, as
+    /// `<name>.damaged` and never as the entry itself. Any other failure
+    /// leaves nothing behind.
+    fn failed(
+        &mut self,
+        index: usize,
+        item: &Item,
+        e: anyhow::Error,
+        tally: &Tally,
+        dest: &Path,
+        part: &Path,
+    ) -> Result<()> {
+        let job = self.watch.job;
+        let mut saved = None;
+        let passed = self.past(index, item, e, tally, |fault| {
+            saved = Some(keep_damaged(job, item, part, dest, fault, 0)?);
+            Ok(())
+        });
+        match (saved, &mut self.written) {
+            (None, _) => {
+                let _ = fs::remove_file(part);
+            }
+            // The read back holds the file against what was counted
+            // and summed as it was written.
+            (Some(1..), Some(written)) => written.push(Written {
+                path: item.path.clone(),
+                at: At::Damaged,
+                from: 0,
+                len: tally.bytes,
+                crc: tally.sum(),
+                head: None,
+                unreadable: false,
+            }),
+            _ => {}
+        }
+        passed
+    }
+
+    /// Notes a finished file for the read back.
+    fn wrote(&mut self, item: &Item, tally: &Tally) {
         if let Some(written) = &mut self.written {
             written.push(Written {
                 path: item.path.clone(),
@@ -5558,7 +6334,6 @@ impl DiskSink<'_> {
                 unreadable: owner_cannot_read(item),
             });
         }
-        Ok(())
     }
 
     /// Writes `data` to `dst`. `tally` is left holding what was written,
@@ -5569,6 +6344,34 @@ impl DiskSink<'_> {
         data: &mut dyn Read,
         mut dst: File,
         tally: &mut Tally,
+    ) -> Result<()> {
+        let on_bytes = self.on_bytes;
+        self.pump(item, data, tally, &mut |bytes| {
+            dst.write_all(bytes)?;
+            on_bytes(bytes.len() as u64);
+            Ok(())
+        })?;
+        if let Some(t) = item.mtime {
+            dst.set_modified(t)?;
+        }
+        platform::apply_mode(&dst, item.mode)?;
+        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+            // Durable once the commit has run `platform::sync_batch`.
+            platform::stage_file(&dst, self.out)?;
+        }
+        Ok(())
+    }
+
+    /// Reads `item`'s data to its end and hands it to `put`, checking it
+    /// against the size the archive records. `tally` is left holding what
+    /// `put` took, also when this fails. Progress is counted by whoever
+    /// writes the bytes.
+    fn pump(
+        &mut self,
+        item: &Item,
+        data: &mut dyn Read,
+        tally: &mut Tally,
+        put: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let piece = self.piece();
         loop {
@@ -5587,9 +6390,8 @@ impl DiskSink<'_> {
             // a failed read is reported, so nothing that decoded is left
             // out of what is saved.
             let fits = (item.size - tally.bytes).min(read.len as u64) as usize;
-            dst.write_all(&self.buf[..fits])?;
+            put(&self.buf[..fits])?;
             tally.add(&self.buf[..fits]);
-            (self.on_bytes)(fits as u64);
             if fits < read.len {
                 return Err(self.watch.mismatch("it is larger than the archive records"));
             }
@@ -5606,14 +6408,6 @@ impl DiskSink<'_> {
             return Err(self
                 .watch
                 .mismatch("it is smaller than the archive records"));
-        }
-        if let Some(t) = item.mtime {
-            dst.set_modified(t)?;
-        }
-        platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
-            // Durable once the commit has run `platform::sync_batch`.
-            platform::stage_file(&dst, self.out)?;
         }
         Ok(())
     }
@@ -7300,6 +8094,7 @@ mod tests {
             let stop = AtomicBool::new(false);
             let taken = Taken {
                 written: 5,
+                resumed: true,
                 head: Some(crc32fast::hash(b"hello")),
                 size: 14,
                 crc: None,
@@ -7485,7 +8280,7 @@ mod space_errors {
 
 #[cfg(test)]
 mod link_tests {
-    use super::same_content;
+    use super::{holds_start_of, same_content};
 
     /// A hard link's copy fallback (FAT32, exFAT) makes a file whose bytes
     /// are the target's but whose index is its own: equal bytes count as
@@ -7501,5 +8296,28 @@ mod link_tests {
         assert!(!same_content(&a, &b));
         std::fs::write(&b, b"same bytez").unwrap();
         assert!(!same_content(&a, &b));
+    }
+
+    /// What a copy that stopped partway left is the start of its target,
+    /// down to nothing at all; one byte off, or one too many, is not.
+    #[test]
+    fn an_unfinished_copy_holds_the_start_of_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, target) = (dir.path().join("part"), dir.path().join("target"));
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&target, &data).unwrap();
+        for n in [0, 1, 65_536, 100_000, data.len()] {
+            std::fs::write(&part, &data[..n]).unwrap();
+            assert!(holds_start_of(&part, &target, false), "{n} bytes");
+            assert_eq!(holds_start_of(&part, &target, true), n == data.len());
+        }
+        let mut off = data[..100_000].to_vec();
+        off[99_999] ^= 1;
+        std::fs::write(&part, &off).unwrap();
+        assert!(!holds_start_of(&part, &target, false));
+        let mut longer = data.clone();
+        longer.push(0);
+        std::fs::write(&part, &longer).unwrap();
+        assert!(!holds_start_of(&part, &target, false));
     }
 }

@@ -76,6 +76,39 @@ msgstr "सभी प्रविष्टियाँ एक्सट्रै�
 msgid "This archive is empty."
 msgstr "यह आर्काइव खाली है।"
 
+msgid "File name encoding"
+msgstr "फ़ाइल नामों की एन्कोडिंग"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "यह आर्काइव आंशिक रूप से एक्सट्रैक्ट हुआ है, इसलिए इसके नाम उसी एन्कोडिंग में रहते हैं जिससे एक्सट्रैक्शन शुरू हुआ था।"
+
+msgid "Western, DOS (CP437)"
+msgstr "पश्चिमी, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "जापानी (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "सरलीकृत चीनी (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "पारंपरिक चीनी (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "कोरियाई (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "सिरिलिक, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "सिरिलिक, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "यूनिकोड (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "फ़ाइल नाम उस एन्कोडिंग में नहीं पढ़े जा सकते, इसलिए वे पहले की तरह ही दिखाए जा रहे हैं।"
+
 msgid "Extract to"
 msgstr "एक्सट्रैक्ट करने का स्थान"
 
@@ -629,11 +662,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "इन्हें देखने के लिए Finder में Quick Actions, Customize… में इन पर एक बार टिक लगाएँ।"
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "RAR वॉल्यूम {} चुनें"
+msgid "Select part {}"
+msgstr "वॉल्यूम {} चुनें"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "RAR वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "फ़ाइल {0} वॉल्यूम {1} नहीं है। आर्काइव दोबारा खोलें और वह वॉल्यूम चुनें।"
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "वॉल्यूम {} के बिना आर्काइव पूरा नहीं पढ़ा जा सकता। अगर यह वॉल्यूम मौजूद है, तो आर्काइव दोबारा खोलें और इसे चुनें।"
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "एक्सट्रैक्शन पूरा हुआ, सिवाय क्षतिग्रस्त प्रविष्टियों के।"

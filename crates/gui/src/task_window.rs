@@ -99,8 +99,9 @@ pub(crate) fn job_for(
                 existing: settings.existing_files,
                 only: None,
                 nested: None,
-                selected_rar: Vec::new(),
+                selected_parts: Vec::new(),
                 skip_damaged: false,
+                names: None,
             },
         ),
         None => (
@@ -108,6 +109,7 @@ pub(crate) fn job_for(
             Request::Test {
                 archive,
                 password: None,
+                names: None,
             },
         ),
     }
@@ -144,8 +146,9 @@ pub(crate) fn nested_job(
             existing: Existing::Ask,
             only: None,
             nested: Some(written),
-            selected_rar: Vec::new(),
+            selected_parts: Vec::new(),
             skip_damaged: false,
+            names: None,
         },
     )
 }

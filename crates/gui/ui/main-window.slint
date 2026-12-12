@@ -1,4 +1,4 @@
-import { Button, CheckBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon, DropIcon } from "theme.slint";
 import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt } from "parts.slint";
@@ -311,6 +311,9 @@ export component MainWindow inherits Window {
     in property <string> loading-detail;
     in property <string> summary;
     in property <string> error-text;
+    // The engine's own words under a translated error-text, which stay
+    // English; empty when error-text is the engine's already.
+    in property <string> error-detail;
     in property <[EntryRow]> entries;
     // Rows chosen in the tree for "Extract selected…".
     in property <int> selection-count;
@@ -337,7 +340,25 @@ export component MainWindow inherits Window {
     // The half-extracted run being resumed keeps its archive.
     in property <bool> kept-run;
     in property <bool> kept-only;
-    in property <bool> relocated-rar;
+    in property <bool> relocated-parts;
+    // What a ZIP's names without the UTF-8 flag were read as, as an index
+    // into `name-encodings`, which follows `NameEncoding::ALL`; -1 when the
+    // archive has no such names. Locked while resuming, which reads them as
+    // the run began.
+    in-out property <int> names-index: -1;
+    in property <bool> names-locked;
+    // The descriptive part is translated; the code page names are what
+    // people search for, so they stay as they are.
+    out property <[string]> name-encodings: [
+        @tr("Western, DOS (CP437)"),
+        @tr("Japanese (Shift JIS / CP932)"),
+        @tr("Chinese Simplified (GBK)"),
+        @tr("Chinese Traditional (Big5)"),
+        @tr("Korean (EUC-KR / CP949)"),
+        @tr("Cyrillic, DOS (CP866)"),
+        @tr("Cyrillic, Windows (CP1251)"),
+        @tr("Unicode (UTF-8)"),
+    ];
     in property <TaskView> task;
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
@@ -358,6 +379,8 @@ export component MainWindow inherits Window {
     // A short message at the bottom of the window, such as the outcome of
     // changing the right-click menu.
     in property <string> notice;
+    // A second, smaller line under the notice, empty for most.
+    in property <string> notice-detail;
     in property <bool> notice-bad;
     // A folder being packed into a ZIP.
     in property <PackView> pack;
@@ -376,6 +399,7 @@ export component MainWindow inherits Window {
     callback drag-entries(int);
     callback extract-selected();
     callback open-entry(int);
+    callback names-chosen(int);
     callback password-ok(string);
     callback password-cancel();
     callback replace-answer(int, bool);
@@ -623,6 +647,13 @@ export component MainWindow inherits Window {
             wrap: word-wrap;
             horizontal-alignment: center;
         }
+        if root.error-detail != "": Text {
+            text: root.error-detail;
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
         HorizontalLayout {
             alignment: center;
             padding-top: 6px;
@@ -658,6 +689,37 @@ export component MainWindow inherits Window {
                     color: Theme.muted;
                     overflow: elide;
                 }
+                // Only for a ZIP whose names don't say their encoding: what
+                // they were read as, and another to read them as.
+                if root.names-index >= 0: HorizontalLayout {
+                    padding-top: 4px;
+                    spacing: 8px;
+                    // The list carries the same label, read once.
+                    Text {
+                        text: @tr("File name encoding");
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    ComboBox {
+                        min-width: 240px;
+                        accessible-label: @tr("File name encoding");
+                        model: root.name-encodings;
+                        current-index <=> root.names-index;
+                        enabled: !root.names-locked && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                        selected => {
+                            root.names-chosen(self.current-index);
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                if root.names-index >= 0 && root.names-locked: Text {
+                    text: @tr("This archive is partially extracted, so its names keep the encoding the extraction began with.");
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    wrap: word-wrap;
+                }
             }
             VerticalLayout {
                 alignment: start;
@@ -690,11 +752,11 @@ export component MainWindow inherits Window {
                 choose(row, mode) => { root.choose-entry(row, mode); }
                 // Like "Extract selected…": only before anything was
                 // extracted, while nothing runs.
-                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-rar && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                 drag-row: root.drag-row;
                 drag-chosen: root.drag-chosen;
                 drag(row) => { root.drag-entries(row); }
-                open-enabled: root.mode == Mode.fresh && !root.relocated-rar && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                 open-entry(row) => { root.open-entry(row); }
             }
             VLine { }
@@ -852,7 +914,9 @@ export component MainWindow inherits Window {
                 // archive is kept whatever the Remove setting says.
                 if root.mode == Mode.fresh && root.selection-count > 0: Button {
                     text: @tr("Extract selected…");
-                    enabled: root.keep-free-valid && !root.open-entry-preparing;
+                    // Not while the names are read again, which withholds
+                    // the plan until the tree shows the new reading.
+                    enabled: root.keep-free-valid && root.plan.ready && !root.open-entry-preparing;
                     clicked => {
                         root.extract-selected();
                     }
@@ -998,8 +1062,8 @@ export component MainWindow inherits Window {
         // just above the footer of an opened archive, otherwise above the
         // right-click switch at the bottom of the window.
         y: root.screen == Screen.opened && root.footer-top > 0 ? root.footer-top - self.height - 12px : parent.height - self.height - 56px;
-        width: min(notice-text.preferred-width + 32px, parent.width - 32px);
-        height: notice-text.preferred-height + 24px;
+        width: min(max(notice-text.preferred-width, notice-detail-text.preferred-width) + 32px, parent.width - 32px);
+        height: notice-column.preferred-height + 24px;
         background: Palette.alternate-background;
         border-radius: Theme.card-radius;
         border-width: 1px;
@@ -1019,13 +1083,25 @@ export component MainWindow inherits Window {
                 self.shown = true;
             }
         }
-        notice-text := Text {
+        notice-column := VerticalLayout {
             x: 16px;
+            y: 12px;
             width: parent.width - 32px;
-            text: root.notice;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            color: root.notice-bad ? Theme.danger : Palette.foreground;
+            spacing: root.notice-detail == "" ? 0 : 4px;
+            notice-text := Text {
+                text: root.notice;
+                wrap: word-wrap;
+                color: root.notice-bad ? Theme.danger : Palette.foreground;
+            }
+            // The engine's own reason under the app's sentence, as the
+            // error screen gives it, untranslated like the engine's errors.
+            notice-detail-text := Text {
+                text: root.notice-detail;
+                height: root.notice-detail == "" ? 0 : self.preferred-height;
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.small-size;
+            }
         }
     }
 

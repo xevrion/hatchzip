@@ -52,6 +52,45 @@ pub fn fold_name(name: &str) -> String {
     folded.nfd().collect()
 }
 
+/// Whether the file at `picked` has the name `expected`, as its folder
+/// compares names: in any case in a folder that ignores case, as written in
+/// one that keeps it or that can't be asked. For a part of a split archive
+/// picked in a dialog, which may show the name in another case than the
+/// set's first part has. [`fold_name`] also normalizes, which NTFS does not:
+/// two spellings of one accented name match here, the set's own spelling is
+/// then not found there, and opening the set fails before anything is
+/// touched. The pick is never taken for another file.
+pub fn same_name(picked: &Path, expected: &std::ffi::OsStr) -> bool {
+    let Some(name) = picked.file_name() else {
+        return false;
+    };
+    name == expected
+        || matches!((name.to_str(), expected.to_str()), (Some(a), Some(b)) if fold_name(a) == fold_name(b))
+            && picked.parent().is_some_and(platform::ignores_case)
+}
+
+/// The text of a small file a person may have saved by hand, such as a list
+/// of checksums. Windows PowerShell 5.1 writes `>` and `Out-File` output as
+/// UTF-16 with a byte order mark, and that is decoded as such; anything else
+/// is read as UTF-8, with the bytes that are not replaced.
+pub fn text_of(bytes: &[u8]) -> String {
+    let utf16 = |pair: fn([u8; 2]) -> u16| {
+        let chunks = bytes[2..].chunks_exact(2);
+        let cut = !chunks.remainder().is_empty();
+        let units: Vec<u16> = chunks.map(|c| pair([c[0], c[1]])).collect();
+        let mut text = String::from_utf16_lossy(&units);
+        if cut {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+        text
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => utf16(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => utf16(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// Whether two absolute paths name the same location. Both are resolved
 /// against the disk with their folder canonicalized and the last name kept
 /// as written, so a link at the last name is never followed and a name that
@@ -279,6 +318,27 @@ pub fn from_filetime(ticks: u64) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_read_in_the_encoding_its_byte_order_mark_names() {
+        let line = "abc  game.zip\r\n";
+        let le: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain(line.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let be: Vec<u8> = [0xfe, 0xff]
+            .into_iter()
+            .chain(line.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(text_of(&le), line);
+        assert_eq!(text_of(&be), line);
+        assert_eq!(text_of(line.as_bytes()), line);
+        // A UTF-8 mark is left for the parsers, which already pass over it.
+        assert_eq!(text_of("\u{feff}x".as_bytes()), "\u{feff}x");
+        // A file cut short in the middle of a character still gives the rest.
+        assert_eq!(text_of(&le[..le.len() - 1]), "abc  game.zip\r\u{fffd}");
+        assert_eq!(text_of(&[0xff, 0xfe]), "");
+    }
 
     #[test]
     fn names_fold_as_filesystems_fold_them() {

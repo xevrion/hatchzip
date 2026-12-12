@@ -18,6 +18,79 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the open `file` is on the file system that holds `path`.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev(),
+        _ => false,
+    }
+}
+
+/// Every write to a file opened for appending lands at its end, whatever
+/// offset it names, which would put a cut or a rebuilt index in the wrong
+/// place.
+pub(crate) fn refuse_append(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & libc::O_APPEND != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it was opened for appending; open it for reading and writing",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `file` was opened for reading and writing, asked without writing
+/// anything: a write of nothing would still change its times.
+pub fn opened_for_writing(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & libc::O_ACCMODE == libc::O_RDWR)
+}
+
+/// Takes the lock [`open_exclusive`] takes, on an archive the caller already
+/// opened. `flock` itself rather than `File::try_lock`, which the standard
+/// library leaves unsupported on Android. A file system without locks
+/// answers `ENOSYS` or `EOPNOTSUPP`, which is passed on. A descriptor opened
+/// for appending is refused.
+#[cfg(not(target_os = "android"))]
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    use std::os::fd::AsRawFd;
+    refuse_append(&file)?;
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            // The caller's descriptor shares this lock and outlives the run.
+            return Ok(super::Exclusive::from(file).released_by(unlock));
+        }
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => Err(io::ErrorKind::WouldBlock.into()),
+            _ => Err(e),
+        };
+    }
+}
+
+/// Lets go of the `flock` on `file`'s open file, which every other copy of
+/// its descriptor shares, so the lock goes with the run and not with the
+/// last of them.
+pub(crate) fn unlock(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for as long as `file` is. A failure
+    // leaves the lock to the closing of the last copy.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+}
+
 /// Opens the archive for writing and makes sure no other HatchZip run has it.
 /// The lock is advisory, so it never gets in the way of our own readers.
 #[cfg(not(target_os = "android"))]
@@ -326,6 +399,19 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, offset)
 }
 
+/// Reads at `offset` from the disk, past the system's cache, and says
+/// whether it did. A decoding that fails is done a second time before
+/// HatchZip calls the entry damaged, and a second read answered from the
+/// cache would return whatever wrong bytes a bad read left there. The
+/// range's pages are dropped right before the read, so it has to go to the
+/// disk. Where they can't be dropped (see [`super::drop_cached`]) the read
+/// is made through the cache and returns `false`, and the engine then takes
+/// nothing that read for proof of damage.
+pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
+    let dropped = super::drop_cached(file, offset, buf.len() as u64).is_ok();
+    Ok((read_at(file, buf, offset)?, dropped))
+}
+
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
 }
@@ -415,6 +501,11 @@ pub fn android_name_problem(name: &str) -> Option<&'static str> {
 #[cfg(not(target_os = "android"))]
 pub const SYMLINKS: bool = true;
 
+/// A path as messages show it, which here is the path itself.
+pub fn shown_path(path: &Path) -> String {
+    path.display().to_string()
+}
+
 /// How long `path` is, in the units [`MAX_PATH_LEN`](super::MAX_PATH_LEN)
 /// counts: bytes on Unix.
 pub fn path_len(path: &Path) -> usize {
@@ -442,27 +533,27 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Removes the file or link `name` (components joined by `/`) below `root`
-/// if it is still what `compared` describes. Every folder on the way is
-/// opened in turn without following a link, and the check and the removal
-/// both go through the last one's handle, so a link put in a folder's
-/// place meanwhile leads nowhere else. Between the check and the removal
-/// nothing holds the name: a file put there in that instant would go.
-pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+/// Opens the folder `dirs` below `root`, each folder in turn without
+/// following a link, so whatever is done through the handle happens in
+/// the folder that was walked, even if a folder on the way is swapped for
+/// a link meanwhile. `root` itself is the folder as named, which may be
+/// reached through a link, such as `/tmp` on macOS.
+fn open_beneath<'a>(
+    root: &Path,
+    dirs: impl Iterator<Item = &'a std::ffi::OsStr>,
+) -> io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let (dirs, last) = match name.rsplit_once('/') {
-        Some((dirs, last)) => (dirs, last),
-        None => ("", name),
-    };
     let mut dir: OwnedFd = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .custom_flags(libc::O_DIRECTORY)
         .open(root)?
         .into();
-    for part in dirs.split('/').filter(|p| !p.is_empty()) {
-        let part = std::ffi::CString::new(part).map_err(|_| io::ErrorKind::InvalidInput)?;
+    for part in dirs {
+        let part =
+            std::ffi::CString::new(part.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
         // SAFETY: `dir` is open and the name is terminated.
         let next = unsafe {
             libc::openat(
@@ -477,6 +568,78 @@ pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::R
         // SAFETY: a descriptor just opened, owned by nothing else.
         dir = unsafe { OwnedFd::from_raw_fd(next) };
     }
+    Ok(dir)
+}
+
+/// The folder holding `rel` below `root`, opened as [`open_beneath`] does,
+/// and `rel`'s last name. Only plain names are taken on the way.
+fn parent_beneath(
+    root: &Path,
+    rel: &Path,
+) -> io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(p) => parts.push(p),
+            Component::CurDir => {}
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    let last = parts.pop().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = open_beneath(root, parts.into_iter())?;
+    let last = std::ffi::CString::new(last.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    Ok((dir, last))
+}
+
+/// Makes `out/link` a hard link to `out/target`. Both folders are walked
+/// from `out` without following a link, and the link is made through
+/// their handles, so a folder on either path swapped for a link after the
+/// engine checked it cannot point the link at a file somewhere else, or
+/// put it there.
+pub fn hard_link_beneath(out: &Path, target: &Path, link: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let (tdir, tname) = parent_beneath(out, target)?;
+    let (ldir, lname) = parent_beneath(out, link)?;
+    // SAFETY: both folders are open and both names terminated. Flags 0:
+    // a link at the target's name is linked itself, never followed.
+    if unsafe {
+        libc::linkat(
+            tdir.as_raw_fd(),
+            tname.as_ptr(),
+            ldir.as_raw_fd(),
+            lname.as_ptr(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Removes the file or link `name` (components joined by `/`) below `root`
+/// if it is still what `compared` describes. Every folder on the way is
+/// opened in turn without following a link, and the check and the removal
+/// both go through the last one's handle, so a link put in a folder's
+/// place meanwhile leads nowhere else. Between the check and the removal
+/// nothing holds the name: a file put there in that instant would go.
+pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let (dirs, last) = match name.rsplit_once('/') {
+        Some((dirs, last)) => (dirs, last),
+        None => ("", name),
+    };
+    let dir = open_beneath(
+        root,
+        dirs.split('/')
+            .filter(|p| !p.is_empty())
+            .map(std::ffi::OsStr::new),
+    )?;
     let last = std::ffi::CString::new(last).map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: all zeros is a valid `stat`, which the call fills.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -599,22 +762,69 @@ pub fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
 /// Renames `from` to `to` only if nothing is at `to`, on a file system that
 /// has no rename that refuses to replace. A hard link fails when `to`
 /// exists, so it does the job where hard links work. Without them (FAT,
-/// exFAT), only a check just before the rename is left.
+/// exFAT), the name is taken with an empty file first, which fails if
+/// anything is there, and the rename then replaces only that file.
 pub fn rename_no_replace_fallback(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::hard_link(from, to) {
+    fallback_with(from, to, |f, t| fs::hard_link(f, t), || {})
+}
+
+/// Errors from `link` that mean the file system has no hard links at all,
+/// as on FAT and exFAT. Any other error is a real failure.
+pub fn no_hard_links(e: &io::Error) -> bool {
+    // Android's shared storage and its app folders refuse every link with
+    // EACCES, measured on two phones.
+    if cfg!(target_os = "android") && e.raw_os_error() == Some(libc::EACCES) {
+        return true;
+    }
+    // ENOTSUP and EOPNOTSUPP are one code on Linux and two on macOS.
+    e.raw_os_error().is_some_and(|code| {
+        code == libc::EPERM
+            || code == libc::ENOTSUP
+            || code == libc::EOPNOTSUPP
+            || code == libc::ENOSYS
+    })
+}
+
+/// [`rename_no_replace_fallback`] with the link call and a step run once
+/// the name is taken passed in, so tests can give each error and let
+/// another program write at `to` in between.
+fn fallback_with(
+    from: &Path,
+    to: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    taken: impl FnOnce(),
+) -> io::Result<()> {
+    match link(from, to) {
         Ok(()) => {
-            // The archive is complete under its name either way; a second
+            // The file is complete under its name either way; a second
             // name left behind is a leftover the next run removes.
             let _ = fs::remove_file(from);
             return Ok(());
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
-        Err(_) => {}
+        Err(e) if no_hard_links(&e) => {}
+        Err(e) => return Err(e),
     }
-    if fs::symlink_metadata(to).is_ok() {
+    // `O_EXCL` fails if anything is at `to`, even on FAT, so no other
+    // program's file can be there once this succeeds.
+    let held = create_new_no_follow(to)?;
+    let ours = file_identity(&held)?;
+    taken();
+    // Another program that opened the name without `O_EXCL` meanwhile
+    // wrote into this file, or replaced it: either way what is at `to` now
+    // is theirs, and is left alone.
+    match path_identity(to) {
+        Ok(now) if now.file == ours.file && now.volume == ours.volume && now.size == 0 => {}
+        _ => return Err(io::ErrorKind::AlreadyExists.into()),
+    }
+    if held.metadata()?.len() != 0 {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    fs::rename(from, to)
+    drop(held);
+    fs::rename(from, to).inspect_err(|_| {
+        if path_identity(to).is_ok_and(|now| now.file == ours.file && now.size == 0) {
+            let _ = fs::remove_file(to);
+        }
+    })
 }
 
 /// Folders below the home folder that pack refuses to take whole, and the
@@ -652,6 +862,130 @@ mod tests {
         assert!(name_problem("a:b").is_none() || super::super::android_rules_forced());
     }
 
+    /// A folder with `from` holding "ours", for the fallback rename tests.
+    fn rename_dir() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from.part");
+        fs::write(&from, b"ours").unwrap();
+        let to = dir.path().join("to");
+        (dir, from, to)
+    }
+
+    fn errno(n: i32) -> impl FnOnce(&Path, &Path) -> io::Result<()> {
+        move |_, _| Err(io::Error::from_raw_os_error(n))
+    }
+
+    /// Only the errors that mean "no hard links here" lead to the rename;
+    /// any other one is returned and nothing moves.
+    #[test]
+    fn a_link_failure_is_returned_unless_links_are_unsupported() {
+        for n in [libc::EIO, libc::EACCES, libc::ENOSPC, libc::EXDEV] {
+            if cfg!(target_os = "android") && n == libc::EACCES {
+                continue;
+            }
+            let (_dir, from, to) = rename_dir();
+            let e = fallback_with(&from, &to, errno(n), || {}).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(n));
+            assert_eq!(fs::read(&from).unwrap(), b"ours");
+            assert!(
+                fs::symlink_metadata(&to).is_err(),
+                "renamed after errno {n}"
+            );
+        }
+        for n in [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS] {
+            let (_dir, from, to) = rename_dir();
+            fallback_with(&from, &to, errno(n), || {}).unwrap();
+            assert_eq!(fs::read(&to).unwrap(), b"ours");
+            assert!(fs::symlink_metadata(&from).is_err());
+        }
+    }
+
+    /// Where there are no links, a file another program writes at the name
+    /// after it was taken, or puts there in place of the empty one, is kept
+    /// and reported instead of replaced.
+    #[test]
+    fn a_file_put_at_the_name_meanwhile_is_kept() {
+        let (_dir, from, to) = rename_dir();
+        let write = || fs::write(&to, b"theirs").unwrap();
+        let e = fallback_with(&from, &to, errno(libc::EPERM), write).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        assert_eq!(fs::read(&from).unwrap(), b"ours");
+
+        let (_dir, from, to) = rename_dir();
+        let replace = || {
+            fs::remove_file(&to).unwrap();
+            File::create(&to).unwrap();
+        };
+        let e = fallback_with(&from, &to, errno(libc::EPERM), replace).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::symlink_metadata(&to).unwrap().is_file());
+        assert_eq!(fs::read(&from).unwrap(), b"ours");
+    }
+
+    /// A file already at the name is never replaced, with links or without.
+    #[test]
+    fn an_existing_file_at_the_name_is_never_replaced() {
+        for no_links in [false, true] {
+            let (_dir, from, to) = rename_dir();
+            fs::write(&to, b"theirs").unwrap();
+            let r = if no_links {
+                fallback_with(&from, &to, errno(libc::EPERM), || {})
+            } else {
+                rename_no_replace_fallback(&from, &to)
+            };
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&to).unwrap(), b"theirs");
+            assert_eq!(fs::read(&from).unwrap(), b"ours");
+        }
+    }
+
+    /// A folder on either path that is a link by the time the link is made
+    /// is refused, so the link neither points at a file elsewhere nor is
+    /// put there.
+    #[test]
+    fn a_hard_link_is_never_made_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, elsewhere) = (dir.path().join("out"), dir.path().join("elsewhere"));
+        fs::create_dir_all(out.join("real")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(out.join("real/f"), b"entry").unwrap();
+        fs::write(elsewhere.join("f"), b"not the entry").unwrap();
+        // What a folder swapped for a link after the engine looked becomes.
+        std::os::unix::fs::symlink(&elsewhere, out.join("swapped")).unwrap();
+
+        let r = hard_link_beneath(&out, Path::new("swapped/f"), Path::new("l"));
+        assert!(r.is_err());
+        assert!(fs::symlink_metadata(out.join("l")).is_err());
+
+        let r = hard_link_beneath(&out, Path::new("real/f"), Path::new("swapped/l"));
+        assert!(r.is_err());
+        assert!(fs::symlink_metadata(elsewhere.join("l")).is_err());
+
+        hard_link_beneath(&out, Path::new("real/f"), Path::new("real/l")).unwrap();
+        assert_eq!(fs::read(out.join("real/l")).unwrap(), b"entry");
+        let e = hard_link_beneath(&out, Path::new("real/f"), Path::new("real/l")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// An output folder named through a link, as `/tmp` is on macOS, is
+    /// the folder it leads to: only the folders below it must be no link.
+    #[test]
+    fn a_hard_link_is_made_in_an_output_folder_named_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        fs::write(real.join("sub/f"), b"entry").unwrap();
+        let named = dir.path().join("named");
+        std::os::unix::fs::symlink(&real, &named).unwrap();
+
+        hard_link_beneath(&named, Path::new("sub/f"), Path::new("sub/l")).unwrap();
+        assert_eq!(fs::read(real.join("sub/l")).unwrap(), b"entry");
+        let compared = path_identity(&real.join("sub/l")).unwrap();
+        assert!(remove_same(&named, "sub/l", &compared).unwrap());
+        assert!(fs::symlink_metadata(real.join("sub/l")).is_err());
+    }
+
     /// Neither helper reaches a file through a link, and creating never
     /// replaces what is already there.
     #[test]
@@ -676,5 +1010,132 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"kept");
         assert!(create_new_no_follow(&dir.join("new")).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Which pages of `file`'s first `len` bytes the system has cached.
+    fn cached_pages(file: &File, len: usize) -> Vec<bool> {
+        use std::os::fd::AsRawFd;
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let mut vec = vec![0u8; len.div_ceil(page)];
+        // SAFETY: a fresh read-only mapping that is never read through, and
+        // a vector with one byte for each of its pages.
+        unsafe {
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+            let got = libc::mincore(map, len, vec.as_mut_ptr().cast());
+            let e = io::Error::last_os_error();
+            libc::munmap(map, len);
+            assert_eq!(got, 0, "mincore: {e}");
+        }
+        vec.iter().map(|v| v & 1 == 1).collect()
+    }
+
+    /// The file system `dir` is on and the kernel, for a failure message.
+    fn where_(dir: &Path) -> String {
+        let c = c_path(dir).unwrap();
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        let kind = match unsafe { libc::statfs(c.as_ptr(), &mut st) } {
+            0 => format!("{:#x}", st.f_type as i64),
+            _ => io::Error::last_os_error().to_string(),
+        };
+        let kernel = match fs::read_to_string("/proc/version") {
+            Ok(v) => v.trim().to_string(),
+            Err(e) => format!("no /proc/version: {e}"),
+        };
+        format!("file system {kind} at {}, {kernel}", dir.display())
+    }
+
+    /// A folder for a file whose cached pages can be dropped: not tmpfs,
+    /// where the cache is the file and nothing is dropped, nor FUSE, an
+    /// overlay or a share, where [`super::super::drop_cached`] refuses (a
+    /// container's or a developer's `/tmp` can be any of them). The crate's
+    /// own folder is on the disk the source was checked out to.
+    fn disk_dir() -> tempfile::TempDir {
+        const TMPFS: i64 = 0x0102_1994;
+        let candidates = [
+            std::env::temp_dir(),
+            "/var/tmp".into(),
+            env!("CARGO_MANIFEST_DIR").into(),
+        ];
+        for dir in candidates {
+            let Ok(tmp) = tempfile::tempdir_in(&dir) else {
+                continue;
+            };
+            fs::write(tmp.path().join("probe"), [1; 4096]).unwrap();
+            let probe = File::open(tmp.path().join("probe")).unwrap();
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            let c = c_path(tmp.path()).unwrap();
+            let tmpfs =
+                unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0 && st.f_type as i64 == TMPFS;
+            if !tmpfs && super::super::drop_cached(&probe, 0, 1).is_ok() {
+                return tmp;
+            }
+        }
+        panic!("no folder here is on a file system whose cache can be dropped");
+    }
+
+    /// The second decoding of a damaged entry must read the archive from the
+    /// disk. `mincore` shows it does: dropping a range leaves none of its
+    /// pages cached, so a read that follows has to go to the disk, and the
+    /// read reports it went to the disk. Pages outside the range stay, so a
+    /// run's other reads are not slowed.
+    #[test]
+    fn an_uncached_read_goes_to_the_disk() {
+        let dir = disk_dir();
+        let path = dir.path().join("archive");
+        let bytes: Vec<u8> = (0..8u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&path, &bytes).unwrap();
+        let file = File::open(&path).unwrap();
+        // Written back first: a dirty page is not dropped.
+        file.sync_all().unwrap();
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        // Starts and ends inside a page, which both have to go as well, and
+        // far enough from either end of the file that Linux's widening to
+        // 2 MiB folios (`linux::folio_bounds`) leaves pages outside it.
+        let (from, len) = ((3 << 20) + 7, 1 << 20);
+        let inside = from / page..(from + len).div_ceil(page);
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let cached = cached_pages(&file, bytes.len());
+        assert!(cached.iter().all(|&c| c), "the test file was not cached");
+
+        super::super::drop_cached(&file, from as u64, len as u64).unwrap();
+        let cached = cached_pages(&file, bytes.len());
+        let kept: Vec<usize> = inside.clone().filter(|&i| cached[i]).collect();
+        assert!(
+            kept.is_empty(),
+            "pages left: {kept:?} of {inside:?}, {}",
+            where_(dir.path())
+        );
+        assert!(
+            cached[0] && cached[cached.len() - 1],
+            "pages outside dropped"
+        );
+
+        // The read drops the same pages first, and says it did.
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut buf = vec![0; len];
+        let read = read_at_uncached(&file, &mut buf, from as u64).unwrap();
+        assert_eq!(read, (len, true));
+        assert_eq!(buf, bytes[from..from + len]);
+
+        // Past the end it reads what is there, as `read_at` does.
+        let mut buf = vec![0; 3 * page];
+        let end = bytes.len() - page;
+        let (n, past) = read_at_uncached(&file, &mut buf, end as u64).unwrap();
+        assert_eq!(buf[..n], bytes[end..]);
+        assert!(
+            past,
+            "a read that runs past the end was taken from the cache"
+        );
     }
 }

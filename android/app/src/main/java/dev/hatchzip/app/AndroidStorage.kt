@@ -1,0 +1,154 @@
+package dev.hatchzip.app
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.os.StatFs
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import java.io.FileNotFoundException
+import java.io.File
+
+/** The persisted grants, through the content resolver. */
+class AndroidGrants(private val resolver: ContentResolver) : Grants {
+    override fun release(uri: String, modes: Int) {
+        val parsed = Uri.parse(uri)
+        resolver.persistedUriPermissions.filter { it.uri == parsed }.forEach { release(it.uri, modes) }
+    }
+
+    override fun keepOnly(uris: Set<String>) {
+        resolver.persistedUriPermissions.filter { it.uri.toString() !in uris }.forEach { release(it.uri, GRANT_READ_WRITE) }
+    }
+
+    private fun release(uri: Uri, modes: Int) {
+        try {
+            resolver.releasePersistableUriPermission(uri, modes)
+        } catch (_: SecurityException) {
+            // Already gone; nothing left to give back.
+        }
+    }
+}
+
+/** Takes the grant on a picked document and opens it for the engine. */
+class Documents(private val resolver: ContentResolver, private val grants: Grants) : DocumentOpener {
+    override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+        val parsed = Uri.parse(uri)
+        val name = displayName(parsed)
+        // Picking the archive of an unfinished run again finds its grant
+        // already held; a failure here must not take that away from the run.
+        val taken = if (takeGrant) GRANT_READ_WRITE and heldModes(parsed).inv() else 0
+        if (takeGrant) {
+            try {
+                resolver.takePersistableUriPermission(parsed, GRANT_READ_WRITE)
+            } catch (e: SecurityException) {
+                throw IllegalStateException("This app can't change that file. Copy the archive to this phone first.", e)
+            }
+        }
+        val pfd = try {
+            resolver.openFileDescriptor(parsed, "rw")
+        } catch (e: Exception) {
+            if (taken != 0) grants.release(uri, taken)
+            throw IllegalStateException("The archive could not be opened.", e)
+        }
+        if (pfd == null) {
+            if (taken != 0) grants.release(uri, taken)
+            throw IllegalStateException("The archive could not be opened.")
+        }
+        // Nothing can fail after this, so the descriptor always reaches its owner.
+        val fd = pfd.detachFd()
+        return PickedArchive(fd, uri, name, continuing, taken, onPrimaryStorage(fd))
+    }
+
+    override fun deleteIfEmptied(uri: String, inode: Long): Deletion {
+        val parsed = Uri.parse(uri)
+        val path = try {
+            resolver.openFileDescriptor(parsed, "r")?.use { pfd ->
+                val st = Os.fstat(pfd.fileDescriptor)
+                if (st.st_ino != inode || st.st_size != 0L) return Deletion.NotTheArchive
+                sharedPath(pfd.fd)
+            } ?: return Deletion.Deleted(null)
+        } catch (_: FileNotFoundException) {
+            return Deletion.Deleted(null)
+        } catch (_: Exception) {
+            return Deletion.Failed
+        }
+        return try {
+            val deleted = try {
+                DocumentsContract.deleteDocument(resolver, parsed)
+            } catch (_: IllegalArgumentException) {
+                // Not a document URI (a MediaStore one, as the emulator
+                // test hands over): the content resolver deletes those.
+                resolver.delete(parsed, null, null) > 0
+            }
+            if (deleted) Deletion.Deleted(path) else Deletion.Failed
+        } catch (_: FileNotFoundException) {
+            Deletion.Deleted(path)
+        } catch (_: Exception) {
+            Deletion.Failed
+        }
+    }
+
+    override fun discard(picked: PickedArchive) {
+        ParcelFileDescriptor.adoptFd(picked.fd).close()
+        if (picked.grantModesTaken != 0) grants.release(picked.uri, picked.grantModesTaken)
+    }
+
+    private fun heldModes(uri: Uri): Int =
+        resolver.persistedUriPermissions.filter { it.uri == uri }.fold(0) { modes, p ->
+            modes or (if (p.isReadPermission) GRANT_READ else 0) or (if (p.isWritePermission) GRANT_WRITE else 0)
+        }
+
+    private fun displayName(uri: Uri): String =
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment ?: "archive"
+}
+
+/**
+ * Whether the file behind [fd] is on the phone's own shared storage, the
+ * primary StorageVolume, whatever provider handed it over. The descriptor's
+ * path says so: shared storage is `emulated` under each mount Android serves
+ * it from, and `/data/media` below them. An SD card is never there. A path
+ * that can't be read says no, so the run keeps the archive.
+ */
+fun onPrimaryStorage(fd: Int): Boolean {
+    val path = try {
+        Os.readlink("/proc/self/fd/$fd")
+    } catch (_: ErrnoException) {
+        return false
+    }
+    return PRIMARY.containsMatchIn(path)
+}
+
+/**
+ * The path other apps know the file behind [fd] by, under /storage/emulated,
+ * for the media scanner; null when it is not on shared storage.
+ */
+fun sharedPath(fd: Int): String? {
+    val path = try {
+        Os.readlink("/proc/self/fd/$fd")
+    } catch (_: ErrnoException) {
+        return null
+    }
+    val m = PRIMARY.find(path) ?: return null
+    val user = Regex("""/emulated/(\d+)/""").find(m.value)?.groupValues?.get(1)
+        ?: Regex("""^/data/media/(\d+)/""").find(m.value)?.groupValues?.get(1)
+        ?: return null
+    return "/storage/emulated/$user/" + path.substring(m.range.last + 1)
+}
+
+private val PRIMARY = Regex("""^(/storage/emulated/\d+/|/mnt/(user|pass_through|installer|androidwritable)/\d+/emulated/\d+/|/data/media/\d+/)""")
+
+/** Download/HatchZip, from the system rather than a hard-coded /sdcard. */
+fun outputParent(): String =
+    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "HatchZip").path
+
+/** Free space where the output goes; the folder may not exist yet, so the nearest one that does. */
+fun freeBytesAt(path: String): Long {
+    var dir: File? = File(path)
+    while (dir != null && !dir.exists()) dir = dir.parentFile
+    return StatFs((dir ?: File("/")).path).availableBytes
+}

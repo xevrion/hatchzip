@@ -297,7 +297,12 @@ impl Inflate {
                 }
                 z::Z_OK => {}
                 z::Z_BUF_ERROR if self.strm.avail_in == 0 && self.next_read >= self.end => {
-                    return Err(DamagedData::because("its compressed data ends early"));
+                    return Err(DamagedData::of(
+                        anyhow::Error::new(super::CutShort(
+                            "its compressed data ends early".into(),
+                        )),
+                        super::Fault::Decode,
+                    ));
                 }
                 z::Z_BUF_ERROR => {}
                 _ => return Err(self.failure(ret)),
@@ -500,9 +505,9 @@ impl Gzip {
     }
 
     fn byte(&mut self) -> Result<u8> {
-        self.z
-            .raw_byte()?
-            .ok_or_else(|| anyhow!("the compressed data ends early"))
+        self.z.raw_byte()?.ok_or_else(|| {
+            anyhow::Error::new(super::CutShort("the compressed data ends early".into()))
+        })
     }
 
     /// Parses a member header. Returns false at the end of the stream: the
