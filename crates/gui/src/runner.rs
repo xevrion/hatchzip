@@ -420,6 +420,7 @@ mod tests {
             Request::Test {
                 archive: "game.zip".into(),
                 password: None,
+                names: None,
             },
         ));
         runner.place.set((2, 3));
@@ -437,6 +438,7 @@ mod tests {
             Request::Test {
                 archive: "b.zip".into(),
                 password: None,
+                names: None,
             },
         ));
         let mut task = Task::test("a.zip");

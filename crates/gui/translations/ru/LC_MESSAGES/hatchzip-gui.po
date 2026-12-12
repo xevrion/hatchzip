@@ -76,6 +76,39 @@ msgstr "Все элементы извлечены."
 msgid "This archive is empty."
 msgstr "Этот архив пуст."
 
+msgid "File name encoding"
+msgstr "Кодировка имён файлов"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Этот архив частично извлечён, поэтому его имена остаются в кодировке, с которой началось извлечение."
+
+msgid "Western, DOS (CP437)"
+msgstr "Западная, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Японская (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Китайская упрощённая (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Китайская традиционная (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Корейская (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Кириллица, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Кириллица, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Юникод (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Имена файлов нельзя прочитать в этой кодировке, поэтому они показаны как прежде."
+
 msgid "Extract to"
 msgstr "Извлечь в"
 

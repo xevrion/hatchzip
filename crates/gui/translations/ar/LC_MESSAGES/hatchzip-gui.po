@@ -76,6 +76,39 @@ msgstr "تم استخراج كل العناصر."
 msgid "This archive is empty."
 msgstr "هذا الأرشيف فارغ."
 
+msgid "File name encoding"
+msgstr "ترميز أسماء الملفات"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "استُخرج هذا الأرشيف جزئيًا، لذا تبقى أسماؤه بالترميز الذي بدأ به الاستخراج."
+
+msgid "Western, DOS (CP437)"
+msgstr "غربي، DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "ياباني (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "صيني مبسط (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "صيني تقليدي (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "كوري (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "سيريلي، DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "سيريلي، Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "يونيكود (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "لا يمكن قراءة أسماء الملفات بهذا الترميز، لذا تبقى معروضة كما كانت."
+
 msgid "Extract to"
 msgstr "الاستخراج إلى"
 
