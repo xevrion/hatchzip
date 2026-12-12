@@ -1168,6 +1168,117 @@ mod tests {
         assert!(zip.contains("Save it to a file first"), "{zip}");
     }
 
+    /// One header block of type `kind` claiming `size` bytes of data.
+    fn block(kind: u8, name: &str, size: u64) -> Vec<u8> {
+        let mut h = ::tar::Header::new_gnu();
+        h.set_entry_type(::tar::EntryType::new(kind));
+        h.set_path(name).unwrap();
+        h.set_mode(0o644);
+        h.set_size(size);
+        h.set_cksum();
+        h.as_bytes().to_vec()
+    }
+
+    /// The same block with a checksum that no longer adds up.
+    fn broken(mut b: Vec<u8>) -> Vec<u8> {
+        b[0] ^= 1;
+        b
+    }
+
+    fn padded(data: &[u8]) -> Vec<u8> {
+        let mut v = data.to_vec();
+        v.resize(data.len().next_multiple_of(512), 0);
+        v
+    }
+
+    fn file(name: &str) -> Vec<u8> {
+        [block(b'0', name, 5), padded(b"hello")].concat()
+    }
+
+    fn run(stream: Vec<u8>) -> (tempfile::TempDir, anyhow::Error) {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let e = extract(io::Cursor::new(stream), &out, 0).expect_err("the stream is refused");
+        (dir, e)
+    }
+
+    fn is_not_a_tar(e: &anyhow::Error) -> bool {
+        !e.is::<Damaged>() && !e.is::<HeaderTooLarge>() && format!("{e:#}").contains("not a tar")
+    }
+
+    #[test]
+    fn a_broken_header_after_a_valid_first_record_is_damage() {
+        let name = "a".repeat(200);
+        let stream = [
+            block(b'L', "././@LongLink", name.len() as u64 + 1),
+            padded(format!("{name}\0").as_bytes()),
+            broken(block(b'0', "f.txt", 5)),
+            padded(b"hello"),
+            vec![0; 1024],
+        ]
+        .concat();
+        let (_dir, e) = run(stream);
+        assert!(e.is::<Damaged>(), "{e:#}");
+    }
+
+    #[test]
+    fn a_broken_first_record_is_not_a_tar_whatever_size_it_claims() {
+        let (_dir, e) = run(broken(block(b'L', "././@LongLink", 1 << 30)));
+        assert!(is_not_a_tar(&e), "{e:#}");
+        // Later in the stream the same record is damage, not a size refusal.
+        let stream = [file("f.txt"), broken(block(b'L', "././@LongLink", 1 << 30))].concat();
+        let (_dir, e) = run(stream);
+        assert!(e.is::<Damaged>(), "{e:#}");
+    }
+
+    #[test]
+    fn a_pax_record_whose_length_does_not_add_up_is_damage() {
+        for kind in [b'x', b'g'] {
+            let record = b"99 comment=ok\n";
+            let stream = [
+                block(kind, "pax", record.len() as u64),
+                padded(record),
+                file("f.txt"),
+                vec![0; 1024],
+            ]
+            .concat();
+            let (_dir, e) = run(stream);
+            assert!(e.is::<Damaged>(), "{}: {e:#}", kind as char);
+        }
+    }
+
+    #[test]
+    fn a_global_pax_record_counts_toward_the_one_cap() {
+        // Each record alone is under the cap, together they are over it. The
+        // stream ends after the global header, so reading its data would
+        // be a cut-off stream instead of the refusal.
+        let near = MAX_HEADER - 1024;
+        let stream = [
+            block(b'L', "././@LongLink", near),
+            vec![b'a'; near as usize],
+            block(b'g', "pax_global_header", near),
+        ]
+        .concat();
+        let (_dir, e) = run(stream);
+        assert!(e.is::<HeaderTooLarge>(), "{e:#}");
+
+        let (_dir, e) = run(block(b'g', "pax_global_header", MAX_HEADER));
+        assert!(e.is::<HeaderTooLarge>(), "{e:#}");
+    }
+
+    #[test]
+    fn an_oversized_record_stays_a_refusal_after_a_written_file() {
+        let stream = [file("f.txt"), block(b'L', "././@LongLink", 1 << 30)].concat();
+        let (dir, e) = run(stream);
+        assert!(e.is::<HeaderTooLarge>(), "{e:#}");
+        let shown = format!("{e:#}");
+        assert!(
+            shown.contains("exceed 1 MiB") && shown.contains("1 file"),
+            "{shown}"
+        );
+        assert_eq!(fs::read(dir.path().join("out/f.txt")).unwrap(), b"hello");
+    }
+
     #[test]
     fn only_hatchzips_exact_working_folder_names_are_skipped() {
         for skipped in [
