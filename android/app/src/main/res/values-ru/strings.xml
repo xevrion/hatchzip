@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">ru</string>
     <string name="home_intro">Извлекайте архив на месте: он уменьшается по мере извлечения файлов, поэтому место нужно только для файлов.</string>
     <string name="home_pick">Выбрать архив</string>
     <string name="home_about">О программе</string>

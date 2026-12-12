@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
 <resources>
+    <string name="locale_tag">sv</string>
     <string name="home_intro">Packa upp ett arkiv på plats: det krymper medan filerna kommer ut, så det behövs bara utrymme för filerna.</string>
     <string name="home_pick">Välj ett arkiv</string>
     <string name="home_about">Om</string>

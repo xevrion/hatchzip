@@ -7,6 +7,9 @@
 -->
 <resources>
     <string name="app_name" translatable="false">HatchZip</string>
+    <!-- The language of this file, as a BCP 47 tag. Sizes and percentages are
+         formatted for it, so numbers match the language the strings are in. -->
+    <string name="locale_tag">en</string>
 
     <!-- Start -->
     <string name="home_intro">Extract an archive in place: it shrinks as the files come out, so you only need space for the files.</string>
