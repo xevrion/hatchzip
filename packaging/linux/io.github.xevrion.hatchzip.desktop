@@ -7,5 +7,7 @@ Exec=hatchzip-gui %f
 Icon=io.github.xevrion.hatchzip
 Terminal=false
 Categories=Utility;Archiving;Compression;
-MimeType=application/zip;application/x-zip-compressed;application/x-7z-compressed;application/x-tar;application/x-compressed-tar;application/x-bzip2-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/vnd.rar;application/x-rar;application/x-rar-compressed;
+# A first split part such as game.zip.001 has no .001 type to list; file
+# managers match it by its first bytes, which give one of the types below.
+MimeType=application/zip;application/x-zip-compressed;application/x-7z-compressed;application/x-tar;application/x-compressed-tar;application/x-bzip2-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/gzip;application/x-bzip2;application/x-bzip;application/x-xz;application/vnd.rar;application/x-rar;application/x-rar-compressed;
 Keywords=zip;7z;tar;rar;zstd;unzip;extract;archive;split;
