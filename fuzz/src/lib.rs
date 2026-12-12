@@ -112,3 +112,37 @@ pub fn checksums(data: &[u8]) {
         let _ = file.check(&storage, &|| false);
     }
 }
+
+/// Salvage writes what it reads, so its inputs stay smaller than the rest:
+/// deflate expands at most about 1032 to 1, which keeps each run's output
+/// under about 16 MiB.
+const MAX_SALVAGE_INPUT: usize = 16 * 1024;
+
+/// Reads `data` as `hatchzip extract --salvage` does: the scan for local
+/// headers from the front, then each entry decoded and checked into a fresh
+/// output folder. Unlike the other targets this writes files, so it checks
+/// afterwards that nothing appeared beside the output folder and removes it.
+pub fn salvage(data: &[u8]) {
+    if data.len() > MAX_SALVAGE_INPUT {
+        return;
+    }
+    let path = folder().join("a.zip");
+    let out = folder().join("out");
+    fs::write(&path, data).expect("writing the fuzz input");
+    if out.exists() {
+        fs::remove_dir_all(&out).expect("clearing the output of the last run");
+    }
+    if let Ok(done) = hatchzip_core::salvage::salvage_zip(&path, Some(&out), 0) {
+        assert_eq!(done.output, out, "salvage wrote to another folder");
+    }
+    let mut beside: Vec<_> = fs::read_dir(folder())
+        .expect("listing the fuzz folder")
+        .map(|e| e.expect("listing the fuzz folder").file_name())
+        .collect();
+    beside.sort();
+    assert!(
+        beside.iter().all(|n| n == "a.zip" || n == "out"),
+        "salvage wrote outside its output folder: {beside:?}"
+    );
+    let _ = fs::remove_dir_all(&out);
+}

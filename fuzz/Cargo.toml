@@ -95,3 +95,10 @@ path = "fuzz_targets/checksums.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "salvage"
+path = "fuzz_targets/salvage.rs"
+test = false
+doc = false
+bench = false
