@@ -94,7 +94,7 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
             "{} already exists, so existing files cannot be moved there. It may hold files \
              replaced by an earlier extraction; move its contents elsewhere, delete it, then try \
              again. Nothing was modified",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     for rel in found {
@@ -102,8 +102,8 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
             bail!(
                 "{} cannot be replaced: moving it into {} would make its path longer than this \
                  system allows. Nothing was modified. Extract to a folder with a shorter path",
-                out.join(rel).display(),
-                aside.display()
+                platform::shown_path(&out.join(rel)),
+                platform::shown_path(&aside)
             );
         }
     }
@@ -119,7 +119,7 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
              folder or move them first",
             a.display(),
             b.display(),
-            out.display()
+            platform::shown_path(out)
         );
     }
     Ok(())
@@ -151,12 +151,12 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
-        return Err(e).with_context(|| format!("creating {}", aside.display()));
+        return Err(e).with_context(|| format!("creating {}", platform::shown_path(&aside)));
     }
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         bail!(
             "{} is not a folder, so existing files cannot be moved there. Nothing was extracted",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     for rel in found(job, out) {
@@ -167,23 +167,29 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
         if let Some(via) = engine::link_on_the_way(&aside, &rel) {
             bail!(
                 "{} is a link, and {} would be moved through it. Nothing was extracted",
-                aside.join(via).display(),
-                from.display()
+                platform::shown_path(&aside.join(via)),
+                platform::shown_path(&from)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if fs::symlink_metadata(&to).is_ok() {
             bail!(
                 "{} cannot be moved aside: {} already exists. Nothing was extracted",
-                from.display(),
-                to.display()
+                platform::shown_path(&from),
+                platform::shown_path(&to)
             );
         }
         // A rename moves a link itself, never what it points to.
-        platform::rename_flushed(&from, &to, flush_names)
-            .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+        platform::rename_flushed(&from, &to, flush_names).with_context(|| {
+            format!(
+                "moving {} to {}",
+                platform::shown_path(&from),
+                platform::shown_path(&to)
+            )
+        })?;
         engine::crash_point("set-aside");
     }
     let rels: Vec<&Path> = job
@@ -206,13 +212,13 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
-        return Err(e).with_context(|| format!("creating {}", aside.display()));
+        return Err(e).with_context(|| format!("creating {}", platform::shown_path(&aside)));
     }
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         bail!(
             "{} is not a folder, so the files in the way cannot be moved there. Nothing was \
              extracted",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     for rel in rels {
@@ -224,12 +230,13 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
         if let Some(via) = engine::link_on_the_way(&aside, rel) {
             bail!(
                 "{} is a link, and {} would be moved through it. Nothing was extracted",
-                aside.join(via).display(),
-                from.display()
+                platform::shown_path(&aside.join(via)),
+                platform::shown_path(&from)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         match platform::rename_no_replace(&from, &to) {
             Ok(()) => {}
@@ -237,12 +244,17 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
                 "{} appeared again while the file that was there before waits in {} to be put \
                  back. Neither was changed. Move one of them somewhere else, then run the same \
                  command again",
-                from.display(),
-                aside.display()
+                platform::shown_path(&from),
+                platform::shown_path(&aside)
             ),
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("moving {} to {}", from.display(), to.display()));
+                return Err(e).with_context(|| {
+                    format!(
+                        "moving {} to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
+                });
             }
         }
         engine::crash_point("set-aside");
@@ -281,12 +293,20 @@ fn move_beside(from: &Path, to: &Path) -> Result<()> {
             // Taken since it was looked for.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("moving {} to {}", from.display(), beside.display()));
+                return Err(e).with_context(|| {
+                    format!(
+                        "moving {} to {}",
+                        platform::shown_path(from),
+                        platform::shown_path(&beside)
+                    )
+                });
             }
         }
     }
-    bail!("no free name was found next to {}", to.display())
+    bail!(
+        "no free name was found next to {}",
+        platform::shown_path(to)
+    )
 }
 
 /// [`settle`] in a folder the run shares with its person, where what is at
@@ -305,13 +325,14 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
             bail!(
                 "{} could not be put back: {} is a link. It is kept in {}. Remove the link, then \
                  run the same command again",
-                to.display(),
-                out.join(via).display(),
-                aside.display()
+                platform::shown_path(&to),
+                platform::shown_path(&out.join(via)),
+                platform::shown_path(&aside)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if fs::symlink_metadata(&to).is_ok() {
             // The file that waited is the one the folder had under this
@@ -320,7 +341,11 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
             // new: it goes only when it is the same bytes.
             if same_bytes(&from, &to).unwrap_or(false) {
                 platform::rename_flushed(&from, &to, true).with_context(|| {
-                    format!("moving {} back to {}", from.display(), to.display())
+                    format!(
+                        "moving {} back to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
                 })?;
                 engine::crash_point("settle");
                 done.push(rel);
@@ -333,12 +358,16 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
                 "{} could not be put back: something else took its name meanwhile. It is kept \
                  in {}. Run the same command again",
-                to.display(),
-                aside.display()
+                platform::shown_path(&to),
+                platform::shown_path(&aside)
             ),
             Err(e) => {
                 return Err(e).with_context(|| {
-                    format!("moving {} back to {}", from.display(), to.display())
+                    format!(
+                        "moving {} back to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
                 });
             }
         }
@@ -371,11 +400,11 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
         Ok(m) if !m.is_dir() => return Ok(()),
         _ => {}
     }
-    if !prune(&aside).with_context(|| format!("removing {}", aside.display()))? {
+    if !prune(&aside).with_context(|| format!("removing {}", platform::shown_path(&aside)))? {
         bail!(
             "{} still holds files that were in the folder and could not be put back. Move them \
              where they belong, then run the same command again",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     Ok(())
@@ -404,7 +433,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if let Some(parent) = to.parent() {
                     fs::create_dir_all(parent)
-                        .with_context(|| format!("creating {}", parent.display()))?;
+                        .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
                 }
             }
             Ok(m) if over && !m.is_dir() => {}
@@ -413,8 +442,13 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
                 continue;
             }
         }
-        platform::rename_flushed(&from, &to, true)
-            .with_context(|| format!("moving {} back to {}", from.display(), to.display()))?;
+        platform::rename_flushed(&from, &to, true).with_context(|| {
+            format!(
+                "moving {} back to {}",
+                platform::shown_path(&from),
+                platform::shown_path(&to)
+            )
+        })?;
     }
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     flush(out, &rels)?;
@@ -448,22 +482,33 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
             bail!(
                 "{} could not be put back: {} is a link. It is kept in {}. Remove the link, then \
                  resume the extraction to finish",
-                to.display(),
-                out.join(via).display(),
-                aside.display()
+                platform::shown_path(&to),
+                platform::shown_path(&out.join(via)),
+                platform::shown_path(&aside)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if both && fs::symlink_metadata(&to).is_ok() {
             let beside = free_name(&to);
-            platform::rename_flushed(&to, &beside, true)
-                .with_context(|| format!("moving {} to {}", to.display(), beside.display()))?;
+            platform::rename_flushed(&to, &beside, true).with_context(|| {
+                format!(
+                    "moving {} to {}",
+                    platform::shown_path(&to),
+                    platform::shown_path(&beside)
+                )
+            })?;
         }
         // A rename over the extracted file replaces it in one step.
-        platform::rename_flushed(&from, &to, true)
-            .with_context(|| format!("moving {} back to {}", from.display(), to.display()))?;
+        platform::rename_flushed(&from, &to, true).with_context(|| {
+            format!(
+                "moving {} back to {}",
+                platform::shown_path(&from),
+                platform::shown_path(&to)
+            )
+        })?;
         engine::crash_point("settle");
         done.push(rel);
     }
@@ -544,7 +589,7 @@ pub(crate) fn remove(out: &Path) -> Result<()> {
     // Never follows a link: one in the folder is removed, not its target.
     match fs::remove_dir_all(&aside) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", aside.display()))
+            Err(e).with_context(|| format!("removing {}", platform::shown_path(&aside)))
         }
         _ => Ok(()),
     }
@@ -552,7 +597,9 @@ pub(crate) fn remove(out: &Path) -> Result<()> {
 
 /// The files and links under `dir`, relative to `root`.
 fn walk(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+    for entry in
+        fs::read_dir(dir).with_context(|| format!("reading {}", platform::shown_path(dir)))?
+    {
         let path = entry?.path();
         if fs::symlink_metadata(&path)?.is_dir() {
             walk(root, &path, files)?;

@@ -472,7 +472,14 @@ fn describe(e: &sevenz_rust2::Error) -> String {
             format!("it uses 7z format version {major}.{minor}, which this build does not read")
         }
         E::UnsupportedCompressionMethod(method) => {
-            format!("it uses compression method {method}, which this build does not decode")
+            // sevenz-rust2 names a method it knows, and gives the bytes of
+            // one it doesn't in brackets.
+            let known = !method.is_empty() && !method.starts_with('[');
+            let tool = extractor(known.then_some(method.as_str()));
+            format!(
+                "it uses compression method {method}, which this build does not decode; {tool} \
+                 can extract it"
+            )
         }
         E::ChecksumVerificationFailed | E::NextHeaderCrcMismatch | E::MaybeBadPassword(_) => {
             "damaged or the password is wrong".into()
@@ -549,10 +556,28 @@ fn unsupported_method(id: &[u8], fresh: bool) -> anyhow::Error {
                 .join(" ")
         ),
     };
+    let tool = extractor(sevenz_rust2::EncoderMethod::by_id(id).map(|m| m.name()));
     // A resumed run already freed what it extracted, so only a fresh one can
-    // say nothing was modified.
-    let untouched = if fresh { " Nothing was modified" } else { "" };
-    anyhow!("this 7z archive uses {what}, which this build does not decode.{untouched}")
+    // say nothing was modified. What is left opens in other tools once
+    // `restore` gives it a header.
+    let next = if fresh {
+        format!("Nothing was modified; {tool} can extract it")
+    } else {
+        format!("Run `hatchzip restore` on it, then {tool} can extract what is left")
+    };
+    anyhow!("this 7z archive uses {what}, which this build does not decode. {next}")
+}
+
+/// The program that decodes a method, by sevenz-rust2's name for it. The
+/// `04 F7 11` methods (Zstandard, Brotli, LZ4, LZ5, which sevenz-rust2
+/// calls LZS, and Lizard) are 7-Zip ZS's, which 7-Zip itself does not
+/// decode, and a method sevenz-rust2 has no name for may be any program's.
+fn extractor(method: Option<&str>) -> &'static str {
+    match method {
+        Some("ZSTD" | "BROTLI" | "LZ4" | "LZS" | "LIZARD") => "7-Zip ZS",
+        Some(_) => "7-Zip",
+        None => "7-Zip, or the program that created it,",
+    }
 }
 
 /// The methods sevenz-rust2's decoder builds with the features this crate
@@ -1886,11 +1911,25 @@ mod tests {
         assert!(fresh.contains("the LZS compression method"), "{fresh}");
         assert!(fresh.contains("Nothing was modified"), "{fresh}");
 
+        assert!(fresh.contains("7-Zip ZS can extract it"), "{fresh}");
+
         let resumed = format!("{:#}", unsupported_method(lzs, false));
         assert!(!resumed.contains("Nothing was modified"), "{resumed}");
+        assert!(
+            resumed
+                .contains("Run `hatchzip restore` on it, then 7-Zip ZS can extract what is left"),
+            "{resumed}"
+        );
+
+        let deflate64 = format!("{:#}", unsupported_method(&[0x04, 0x01, 0x09], true));
+        assert!(deflate64.contains("; 7-Zip can extract it"), "{deflate64}");
 
         let unknown = format!("{:#}", unsupported_method(&[0x1F, 0x2E], true));
         assert!(unknown.contains("1F 2E"), "{unknown}");
+        assert!(
+            unknown.contains("7-Zip, or the program that created it, can extract it"),
+            "{unknown}"
+        );
     }
 
     /// What a fresh run says when it cannot read the header, in plain words.
@@ -1937,7 +1976,15 @@ mod tests {
         use sevenz_rust2::Error as E;
         let method = describe(&E::UnsupportedCompressionMethod("LZS".into()));
         assert!(method.contains("compression method LZS"), "{method}");
+        assert!(method.contains("7-Zip ZS can extract it"), "{method}");
         assert_plain(&method);
+        let method = describe(&E::UnsupportedCompressionMethod("DEFLATE64".into()));
+        assert!(method.contains("; 7-Zip can extract it"), "{method}");
+        let method = describe(&E::UnsupportedCompressionMethod("[31, 46]".into()));
+        assert!(
+            method.contains("7-Zip, or the program that created it, can extract it"),
+            "{method}"
+        );
 
         for e in [
             E::ChecksumVerificationFailed,

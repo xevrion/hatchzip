@@ -196,10 +196,21 @@ impl Settings {
     /// `None` for next to the archive. A folder that is gone, or on a drive
     /// that was unplugged, counts as none: extracting would make the path
     /// again on whatever disk holds its parent, which is not where the
-    /// person asked for.
+    /// person asked for. Front ends check [`Settings::missing_folder`] before
+    /// extracting, so this fallback is never taken without a word.
     pub fn default_folder(&self) -> Option<&Path> {
         match self.destination {
             Destination::Folder => self.destination_folder.as_deref().filter(|d| d.is_dir()),
+            Destination::NextToArchive => None,
+        }
+    }
+
+    /// The folder picked for "Always in a folder" when it is no longer
+    /// there, as when its drive was unplugged. Callers ask before falling
+    /// back: the person chose that folder, not one next to the archive.
+    pub fn missing_folder(&self) -> Option<&Path> {
+        match self.destination {
+            Destination::Folder => self.destination_folder.as_deref().filter(|d| !d.is_dir()),
             Destination::NextToArchive => None,
         }
     }
@@ -595,8 +606,11 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(s.output_for(next_to), dir.path().join("game"));
+        assert_eq!(s.missing_folder(), None);
+        let gone = dir.path().to_path_buf();
         drop(dir);
         assert_eq!(s.default_folder(), None);
+        assert_eq!(s.missing_folder(), Some(gone.as_path()));
         assert_eq!(s.output_for(next_to), next_to);
         // The choice itself is kept, for when the drive comes back.
         assert_eq!(s.destination, Destination::Folder);

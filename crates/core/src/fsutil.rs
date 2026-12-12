@@ -28,7 +28,7 @@ pub fn available_space(path: &Path) -> Result<u64> {
     }
     let probe = existing_ancestor(path);
     platform::available_space(&probe)
-        .with_context(|| format!("reading free space of {}", probe.display()))
+        .with_context(|| format!("reading free space of {}", platform::shown_path(&probe)))
 }
 
 /// The size of the disk holding `path`. With the test suite's free space
@@ -137,7 +137,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Err(e) = fs::remove_file(&tmp)
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        return Err(e).with_context(|| format!("removing {}", tmp.display()));
+        return Err(e).with_context(|| format!("removing {}", platform::shown_path(&tmp)));
     }
     // Until the rename, the old file is the one in force whatever fails:
     // the temporary file goes, since a full disk fails here and a leftover
@@ -152,11 +152,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     };
     let written = full_for_test(true)
         .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
-        .with_context(|| format!("creating {}", tmp.display()))
+        .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
         .and_then(|mut f| {
             f.write_all(bytes)
                 .and_then(|()| f.sync_all())
-                .with_context(|| format!("writing {}", tmp.display()))
+                .with_context(|| format!("writing {}", platform::shown_path(&tmp)))
         });
     written.map_err(not_replaced)?;
     // The data is flushed above; the rename publishes it. On Windows it
@@ -165,7 +165,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     // that is about to be cut.
     let renamed = full_for_test(false)
         .map_or_else(|| platform::rename_flushed(&tmp, path, true), Err)
-        .with_context(|| format!("replacing {}", path.display()));
+        .with_context(|| format!("replacing {}", platform::shown_path(path)));
     if let Err(e) = renamed {
         // Still at its temporary name, so the rename did not happen. Gone
         // from it, the rename may have, and only the flush after it failed.
@@ -184,7 +184,7 @@ pub struct NotReplaced(pub PathBuf);
 
 impl std::fmt::Display for NotReplaced {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} is unchanged", self.0.display())
+        write!(f, "{} is unchanged", platform::shown_path(&self.0))
     }
 }
 
@@ -224,14 +224,16 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
     } else {
         dir
     };
-    platform::sync_dir(dir).with_context(|| format!("syncing directory {}", dir.display()))
+    platform::sync_dir(dir)
+        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))
 }
 
 /// [`sync_dir`] for a folder of a batch extracted into `out`. Where the
 /// system flushes a batch's files and folders together, the folder is
 /// durable only once `platform::sync_batch(out)` has returned as well.
 pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
-    platform::stage_dir(dir, out).with_context(|| format!("syncing directory {}", dir.display()))
+    platform::stage_dir(dir, out)
+        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))
 }
 
 /// Whether punching holes in files in `dir` really gives space back. The
@@ -556,6 +558,21 @@ mod tests {
         // A path with no name of its own is never taken for the file.
         assert!(!same_name(Path::new("/"), name));
         assert!(!same_name(&dir.join(".."), std::ffi::OsStr::new("..")));
+    }
+
+    /// A canonical folder on Windows starts with `\\?\`, and progress files
+    /// sit next to an archive named that way, such as the one a pack wrote
+    /// to its default name. A save that fails names them the way the user
+    /// would write them.
+    #[test]
+    fn a_failed_save_is_named_without_the_verbatim_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        let path = dir.join("gone").join("game.zip.hatchzip");
+        let err = write_atomic(&path, b"new").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(!msg.contains(r"\\?\"), "{msg}");
+        assert!(msg.contains(&platform::shown_path(&path)), "{msg}");
     }
 
     #[test]

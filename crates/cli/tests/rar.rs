@@ -2763,6 +2763,15 @@ fn a_dictionary_over_4_gb_is_refused_untouched() {
     });
     let archive = write_rar(tmp.path(), Version::Five, &entries, None, Naming::Old);
     refused_as_unsupported(&archive, tmp.path(), "8 GB dictionary");
+    let out = extract(&archive, &tmp.path().join("out"), &[]);
+    assert!(
+        stderr(&out).contains(
+            "The archive was not modified; WinRAR 7 or unrar 7, on a computer with that much \
+             memory, can extract it"
+        ),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// Longer than the 1023 characters of UnRAR's `FileNameW`; read in full
@@ -3190,6 +3199,11 @@ fn a_rar_hard_link_is_still_refused_untouched() {
     assert!(!out.status.success());
     assert!(
         stderr(&out).contains("'game/a.txt' is a hard link"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("The archive was not modified; WinRAR or unrar can extract it"),
         "{}",
         stderr(&out)
     );

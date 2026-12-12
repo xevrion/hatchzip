@@ -451,9 +451,13 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if error.is::<drag::NoSpace>() {
+        let text = if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            // TODO(#458): say where the temporary copy goes and point to
+            // Extract selected… once the catalogs can take a new message;
+            // until then that part reaches only the log.
+            eprintln!("dragging entries out: {error:#}");
             ui.global::<Messages>()
-                .invoke_task_heading(Phase::NoSpace, false, false, "".into())
+                .invoke_task_no_space(human(space.short()).into())
                 .to_string()
         } else {
             sentence(&format!("{error:#}"))
@@ -1491,17 +1495,24 @@ impl App {
         if self.picking.get() {
             return;
         }
-        let Some(w) = self
+        // Extract asks from the main window when the saved folder is gone;
+        // the Settings window's Browse button asks from that window.
+        let settings_window = self
             .settings_window
             .borrow()
             .as_ref()
-            .map(|w| w.clone_strong())
-        else {
-            return;
+            .map(|w| w.clone_strong());
+        let mut dialog = match settings_window {
+            Some(w) => rfd::AsyncFileDialog::new()
+                .set_title(w.invoke_destination_title().as_str())
+                .set_parent(&w.window().window_handle()),
+            None => {
+                let ui = self.ui();
+                rfd::AsyncFileDialog::new()
+                    .set_title(ui.global::<Messages>().invoke_destination_title().as_str())
+                    .set_parent(&ui.window().window_handle())
+            }
         };
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title(w.invoke_destination_title().as_str())
-            .set_parent(&w.window().window_handle());
         if let Some(dir) = self.settings.borrow().destination_folder.as_ref() {
             dialog = dialog.set_directory(dir);
         }
@@ -2232,6 +2243,16 @@ impl App {
         if self.wait_for_drop() {
             return;
         }
+        // TODO(#458): a translated line saying the saved folder is gone.
+        if asks_for_destination(
+            self.mode.get(),
+            self.output_chosen.get(),
+            &self.settings.borrow(),
+        ) {
+            // The output follows the folder picked; Extract then runs there.
+            self.pick_default_folder();
+            return;
+        }
         self.runner.clear_queue();
         let ui = self.ui();
         let output = self.output.borrow().clone();
@@ -2886,5 +2907,39 @@ mod open_folder_tests {
     fn a_relative_path_with_nothing_on_disk_finds_nothing() {
         let missing = std::path::Path::new("no-such-folder-hatchzip/out");
         assert_eq!(nearest_existing(missing), None);
+    }
+}
+
+/// Whether Extract asks for the default folder again instead of starting:
+/// a fresh archive the person did not send elsewhere, whose saved folder is
+/// gone. Going next to the archive instead is not what they set up.
+fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) -> bool {
+    mode == Mode::Fresh && !output_chosen && settings.missing_folder().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_default_folder_asks_before_extracting() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            destination: Destination::Folder,
+            destination_folder: Some(dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        assert!(!asks_for_destination(Mode::Fresh, false, &s));
+        drop(dir);
+        assert!(asks_for_destination(Mode::Fresh, false, &s));
+        // A folder picked for this archive, or a resume, goes where it says.
+        assert!(!asks_for_destination(Mode::Fresh, true, &s));
+        assert!(!asks_for_destination(Mode::Resume, false, &s));
+        // Nothing saved: next to the archive, as before.
+        assert!(!asks_for_destination(
+            Mode::Fresh,
+            false,
+            &Settings::default()
+        ));
     }
 }
