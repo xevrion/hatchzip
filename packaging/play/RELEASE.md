@@ -355,8 +355,8 @@ What the CI build task (A5) needs:
 
 - [x] `android-release.yml` builds the release AAB with `bundleRelease`
   next to the release APK, and uploads the unsigned pair as the
-  `android-unsigned` artifact. Both ABIs (`arm64-v8a`, `x86_64`) go in the
-  one bundle; Play splits them per device.
+  `android-unsigned` artifact. The three ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) go
+  in the one bundle; Play splits them per device.
 - [x] The manifest permission check runs on the AAB too: bundletool turns it
   into the universal APK Play would install, and that APK goes through the
   same allowlist, so the Play build can never gain a permission the APK

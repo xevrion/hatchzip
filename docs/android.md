@@ -248,13 +248,14 @@ The Progress screen shows the file count as well as bytes, since an archive of m
 ### ABIs
 
 - `arm64-v8a`: every current phone.
+- `armeabi-v7a`: older and Android Go phones, which run a 32-bit system.
 - `x86_64`: the CI emulator and Chromebooks.
 
-Milestone 1 ships these two only. `armeabi-v7a` (older and Android Go phones) is not shipped, but `ci.yml` keeps linting the core for it, so it can be added later.
+On `armeabi-v7a` the C library's `off_t` is 32 bits, so every call that takes a file offset uses its 64-bit form: the standard library's `File::set_len`, `read_at` and `write_at` call `ftruncate64`, `pread64` and `pwrite64`, and `platform/android.rs` calls `fallocate64` and `posix_fadvise64`. A test in `platform/linux.rs` (`android_offsets_are_64_bit`) fails if the Android code or the bridge calls the 32-bit form. No `armeabi-v7a` build has run on a phone or an emulator yet; CI builds it and checks the APK holds its library.
 
 ### APK size
 
-Not measured yet: nothing is built during the design phase. The first build pull request reports the measured size of each ABI's library and of the APK, and the README quotes those figures only.
+Not measured yet: nothing is built during the design phase. The first build pull request reports the measured size of each ABI's library and of the APK, and the README quotes those figures only. The `APK and library sizes` step of `android.yml` prints them on every run. The APK carries all three ABIs, so `armeabi-v7a` adds its library's size to it; the APKs Play installs from the bundle carry one ABI each.
 
 ### CI
 
@@ -360,5 +361,4 @@ Out:
 - Output anywhere other than `Download`, and SD cards as output.
 - Extracting several archives at once.
 - Renaming entries Android refuses.
-- `armeabi-v7a`.
 - Google Play and F-Droid.
