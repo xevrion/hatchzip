@@ -29,6 +29,7 @@
   const WINDOW = 256 * KiB;
   const MAX_INDEX = 512 * MiB;
   const MAX_ENTRIES = 5e6;
+  const ZST_MAGIC = 0xfd2fb528;
 
   const S = zh ? {
     reading: '正在读取文件头……',
@@ -251,6 +252,7 @@
   const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 0x1000000;
   const u64 = (b, o) => u32(b, o) + u32(b, o + 4) * 0x100000000;
   const starts = (b, sig, at = 0) => sig.every((x, i) => b[at + i] === x);
+  const zstSkippable = (magic) => magic >>> 4 === 0x184d2a5;
 
   // RAR 5's variable-length integers: 7 bits a byte, low bits first.
   function vint(b, o) {
@@ -351,7 +353,9 @@
     if (starts(h, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00])) return 'rar4';
     if (starts(h, [0x1f, 0x8b])) return 'gz';
     if (starts(h, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])) return 'xz';
-    if (starts(h, [0x28, 0xb5, 0x2f, 0xfd])) return 'zst';
+    // pzstd writes a skippable frame before each compressed frame.
+    const magic = u32(h, 0);
+    if (magic === ZST_MAGIC || zstSkippable(magic)) return 'zst';
     if (starts(h, [0x42, 0x5a, 0x68])) return 'bz2';
     if (h.length === 512 && tarHeaderOk(h)) return 'tar';
     // ZIP, including self-extracting files, is found by its end record.
@@ -1102,12 +1106,12 @@
       if (pos + 8 > src.size) throw bad();
       const h = await src.raw(pos, 18);
       const magic = u32(h, 0);
-      if (magic >>> 4 === 0x184d2a5) {
+      if (zstSkippable(magic)) {
         // A skippable frame: 4-byte size, then that many bytes.
         pos += 8 + u32(h, 4);
         continue;
       }
-      if (magic !== 0xfd2fb528) throw bad();
+      if (magic !== ZST_MAGIC) throw bad();
       const fhd = h[4];
       const single = (fhd >> 5) & 1;
       const fcsFlag = fhd >> 6;
