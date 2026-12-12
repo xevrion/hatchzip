@@ -489,7 +489,8 @@ fn one_file_for_two_parts_flow() {
 
 /// A part picked with its name in another case stands for it where names
 /// ignore case (Windows, macOS), in the window and in the engine alike, and
-/// is not taken where they don't (Linux).
+/// is not taken where they don't (Linux). Where it is taken, a run started
+/// on it records it under the set's own spelling, and goes on from there.
 fn other_case_flow() {
     let tmp = tempfile::tempdir().unwrap();
     let (first, parts) = numbered_set(tmp.path());
@@ -509,6 +510,68 @@ fn other_case_flow() {
     });
     let expected = if folds { Screen::Opened } else { Screen::Error };
     assert_eq!(ui.get_screen(), expected, "{}", ui.get_error_text());
+    assert_no_side_files(&first);
+    ui.hide().unwrap();
+    if !folds {
+        return;
+    }
+
+    // A run started on the pick and stopped before its first batch.
+    let out = tmp.path().join("out");
+    let (_, paths) = session::locate(&first).unwrap();
+    let State::Fresh(job, output) = session::open_in_place_volumes(
+        &paths,
+        std::slice::from_ref(&picked),
+        Output::Named(out.clone()),
+        None,
+        &Default::default(),
+    )
+    .unwrap() else {
+        panic!("expected a fresh run");
+    };
+    drop(session::begin(&job, &paths, output, false, None).unwrap());
+    drop(job);
+    let (journal, _) = hatchzip_core::journal::Journal::load(&paths).unwrap();
+    let names: Vec<_> = journal
+        .parts
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "game.zip.001",
+            "game.zip.002",
+            "game.zip.003",
+            "game.zip.004"
+        ]
+    );
+
+    let (ui, drops) = window();
+    let requests = pick_from(&tmp.path().join("b"));
+    drop_on(&drops, &first);
+    let w = ui.as_weak();
+    wait_until(
+        "the resume of the run on a part in another case",
+        move || {
+            let ui = w.unwrap();
+            ui.get_screen() == Screen::Error
+                || (ui.get_mode() == Mode::Resume && ui.get_plan().ready)
+        },
+    );
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert!(requests.borrow().is_empty(), "{:?}", requests.borrow());
+    click(&ui, "Resume extraction");
+    let w = ui.as_weak();
+    wait_until("the resumed extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert_eq!(tree(&out), files());
+    assert!(!picked.exists());
+    for part in &parts {
+        assert!(!part.exists(), "{} should be freed", part.display());
+    }
     assert_no_side_files(&first);
     ui.hide().unwrap();
 }

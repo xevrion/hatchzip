@@ -928,7 +928,12 @@ impl App {
                 // A file was picked, but not the part asked for: say so,
                 // rather than that the part is still missing.
                 (Some(wrong), _) => {
-                    let picked = wrong.file_name().unwrap_or_default().to_string_lossy();
+                    // A dialog hands back a file, which has a name; the
+                    // whole path says as much should it not.
+                    let picked = match wrong.file_name() {
+                        Some(name) => name.to_string_lossy(),
+                        None => wrong.to_string_lossy(),
+                    };
                     ui.set_error_text(
                         messages
                             .invoke_part_wrong_file(picked.as_ref().into(), name.as_ref().into()),

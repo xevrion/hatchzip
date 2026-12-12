@@ -56,7 +56,10 @@ pub fn fold_name(name: &str) -> String {
 /// compares names: in any case in a folder that ignores case, as written in
 /// one that keeps it or that can't be asked. For a part of a split archive
 /// picked in a dialog, which may show the name in another case than the
-/// set's first part has.
+/// set's first part has. [`fold_name`] also normalizes, which NTFS does not:
+/// two spellings of one accented name match here, the set's own spelling is
+/// then not found there, and opening the set fails before anything is
+/// touched. The pick is never taken for another file.
 pub fn same_name(picked: &Path, expected: &std::ffi::OsStr) -> bool {
     let Some(name) = picked.file_name() else {
         return false;

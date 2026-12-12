@@ -51,12 +51,17 @@ where
         Ok(zip) => Ok(zip),
         Err(_) => ZipArchive::new(make()).map_err(|e| {
             // An archive that starts with an entry but has no index HatchZip
-            // can read is most often a download that stopped early.
-            let mut sig = [0; 4];
+            // can read is most often a download that stopped early. The
+            // entry may follow the marker a spanned or split ZIP starts with
+            // (`PK\x07\x08`, or `PK00` from a split that needed one part).
+            let mut head = [0; 8];
             let mut r = make();
-            let entry_first = r.seek(SeekFrom::Start(0)).is_ok()
-                && r.read_exact(&mut sig).is_ok()
-                && sig == *b"PK\x03\x04";
+            let read = r.seek(SeekFrom::Start(0)).is_ok() && r.read_exact(&mut head).is_ok();
+            let local = *b"PK\x03\x04";
+            let entry_first = read
+                && (head[..4] == local
+                    || ((head[..4] == *b"PK\x07\x08" || head[..4] == *b"PK00")
+                        && head[4..] == local));
             let e = anyhow::Error::new(e);
             match entry_first {
                 true => e.context(super::CutShort(

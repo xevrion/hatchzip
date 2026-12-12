@@ -1516,6 +1516,26 @@ fn a_lone_last_segment_with_bytes_after_its_comment_is_refused() {
     assert_split_refused(&last, &last, "last part of a split ZIP");
 }
 
+/// A ZIP cut short behind the marker a spanned or split ZIP starts with is
+/// told as cut short, with the advice that goes with it, not as no ZIP.
+#[test]
+fn a_cut_short_zip_behind_a_split_marker_says_so() {
+    let tmp = TempDir::new().unwrap();
+    let whole = zip_of(tmp.path(), "whole.zip", &sample_files());
+    let bytes = fs::read(&whole).unwrap();
+    for marker in [&b"PK\x07\x08"[..], b"PK00"] {
+        let mut cut = marker.to_vec();
+        cut.extend_from_slice(&bytes[..bytes.len() / 2]);
+        let archive = tmp.path().join("cut.zip");
+        fs::write(&archive, &cut).unwrap();
+        let out = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("it may be cut short"), "{err}");
+        assert_eq!(fs::read(&archive).unwrap(), cut);
+    }
+}
+
 /// With every count saturated, the part count is only in the ZIP64 end
 /// record, which a set with a gap can't place: the gap is still named as
 /// the missing part, not taken for damage.
