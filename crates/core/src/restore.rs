@@ -50,6 +50,7 @@ use crate::archive::{self, Kind};
 use crate::engine::{self, Job};
 use crate::fsutil;
 use crate::journal::{DamagedEntry, Journal, Link, Paths};
+use crate::renames::Renames;
 use crate::{replace, session};
 
 pub struct Restored {
@@ -264,9 +265,16 @@ fn restore_loaded(
     let index = if untouched {
         None
     } else {
-        let hard: Vec<(&Path, &Path)> = back_in
+        // The links go back under the archive's names, not the ones they
+        // were given on the way out.
+        let original = |p: &Path| job.renamed.original(p);
+        let hard: Vec<(PathBuf, PathBuf)> = back_in
             .iter()
-            .map(|l| (l.path.as_path(), l.target.as_path()))
+            .map(|l| (original(&l.path), original(&l.target)))
+            .collect();
+        let hard: Vec<(&Path, &Path)> = hard
+            .iter()
+            .map(|(p, t)| (p.as_path(), t.as_path()))
             .collect();
         Some(archive::rebuild_index(
             job.format_name,
@@ -360,7 +368,7 @@ fn restore_loaded(
         engine::crash_point("restore-written");
 
         let found = match &journal.held {
-            Some(held) => reopen_held(&held.file, &primary, given),
+            Some(held) => reopen_held(&held.file, &primary, given, &job.renamed),
             None => reopen(&primary, &job, keep, new_last.as_deref(), given),
         };
         if !matches!(&found, Ok(f) if *f == expected) {
@@ -530,7 +538,7 @@ fn names_encrypted(primary: &Path, what: &str, rar: bool) -> anyhow::Error {
 }
 
 /// Opens the archive as a fresh one, the way a later extraction would, and
-/// lists what is in it.
+/// lists what is in it, under the names the extraction gave its entries.
 fn reopen(
     primary: &Path,
     original: &Job,
@@ -541,7 +549,13 @@ fn reopen(
     let job = if original.storage.selected_volumes() {
         original.reopen_volume_prefix(keep, new_last, password)?
     } else {
-        Job::open_as_is(primary, false, password, Default::default())?
+        Job::open_as_is(
+            primary,
+            false,
+            password,
+            Default::default(),
+            &original.renamed,
+        )?
     };
     let mut found: Vec<_> = job
         .units
@@ -558,8 +572,9 @@ fn reopen_held(
     file: &fs::File,
     name: &Path,
     password: Option<&str>,
+    renamed: &Renames,
 ) -> Result<Vec<(PathBuf, Kind, u64)>> {
-    let job = Job::open_held_as_is(file, name, password)?;
+    let job = Job::open_held_as_is(file, name, password, renamed)?;
     let mut found: Vec<_> = job
         .units
         .iter()

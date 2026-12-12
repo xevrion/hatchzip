@@ -756,6 +756,82 @@ fn child_plans_where_file_numbers_are_unknown() {
     println!("planned in place");
 }
 
+/// Names shared storage refuses: the plan lists the first ones with the
+/// names they get, and the run extracts them under those. In a child, with
+/// Android's rules forced, as on a phone.
+#[test]
+fn renames_what_shared_storage_refuses() {
+    let out = run_child(
+        "bridge::tests::child_renames_what_shared_storage_refuses",
+        &[
+            ("BRIDGE_CHILD_RENAMES", "1"),
+            ("HATCHZIP_ANDROID_RULES", "1"),
+        ],
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("renamed and extracted"), "{said}{stderr}");
+}
+
+#[test]
+fn child_renames_what_shared_storage_refuses() {
+    if std::env::var_os("BRIDGE_CHILD_RENAMES").is_none() {
+        return;
+    }
+    let (s, _) = setup(0);
+    let names = [
+        // Numbered: `ab：c.txt` is `AB：C.txt` but for case.
+        ("ab:c.txt", "ab\u{ff1a}c (2).txt"),
+        ("AB\u{ff1a}C.txt", "AB\u{ff1a}C.txt"),
+        ("what?/x.txt", "what\u{ff1f}/x.txt"),
+        ("end.", "end"),
+    ];
+    let mut w = zip::ZipWriter::new(File::create(&s.archive).unwrap());
+    for (i, (name, _)) in names.iter().enumerate() {
+        w.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(&[i as u8; 100]).unwrap();
+    }
+    w.finish().unwrap();
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "names.zip", true)
+        .unwrap();
+    let out = s.parent.join("names");
+    let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
+    assert_eq!(plan.renamed_count, 3, "{plan:?}");
+    let pair = |from: &str, to: &str| RenamedName {
+        from: from.into(),
+        to: to.into(),
+    };
+    assert!(
+        plan.renamed_names
+            .contains(&pair("ab:c.txt", "ab\u{ff1a}c (2).txt")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.renamed_names.contains(&pair("what?", "what\u{ff1f}")),
+        "{plan:?}"
+    );
+    let json = serde_json::to_value(&plan).unwrap();
+    assert_eq!(json["renamedCount"], 3);
+    assert_eq!(
+        json["renamedNames"][0]["to"],
+        plan.renamed_names[0].to.as_str()
+    );
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(end.archive_emptied);
+    for (i, (_, to)) in names.iter().enumerate() {
+        assert_eq!(fs::read(out.join(to)).unwrap(), [i as u8; 100], "{to}");
+    }
+    println!("renamed and extracted");
+}
+
 /// Review item 3: the app is told which file was emptied while the bridge
 /// still holds it, so it deletes the document only if it is that file.
 #[test]

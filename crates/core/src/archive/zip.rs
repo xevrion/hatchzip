@@ -321,11 +321,11 @@ const UTF8_FLAG: u16 = 1 << 11;
 
 /// [`drive_like_inside`]'s rules, for a name the crate never saw: relative
 /// once leading slashes are dropped, free of `..` and drives, and creatable
-/// on this system.
+/// on this system, under its own name or the one it is given there.
 fn own_rules(name: &str) -> Option<PathBuf> {
     let path = safe_path(name)?;
     path.iter()
-        .all(|part| crate::platform::name_problem(&part.to_string_lossy()).is_none())
+        .all(|part| crate::renames::takes(&part.to_string_lossy()))
         .then_some(path)
 }
 
@@ -351,7 +351,7 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
     // refuses any `:` as well.
     let path = safe_path(name)?;
     path.iter()
-        .all(|part| crate::platform::name_problem(&part.to_string_lossy()).is_none())
+        .all(|part| crate::renames::takes(&part.to_string_lossy()))
         .then_some(path)
 }
 

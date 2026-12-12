@@ -30,6 +30,13 @@
     <string name="check_needed">Space needed</string>
     <string name="check_free">Free</string>
     <string name="check_refused_names">Android refuses these names, so nothing was changed:</string>
+    <!-- Names shared storage refuses and the run changes; the first few follow. -->
+    <plurals name="check_renamed_names">
+        <item quantity="one">%d name will be changed</item>
+        <item quantity="other">%d names will be changed</item>
+    </plurals>
+    <!-- A name as the archive has it, and the name it is extracted under. -->
+    <string name="check_renamed_name">%1$s to %2$s</string>
     <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
     <string name="check_kept_whole">This archive stays whole until the end.</string>
     <string name="check_kept_shared">The app that shared this archive only lets HatchZip read it, so the archive is kept.</string>

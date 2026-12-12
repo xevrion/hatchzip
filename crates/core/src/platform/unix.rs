@@ -529,6 +529,55 @@ pub fn android_name_problem(name: &str) -> Option<&'static str> {
     None
 }
 
+/// The desktop refuses what [`name_problem`] refuses, as before; only the
+/// debug knob that applies Android's rules renames instead.
+#[cfg(not(target_os = "android"))]
+pub fn safe_name(name: &str, n: u32) -> Option<String> {
+    super::android_rules_forced().then(|| android_safe_name(name, n))
+}
+
+/// A name shared storage takes for `name`, which [`android_name_problem`]
+/// refuses, numbered `name (n)` from `n` = 2 on. Each refused character
+/// becomes its full-width form, which looks the same to a person and keeps
+/// apart names that differ only there, where `_` would merge `a:b` and
+/// `a?b`. Trailing dots go. A name too long is cut on a character boundary,
+/// keeping its extension.
+pub fn android_safe_name(name: &str, n: u32) -> String {
+    const MAX: usize = 255 - ".hatchzip-part".len();
+    let mapped: String = name
+        .chars()
+        .map(|c| match c {
+            ':' => '\u{ff1a}',
+            '?' => '\u{ff1f}',
+            '*' => '\u{ff0a}',
+            '"' => '\u{ff02}',
+            '|' => '\u{ff5c}',
+            '\\' => '\u{ff3c}',
+            c => c,
+        })
+        .collect();
+    let mapped = mapped.trim_end_matches('.');
+    let mapped = if mapped.is_empty() { "_" } else { mapped };
+    // A dot at the start makes a hidden name, not an extension.
+    let (stem, ext) = match mapped.rfind('.') {
+        Some(i) if i > 0 && mapped.len() - i <= 16 => mapped.split_at(i),
+        _ => (mapped, ""),
+    };
+    let number = if n > 1 {
+        format!(" ({n})")
+    } else {
+        String::new()
+    };
+    let room = MAX - ext.len() - number.len();
+    let mut cut = stem.len().min(room);
+    while !stem.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let stem = stem[..cut].trim_end_matches('.');
+    let stem = if stem.is_empty() { "_" } else { stem };
+    format!("{stem}{number}{ext}")
+}
+
 /// Whether a symbolic link can be made where the output goes. Shared storage
 /// on Android cannot hold one.
 #[cfg(not(target_os = "android"))]
@@ -893,6 +942,36 @@ mod tests {
         // Only the length rule applies unless Android's are asked for.
         #[cfg(not(target_os = "android"))]
         assert!(name_problem("a:b").is_none() || super::super::android_rules_forced());
+        #[cfg(not(target_os = "android"))]
+        assert!(safe_name("a:b", 1).is_none() || super::super::android_rules_forced());
+    }
+
+    #[test]
+    fn android_safe_names_are_names_android_takes() {
+        let cases = [
+            ("a:b.txt", 1, "a\u{ff1a}b.txt"),
+            ("what?.txt", 1, "what\u{ff1f}.txt"),
+            ("q\"*|\\", 1, "q\u{ff02}\u{ff0a}\u{ff5c}\u{ff3c}"),
+            ("end...", 1, "end"),
+            ("...", 1, "_"),
+            ("a:b.txt", 2, "a\u{ff1a}b (2).txt"),
+            ("dir.", 3, "dir (3)"),
+            (".hidden:", 2, ".hidden\u{ff1a} (2)"),
+        ];
+        for (name, n, want) in cases {
+            assert_eq!(android_safe_name(name, n), want, "{name} {n}");
+        }
+        for name in [
+            "a".repeat(300),
+            format!("{}.jpeg", ":".repeat(200)),
+            format!("{}.", "\u{e9}".repeat(130)),
+        ] {
+            for n in [1, 2, 1000] {
+                let safe = android_safe_name(&name, n);
+                assert!(android_name_problem(&safe).is_none(), "{safe}");
+            }
+        }
+        assert!(android_safe_name(&format!("{}.jpeg", ":".repeat(200)), 1).ends_with(".jpeg"));
     }
 
     /// A folder with `from` holding "ours", for the fallback rename tests.

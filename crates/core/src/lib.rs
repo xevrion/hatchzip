@@ -23,6 +23,7 @@ pub mod journal;
 pub mod listing;
 pub mod pack;
 mod platform;
+pub mod renames;
 pub mod replace;
 pub mod restore;
 pub mod salvage;

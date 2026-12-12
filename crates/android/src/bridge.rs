@@ -176,6 +176,34 @@ pub struct Plan {
     /// another volume, where cutting the archive frees nothing: it is kept,
     /// and `needed` is room for every file.
     pub kept_for_other_volume: bool,
+    /// How many names shared storage refuses and the run changes.
+    pub renamed_count: usize,
+    /// The first [`RENAMED_SHOWN`] of them.
+    pub renamed_names: Vec<RenamedName>,
+}
+
+/// How many changed names the Check screen lists.
+pub const RENAMED_SHOWN: usize = 5;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct RenamedName {
+    /// The path as the archive names it.
+    pub from: String,
+    /// The path it is extracted at, inside the output folder.
+    pub to: String,
+}
+
+/// What [`Plan::renamed_count`] and [`Plan::renamed_names`] say of `job`.
+fn renamed_of(job: &hatchzip_core::engine::Job) -> (usize, Vec<RenamedName>) {
+    let changes = job.renamed.changes();
+    let shown = changes
+        .take(RENAMED_SHOWN)
+        .map(|(from, to)| RenamedName {
+            from: from.to_string_lossy().into_owned(),
+            to: to.to_string_lossy().into_owned(),
+        })
+        .collect();
+    (job.renamed.changes().count(), shown)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -715,10 +743,13 @@ impl Bridge {
                     archive_kept_whole: journal.keep,
                     refused_names: Vec::new(),
                     kept_for_other_volume: false,
+                    renamed_count: 0,
+                    renamed_names: Vec::new(),
                 });
             }
         };
         let plan = core(session::plan(&job, &out, resuming, 0, keep))?;
+        let (renamed_count, renamed_names) = renamed_of(&job);
         Ok(Plan {
             output_dir: out,
             needed: plan.needed,
@@ -727,6 +758,8 @@ impl Bridge {
             archive_kept_whole: plan.archive_kept_whole,
             refused_names: Vec::new(),
             kept_for_other_volume,
+            renamed_count,
+            renamed_names,
         })
     }
 

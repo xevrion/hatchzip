@@ -109,6 +109,10 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
                 archiveKeptWhole = o.getBoolean("archiveKeptWhole"),
                 refusedNames = o.getJSONArray("refusedNames").strings(),
                 keptForOtherVolume = o.optBoolean("keptForOtherVolume", false),
+                renamedCount = o.getInt("renamedCount"),
+                renamedNames = o.getJSONArray("renamedNames").objects().map {
+                    RenamedName(it.getString("from"), it.getString("to"))
+                },
             )
         }
 
