@@ -35,6 +35,9 @@ use crate::journal::Resume;
 
 pub const NAME: &str = "tar.gz";
 
+/// A `.gz` that holds one file, not a tar: see [`super::raw`].
+pub const RAW: &str = "gz";
+
 /// Decoded output is handed out in pieces of at most this much.
 pub(super) const BUF: usize = 1024 * 1024;
 
@@ -162,12 +165,14 @@ pub struct Solid {
     /// The point the scan began at: a resumed run's, or the start.
     from: Option<Resume>,
     profile: Profile,
+    /// The one file a stream that is not a tar holds, `None` for a tar.
+    raw: Option<super::raw::Raw>,
 }
 
 impl Solid {
     /// Decodes from `from`, or from the start of the archive.
     pub fn walk(&self, from: Option<&Resume>) -> Result<Walker> {
-        Walker::new(&self.storage, from)
+        Walker::new(&self.storage, from, self.raw.as_ref())
     }
 }
 
@@ -636,11 +641,15 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub struct Walker {
-    inner: TarStream<Gzip>,
+    inner: super::raw::Body<Gzip>,
 }
 
 impl Walker {
-    fn new(storage: &Storage, from: Option<&Resume>) -> Result<Self> {
+    fn new(
+        storage: &Storage,
+        from: Option<&Resume>,
+        raw: Option<&super::raw::Raw>,
+    ) -> Result<Self> {
         let reader = storage.reader(None);
         let end = storage.original_len();
         let gz = match from {
@@ -676,7 +685,7 @@ impl Walker {
             }
         };
         Ok(Self {
-            inner: TarStream::new(gz, from)?,
+            inner: super::raw::Body::new(gz, raw, from)?,
         })
     }
 
@@ -711,10 +720,52 @@ impl SolidWalker for Walker {
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, false)
+}
+
+/// [`open`] for a `.gz` that holds one file instead of a tar.
+pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, true)
+}
+
+/// Up to `max` bytes from the start of the decoded stream, every check met
+/// on the way verified. What tells a tar from one compressed file; see
+/// `super::sniff`.
+pub(super) fn head(storage: &Storage, max: usize) -> Result<Vec<u8>> {
+    let mut feed = Gzip::new(
+        storage.reader(None),
+        storage.original_len(),
+        &GzPoint::start(),
+    )?;
+    super::tarxz::fill_head(&mut feed, max)
+}
+
+/// The one file a stream that is not a tar holds. The gzip container
+/// does not say how long it is (a member's ISIZE is its length modulo 4 GiB), so a
+/// fresh run decodes the whole stream once to count it, every check
+/// verified, before the scan decodes it again. A resumed run takes the size
+/// from its journal, and the walk stops as damage if the stream ends
+/// anywhere else.
+fn raw_of(storage: &Storage, from: Option<&Resume>) -> Result<super::raw::Raw> {
+    if let Some(r) = from {
+        return super::raw::resumed(r, None);
+    }
+    let len = storage.original_len();
+    // The progress shown covers both passes.
+    storage.expect_reads(len.saturating_mul(2));
+    let mut feed = Gzip::new(storage.reader(None), len, &GzPoint::start())?;
+    Ok(super::raw::Raw {
+        path: super::raw::output_name(storage.primary(), &[".gz"]),
+        size: super::raw::count(&mut feed)?,
+    })
+}
+
+fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
     let mut solid = Solid {
         storage: storage.clone(),
         from: from.cloned(),
         profile: Profile::default(),
+        raw: None,
     };
     let name = storage
         .primary()
@@ -727,12 +778,18 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
             .original_len()
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
-    let (items, profile) = super::scan(storage, &solid, from)
+    let read = (|| -> Result<_> {
+        if is_raw {
+            solid.raw = Some(raw_of(storage, from)?);
+        }
+        super::scan(storage, &solid, from)
+    })();
+    let (items, profile) = read
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
     Ok(Opened {
-        name: NAME,
+        name: if is_raw { RAW } else { NAME },
         format: Box::new(TarGz { solid }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.

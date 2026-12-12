@@ -7,11 +7,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::storage::{Reader, Storage};
-use super::targz::{BUF, CodecKind, Event, Feed, Profile, StreamPoint, TarAt, TarStream};
+use super::targz::{BUF, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
 use super::{Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker};
 use crate::journal::Resume;
 
 pub const NAME: &str = "tar.bz2";
+
+/// A `.bz2` that holds one file, not a tar: see [`super::raw`].
+pub const RAW: &str = "bz2";
 const BLOCK: u64 = 0x3141_5926_5359;
 const END: u64 = 0x1772_4538_5090;
 const MASK: u64 = (1 << 48) - 1;
@@ -100,12 +103,14 @@ pub struct Solid {
     /// The point the scan began at: a resumed run's, or the start.
     from: Option<Resume>,
     profile: Profile,
+    /// The one file a stream that is not a tar holds, `None` for a tar.
+    raw: Option<super::raw::Raw>,
 }
 
 impl Solid {
     /// Decodes from `from`, or from the start of the archive.
     pub fn walk(&self, from: Option<&Resume>) -> Result<Walker> {
-        Walker::new(&self.storage, from)
+        Walker::new(&self.storage, from, self.raw.as_ref())
     }
 }
 
@@ -113,11 +118,15 @@ impl Solid {
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub struct Walker {
-    inner: TarStream<Bzip2>,
+    inner: super::raw::Body<Bzip2>,
 }
 
 impl Walker {
-    fn new(storage: &Storage, from: Option<&Resume>) -> Result<Self> {
+    fn new(
+        storage: &Storage,
+        from: Option<&Resume>,
+        raw: Option<&super::raw::Raw>,
+    ) -> Result<Self> {
         let reader = storage.reader(None);
         let end = storage.original_len();
         let bz = match from {
@@ -157,7 +166,7 @@ impl Walker {
             }
         };
         Ok(Self {
-            inner: TarStream::new(bz, from)?,
+            inner: super::raw::Body::new(bz, raw, from)?,
         })
     }
 
@@ -192,10 +201,52 @@ impl SolidWalker for Walker {
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, false)
+}
+
+/// [`open`] for a `.bz2` that holds one file instead of a tar.
+pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, true)
+}
+
+/// Up to `max` bytes from the start of the decoded stream, every check met
+/// on the way verified. What tells a tar from one compressed file; see
+/// `super::sniff`.
+pub(super) fn head(storage: &Storage, max: usize) -> Result<Vec<u8>> {
+    let mut feed = Bzip2::new(
+        storage.reader(None),
+        storage.original_len(),
+        &BzPoint::start(),
+    )?;
+    super::tarxz::fill_head(&mut feed, max)
+}
+
+/// The one file a stream that is not a tar holds. The bzip2 container
+/// does not say how long it is, so a
+/// fresh run decodes the whole stream once to count it, every check
+/// verified, before the scan decodes it again. A resumed run takes the size
+/// from its journal, and the walk stops as damage if the stream ends
+/// anywhere else.
+fn raw_of(storage: &Storage, from: Option<&Resume>) -> Result<super::raw::Raw> {
+    if let Some(r) = from {
+        return super::raw::resumed(r, None);
+    }
+    let len = storage.original_len();
+    // The progress shown covers both passes.
+    storage.expect_reads(len.saturating_mul(2));
+    let mut feed = Bzip2::new(storage.reader(None), len, &BzPoint::start())?;
+    Ok(super::raw::Raw {
+        path: super::raw::output_name(storage.primary(), &[".bz2"]),
+        size: super::raw::count(&mut feed)?,
+    })
+}
+
+fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
     let mut solid = Solid {
         storage: storage.clone(),
         from: from.cloned(),
         profile: Profile::default(),
+        raw: None,
     };
     let name = storage
         .primary()
@@ -208,12 +259,18 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
             .original_len()
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
-    let (items, profile) = super::scan(storage, &solid, from)
+    let read = (|| -> Result<_> {
+        if is_raw {
+            solid.raw = Some(raw_of(storage, from)?);
+        }
+        super::scan(storage, &solid, from)
+    })();
+    let (items, profile) = read
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
     Ok(Opened {
-        name: NAME,
+        name: if is_raw { RAW } else { NAME },
         format: Box::new(TarBz2 { solid }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.
@@ -997,18 +1054,22 @@ mod tests {
         assert!(!err.contains("Download it again"), "got: {err}");
     }
 
+    /// A bzip2 file that is not a tar opens as the one file it holds.
     #[test]
-    fn a_bare_bzip2_file_is_not_an_archive() {
+    fn a_bare_bzip2_file_opens_as_one_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notar.bz2");
         let bytes = fixture("not-tar.bz2");
         std::fs::write(&path, &bytes).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        let err = match super::super::open(&storage, None, None, None) {
-            Ok(_) => panic!("a plain bzip2 file opened as an archive"),
-            Err(e) => format!("{e:#}"),
+        let o = super::super::open(&storage, None, None, None).unwrap();
+        assert_eq!(o.name, RAW);
+        let [item] = o.units[0].items.as_slice() else {
+            panic!("one item");
         };
-        assert!(err.contains("does not contain a tar archive"), "got: {err}");
+        assert_eq!(item.path, std::path::Path::new("notar"));
+        assert_eq!(item.kind, Kind::File);
+        drop(o);
         drop(storage);
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file was changed");
     }

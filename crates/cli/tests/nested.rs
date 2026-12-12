@@ -684,10 +684,14 @@ fn compressed_files_inside_are_offered_as_extract_opens_them() {
     // Big enough for several blocks, so it is not refused in place.
     files.insert("backup/big.bin".into(), noise(2_500_000, 18));
     let tar = tar_bytes_of(&files);
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&image).unwrap();
+    let gz = enc.finish().unwrap();
     let outer = zip_bytes(&[
         ("disk.img.xz", &xz_blocks(&image)),
         ("backup.xz", &xz_blocks(&tar)),
         ("lying.tar.xz", &xz_blocks(&image)),
+        ("dump.sql.gz", &gz),
     ]);
     let archive = tmp.path().join("outer.zip");
     fs::write(&archive, outer).unwrap();
@@ -700,6 +704,8 @@ fn compressed_files_inside_are_offered_as_extract_opens_them() {
         b"in a tar"
     );
     assert!(!out.join("backup.xz").exists());
+    assert!(fs::read(out.join("dump.sql.gz-extracted/dump.sql")).unwrap() == image);
+    assert!(!out.join("dump.sql.gz").exists());
     assert!(
         out.join("lying.tar.xz").exists() && !out.join("lying").exists(),
         "a .tar.xz that holds no tar is not offered"

@@ -39,7 +39,7 @@ unchanged; free space is then required for all extracted files.
 Supported: ZIP (including ZIP64 and self-extracting .exe), 7z, uncompressed tar, \
 gzip-compressed tar (.tar.gz, .tgz), bzip2-compressed tar (.tar.bz2, .tbz2, .tbz), \
 xz-compressed tar (.tar.xz, .txz), zstd-compressed tar (.tar.zst, .tzst), a single file \
-compressed with xz or zstd (.img.xz, .iso.zst), split archives (.001, .002, ...) of any of those, \
+compressed with xz, zstd, gzip or bzip2 (.img.xz, .iso.zst, .sql.gz, .bz2), split archives (.001, .002, ...) of any of those, \
 native split ZIP (.z01, .z02, ..., .zip)",
             $formats
         )
@@ -254,8 +254,8 @@ pub enum Command {
             checked by name and signature for archives, and those are extracted too, each in \
             its own folder next to it. One level only: archives inside those are not scanned. \
             A split set counts once, by its first volume, and only names with an archive \
-            extension are considered, so a .jar or a .docx is left alone. A bare .xz or .zst is \
-            extracted as whatever it holds, a tar or one file.\n\n\
+            extension are considered, so a .jar or a .docx is left alone. A bare .xz, .zst, .gz or \
+            .bz2 is extracted as whatever it holds, a tar or one file.\n\n\
             With --sha256, the archive is read once in full before anything is modified, and \
             the run stops with nothing changed if its SHA-256 differs from the one given, \
             which usually means a partial or different download. For a single file it is the \

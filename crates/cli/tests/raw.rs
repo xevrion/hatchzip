@@ -29,22 +29,52 @@ enum Codec {
     /// Zstd frames whose headers give their content size, so the file's
     /// size is known without a counting pass.
     ZstdSized,
+    /// Several gzip members, one per three chunks, each with deflate block
+    /// boundaries inside: points fall at both.
+    Gz,
+    /// Several bzip2 streams of 100 kB blocks, one stream per three chunks.
+    Bz2,
 }
 
-const CODECS: [Codec; 3] = [Codec::Xz, Codec::Zstd, Codec::ZstdSized];
+const CODECS: [Codec; 5] = [
+    Codec::Xz,
+    Codec::Zstd,
+    Codec::ZstdSized,
+    Codec::Gz,
+    Codec::Bz2,
+];
+
+/// The codecs whose containers can hold everything in one piece that frees
+/// nothing as it decodes, and can leave out every check.
+const PIECED: [Codec; 3] = [Codec::Xz, Codec::Zstd, Codec::ZstdSized];
 
 impl Codec {
     fn name(self) -> &'static str {
         match self {
             Codec::Xz => "disk.img.xz",
             Codec::Zstd | Codec::ZstdSized => "disk.img.zst",
+            Codec::Gz => "disk.img.gz",
+            Codec::Bz2 => "disk.img.bz2",
         }
     }
 
+    /// The codec a resume point names.
     fn kind(self) -> &'static str {
         match self {
             Codec::Xz => "xz",
             Codec::Zstd | Codec::ZstdSized => "zstd",
+            Codec::Gz => "gzip",
+            Codec::Bz2 => "bzip2",
+        }
+    }
+
+    /// The format `list`, `check` and the journal name.
+    fn format(self) -> &'static str {
+        match self {
+            Codec::Xz => "xz",
+            Codec::Zstd | Codec::ZstdSized => "zst",
+            Codec::Gz => "gz",
+            Codec::Bz2 => "bz2",
         }
     }
 
@@ -78,6 +108,27 @@ impl Codec {
                     }
                     enc.write_all(part).unwrap();
                     out.extend_from_slice(&enc.finish().unwrap());
+                }
+                out
+            }
+            Codec::Gz | Codec::Bz2 => {
+                let mut out = Vec::new();
+                let pieces: Vec<&[u8]> = match data {
+                    [] => vec![data],
+                    _ => data.chunks(chunk.saturating_mul(3)).collect(),
+                };
+                for piece in pieces {
+                    if matches!(self, Codec::Gz) {
+                        let mut enc =
+                            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+                        enc.write_all(piece).unwrap();
+                        out.extend_from_slice(&enc.finish().unwrap());
+                    } else {
+                        let mut enc =
+                            bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(1));
+                        enc.write_all(piece).unwrap();
+                        out.extend_from_slice(&enc.finish().unwrap());
+                    }
                 }
                 out
             }
@@ -195,11 +246,7 @@ fn list_and_check_show_the_one_file() {
         assert_ok(&run);
         let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
         let result = &doc["archives"][0];
-        assert_eq!(
-            result["format"],
-            codec.kind().replace("zstd", "zst"),
-            "{codec:?}"
-        );
+        assert_eq!(result["format"], codec.format(), "{codec:?}");
         assert_eq!(result["entry_count"], 1, "{codec:?}");
         let plan = &result["space_plan"];
         assert!(
@@ -213,7 +260,7 @@ fn list_and_check_show_the_one_file() {
 #[test]
 fn one_block_or_frame_is_refused_in_place_and_extracts_when_kept() {
     let data = image();
-    for codec in CODECS {
+    for codec in PIECED {
         let tmp = TempDir::new().unwrap();
         let archive = tmp.path().join(codec.name());
         fs::write(&archive, codec.compress(&data, usize::MAX, true)).unwrap();
@@ -329,13 +376,16 @@ fn check_crashed(codec: Codec, archive: &Path, original: &[u8], punched: bool, w
         "{what}: the archive was truncated"
     );
     let j = journal(archive);
-    assert_eq!(j["format"], codec.kind().replace("zstd", "zst"), "{what}");
+    assert_eq!(j["format"], codec.format(), "{what}");
     let Some(bit) = j["resume"]["bit"].as_u64() else {
         assert!(now == original, "{what}: changed with no resume point");
         return;
     };
     let stream = &j["resume"]["stream"];
-    assert_eq!(stream["kind"], codec.kind(), "{what}");
+    // A gzip point leaves its kind out, as journals from before the other
+    // codecs had none.
+    let kind = stream["kind"].as_str().unwrap_or("gzip");
+    assert_eq!(kind, codec.kind(), "{what}");
     assert_eq!(stream["at"]["file"]["path"], "disk.img", "{what}");
     assert_eq!(stream["at"]["file"]["data_start"], 0, "{what}");
     assert_eq!(stream["tar_pos"], j["resume"]["written"], "{what}");
@@ -530,14 +580,9 @@ fn a_tar_whose_first_entry_is_refused_stays_a_tar() {
     b.append_data(&mut h, "sparse.bin", &[7u8; 4096][..])
         .unwrap();
     let tar = b.into_inner().unwrap();
-    for codec in [Codec::Xz, Codec::Zstd] {
+    for codec in [Codec::Xz, Codec::Zstd, Codec::Gz, Codec::Bz2] {
         let tmp = TempDir::new().unwrap();
-        let ext = if matches!(codec, Codec::Xz) {
-            "xz"
-        } else {
-            "zst"
-        };
-        let archive = tmp.path().join(format!("backup.{ext}"));
+        let archive = tmp.path().join(format!("backup.{}", codec.format()));
         let bytes = codec.compress(&tar, CHUNK, true);
         fs::write(&archive, &bytes).unwrap();
         let out = tmp.path().join("out");
@@ -566,11 +611,10 @@ fn empty_and_old_tars_are_tars_and_zeros_then_data_are_one_file() {
     let old = b.into_inner().unwrap();
     let mut iso = vec![0u8; 32 * 1024];
     iso.extend_from_slice(&noise(200_000, 3));
-    for codec in [Codec::Xz, Codec::Zstd] {
-        let (tar_name, raw_name) = match codec {
-            Codec::Xz => ("tar.xz", "xz"),
-            _ => ("tar.zst", "zst"),
-        };
+    for codec in [Codec::Xz, Codec::Zstd, Codec::Gz, Codec::Bz2] {
+        let raw_name = codec.format();
+        let tar_name = format!("tar.{raw_name}");
+        let tar_name = tar_name.as_str();
         let tmp = TempDir::new().unwrap();
         for (what, data, expected) in [
             ("empty", &empty, tar_name),
