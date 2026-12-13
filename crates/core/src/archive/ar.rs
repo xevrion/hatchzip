@@ -78,6 +78,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             ))))
             .into());
         }
+        // Some writers leave out the pad byte after an odd last member.
+        end = end.min(len.max(data_start + size));
         let raw = trimmed(&header.name);
         let name = match raw {
             b"/" | b"/SYM64/" | b"__.SYMDEF" | b"__.SYMDEF SORTED" => None,
@@ -329,6 +331,26 @@ mod tests {
         b.truncate(b.len() - 40);
         let err = opened(&b).err().expect("refused");
         assert!(super::super::reads_cut_short(&err), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_odd_last_member_may_lack_its_pad_byte() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "a.txt", b"abcd");
+        b.extend(header("b.txt", 3));
+        b.extend(b"xyz");
+        let (_dir, opened) = opened(&b)?;
+        let names: Vec<_> = opened
+            .units
+            .iter()
+            .map(|u| u.items[0].path.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [std::path::Path::new("a.txt"), std::path::Path::new("b.txt")]
+        );
+        assert_eq!(opened.tail_start, b.len() as u64);
         Ok(())
     }
 
