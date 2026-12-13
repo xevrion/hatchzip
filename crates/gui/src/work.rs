@@ -100,7 +100,13 @@ pub enum Request {
         names: Option<NameEncoding>,
     },
     /// Stops for good: turns a half-extracted archive back into a normal one.
-    Restore { archive: PathBuf },
+    /// The password of an encrypted archive, which restore needs to check a
+    /// file before it removes it, is the one the extraction ran with, or
+    /// asked for.
+    Restore {
+        archive: PathBuf,
+        password: Option<String>,
+    },
 }
 
 impl Request {
@@ -108,7 +114,7 @@ impl Request {
         match self {
             Self::Extract { archive, .. }
             | Self::Test { archive, .. }
-            | Self::Restore { archive } => archive,
+            | Self::Restore { archive, .. } => archive,
             Self::TestParts { archive, .. } => archive,
         }
     }
@@ -117,7 +123,7 @@ impl Request {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => password.as_deref(),
             Self::TestParts { password, .. } => password.as_deref(),
-            Self::Restore { .. } => None,
+            Self::Restore { password, .. } => password.as_deref(),
         }
     }
 
@@ -162,7 +168,7 @@ impl Request {
         match self {
             Self::Extract { password, .. } | Self::Test { password, .. } => *password = Some(p),
             Self::TestParts { password, .. } => *password = Some(p),
-            Self::Restore { .. } => {}
+            Self::Restore { password, .. } => *password = Some(p),
         }
     }
 }
@@ -225,13 +231,18 @@ pub enum Update {
     /// The archive is whole again, holding this many entries; the ones
     /// already extracted stay in the folder. `kept`: it never stopped being
     /// whole, and only the progress was discarded. `set_aside` replaced
-    /// files could not go back, since what was extracted at their paths is
-    /// no longer in the archive.
+    /// files could not go back: what was extracted at their paths is no
+    /// longer in the archive, or is a file left as it is. `changed` files
+    /// differ from what the extraction wrote, and `unchecked` ones could not
+    /// be compared with the archive; restore left both as they are.
+    /// Relative to `output`.
     Restored {
         entries: usize,
         output: PathBuf,
         kept: bool,
         set_aside: usize,
+        changed: Vec<PathBuf>,
+        unchecked: Vec<PathBuf>,
     },
     Failed(Failure),
 }
@@ -363,7 +374,7 @@ pub fn run(
             counters,
             send,
         ),
-        Request::Restore { archive } => restore(archive, send),
+        Request::Restore { archive, password } => restore(archive, password.clone(), ask, send),
     };
     if let Err(e) = result {
         let resumable = matches!(request, Request::Extract { .. })
@@ -873,7 +884,12 @@ fn test_parts(
     Ok(())
 }
 
-fn restore(archive: &Path, send: &dyn Fn(Update)) -> Result<()> {
+fn restore(
+    archive: &Path,
+    mut password: Option<String>,
+    ask: Ask,
+    send: &dyn Fn(Update),
+) -> Result<()> {
     send(Update::Checking);
     // As with extracting it: the damaged entries such an extraction went
     // past, and what is lost of them, are said only on the command line.
@@ -889,12 +905,37 @@ fn restore(archive: &Path, send: &dyn Fn(Update)) -> Result<()> {
              Nothing was changed here"
         );
     }
-    let r = hatchzip_core::restore::restore(archive, None)?;
+    // Asked for only when restore needs it, as the command line does, and
+    // proven before anything is touched.
+    let initial = password.clone();
+    let r = loop {
+        let e =
+            match hatchzip_core::restore::restore_with_password(archive, None, password.as_deref())
+            {
+                Ok(r) => break r,
+                Err(e) => e,
+            };
+        let wrong = e.is::<WrongPassword>();
+        if !(wrong || e.is::<PasswordNeeded>()) {
+            return Err(e);
+        }
+        match ask(wrong) {
+            Some(p) => password = Some(p),
+            None => return Err(e),
+        }
+    };
+    if password != initial
+        && let Some(used) = password
+    {
+        send(Update::Unlocked(used));
+    }
     send(Update::Restored {
         entries: r.entries,
         output: r.output,
         kept: r.kept,
         set_aside: r.set_aside,
+        changed: r.changed,
+        unchecked: r.unchecked,
     });
     Ok(())
 }
@@ -1608,6 +1649,7 @@ mod tests {
 
         let restore = Request::Restore {
             archive: archive.clone(),
+            password: None,
         };
         assert_eq!(collect(&restore, &counters), ["checking", "restored 21"]);
         assert!(!session::locate(&archive).unwrap().1.exists());
@@ -1890,6 +1932,7 @@ mod tests {
         counters.reset();
         let restore = Request::Restore {
             archive: archive.clone(),
+            password: None,
         };
         let updates = collect(&restore, &counters);
         let [checking, failed] = &updates[..] else {
@@ -1909,6 +1952,37 @@ mod tests {
         assert!(journal.skip_damaged);
     }
 
+    /// Restoring an encrypted archive asks for its password when a file it
+    /// would remove came from an encrypted entry, again when it is wrong,
+    /// and leaves a file that is not the archive's copy where it is.
+    #[test]
+    fn restoring_an_encrypted_archive_asks_for_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path(), Some("hunter2"));
+        let out = dir.path().join("out");
+        let counters = Arc::new(Counters::default());
+        let mut request = extract(&archive, Some(out.clone()), false);
+        request.set_password("hunter2".into());
+        counters.stop.store(true, Ordering::Relaxed);
+        collect(&request, &counters);
+        assert!(session::locate(&archive).unwrap().1.exists());
+        // Where an entry the run had not extracted yet goes.
+        std::fs::create_dir_all(out.join("data")).unwrap();
+        std::fs::write(out.join("data/file19.bin"), b"mine").unwrap();
+
+        counters.reset();
+        let restore = Request::Restore {
+            archive: archive.clone(),
+            password: None,
+        };
+        let (updates, asked) =
+            collect_asking(&restore, &counters, &[Some("wrong"), Some("hunter2")]);
+        assert_eq!(asked, [false, true]);
+        assert_eq!(updates, ["checking", "unlocked hunter2", "restored 21"]);
+        assert_eq!(std::fs::read(out.join("data/file19.bin")).unwrap(), b"mine");
+        assert!(!session::locate(&archive).unwrap().1.exists());
+    }
+
     /// Paused while keeping the archive, then stopped for good: nothing to
     /// rebuild, only the progress goes.
     #[test]
@@ -1922,6 +1996,7 @@ mod tests {
 
         let restore = Request::Restore {
             archive: archive.clone(),
+            password: None,
         };
         assert_eq!(
             collect(&restore, &counters),
@@ -2114,7 +2189,10 @@ mod tests {
 
             counters.reset();
             if give_back {
-                let restore = Request::Restore { archive };
+                let restore = Request::Restore {
+                    archive,
+                    password: None,
+                };
                 assert_eq!(collect(&restore, &counters), ["checking", "restored 21"]);
                 assert_eq!(std::fs::read(out.join("data/file7.bin")).unwrap(), b"old");
             } else {

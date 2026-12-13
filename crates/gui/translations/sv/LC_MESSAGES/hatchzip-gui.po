@@ -431,6 +431,26 @@ msgid_plural "{} replaced files remain in {}, since the files extracted at their
 msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen som packades upp i dess ställe inte längre finns i arkivet."
 msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna som packades upp i deras ställe inte längre finns i arkivet."
 
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen i dess ställe lämnades som den var."
+msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna i deras ställe lämnades som de var."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen i dess ställe lämnades som den var eller inte längre finns i arkivet."
+msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna i deras ställe lämnades som de var eller inte längre finns i arkivet."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "En fil som ändrades efter uppackningen lämnades som den var: {1}."
+msgstr[1] "{} filer som ändrades efter uppackningen lämnades som de var: {}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "En fil kunde inte kontrolleras mot arkivet och lämnades därför som den var: {1}."
+msgstr[1] "{} filer kunde inte kontrolleras mot arkivet och lämnades därför som de var: {}."
+
 msgid "link"
 msgstr "länk"
 

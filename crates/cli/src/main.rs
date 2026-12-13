@@ -2084,7 +2084,12 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
                 "{n} files could not be checked against the archive, so they were left as they are"
             ),
         };
-        say!("{files} (an encrypted entry needs its password, or the entry is damaged):");
+        // With a password given, the only reason left is damage.
+        let why = match password.is_some() {
+            true => "the entry could not be read, as when it is damaged",
+            false => "an encrypted entry needs its password, or the entry is damaged",
+        };
+        say!("{files} ({why}):");
         for rel in &r.unchecked {
             say!("  {}", shown_path(&r.output.join(rel)));
         }

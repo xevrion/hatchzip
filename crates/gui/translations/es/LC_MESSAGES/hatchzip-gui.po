@@ -431,6 +431,26 @@ msgid_plural "{} replaced files remain in {}, since the files extracted at their
 msgstr[0] "1 fichero reemplazado permanece en {1}, porque el fichero extraído en su ruta ya no está en el archivo."
 msgstr[1] "{} ficheros reemplazados permanecen en {}, porque los ficheros extraídos en sus rutas ya no están en el archivo."
 
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "1 fichero reemplazado permanece en {1}, porque el fichero que hay en su ruta se dejó como estaba."
+msgstr[1] "{} ficheros reemplazados permanecen en {}, porque los ficheros que hay en sus rutas se dejaron como estaban."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "1 fichero reemplazado permanece en {1}, porque el fichero que hay en su ruta se dejó como estaba o ya no está en el archivo."
+msgstr[1] "{} ficheros reemplazados permanecen en {}, porque los ficheros que hay en sus rutas se dejaron como estaban o ya no están en el archivo."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "1 fichero que cambió después de la extracción se dejó como estaba: {1}."
+msgstr[1] "{} ficheros que cambiaron después de la extracción se dejaron como estaban: {}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "1 fichero no se pudo comprobar con el archivo, así que se dejó como estaba: {1}."
+msgstr[1] "{} ficheros no se pudieron comprobar con el archivo, así que se dejaron como estaban: {}."
+
 msgid "link"
 msgstr "enlace"
 

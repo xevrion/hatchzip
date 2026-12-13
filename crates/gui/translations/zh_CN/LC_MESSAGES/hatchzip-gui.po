@@ -423,6 +423,22 @@ msgid "1 replaced file remains in {1}, since the file extracted at its path is n
 msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
 msgstr[0] "{0} 个被替换的文件仍保留在 {1} 中，因为在其路径上解压出的文件已不在压缩包中。"
 
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "{0} 个被替换的文件仍保留在 {1} 中，因为其路径上的文件已保持原样。"
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "{0} 个被替换的文件仍保留在 {1} 中，因为其路径上的文件已保持原样，或已不在压缩包中。"
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "{0} 个在解压后被更改的文件已保持原样：{1}。"
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "{0} 个文件无法与压缩包核对，因此已保持原样：{1}。"
+
 msgid "link"
 msgstr "链接"
 
