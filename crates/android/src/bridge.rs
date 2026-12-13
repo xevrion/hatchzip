@@ -177,6 +177,10 @@ pub struct Plan {
     /// another volume, where cutting the archive frees nothing: it is kept,
     /// and `needed` is room for every file.
     pub kept_for_other_volume: bool,
+    /// The archive would be extracted in place, but the core refuses that
+    /// for it, as for a `.tar.xz` in one xz block: it is kept, and `needed`
+    /// is room for every file.
+    pub kept_not_in_place: bool,
     /// How many names shared storage refuses and the run changes.
     pub renamed_count: usize,
     /// The first [`RENAMED_SHOWN`] of them.
@@ -433,6 +437,15 @@ impl Archive {
     fn in_place(&self, allowed: bool, job: &Job, other_volume: bool) -> (bool, bool) {
         let could = allowed && self.primary && self.writable && job.in_place_refusal().is_none();
         (could && !other_volume, could && other_volume)
+    }
+
+    /// Whether the core is what keeps the archive: the bridge and this
+    /// document would allow a run in place, but the core refuses one
+    /// ([`Job::in_place_refusal`]), as for a `.tar.xz` in one xz block or a
+    /// `.tar.zst` in one frame, of which nothing can be freed as it is
+    /// extracted, or an archive with another hard link.
+    fn kept_not_in_place(&self, allowed: bool, job: &Job) -> bool {
+        allowed && self.primary && self.writable && job.in_place_refusal().is_some()
     }
 
     /// Refuses to go on with a run that cuts its archive through a
@@ -717,7 +730,7 @@ impl Bridge {
         let output = self.output_for(&key, output_dir);
         // Only looking: no lock, and nothing is written.
         let state = core(archive.open(&paths, Output::Named(output.clone()), false, password))?;
-        let (job, out, resuming, keep, kept_for_other_volume) = match state {
+        let (job, out, resuming, keep, kept_for_other_volume, kept_not_in_place) = match state {
             State::Fresh(job, out) => {
                 check_password(&job)?;
                 // A read-only open skips the checks of the folder; the app
@@ -727,7 +740,8 @@ impl Bridge {
                 archive.vouch(&job);
                 let (in_place, kept_for_volume) =
                     archive.in_place(self.in_place, &job, other_volume);
-                (job, out, false, !in_place, kept_for_volume)
+                let refused = archive.kept_not_in_place(self.in_place, &job);
+                (job, out, false, !in_place, kept_for_volume, refused)
             }
             State::Resume(job, journal) => {
                 check_password(&job)?;
@@ -735,12 +749,14 @@ impl Bridge {
                 // A kept run says why again when it goes on.
                 let kept_for_volume = journal.keep
                     && read_record(&self.run_dir(&key)).is_ok_and(|r| r.kept_for_other_volume);
+                let refused = journal.keep && archive.kept_not_in_place(self.in_place, &job);
                 (
                     job,
                     journal.output.clone(),
                     true,
                     journal.keep,
                     kept_for_volume,
+                    refused,
                 )
             }
             // Every entry is out; starting it only finishes the cleanup.
@@ -754,6 +770,7 @@ impl Bridge {
                     archive_kept_whole: journal.keep,
                     refused_names: Vec::new(),
                     kept_for_other_volume: false,
+                    kept_not_in_place: false,
                     renamed_count: 0,
                     renamed_names: Vec::new(),
                 });
@@ -769,6 +786,7 @@ impl Bridge {
             archive_kept_whole: plan.archive_kept_whole,
             refused_names: Vec::new(),
             kept_for_other_volume,
+            kept_not_in_place,
             renamed_count,
             renamed_names,
         })

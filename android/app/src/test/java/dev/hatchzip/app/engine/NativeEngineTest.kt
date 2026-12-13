@@ -14,7 +14,7 @@ class NativeEngineTest {
         override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) = """{"ok":{"handle":3,"size":9}}"""
         override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean) =
             """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
-                """"archiveKeptWhole":false,"refusedNames":["CON"],"renamedCount":4,""" +
+                """"archiveKeptWhole":false,"refusedNames":["CON"],"keptNotInPlace":true,"renamedCount":4,""" +
                 """"renamedNames":[{"from":"a:b","to":"a\uff1ab"}]}}"""
         override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean) = """{"ok":"00ff00ff00ff00ff"}"""
         override fun progress(run: String) =
@@ -46,7 +46,7 @@ class NativeEngineTest {
         assertEquals(
             SpacePlan(
                 "/d/HatchZip/a", 100, 50, true, false, listOf("CON"),
-                renamedCount = 4, renamedNames = listOf(RenamedName("a:b", "a\uff1ab")),
+                keptNotInPlace = true, renamedCount = 4, renamedNames = listOf(RenamedName("a:b", "a\uff1ab")),
             ),
             plan,
         )
