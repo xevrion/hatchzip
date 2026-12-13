@@ -632,7 +632,7 @@ pub fn download_mark(_archive: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// See [`download_mark`]: there is never a mark to give here.
-pub fn mark_download(_path: &Path, _mark: &[u8]) -> io::Result<()> {
+pub fn mark_download(_file: &File, _mark: &[u8]) -> io::Result<()> {
     Ok(())
 }
 

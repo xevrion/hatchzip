@@ -269,3 +269,76 @@ fn salvaged_files_get_the_mark() {
         assert_eq!(fs::read(stream(&f)).unwrap(), MARK, "{}", f.display());
     }
 }
+
+/// A mark that can't be written, as on a share whose file system refuses
+/// streams with an error of its own, is skipped: every file still comes
+/// out, without it, and the run warns once.
+#[test]
+fn a_mark_that_cannot_be_written_is_skipped_with_one_warning() {
+    for (build, name, extra) in [
+        (
+            zip_of as fn(&Path, &str, &Files) -> PathBuf,
+            "a.zip",
+            &[][..],
+        ),
+        (
+            |d: &Path, n: &str, f: &Files| sevenz_of(d, n, f, true),
+            "a.7z",
+            &["--writers", "2"][..],
+        ),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), name, &sample_files());
+        mark(&archive);
+        let out = tmp.path().join("out");
+        let ran = run(&archive, &out, extra, &[("HATCHZIP_MARK_FAIL", "write")]);
+        assert_ok(&ran);
+        assert_tree(&out, &sample_files());
+        assert_consumed(&archive);
+        for f in files_in(&out) {
+            assert!(fs::metadata(stream(&f)).is_err(), "{}", f.display());
+        }
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(stderr.matches("download mark").count(), 1, "{stderr}");
+        assert!(stderr.contains("could not be given to"), "{stderr}");
+    }
+}
+
+/// A mark that can't be read leaves the files unmarked and the run warns;
+/// it never stops the extraction.
+#[test]
+fn a_mark_that_cannot_be_read_is_skipped_with_a_warning() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "a.zip", &sample_files());
+    mark(&archive);
+    let out = tmp.path().join("out");
+    let ran = run(&archive, &out, &[], &[("HATCHZIP_MARK_FAIL", "read")]);
+    assert_ok(&ran);
+    assert_tree(&out, &sample_files());
+    for f in files_in(&out) {
+        assert!(fs::metadata(stream(&f)).is_err(), "{}", f.display());
+    }
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(stderr.contains("could not be read"), "{stderr}");
+}
+
+/// A mark far larger than a browser writes is not copied as it is; the
+/// files get the Internet zone alone, so Windows still asks first.
+#[test]
+fn an_oversized_mark_becomes_the_internet_zone() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "a.zip", &sample_files());
+    let mut huge = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/".to_vec();
+    huge.extend(std::iter::repeat_n(b'a', 20_000));
+    fs::write(stream(&archive), &huge).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&run(&archive, &out, &[], &[]));
+    for f in files_in(&out) {
+        assert_eq!(
+            fs::read(stream(&f)).unwrap(),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+            "{}",
+            f.display()
+        );
+    }
+}

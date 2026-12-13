@@ -58,6 +58,7 @@ use crate::archive::{
     self, BlockRestarts, Codec, DamagedData, Fault, Format, Item, Kind, PasswordCheck, Proof, Sink,
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
+use crate::download_mark::{self, Mark};
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::renames::Renames;
 use crate::writers::{self, Pool, Writers};
@@ -169,9 +170,8 @@ pub struct Job {
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
-    /// The archive's download mark, read when it was opened, before any
-    /// run cut it; see [`mark_download`].
-    mark: Option<Arc<[u8]>>,
+    /// The archive's download mark; see [`crate::download_mark`].
+    mark: Arc<Mark>,
 }
 
 /// Files waiting for [`Job::flush_finished`], shared with the writer
@@ -222,22 +222,6 @@ pub(crate) fn defer_flush(list: &Mutex<Vec<Deferred>>, item: &Item, at: &Path) {
             at: at.to_path_buf(),
             len: item.size,
         });
-}
-
-/// Gives a finished part file the archive's download mark, as Explorer and
-/// 7-Zip do for every file they extract. Called before the file's modified
-/// time is set, which writing the mark would change, and before it is named
-/// and so before any journal claims it.
-pub(crate) fn mark_download(part: &Path, mark: Option<&[u8]>) -> Result<()> {
-    if let Some(mark) = mark {
-        platform::mark_download(part, mark).with_context(|| {
-            format!(
-                "giving {} the archive's download mark",
-                platform::shown_path(part)
-            )
-        })?;
-    }
-    Ok(())
 }
 
 /// Gives a finished file its name. In a shared folder nothing already at
@@ -1132,7 +1116,7 @@ impl Job {
         top: u64,
         recorded: Option<Renames>,
     ) -> Result<Self> {
-        let mark = storage.download_mark()?;
+        let mark = Arc::new(Mark::of(&storage));
         let mut units = opened.units;
         let renamed = recorded.unwrap_or_else(|| Renames::plan(&units));
         renamed.apply(&mut units);
@@ -1288,8 +1272,8 @@ impl Job {
     }
 
     /// The archive's download mark, for the writer threads.
-    pub(crate) fn mark(&self) -> Option<Arc<[u8]>> {
-        self.mark.clone()
+    pub(crate) fn mark(&self) -> Arc<Mark> {
+        Arc::clone(&self.mark)
     }
 
     /// Flushes every file noted by [`Job::defer_flush`], before anything
@@ -2996,7 +2980,7 @@ impl OpenFile {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
-        mark_download(&self.part, job.mark.as_deref())?;
+        job.mark.give(&self.file, &self.part);
         if let Some(t) = self.item.mtime {
             self.file.set_modified(t)?;
         }
@@ -4154,7 +4138,7 @@ impl Run<'_> {
                 "its data does not match its checksum (CRC mismatch)",
             ));
         }
-        mark_download(part, self.job.mark.as_deref())?;
+        self.job.mark.give(&file, part);
         if let Some(t) = item.mtime {
             file.set_modified(t)?;
         }
@@ -5006,6 +4990,7 @@ impl Run<'_> {
         // Last, since every file, link and put-back file changes its
         // folder's time.
         let warning = set_folders(&self.journal, &self.paths, out)?;
+        let warning = download_mark::join(warning, self.job.mark.warning());
         let done = Finished::of(&self.journal, warning, out, beside);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
@@ -6858,7 +6843,7 @@ impl DiskSink<'_> {
             on_bytes(bytes.len() as u64);
             Ok(())
         })?;
-        mark_download(part, self.watch.job.mark.as_deref())?;
+        self.watch.job.mark.give(&dst, part);
         if let Some(t) = item.mtime {
             dst.set_modified(t)?;
         }

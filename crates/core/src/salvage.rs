@@ -18,6 +18,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 use crate::archive::safe_path;
 use crate::archive::storage::{Reader, Storage};
+use crate::download_mark::Mark;
 use crate::engine::{self, part_path};
 use crate::journal::Paths;
 use crate::{fsutil, platform, session};
@@ -125,6 +126,9 @@ pub struct Salvaged {
     /// The list of what was lost, left in the output folder when salvage
     /// did not get everything ([`engine::DAMAGED_LIST`]).
     pub list: Option<PathBuf>,
+    /// For the person, if the archive's download mark could not be read or
+    /// given to every file ([`crate::download_mark`]).
+    pub warning: Option<String>,
 }
 
 impl Salvaged {
@@ -187,6 +191,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         index_reached: false,
         archive_len: len,
         list: None,
+        warning: None,
     };
     let mut written = Vec::new();
     // Where the central directory starts, once the scan gets there.
@@ -261,6 +266,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         apply_records(&records, written, &mut done)?;
     }
 
+    done.warning = src.mark.warning();
     if !done.complete() {
         let name = archive.file_name().unwrap_or_default().to_string_lossy();
         done.list = Some(engine::leave_list(&lost_list(&name, &done), &out)?);
@@ -437,11 +443,7 @@ fn salvage_one(
         }
         (Dest::File(path), None) => {
             let (p, f, made) = part.take().expect("a file entry has its part file");
-            if let Err(e) = engine::mark_download(&p, src.mark.as_deref()) {
-                drop(f);
-                discard(&p, made.as_deref());
-                return Err(e);
-            }
+            src.mark.give(&f, &p);
             if let Some(t) = h.mtime {
                 let _ = f.set_modified(t);
             }
@@ -1186,7 +1188,7 @@ struct Source {
     reader: Reader,
     len: u64,
     /// The archive's download mark, which every salvaged file gets.
-    mark: Option<std::sync::Arc<[u8]>>,
+    mark: Mark,
     /// Keeps the volumes open for `reader`.
     _storage: Storage,
 }
@@ -1199,7 +1201,7 @@ impl Source {
         Ok(Self {
             reader: storage.reader(None),
             len: storage.original_len(),
-            mark: storage.download_mark()?,
+            mark: Mark::of(&storage),
             _storage: storage,
         })
     }
