@@ -698,8 +698,12 @@ pub struct Report {
     pub archive: PathBuf,
     /// The archive's size.
     pub size: u64,
-    /// Files, folders and links in the archive, counted as a pack that
-    /// keeps its sources counts them.
+    /// Files, folders and links in the archive, as a pack that keeps its
+    /// sources counts them: each is an entry the archive holds. The folders
+    /// are every folder the journal lists, which a resume brings up to date
+    /// with folders that appeared since the run began, because their
+    /// entries are written too. A pack that keeps its sources scans once,
+    /// so its count is the scan's, which is also what its archive holds.
     pub files: u64,
     pub folders: u64,
     pub links: u64,
