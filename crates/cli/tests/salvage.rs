@@ -544,6 +544,7 @@ fn a_cut_zip_without_salvage_says_salvage_may_help() {
 fn salvage_takes_no_flag_that_would_change_or_select_entries() {
     let tmp = TempDir::new().unwrap();
     let archive = write(tmp.path(), "a.zip", &zip_bytes(&sample(), false));
+    let pw = write(tmp.path(), "pw.txt", b"pw");
     let a = archive.to_str().unwrap();
     for other in [
         &["--only", "four.txt"][..],
@@ -552,6 +553,14 @@ fn salvage_takes_no_flag_that_would_change_or_select_entries() {
         &["--skip-existing"],
         &["--verify-first"],
         &["--nested"],
+        &[
+            "--sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ],
+        &["--no-checksum-file"],
+        &["--password", "pw"],
+        &["--password-file", pw.to_str().unwrap()],
+        &["--password-stdin"],
     ] {
         let mut args = vec!["extract", a, "--salvage"];
         args.extend(other);
