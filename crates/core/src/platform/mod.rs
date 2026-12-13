@@ -542,14 +542,23 @@ mod tests {
     }
 }
 
+/// Whether a finished file with the archive mode `mode` is flushed at its
+/// commit or resume point by [`flush_files`], rather than as it is
+/// finished. That reopens the file by its name, which a file its owner may
+/// not read refuses, so such a file is still flushed as it is finished.
+pub fn defers_flush(mode: Option<u32>) -> bool {
+    DEFER_FILE_SYNC && !mode_hides(mode)
+}
+
 /// How many files [`flush_files`] flushes at once. A flush mostly waits for
 /// the drive, and an SSD answers many at a time.
 const FLUSH_THREADS: usize = 32;
 
 /// Flushes every file in `files`, reopened by its path with [`flush_open`],
-/// several at a time. Every file is tried, and only then is the first
-/// failure, in the order of `files`, returned with its index.
-pub fn flush_files(files: &[PathBuf]) -> Result<(), (usize, std::io::Error)> {
+/// several at a time, as [`stage_file`] flushes a file written for `out`.
+/// Every file is tried, and only then is the first failure, in the order of
+/// `files`, returned with its index.
+pub fn flush_files(files: &[PathBuf], out: &Path) -> Result<(), (usize, std::io::Error)> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -561,7 +570,7 @@ pub fn flush_files(files: &[PathBuf]) -> Result<(), (usize, std::io::Error)> {
             let Some(path) = files.get(i) else {
                 return;
             };
-            if let Err(e) = flush_open(path).and_then(|f| f.sync_all()) {
+            if let Err(e) = flush_open(path).and_then(|f| stage_file(&f, out)) {
                 let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
                 if failed.as_ref().is_none_or(|(first, _)| i < *first) {
                     *failed = Some((i, e));

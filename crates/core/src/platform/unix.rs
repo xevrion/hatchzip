@@ -281,9 +281,10 @@ pub fn read_back_open(path: &Path) -> io::Result<File> {
 }
 
 /// Opens a finished file by its name to flush it. No other program can
-/// keep it from being opened here.
+/// keep it from being opened here. For reading only: `fsync` needs no
+/// more, and a file the archive gives no write permission refuses more.
 pub fn flush_open(path: &Path) -> io::Result<File> {
-    open_existing_no_follow(path)
+    open_read_no_follow(path)
 }
 
 /// One read of a file opened by [`read_back_open`].

@@ -1340,9 +1340,9 @@ impl Job {
         } else {
             paths.len()
         };
-        let flushed = platform::flush_files(&paths[..half]).and_then(|()| {
+        let flushed = platform::flush_files(&paths[..half], out).and_then(|()| {
             crash_point("mid-flush");
-            platform::flush_files(&paths[half..]).map_err(|(i, e)| (half + i, e))
+            platform::flush_files(&paths[half..], out).map_err(|(i, e)| (half + i, e))
         });
         if let Err((i, e)) = flushed {
             let u = &unflushed[i];
@@ -3075,19 +3075,15 @@ impl OpenFile {
             self.file.set_modified(t)?;
         }
         platform::apply_mode(&self.file, self.item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+        let defer = platform::defers_flush(self.item.mode);
+        if platform::SYNC_EACH_FILE && !defer {
             platform::stage_file(&self.file, out)?;
         }
         drop(self.file);
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
-        place(
-            &self.part,
-            &self.dest,
-            job.shared,
-            flush && !platform::DEFER_FILE_SYNC,
-        )?;
-        if platform::DEFER_FILE_SYNC {
+        place(&self.part, &self.dest, job.shared, flush && !defer)?;
+        if defer {
             job.defer_flush(&self.item, &self.dest);
         }
         Ok(())
@@ -6819,12 +6815,13 @@ impl DiskSink<'_> {
         }
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
-        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        let defer = platform::defers_flush(item.mode);
+        let flush = self.flush_names && !defer;
         if let Err(e) = place(&part, &dest, self.shared, flush) {
             let _ = fs::remove_file(&part);
             return Err(e);
         }
-        if platform::DEFER_FILE_SYNC {
+        if defer {
             job.defer_flush(item, &dest);
         }
         self.wrote(item, &tally);
@@ -6845,7 +6842,7 @@ impl DiskSink<'_> {
         part: &Path,
     ) -> Result<()> {
         let job = self.watch.job;
-        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        let flush = self.flush_names && !platform::defers_flush(item.mode);
         let mut file = pool.start(item, dest, part, self.out, self.shared, flush, false)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         let sent = self.pump(item, data, &mut tally, &mut |bytes| {
@@ -6948,7 +6945,7 @@ impl DiskSink<'_> {
             dst.set_modified(t)?;
         }
         platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+        if platform::SYNC_EACH_FILE && !platform::defers_flush(item.mode) {
             // Durable once the commit has run `platform::sync_batch`.
             platform::stage_file(&dst, self.out)?;
         }

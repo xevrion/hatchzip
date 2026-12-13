@@ -271,8 +271,15 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
-/// Each file is flushed or staged as it is finished.
-pub const DEFER_FILE_SYNC: bool = false;
+/// A batch's finished files are staged together at its commit or resume
+/// point, several at a time ([`super::flush_files`]), not one at a time on
+/// the thread that wrote them. A compressed tar is decoded on one thread,
+/// which otherwise waited for each `fsync` in turn: a `.tar.gz` of 2,834
+/// files (433 MiB) took 1.90 s in place instead of 2.40 s (medians of 5
+/// cold runs, Apple M6). Each `fsync` still comes before the batch's one
+/// `F_FULLFSYNC` and before anything claims the file. A file its owner may
+/// not read is flushed as it is finished; see [`super::defers_flush`].
+pub const DEFER_FILE_SYNC: bool = true;
 
 /// How many threads write the large files of a unit decoded on one, for
 /// output to `out`, unless the run says; see `crate::writers`. None: no
