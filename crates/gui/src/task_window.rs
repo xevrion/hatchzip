@@ -212,6 +212,16 @@ fn primary(archive: &Path) -> PathBuf {
     )
 }
 
+/// `archives` without the ones named twice or already `pending`. An archive
+/// that ran before and failed is not pending, so asking again runs it again.
+fn new_archives<'a>(archives: &'a [PathBuf], pending: &[PathBuf]) -> Vec<&'a PathBuf> {
+    let mut seen: HashSet<PathBuf> = pending.iter().map(|a| primary(a)).collect();
+    archives
+        .iter()
+        .filter(|a| seen.insert(primary(a)))
+        .collect()
+}
+
 /// Fills a window made outside, so `run` can reach the picker's title through
 /// it before the folder is known.
 fn build_in(
@@ -229,18 +239,17 @@ fn build_in(
             .set_color_scheme(crate::settings_window::color_scheme(settings.appearance));
     }
     let keep = args.keep_archive || settings.keep_archive;
-    let seen: Rc<RefCell<HashSet<PathBuf>>> = Rc::default();
+    // Each archive once, and never one already queued or running.
     let jobs_for = {
-        let (seen, kind, settings) = (seen.clone(), args.kind.clone(), settings.clone());
-        move |archives: &[PathBuf]| -> Vec<(Task, Request)> {
-            archives
-                .iter()
-                .filter(|a| seen.borrow_mut().insert(primary(a)))
+        let (kind, settings) = (args.kind.clone(), settings.clone());
+        move |archives: &[PathBuf], pending: &[PathBuf]| -> Vec<(Task, Request)> {
+            new_archives(archives, pending)
+                .into_iter()
                 .map(|a| job_for(&kind, a, keep, &settings))
                 .collect()
         }
     };
-    let jobs = jobs_for(&args.archives);
+    let jobs = jobs_for(&args.archives, &[]);
     let Some((task, _)) = jobs.first() else {
         anyhow::bail!("no archive given");
     };
@@ -398,7 +407,7 @@ fn build_in(
                 return;
             };
             if let Some(r) = r.upgrade() {
-                r.extend_queue(jobs_for(&arrived));
+                r.extend_queue(jobs_for(&arrived, &r.pending_archives()));
             }
         });
     }))
@@ -453,6 +462,27 @@ mod tests {
         assert_eq!(
             output_for(&TaskKind::ExtractFiles(Some(chosen.clone())), primary, &s),
             Some(chosen)
+        );
+    }
+
+    #[test]
+    fn an_archive_joins_once_and_again_after_it_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        assert_eq!(
+            new_archives(&[a.clone(), b.clone(), a.clone()], &[]),
+            [&a, &b]
+        );
+        // Still queued or running: left out.
+        assert_eq!(
+            new_archives(&[a.clone(), b.clone()], std::slice::from_ref(&a)),
+            [&b]
+        );
+        // Done or failed, so no longer pending: it runs again.
+        assert_eq!(
+            new_archives(std::slice::from_ref(&a), std::slice::from_ref(&b)),
+            [&a]
         );
     }
 

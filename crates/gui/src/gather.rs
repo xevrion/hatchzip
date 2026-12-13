@@ -14,6 +14,7 @@
 //! waiting process that gives up removes its own file first, and whichever
 //! removal succeeds decides who runs the archives.
 
+use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,9 @@ const QUIET_CAP: Duration = Duration::from_secs(3);
 pub struct Owner {
     dir: PathBuf,
     key: String,
+    /// This process's own job file, when taking it back failed: its archives
+    /// run here already, so `take` only tries again to remove it.
+    own_job: RefCell<Option<PathBuf>>,
     _lock: File,
 }
 
@@ -93,7 +97,7 @@ pub fn key(task: &TaskArgs) -> String {
 /// and should exit; otherwise the archives to run, this process's first,
 /// and the queue it owns, if any.
 pub fn start(mut task: TaskArgs) -> Option<(TaskArgs, Option<Owner>)> {
-    let Some(dir) = crate::platform::config_dir().map(|d| d.join("queue")) else {
+    let Some(dir) = crate::platform::queue_dir() else {
         return Some((task, None));
     };
     match join(&dir, &key(&task), &task.archives, PATIENCE) {
@@ -106,6 +110,12 @@ pub fn start(mut task: TaskArgs) -> Option<(TaskArgs, Option<Owner>)> {
                 owner.take()
             };
             task.archives.extend(more);
+            // "Extract files" asks for one folder for what was selected. A
+            // later right-click gets its own window and asks for its own,
+            // instead of landing in the folder picked for these.
+            if matches!(task.kind, TaskKind::ExtractFiles(_)) {
+                return Some((task, None));
+            }
             Some((task, Some(owner)))
         }
     }
@@ -136,17 +146,24 @@ pub fn join(dir: &Path, key: &str, archives: &[PathBuf], patience: Duration) -> 
                 let owner = Owner {
                     dir: dir.to_path_buf(),
                     key: key.to_owned(),
+                    own_job: RefCell::new(None),
                     _lock: lock,
                 };
                 // Written while another owned the queue, which let go before
                 // taking it: take it back, and run it as this process's own.
                 return match job {
-                    Some(j) => match fs::remove_file(&j) {
-                        Ok(()) => Joined::Owner(owner),
+                    Some(j) => match remove_job(&j) {
+                        Removal::Removed => Joined::Owner(owner),
                         // That owner took it after all, just before letting
                         // go. The lock goes with `owner` to whoever waits.
-                        Err(e) if e.kind() == ErrorKind::NotFound => Joined::HandedOff,
-                        Err(_) => Joined::Alone,
+                        Removal::Gone => Joined::HandedOff,
+                        // Still there, and only this process may take jobs
+                        // now: it runs the archives, and never takes the file
+                        // as another's.
+                        Removal::Stuck => {
+                            *owner.own_job.borrow_mut() = Some(j);
+                            Joined::Owner(owner)
+                        }
                     },
                     None => Joined::Owner(owner),
                 };
@@ -179,12 +196,39 @@ pub fn join(dir: &Path, key: &str, archives: &[PathBuf], patience: Duration) -> 
 }
 
 /// Takes back a job nobody took. If the owner took it in the meantime, it
-/// runs there.
+/// runs there. A file that can't be removed may still be taken, so its
+/// archives are not run here too.
 fn withdraw(job: &Path) -> Joined {
-    match fs::remove_file(job) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Joined::HandedOff,
-        _ => Joined::Alone,
+    match remove_job(job) {
+        Removal::Removed => Joined::Alone,
+        Removal::Gone | Removal::Stuck => Joined::HandedOff,
     }
+}
+
+enum Removal {
+    /// This process removed it, and so took it.
+    Removed,
+    /// Someone else did.
+    Gone,
+    /// It is still there: something else has it open, such as a virus
+    /// scanner reading the new file.
+    Stuck,
+}
+
+/// Removes a job file, trying again for a moment while something holds it.
+fn remove_job(job: &Path) -> Removal {
+    for _ in 0..25 {
+        match fs::remove_file(job) {
+            Ok(()) => return Removal::Removed,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Removal::Gone,
+            Err(_) => {}
+        }
+        if let Ok(false) = job.try_exists() {
+            return Removal::Gone;
+        }
+        sleep(POLL);
+    }
+    Removal::Stuck
 }
 
 /// One absolute path per line, since the owner may have started in another
@@ -234,23 +278,46 @@ impl Owner {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return Vec::new();
         };
-        let mut jobs: Vec<PathBuf> = entries
+        let ours: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".job"))
+                    .is_some_and(|n| n.starts_with(&prefix))
             })
+            .collect();
+        let stale = |p: &Path| {
+            fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > STALE)
+        };
+        // Half-written jobs of a process that died before renaming them.
+        for tmp in ours
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "tmp"))
+        {
+            if stale(tmp) {
+                let _ = fs::remove_file(tmp);
+            }
+        }
+        let own = self.own_job.borrow().clone();
+        if let Some(own) = &own
+            && !matches!(fs::remove_file(own), Err(e) if e.kind() != ErrorKind::NotFound)
+        {
+            *self.own_job.borrow_mut() = None;
+        }
+        let mut jobs: Vec<PathBuf> = ours
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "job"))
+            .filter(|p| own.as_ref() != Some(p))
             .collect();
         jobs.sort();
         let mut archives = Vec::new();
         for job in jobs {
-            let stale = fs::metadata(&job)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age > STALE);
+            let stale = stale(&job);
             let text = if stale {
                 None
             } else {
@@ -516,6 +583,56 @@ mod tests {
             join(dir.path(), "here", &odd, PATIENCE),
             Joined::Alone
         ));
+    }
+
+    /// A job file something else holds open can't be taken back, so its
+    /// archives are left to whoever can take it, never run here as well.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_cannot_be_taken_back_is_not_run_twice() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let Joined::Owner(_owner) = join(dir.path(), "here", &paths(&["a.zip"]), PATIENCE) else {
+            panic!("the first one owns the queue");
+        };
+        let path = dir.path().to_path_buf();
+        let waiter = std::thread::spawn(move || {
+            join(&path, "here", &paths(&["b.zip"]), Duration::from_secs(1))
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while job_count(dir.path()) == 0 && Instant::now() < deadline {
+            sleep(POLL);
+        }
+        // Removing a file needs the folder to be writable.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let joined = waiter.join().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(joined, Joined::HandedOff), "{joined:?}");
+        assert_eq!(job_count(dir.path()), 1);
+    }
+
+    /// The temporary file of a process that died while writing its job.
+    #[test]
+    fn half_written_jobs_are_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let Joined::Owner(owner) = join(dir.path(), "here", &paths(&["a.zip"]), PATIENCE) else {
+            panic!("the first one owns the queue");
+        };
+        let old = dir.path().join("here.1-1-0.tmp");
+        let fresh = dir.path().join("here.2-1-0.tmp");
+        for p in [&old, &fresh] {
+            fs::write(p, "/x.zip\n").unwrap();
+        }
+        File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        assert!(owner.take().is_empty());
+        assert!(!old.exists());
+        // Maybe about to be renamed into a job.
+        assert!(fresh.exists());
     }
 
     fn job_count(dir: &Path) -> usize {

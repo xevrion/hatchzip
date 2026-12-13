@@ -125,6 +125,24 @@ impl Runner {
             .map(|r| r.archive().to_path_buf())
     }
 
+    /// The archives still queued, and the one running, if one is. What a
+    /// right-click adds is left out when it is already among them, and runs
+    /// again when it is not, such as after it failed.
+    pub fn pending_archives(&self) -> Vec<std::path::PathBuf> {
+        let mut archives: Vec<_> = self
+            .queue
+            .borrow()
+            .iter()
+            .map(|(_, r)| r.archive().to_path_buf())
+            .collect();
+        if self.running()
+            && let Some(r) = self.request.borrow().as_ref()
+        {
+            archives.push(r.archive().to_path_buf());
+        }
+        archives
+    }
+
     /// Forgets the last request, so the window that opens another archive
     /// does not answer for the one before it.
     pub fn forget_request(&self) {
