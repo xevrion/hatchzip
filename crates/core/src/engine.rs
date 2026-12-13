@@ -3304,7 +3304,12 @@ impl Run<'_> {
             .collect();
         fs::create_dir_all(&out)
             .with_context(|| format!("creating output folder {}", out.display()))?;
-        flush_created_folders(&created)?;
+        if let Err(err) = flush_created_folders(&created) {
+            for dir in &created {
+                let _ = fs::remove_dir(dir);
+            }
+            return Err(err);
+        }
         // On one NTFS or ReFS volume the journal save that follows each
         // rename flushes the same log; anywhere else each rename is flushed.
         let flush_names = names_need_flush(&self.paths, &out);
