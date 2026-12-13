@@ -52,5 +52,8 @@ metainfo_types=$(sed -n 's:.*<mediatype>\(.*\)</mediatype>.*:\1:p' \
     /usr/share/metainfo/io.github.xevrion.hatchzip.metainfo.xml | sort)
 [ -n "$desktop_types" ] && [ "$desktop_types" = "$metainfo_types" ] ||
     fail "the desktop entry and the metainfo list different file types"
+# The lists are equal by now, so one has duplicates when the other does.
+dupes=$(printf '%s\n' "$desktop_types" | uniq -d | tr '\n' ' ')
+[ -z "$dupes" ] || fail "listed more than once: $dupes"
 
 echo "check-installed: everything is in place"
