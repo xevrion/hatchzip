@@ -72,7 +72,7 @@ pub fn check(name: &str, data: &[u8]) {
     // left out for a compressed tar, whose plan first probes whether the
     // folder can punch holes by writing a scratch file.
     if !job.is_stream() {
-        let _ = job.space_needed(true, false);
+        let _ = job.space_needed(true, false, 4096);
     }
     // What a front end asks before it extracts in place: the answer comes
     // from the index, block and frame tables the archive itself declared.

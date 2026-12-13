@@ -491,6 +491,21 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 
 const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
+const NFS_MAGIC: i64 = 0x6969;
+
+/// The unit files take space in where `dir` lives, from `statvfs`, except
+/// where that figure is not one. ZFS reports its record size, 128 KiB by
+/// default and often 1 MiB, which is only the largest block a file gets: a
+/// small file takes one block of its own size, rounded to the pool's
+/// sector, 4 KiB at most in practice. NFS reports the size it transfers in,
+/// and the server's own file system decides what a file takes. Both are
+/// counted in 4 KiB, what the plan assumed before it asked.
+pub fn allocation_unit(dir: &Path) -> io::Result<u64> {
+    match filesystem(dir) {
+        Some((ZFS_MAGIC | NFS_MAGIC, _)) => Ok(4096),
+        _ => super::unix::allocation_unit(dir),
+    }
+}
 
 /// The most of a punched range the filesystem may keep allocated at each end.
 /// btrfs only frees an extent once nothing references any of it, and its

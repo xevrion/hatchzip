@@ -387,6 +387,23 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.blocks() * 512)
 }
 
+/// The unit the file system holding `dir` allocates file data in: a file of
+/// one byte takes this much. `statvfs` reports it as `f_frsize`; some file
+/// systems leave that zero and give `f_bsize` alone.
+pub fn allocation_unit(dir: &Path) -> io::Result<u64> {
+    let path = c_path(dir)?;
+    // SAFETY: all zeros is a valid `statvfs`, which the call fills, and the
+    // path outlives the call.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Both are `c_ulong`, which is 32 bits on 32-bit Android.
+    #[allow(clippy::unnecessary_cast)]
+    let (frsize, bsize) = (st.f_frsize as u64, st.f_bsize as u64);
+    Ok(if frsize == 0 { bsize } else { frsize })
+}
+
 /// `ftruncate` gives the space back before it returns on the filesystems
 /// HatchZip runs on.
 pub fn set_len_now(file: &File, len: u64) -> io::Result<()> {
