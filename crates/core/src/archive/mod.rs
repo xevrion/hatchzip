@@ -949,7 +949,7 @@ pub fn rebuild_index(
         "zip" => (zip::rebuild_index(&tail, keep)?, Vec::new()),
         "tar" => (tar::closing(hard_links)?, Vec::new()),
         ar::NAME => (Vec::new(), Vec::new()),
-        iso::NAME => (Vec::new(), iso::rebuild(storage, keep)?),
+        iso::NAME => iso::rebuild(storage, keep)?,
         rpm::NAME => (Vec::new(), Vec::new()),
         "7z" => {
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;

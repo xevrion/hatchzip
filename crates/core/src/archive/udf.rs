@@ -306,6 +306,16 @@ pub(crate) fn scan(
     Ok(found)
 }
 
+/// The anchor of sector 256 made over for sector `at`, the last of an
+/// image cut short by a restore.
+pub(crate) fn closing_anchor(reader: &mut Reader, len: u64, at: u64) -> Result<Vec<u8>> {
+    let mut anchor = read_at(reader, ANCHOR * SECTOR, SECTOR, len)?;
+    let at = u32::try_from(at).map_err(|_| damaged("it is larger than UDF allows"))?;
+    anchor[12..16].copy_from_slice(&at.to_le_bytes());
+    anchor[4] = tag_checksum(&anchor);
+    Ok(anchor)
+}
+
 /// Where byte `offset` of a folder's data lies in the image.
 fn place_in(map: &[(u64, u64, u64)], offset: usize) -> u64 {
     let o = offset as u64;

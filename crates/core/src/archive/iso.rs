@@ -115,8 +115,9 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     } = scan;
     metadata_end = metadata_end.next_multiple_of(SECTOR);
 
-    // Group by where the data starts; files without data go with the last
-    // group, so they come out before the rest and are counted done with it.
+    // Group by where the data starts. Folders and files without data go with
+    // the lowest group, which is cut last: until then a restore keeps their
+    // records, so a folder never hides files still in the image.
     let mut by_start: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     let mut no_data = Vec::new();
     for (i, f) in found.iter().enumerate() {
@@ -168,8 +169,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     }
 
     let mut groups: Vec<(u64, Vec<usize>)> = by_start.into_iter().collect();
-    match groups.last_mut() {
-        Some(last) => last.1.extend(no_data),
+    match groups.first_mut() {
+        Some(first) => first.1.extend(no_data),
         None if !no_data.is_empty() => groups.push((metadata_end.min(len), no_data)),
         None => {}
     }
@@ -245,6 +246,7 @@ struct Scan {
     folders: Vec<(u64, u64)>,
     /// Where each volume descriptor lies.
     descriptors: Vec<u64>,
+    udf: bool,
 }
 
 fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
@@ -382,6 +384,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         metadata_end,
         folders,
         descriptors,
+        udf,
     })
 }
 
@@ -833,10 +836,9 @@ impl Read for Extents<'_> {
     }
 }
 
-/// The patches that make the image at `keep` bytes whole again: every
-/// folder sector rewritten without the records of files whose data lies at
-/// or past `keep`, and each descriptor's volume size cut to `keep`. Files
-/// without data went with the last unit, so they go when it has gone.
+/// Bytes to write over the image, each at its offset.
+type Patches = Vec<(u64, Vec<u8>)>;
+
 /// Where a file's recorded data starts, if it has any.
 fn first_data(f: &Found) -> Option<u64> {
     f.extents
@@ -845,23 +847,29 @@ fn first_data(f: &Found) -> Option<u64> {
         .map(|e| e.0)
 }
 
-pub fn rebuild(storage: &Storage, keep: u64) -> Result<Vec<(u64, Vec<u8>)>> {
+/// The patches that make the image at `keep` bytes whole again: every
+/// folder sector rewritten without the records of files whose data lies at
+/// or past `keep`, and each descriptor's volume size cut to `keep`. Folders
+/// and files without data went with the lowest unit, so they stay listed
+/// while anything is left. A UDF image also gets its closing anchor back,
+/// appended past `keep`, since UDF readers look for one in the last sector.
+pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
     let len = storage.original_len();
     let mut reader = storage.reader(None);
     let scan = scan(&mut reader, len)?;
-    let last_start = scan
+    let first_start = scan
         .found
         .iter()
         .filter(|f| f.kind == Kind::File)
         .filter_map(first_data)
-        .max();
+        .min();
     let gone = |r: &Record| -> bool {
         if r.flags & DIR != 0 || r.name == [0] || r.name == [1] {
             return false;
         }
-        match (r.size > 0, last_start) {
+        match (r.size > 0, first_start) {
             (true, _) => r.extent >= keep,
-            (false, Some(last)) => last >= keep,
+            (false, Some(first)) => first >= keep,
             (false, None) => false,
         }
     };
@@ -899,7 +907,7 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<Vec<(u64, Vec<u8>)>> {
     for f in &scan.found {
         let start = match first_data(f) {
             Some(at) if f.kind == Kind::File => Some(at),
-            _ => last_start,
+            _ => first_start,
         };
         if let Some(fid) = &f.fid
             && start.is_some_and(|s| s >= keep)
@@ -907,13 +915,18 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<Vec<(u64, Vec<u8>)>> {
             patches.extend(fid.deleted());
         }
     }
-    let sectors = u32::try_from(keep / SECTOR).context("the image is too large")?;
+    let mut append = Vec::new();
+    if scan.udf {
+        append = super::udf::closing_anchor(&mut reader, len, keep / SECTOR)?;
+    }
+    let total = keep + append.len() as u64;
+    let sectors = u32::try_from(total / SECTOR).context("the image is too large")?;
     for at in scan.descriptors {
         let mut both = sectors.to_le_bytes().to_vec();
         both.extend(sectors.to_be_bytes());
         patches.push((at + 80, both));
     }
-    Ok(patches)
+    Ok((append, patches))
 }
 
 #[cfg(test)]
