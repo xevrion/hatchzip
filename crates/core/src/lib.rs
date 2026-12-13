@@ -37,7 +37,8 @@ pub mod writers;
 
 pub use engine::human;
 /// The unit the disk holding a path allocates files in, which the space
-/// plan rounds every file up to.
+/// plan rounds every file up to. Public for the command line's tests only.
+#[doc(hidden)]
 pub use fsutil::allocation_unit;
 /// A path as people should read it: without the `\\?\` prefix Windows paths
 /// carry inside the engine.
