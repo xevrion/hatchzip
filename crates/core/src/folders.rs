@@ -5,7 +5,7 @@
 //! is saved next to the journal before anything is extracted.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -113,8 +113,21 @@ pub fn load(path: &Path, saved: Saved) -> Result<Vec<Folder>> {
 
 /// Gives each folder in `out` its mode and time, deepest first, so setting
 /// one never touches its parent's time again. A folder that is gone is
-/// skipped; one reached through a link is refused.
-pub fn apply(folders: &[Folder], out: &Path) -> Result<()> {
+/// skipped; one reached through a link is refused. A mode or time the system
+/// refuses to set is skipped too, and the folder keeps the one it has:
+/// Android's shared storage refuses both on every folder (`EACCES`), and once
+/// every file is out that must not leave the run unable to end. Returns how
+/// many folders kept theirs that way, for the caller to say.
+pub fn apply(folders: &[Folder], out: &Path) -> Result<usize> {
+    apply_with(folders, out, platform::apply_mode, File::set_modified)
+}
+
+fn apply_with(
+    folders: &[Folder],
+    out: &Path,
+    set_mode: impl Fn(&File, Option<u32>) -> io::Result<()>,
+    set_time: impl Fn(&File, SystemTime) -> io::Result<()>,
+) -> Result<usize> {
     let failed = |f: &Folder, e: anyhow::Error| {
         anyhow!(
             "every file is extracted, but the permissions and time of folder '{}' could not be \
@@ -131,10 +144,13 @@ pub fn apply(folders: &[Folder], out: &Path) -> Result<()> {
         unlock_one(f, out).map_err(|e| failed(f, e))?;
     }
     order.reverse();
+    let mut kept = 0;
     for f in order {
-        apply_one(f, out).map_err(|e| failed(f, e))?;
+        if apply_one(f, out, &set_mode, &set_time).map_err(|e| failed(f, e))? {
+            kept += 1;
+        }
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// The folder's path in `out`, or `None` if it is gone. Never follows a
@@ -158,16 +174,29 @@ fn unlock_one(f: &Folder, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn apply_one(f: &Folder, out: &Path) -> Result<()> {
+/// True when the system refused the folder's mode or time and it kept its
+/// own.
+fn apply_one(
+    f: &Folder,
+    out: &Path,
+    set_mode: &impl Fn(&File, Option<u32>) -> io::Result<()>,
+    set_time: &impl Fn(&File, SystemTime) -> io::Result<()>,
+) -> Result<bool> {
     let Some(path) = reach(f, out)? else {
-        return Ok(());
+        return Ok(false);
     };
     let dir = platform::open_folder_no_follow(&path)?;
-    platform::apply_mode(&dir, f.mode)?;
-    if let Some(t) = f.mtime.and_then(from_epoch) {
-        dir.set_modified(t)?;
-    }
-    Ok(())
+    let refused = |r: io::Result<()>| match r {
+        Ok(()) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+        Err(e) => Err(e),
+    };
+    let mode_kept = refused(set_mode(&dir, f.mode))?;
+    let time_kept = match f.mtime.and_then(from_epoch) {
+        Some(t) => refused(set_time(&dir, t))?,
+        None => false,
+    };
+    Ok(mode_kept || time_kept)
 }
 
 fn to_epoch(t: SystemTime) -> (i64, u32) {
@@ -363,6 +392,51 @@ mod tests {
             fsutil::from_epoch_secs(1_100_000_000).unwrap()
         );
         assert!(!out.join("gone").exists());
+    }
+
+    /// A mode or time the system refuses, as Android's shared storage
+    /// refuses both on every folder, is skipped and counted, and the rest is
+    /// still set. Any other failure still stops it.
+    #[test]
+    fn apply_skips_what_the_system_refuses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        fs::create_dir_all(out.join("a/b")).unwrap();
+        let with_mode = |path: &str, secs: i64| Folder {
+            mode: Some(0o755),
+            ..folder(path, secs)
+        };
+        let folders = [
+            with_mode("a", 1_000_000_000),
+            with_mode("a/b", 1_100_000_000),
+        ];
+        let denied = || Err(io::ErrorKind::PermissionDenied.into());
+        let no_mode = |_: &File, _: Option<u32>| denied();
+        let no_time = |_: &File, _: SystemTime| denied();
+
+        // Mode refused: the times are still set.
+        let kept = apply_with(&folders, out, no_mode, File::set_modified).unwrap();
+        assert_eq!(kept, 2);
+        assert_eq!(
+            modified(&out.join("a")),
+            fsutil::from_epoch_secs(1_000_000_000).unwrap()
+        );
+        assert_eq!(
+            modified(&out.join("a/b")),
+            fsutil::from_epoch_secs(1_100_000_000).unwrap()
+        );
+        // Time refused, or both: nothing stops.
+        assert_eq!(
+            apply_with(&folders, out, platform::apply_mode, no_time).unwrap(),
+            2
+        );
+        assert_eq!(apply_with(&folders, out, no_mode, no_time).unwrap(), 2);
+
+        let broken = |_: &File, _: Option<u32>| Err(io::Error::other("disk gone"));
+        assert!(apply_with(&folders, out, broken, File::set_modified).is_err());
+        let broken_time = |_: &File, _: SystemTime| Err(io::Error::other("disk gone"));
+        assert!(apply_with(&folders, out, platform::apply_mode, broken_time).is_err());
+        assert_eq!(apply(&folders, out).unwrap(), 0);
     }
 
     /// A folder whose path passes through a link is refused, and what the

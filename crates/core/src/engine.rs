@@ -5943,9 +5943,19 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
             )));
         }
     };
-    folders::apply(&list, out)?;
+    let kept = folders::apply(&list, out)?;
     crash_point("after-folders");
-    Ok(None)
+    Ok((kept > 0).then(|| {
+        let folders = match kept {
+            1 => "1 folder".to_string(),
+            n => format!("{n} folders"),
+        };
+        format!(
+            "this system refused the archive's permissions or modified times for {folders} in \
+             {}, so they kept the ones they have",
+            out.display()
+        )
+    }))
 }
 
 /// The last step of a run, when every file is extracted and the archive is
