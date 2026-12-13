@@ -3,7 +3,9 @@
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use tempfile::TempDir;
@@ -182,6 +184,45 @@ impl Staged {
 /// since it is the one most likely on screen.
 const KEEP_COPIES: usize = 3;
 const KEEP_BYTES: u64 = 2 << 30;
+/// Copies of the open archive are kept for reopening the same entry without
+/// extracting it again, but opening many entries in turn would otherwise keep
+/// them all until the archive closes. Beyond eight, or the size cap, the
+/// least recently opened ones join the retained copies above.
+pub(crate) const KEEP_OPEN: usize = 8;
+/// A viewer may not have read the file yet a moment after it was launched,
+/// and only Windows refuses to delete a file under it.
+const GRACE: Duration = Duration::from_secs(60);
+
+/// A staged copy and when it last went to a viewer.
+pub(crate) struct Opened {
+    pub(crate) copy: Arc<Staged>,
+    pub(crate) at: Instant,
+}
+
+impl Opened {
+    /// Deletes the copy unless it went to a viewer within `GRACE` of `now`,
+    /// another thread still holds it to hand to a viewer, or a viewer holds
+    /// it open. False keeps it to try again next time.
+    pub(crate) fn try_remove(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) >= GRACE
+            && Arc::strong_count(&self.copy) == 1
+            && self.copy.remove()
+    }
+}
+
+/// How many of `copies`, oldest first, are beyond `keep` copies or
+/// `KEEP_BYTES` in all. The newest is never counted.
+pub(crate) fn over_cap<T>(copies: &[T], len: impl Fn(&T) -> u64, keep: usize) -> usize {
+    let mut total: u64 = copies.iter().map(&len).sum();
+    let mut count = copies.len();
+    let mut over = 0;
+    while count > 1 && (count > keep || total > KEEP_BYTES) {
+        total -= len(&copies[over]);
+        count -= 1;
+        over += 1;
+    }
+    over
+}
 
 /// Tries to delete the retained copies, oldest first, beyond what
 /// `KEEP_COPIES` and `KEEP_BYTES` allow. `remove` returns false for a
@@ -191,14 +232,7 @@ pub(crate) fn prune_retained<T>(
     len: impl Fn(&T) -> u64,
     mut remove: impl FnMut(&T) -> bool,
 ) {
-    let mut total: u64 = copies.iter().map(&len).sum();
-    let mut count = copies.len();
-    let mut over = 0;
-    while count > 1 && (count > KEEP_COPIES || total > KEEP_BYTES) {
-        total -= len(&copies[over]);
-        count -= 1;
-        over += 1;
-    }
+    let over = over_cap(copies, len, KEEP_COPIES);
     let mut index = 0;
     copies.retain(|copy| {
         index += 1;
@@ -421,5 +455,38 @@ mod tests {
         assert!(staged.remove());
         drop(staged);
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn the_open_archive_keeps_its_eight_latest_copies_under_the_size_cap() {
+        let len = |copy: &(u32, u64)| copy.1;
+        let small: Vec<_> = (1..=8).map(|n| (n, MIB)).collect();
+        assert_eq!(over_cap(&small, len, KEEP_OPEN), 0);
+        let more: Vec<_> = (1..=11).map(|n| (n, MIB)).collect();
+        assert_eq!(over_cap(&more, len, KEEP_OPEN), 3);
+        let videos = [(1, 900 * MIB), (2, 900 * MIB), (3, 900 * MIB)];
+        assert_eq!(over_cap(&videos, len, KEEP_OPEN), 1);
+        assert_eq!(over_cap(&[(1, 5 << 30)], len, KEEP_OPEN), 0);
+    }
+
+    #[test]
+    fn a_copy_just_sent_to_a_viewer_or_still_held_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let staged = stage_entry(&archive, "docs/inner/report.txt").unwrap();
+        let path = staged.path().to_path_buf();
+        let at = Instant::now();
+        let opened = Opened {
+            copy: Arc::new(staged),
+            at,
+        };
+        assert!(!opened.try_remove(at));
+        assert!(!opened.try_remove(at + GRACE - Duration::from_secs(1)));
+        let held = opened.copy.clone();
+        assert!(!opened.try_remove(at + GRACE));
+        assert!(path.exists());
+        drop(held);
+        assert!(opened.try_remove(at + GRACE));
+        assert!(!path.exists());
     }
 }

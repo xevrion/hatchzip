@@ -2,7 +2,6 @@
 //! then extract or test it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -291,10 +290,11 @@ struct Summary {
 struct App {
     ui: slint::Weak<MainWindow>,
     entries: RefCell<Option<Rc<EntriesModel>>>,
-    /// The copies that can be reused while the current archive is open.
-    open_copies: RefCell<HashMap<open_entry::Plan, Arc<open_entry::Staged>>>,
+    /// The copies that can be reused while the current archive is open,
+    /// least recently opened first.
+    open_copies: RefCell<Vec<(open_entry::Plan, open_entry::Opened)>>,
     /// Copies no longer in the cache can still be in use by a viewer.
-    retained_copies: RefCell<Vec<Arc<open_entry::Staged>>>,
+    retained_copies: RefCell<Vec<open_entry::Opened>>,
     stop_preview: Arc<AtomicBool>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
@@ -553,7 +553,7 @@ pub fn build(
     let app = Rc::new(App {
         ui: ui.as_weak(),
         entries: RefCell::new(None),
-        open_copies: RefCell::new(HashMap::new()),
+        open_copies: RefCell::default(),
         retained_copies: RefCell::default(),
         stop_preview: Arc::new(AtomicBool::new(false)),
         runner,
@@ -2485,7 +2485,12 @@ impl App {
             keep_free: self.keep_free.get(),
             names: self.shown_names.get(),
         };
-        let cached = self.open_copies.borrow().get(&plan).cloned();
+        let cached = self
+            .open_copies
+            .borrow()
+            .iter()
+            .find(|(open, _)| *open == plan)
+            .map(|(_, open)| open.copy.clone());
         let stop = self.stop_preview.clone();
         let launcher = TEST_OPENER.with(|test| test.borrow_mut().take());
         self.ui().set_open_entry_preparing(true);
@@ -2514,15 +2519,7 @@ impl App {
                 let ui = app.ui();
                 ui.set_open_entry_preparing(false);
                 match staged {
-                    Ok(staged) => {
-                        if let Some(previous) =
-                            app.open_copies.borrow_mut().insert(plan, staged.clone())
-                            && !Arc::ptr_eq(&previous, &staged)
-                        {
-                            app.retained_copies.borrow_mut().push(previous);
-                            app.prune_retained_copies();
-                        }
-                    }
+                    Ok(staged) => app.keep_open_copy(plan, staged),
                     Err(error)
                         if error.is::<hatchzip_core::archive::PasswordNeeded>()
                             || error.is::<hatchzip_core::archive::WrongPassword>() => {}
@@ -2536,19 +2533,46 @@ impl App {
         });
     }
 
+    /// Notes `copy` as the newest for `plan`, and moves the least recently
+    /// opened copies beyond `KEEP_OPEN` to the retained ones.
+    fn keep_open_copy(&self, plan: open_entry::Plan, copy: Arc<open_entry::Staged>) {
+        {
+            let mut open = self.open_copies.borrow_mut();
+            let mut retained = self.retained_copies.borrow_mut();
+            if let Some(index) = open.iter().position(|(open, _)| *open == plan) {
+                let (_, previous) = open.remove(index);
+                if !Arc::ptr_eq(&previous.copy, &copy) {
+                    retained.push(previous);
+                }
+            }
+            let at = Instant::now();
+            open.push((plan, open_entry::Opened { copy, at }));
+            let over =
+                open_entry::over_cap(&open, |(_, open)| open.copy.len(), open_entry::KEEP_OPEN);
+            retained.extend(open.drain(..over).map(|(_, open)| open));
+        }
+        self.prune_retained_copies();
+    }
+
     fn invalidate_preview_cache(&self) {
-        self.retained_copies
-            .borrow_mut()
-            .extend(self.open_copies.borrow_mut().drain().map(|(_, copy)| copy));
+        self.retained_copies.borrow_mut().extend(
+            self.open_copies
+                .borrow_mut()
+                .drain(..)
+                .map(|(_, open)| open),
+        );
         self.prune_retained_copies();
     }
 
     fn prune_retained_copies(&self) {
-        // A copy another thread still holds is about to go to a viewer.
+        let mut retained = self.retained_copies.borrow_mut();
+        // Oldest first, whichever list a copy came from.
+        retained.sort_by_key(|open| open.at);
+        let now = Instant::now();
         open_entry::prune_retained(
-            &mut self.retained_copies.borrow_mut(),
-            |copy| copy.len(),
-            |copy| Arc::strong_count(copy) == 1 && copy.remove(),
+            &mut retained,
+            |open| open.copy.len(),
+            |open| open.try_remove(now),
         );
     }
 
