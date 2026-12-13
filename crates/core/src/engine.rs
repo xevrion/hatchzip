@@ -5951,8 +5951,8 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
             n => format!("{n} folders"),
         };
         format!(
-            "this system refused the archive's permissions for {folders} in {}, so they kept \
-             the default permissions",
+            "this system refused the archive's permissions or modified times for {folders} in \
+             {}, so they kept the ones they have",
             out.display()
         )
     }))
