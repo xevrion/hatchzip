@@ -33,6 +33,9 @@ const MOST_EXTENTS: usize = 1_000_000;
 pub(crate) struct Fid {
     bytes: Vec<u8>,
     at: Vec<u64>,
+    /// The folder's file entry, when the record lies inside it: its CRC
+    /// covers the record, so it needs [`reseal`] once records change.
+    pub(crate) entry: Option<u64>,
 }
 
 impl Fid {
@@ -52,6 +55,30 @@ impl Fid {
             .map(|i| (self.at[i], vec![b[i]]))
             .collect()
     }
+}
+
+/// The CRC and checksum of the file entry at `at` once `patches` are
+/// written over it.
+pub(crate) fn reseal(
+    reader: &mut Reader,
+    len: u64,
+    at: u64,
+    patches: &[(u64, Vec<u8>)],
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let mut d = read_at(reader, at, SECTOR, len)?;
+    for (p, bytes) in patches {
+        for (i, &b) in bytes.iter().enumerate() {
+            if let Some(o) = (p + i as u64).checked_sub(at).filter(|&o| o < SECTOR) {
+                d[o as usize] = b;
+            }
+        }
+    }
+    let crc_len = le16(&d[10..]) as usize;
+    let crc = crc_itu(&d[16..(16 + crc_len).min(d.len())]).to_le_bytes();
+    d[8] = crc[0];
+    d[9] = crc[1];
+    let sum = tag_checksum(&d);
+    Ok(vec![(at + 8, crc.to_vec()), (at + 4, vec![sum])])
 }
 
 fn tag_checksum(tag: &[u8]) -> u8 {
@@ -252,6 +279,7 @@ pub(crate) fn scan(
             let fid = Fid {
                 bytes: rec.to_vec(),
                 at: (off..off + rec.len()).map(|o| place_in(&map, o)).collect(),
+                entry: dir.embedded.as_ref().map(|_| dir.at),
             };
             let (child_block, child_part) = (le32(&rec[24..]), le16(&rec[28..]));
             off += total;
@@ -400,6 +428,11 @@ struct Entry {
     mtime: Option<SystemTime>,
     extents: Vec<(u64, u64)>,
     embedded: Option<Vec<u8>>,
+    /// Where embedded data lies in the image, for restore to find a
+    /// folder's records there.
+    embedded_at: u64,
+    /// Where the entry itself lies.
+    at: u64,
 }
 
 impl Entry {
@@ -439,6 +472,8 @@ impl Entry {
             mtime: timestamp(&d[mtime_at..mtime_at + 12]),
             extents: Vec::new(),
             embedded: None,
+            embedded_at: at + ads_at as u64,
+            at,
         };
         if ad_kind == 3 {
             let mut bytes = ads;
@@ -516,7 +551,8 @@ impl Entry {
         budget: &mut u64,
     ) -> Result<(Vec<u8>, Stretches)> {
         if let Some(bytes) = &self.embedded {
-            return Ok((bytes.clone(), Vec::new()));
+            let map = vec![(0, self.embedded_at, bytes.len() as u64)];
+            return Ok((bytes.clone(), map));
         }
         *budget = budget
             .checked_sub(self.size)

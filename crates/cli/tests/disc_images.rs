@@ -327,7 +327,14 @@ fn fid(chars: u8, name: &[u8], block: u32, location: u32) -> Vec<u8> {
 }
 
 /// A file entry: a folder (4) or file (5) whose data is one short extent.
-fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
+/// `embedded` data is kept in the entry itself instead.
+fn file_entry(
+    kind: u8,
+    size: usize,
+    data_block: u32,
+    block: u32,
+    embedded: Option<&[u8]>,
+) -> Vec<u8> {
     let mut e = vec![0u8; SECTOR];
     e[20..22].copy_from_slice(&le16(4));
     e[24..26].copy_from_slice(&le16(1));
@@ -340,12 +347,20 @@ fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
     e[64..72].copy_from_slice(&(size.div_ceil(SECTOR) as u64).to_le_bytes());
     let time = [0x00, 0x10, 0xE8, 0x07, 3, 1, 12, 0, 0, 0, 0, 0];
     e[84..96].copy_from_slice(&time);
-    let ad = if size > 0 { 8 } else { 0 };
+    let ad = match embedded {
+        Some(bytes) => {
+            e[34] = 3;
+            e[176..176 + bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        }
+        None if size > 0 => {
+            e[176..180].copy_from_slice(&le32(size as u32));
+            e[180..184].copy_from_slice(&le32(data_block));
+            8
+        }
+        None => 0,
+    };
     e[172..176].copy_from_slice(&le32(ad as u32));
-    if size > 0 {
-        e[176..180].copy_from_slice(&le32(size as u32));
-        e[180..184].copy_from_slice(&le32(data_block));
-    }
     tag(&mut e, 261, block, 176 + ad - 16);
     e
 }
@@ -354,18 +369,19 @@ fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
 /// one physical partition holding the file set, the entries, the folders
 /// and then the data.
 fn udf_of(files: &Files) -> Vec<u8> {
-    udf_at(files, 260, &[])
+    udf_at(files, 260, &[], false)
 }
 
 /// [`udf_of`] with symbolic links, each a path and the bytes of its
 /// target. Their data lies after the files', as hdiutil writes it.
 fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    udf_at(files, 260, links)
+    udf_at(files, 260, links, false)
 }
 
 /// [`udf_with_links`] with its partition at sector `partition`. One starting
-/// below 256 must end there too, past what the anchor needs.
-fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
+/// below 256 must end there too, past what the anchor needs. With `embed`,
+/// each folder's records lie in its file entry.
+fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)], embed: bool) -> Vec<u8> {
     let dirs: Vec<String> = folders_of(files).into_iter().collect();
     let entries: Vec<(String, bool)> = dirs
         .iter()
@@ -398,12 +414,20 @@ fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)]) -> Vec<u8>
         dirs.iter().map(|d| (d.clone(), dir_bytes(d, 0))).collect();
     contents.extend(files.iter().map(|(p, d)| (p.clone(), d.clone())));
     contents.extend(links.iter().map(|(p, d)| (p.to_string(), d.clone())));
-    for (path, data) in &contents {
+    for (n, (path, data)) in contents.iter().enumerate() {
+        if embed && n < dirs.len() {
+            data_block.insert(path.clone(), entry_block[path.as_str()]);
+            continue;
+        }
         data_block.insert(path.clone(), next);
         next += data.len().div_ceil(SECTOR) as u32;
     }
     for (path, data) in contents.iter_mut().take(dirs.len()) {
         *data = dir_bytes(path, data_block[path.as_str()]);
+        assert!(
+            !embed || data.len() <= SECTOR - 176,
+            "{path} doesn't fit its entry"
+        );
     }
     let blocks = next as usize;
     assert!(
@@ -457,8 +481,12 @@ fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)]) -> Vec<u8>
             (_, true) => 12,
             _ => 5,
         };
-        let entry = file_entry(kind, data.len(), data_block[path], block);
+        let embedded = (embed && is_dir).then_some(data.as_slice());
+        let entry = file_entry(kind, data.len(), data_block[path], block, embedded);
         put(&mut image, (partition + block as usize) * SECTOR, &entry);
+        if embedded.is_some() {
+            continue;
+        }
         put(
             &mut image,
             (partition + data_block[path] as usize) * SECTOR,
@@ -624,6 +652,16 @@ fn a_udf_image_with_folders_is_restored_at_every_kill_point() {
     for after in 1..4 {
         let tmp = TempDir::new().unwrap();
         let archive = write(tmp.path(), "game.iso", &udf_of(&files));
+        crash_restore_extract(&archive, &files, after);
+    }
+}
+
+#[test]
+fn a_udf_image_with_folders_in_their_entries_is_restored() {
+    let files = disc_files();
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &udf_at(&files, 260, &[], true));
         crash_restore_extract(&archive, &files, after);
     }
 }
@@ -846,7 +884,7 @@ fn a_udf_partition_around_the_anchor_is_refused_in_place() {
     files.insert("a.bin".into(), noise(60_000, 4));
     files.insert("b.bin".into(), noise(50_000, 5));
     let tmp = TempDir::new().unwrap();
-    let bytes = udf_at(&files, 40, &[]);
+    let bytes = udf_at(&files, 40, &[], false);
     let archive = write(tmp.path(), "game.iso", &bytes);
     let out = tmp.path().join("out");
     let refused = extract(&archive, &out, &[]);
