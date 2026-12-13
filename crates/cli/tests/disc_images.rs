@@ -1,0 +1,719 @@
+//! ISO 9660, UDF and ar archives extracted in place: killed at the crash
+//! points and resumed, killed and restored, and the images whose bytes are
+//! not all files refused in place. The images are written here, small and
+//! plain, so the tests need no mkisofs or UDF tools.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use common::*;
+use tempfile::TempDir;
+
+const SECTOR: usize = 2048;
+
+fn le16(v: u16) -> [u8; 2] {
+    v.to_le_bytes()
+}
+
+fn le32(v: u32) -> [u8; 4] {
+    v.to_le_bytes()
+}
+
+fn both16(v: u16) -> Vec<u8> {
+    [v.to_le_bytes(), v.to_be_bytes()].concat()
+}
+
+fn both32(v: u32) -> Vec<u8> {
+    [v.to_le_bytes(), v.to_be_bytes()].concat()
+}
+
+fn put(image: &mut Vec<u8>, at: usize, bytes: &[u8]) {
+    if image.len() < at + bytes.len() {
+        image.resize(at + bytes.len(), 0);
+    }
+    image[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+/// Every folder of `files`, `EMPTY_DIR` and their parents, the root as "".
+fn folders_of(files: &Files) -> BTreeSet<String> {
+    let mut dirs = BTreeSet::from([String::new()]);
+    for path in files.keys().map(String::as_str).chain([EMPTY_DIR]) {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        if path != EMPTY_DIR {
+            parts.pop();
+        }
+        for n in 1..=parts.len() {
+            dirs.insert(parts[..n].join("/"));
+        }
+    }
+    dirs
+}
+
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, n)| n)
+}
+
+/// What sets an ISO image apart from a plain one.
+#[derive(Default, Clone, Copy)]
+struct Iso {
+    /// Rock Ridge `SP` and `PX` entries but no `NM`, as hdiutil writes.
+    rock_ridge_without_names: bool,
+    boot_record: bool,
+    mbr: bool,
+    appended: usize,
+    associated: bool,
+}
+
+/// One directory record. `extent` is a sector number.
+fn record(extent: usize, size: usize, flags: u8, name: &[u8], su: &[u8]) -> Vec<u8> {
+    let pad = usize::from(name.len().is_multiple_of(2));
+    let mut r = vec![0u8; 33];
+    r.extend_from_slice(name);
+    r.resize(r.len() + pad, 0);
+    r.extend_from_slice(su);
+    if r.len() % 2 == 1 {
+        r.push(0);
+    }
+    r[0] = r.len() as u8;
+    r[2..10].copy_from_slice(&both32(extent as u32));
+    r[10..18].copy_from_slice(&both32(size as u32));
+    r[18..25].copy_from_slice(&[124, 3, 1, 12, 0, 0, 0]);
+    r[25] = flags;
+    r[28..32].copy_from_slice(&both16(1));
+    r[32] = name.len() as u8;
+    r
+}
+
+/// Records packed into sectors; a record never crosses one.
+fn pack(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut sectors = vec![Vec::new()];
+    for r in records {
+        if sectors.last().unwrap().len() + r.len() > SECTOR {
+            sectors.push(Vec::new());
+        }
+        sectors.last_mut().unwrap().extend_from_slice(r);
+    }
+    sectors
+}
+
+/// An ISO 9660 image of `files` with a Joliet tree, data after the folders.
+fn iso_of(files: &Files, opts: Iso) -> Vec<u8> {
+    let dirs: Vec<String> = folders_of(files).into_iter().collect();
+    // Folders have no version; files end in ";1".
+    let plain = |name: &str, is_dir: bool| {
+        let upper: String = name.to_uppercase().chars().take(30).collect();
+        let version = if is_dir { "" } else { ";1" };
+        format!("{upper}{version}").into_bytes()
+    };
+    let joliet = |name: &str, is_dir: bool| -> Vec<u8> {
+        let version = if is_dir { "" } else { ";1" };
+        format!("{name}{version}")
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect()
+    };
+    let px: Vec<u8> = [b"PX".to_vec(), vec![36, 1], both32(0o100644), both32(1)]
+        .concat()
+        .into_iter()
+        .chain([0u8; 16])
+        .collect();
+    let sp = b"SP\x07\x01\xBE\xEF\x00".to_vec();
+    let rr = opts.rock_ridge_without_names;
+    let su = |dot_of_root: bool| -> Vec<u8> {
+        match (rr, dot_of_root) {
+            (true, true) => [sp.clone(), px.clone()].concat(),
+            (true, false) => px.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let children = |dir: &str| -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = dirs
+            .iter()
+            .filter(|d| !d.is_empty() && parent_of(d) == dir)
+            .map(|d| (d.clone(), true))
+            .collect();
+        out.extend(
+            files
+                .keys()
+                .filter(|f| parent_of(f) == dir)
+                .map(|f| (f.clone(), false)),
+        );
+        out
+    };
+    // Sector counts depend on names only, so a pass with no extents
+    // places every folder.
+    let records_of = |dir: &str, joliet_tree: bool, at: &dyn Fn(&str, bool) -> (usize, usize)| {
+        let (here, here_size) = at(dir, true);
+        let (up, up_size) = at(parent_of(dir), true);
+        let mut rs = vec![
+            record(
+                here,
+                here_size,
+                2,
+                &[0],
+                &su(dir.is_empty() && !joliet_tree),
+            ),
+            record(up, up_size, 2, &[1], &[]),
+        ];
+        if opts.associated && dir.is_empty() && !joliet_tree {
+            rs.push(record(0, 0, 4, b"RES.;1", &[]));
+        }
+        for (path, is_dir) in children(dir) {
+            let name = if joliet_tree {
+                joliet(name_of(&path), is_dir)
+            } else {
+                plain(name_of(&path), is_dir)
+            };
+            let (extent, size) = at(&path, is_dir);
+            let flags = if is_dir { 2 } else { 0 };
+            let su = if joliet_tree { Vec::new() } else { su(false) };
+            rs.push(record(extent, size, flags, &name, &su));
+        }
+        rs
+    };
+    let descriptors = 2 + usize::from(opts.boot_record) + 1;
+    let mut next = 16 + descriptors;
+    let mut placed: BTreeMap<(bool, String), (usize, usize)> = BTreeMap::new();
+    for joliet_tree in [false, true] {
+        for dir in &dirs {
+            let n = pack(&records_of(dir, joliet_tree, &|_, _| (0, 0))).len();
+            placed.insert((joliet_tree, dir.clone()), (next, n * SECTOR));
+            next += n;
+        }
+    }
+    let mut data_at = BTreeMap::new();
+    for (path, data) in files {
+        if data.is_empty() {
+            data_at.insert(path.clone(), 0);
+        } else {
+            data_at.insert(path.clone(), next);
+            next += data.len().div_ceil(SECTOR);
+        }
+    }
+    let volume = next;
+    let mut image = vec![0u8; volume * SECTOR];
+    for joliet_tree in [false, true] {
+        for dir in &dirs {
+            let at = |path: &str, is_dir: bool| {
+                if is_dir {
+                    placed[&(joliet_tree, path.to_string())]
+                } else {
+                    (data_at[path], files[path].len())
+                }
+            };
+            let (start, _) = placed[&(joliet_tree, dir.clone())];
+            for (i, sector) in pack(&records_of(dir, joliet_tree, &at)).iter().enumerate() {
+                put(&mut image, (start + i) * SECTOR, sector);
+            }
+        }
+    }
+    for (path, data) in files {
+        if !data.is_empty() {
+            put(&mut image, data_at[path] * SECTOR, data);
+        }
+    }
+    let descriptor = |kind: u8, root: Option<(usize, usize)>| {
+        let mut d = vec![0u8; SECTOR];
+        d[0] = kind;
+        d[1..6].copy_from_slice(b"CD001");
+        d[6] = 1;
+        if let Some((extent, size)) = root {
+            d[80..88].copy_from_slice(&both32(volume as u32));
+            d[120..124].copy_from_slice(&both16(1));
+            d[124..128].copy_from_slice(&both16(1));
+            d[128..132].copy_from_slice(&both16(SECTOR as u16));
+            d[156..190].copy_from_slice(&record(extent, size, 2, &[0], &[]));
+            d[881] = 1;
+        }
+        d
+    };
+    let mut at = 16;
+    put(
+        &mut image,
+        at * SECTOR,
+        &descriptor(1, Some(placed[&(false, String::new())])),
+    );
+    at += 1;
+    if opts.boot_record {
+        let mut boot = descriptor(0, None);
+        boot[7..30].copy_from_slice(b"EL TORITO SPECIFICATION");
+        put(&mut image, at * SECTOR, &boot);
+        at += 1;
+    }
+    let mut svd = descriptor(2, Some(placed[&(true, String::new())]));
+    svd[88..91].copy_from_slice(b"%/E");
+    put(&mut image, at * SECTOR, &svd);
+    put(&mut image, (at + 1) * SECTOR, &descriptor(255, None));
+    if opts.mbr {
+        put(&mut image, 510, &[0x55, 0xAA]);
+    }
+    image.extend(noise(opts.appended, 9));
+    image
+}
+
+/// CRC-ITU-T from zero, as ECMA-167 7.2.6 asks.
+fn crc_itu(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// Fills in a descriptor tag: its id, CRC over `crc_len` bytes of body,
+/// location and checksum.
+fn tag(d: &mut [u8], id: u16, location: u32, crc_len: usize) {
+    d[0..2].copy_from_slice(&le16(id));
+    d[2..4].copy_from_slice(&le16(2));
+    let crc = crc_itu(&d[16..16 + crc_len]);
+    d[8..10].copy_from_slice(&le16(crc));
+    d[10..12].copy_from_slice(&le16(crc_len as u16));
+    d[12..16].copy_from_slice(&le32(location));
+    let sum = d[..16]
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != 4)
+        .fold(0u8, |s, (_, &b)| s.wrapping_add(b));
+    d[4] = sum;
+}
+
+/// A UDF name: one byte a character when it fits, else UTF-16.
+fn dstring(name: &str) -> Vec<u8> {
+    if name.chars().all(|c| (c as u32) < 256) {
+        std::iter::once(8)
+            .chain(name.chars().map(|c| c as u8))
+            .collect()
+    } else {
+        std::iter::once(16)
+            .chain(name.encode_utf16().flat_map(|u| u.to_be_bytes()))
+            .collect()
+    }
+}
+
+/// A file identifier record lying in block `location`, pointing at the
+/// entry in `block`.
+fn fid(chars: u8, name: &[u8], block: u32, location: u32) -> Vec<u8> {
+    let total = (38 + name.len()).next_multiple_of(4);
+    let mut f = vec![0u8; total];
+    f[16..18].copy_from_slice(&le16(1));
+    f[18] = chars;
+    f[19] = name.len() as u8;
+    f[20..24].copy_from_slice(&le32(SECTOR as u32));
+    f[24..28].copy_from_slice(&le32(block));
+    f[38..38 + name.len()].copy_from_slice(name);
+    tag(&mut f, 257, location, total - 16);
+    f
+}
+
+/// A file entry: a folder (4) or file (5) whose data is one short extent.
+fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
+    let mut e = vec![0u8; SECTOR];
+    e[20..22].copy_from_slice(&le16(4));
+    e[24..26].copy_from_slice(&le16(1));
+    e[27] = kind;
+    e[36..44].fill(0xFF);
+    let perms: u32 = if kind == 4 { 0x1CA5 } else { 0x1884 };
+    e[44..48].copy_from_slice(&le32(perms));
+    e[48..50].copy_from_slice(&le16(1));
+    e[56..64].copy_from_slice(&(size as u64).to_le_bytes());
+    e[64..72].copy_from_slice(&(size.div_ceil(SECTOR) as u64).to_le_bytes());
+    let time = [0x00, 0x10, 0xE8, 0x07, 3, 1, 12, 0, 0, 0, 0, 0];
+    e[84..96].copy_from_slice(&time);
+    let ad = if size > 0 { 8 } else { 0 };
+    e[172..176].copy_from_slice(&le32(ad as u32));
+    if size > 0 {
+        e[176..180].copy_from_slice(&le32(size as u32));
+        e[180..184].copy_from_slice(&le32(data_block));
+    }
+    tag(&mut e, 261, block, 176 + ad - 16);
+    e
+}
+
+/// A UDF image of `files`: the recognition sequence, an anchor at 256 and
+/// one physical partition holding the file set, the entries, the folders
+/// and then the data.
+fn udf_of(files: &Files) -> Vec<u8> {
+    const PARTITION: usize = 260;
+    let dirs: Vec<String> = folders_of(files).into_iter().collect();
+    let entries: Vec<(String, bool)> = dirs
+        .iter()
+        .map(|d| (d.clone(), true))
+        .chain(files.keys().map(|f| (f.clone(), false)))
+        .collect();
+    let entry_block: BTreeMap<&str, u32> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| (p.as_str(), 1 + i as u32))
+        .collect();
+    // A folder's records starting at block `start`; its size doesn't
+    // depend on `start`, so a pass with 0 places every folder.
+    let dir_bytes = |dir: &str, start: u32| -> Vec<u8> {
+        let mut out = fid(0x08, &[], entry_block[parent_of(dir)], start);
+        for (path, is_dir) in &entries {
+            if !path.is_empty() && parent_of(path) == dir {
+                let chars = if *is_dir { 0x02 } else { 0 };
+                let location = start + (out.len() / SECTOR) as u32;
+                let name = dstring(name_of(path));
+                out.extend(fid(chars, &name, entry_block[path.as_str()], location));
+            }
+        }
+        out
+    };
+    let mut next = 1 + entries.len() as u32;
+    let mut data_block = BTreeMap::new();
+    let mut contents: Vec<(String, Vec<u8>)> =
+        dirs.iter().map(|d| (d.clone(), dir_bytes(d, 0))).collect();
+    contents.extend(files.iter().map(|(p, d)| (p.clone(), d.clone())));
+    for (path, data) in &contents {
+        data_block.insert(path.clone(), next);
+        next += data.len().div_ceil(SECTOR) as u32;
+    }
+    for (path, data) in contents.iter_mut().take(dirs.len()) {
+        *data = dir_bytes(path, data_block[path.as_str()]);
+    }
+    let blocks = next as usize;
+    let mut image = vec![0u8; (PARTITION + blocks + 1) * SECTOR];
+    for (n, id) in [b"BEA01", b"NSR02", b"TEA01"].into_iter().enumerate() {
+        put(&mut image, (16 + n) * SECTOR + 1, id);
+        put(&mut image, (16 + n) * SECTOR + 6, &[1]);
+    }
+    let mut pd = vec![0u8; 512];
+    pd[22..24].copy_from_slice(&le16(0));
+    pd[188..192].copy_from_slice(&le32(PARTITION as u32));
+    pd[192..196].copy_from_slice(&le32(blocks as u32));
+    tag(&mut pd, 5, 32, 512 - 16);
+    put(&mut image, 32 * SECTOR, &pd);
+    let mut lvd = vec![0u8; 446];
+    lvd[212..216].copy_from_slice(&le32(SECTOR as u32));
+    lvd[248..252].copy_from_slice(&le32(SECTOR as u32));
+    lvd[264..268].copy_from_slice(&le32(6));
+    lvd[268..272].copy_from_slice(&le32(1));
+    lvd[440..446].copy_from_slice(&[1, 6, 1, 0, 0, 0]);
+    tag(&mut lvd, 6, 33, 446 - 16);
+    put(&mut image, 33 * SECTOR, &lvd);
+    let mut td = vec![0u8; 512];
+    tag(&mut td, 8, 34, 512 - 16);
+    put(&mut image, 34 * SECTOR, &td);
+    // Anchors at 256 and in the last sector, which 7-Zip expects as well.
+    let last = PARTITION + blocks;
+    for location in [256, last] {
+        let mut anchor = vec![0u8; 512];
+        for at in [16, 24] {
+            anchor[at..at + 4].copy_from_slice(&le32(3 * SECTOR as u32));
+            anchor[at + 4..at + 8].copy_from_slice(&le32(32));
+        }
+        tag(&mut anchor, 2, location as u32, 512 - 16);
+        put(&mut image, location * SECTOR, &anchor);
+    }
+    let mut fsd = vec![0u8; 512];
+    fsd[400..404].copy_from_slice(&le32(SECTOR as u32));
+    fsd[404..408].copy_from_slice(&le32(entry_block[""]));
+    tag(&mut fsd, 256, 0, 512 - 16);
+    put(&mut image, PARTITION * SECTOR, &fsd);
+    for (path, data) in &contents {
+        let is_dir = dirs.contains(path) && !files.contains_key(path);
+        let block = entry_block[path.as_str()];
+        let kind = if is_dir { 4 } else { 5 };
+        let entry = file_entry(kind, data.len(), data_block[path], block);
+        put(&mut image, (PARTITION + block as usize) * SECTOR, &entry);
+        put(
+            &mut image,
+            (PARTITION + data_block[path] as usize) * SECTOR,
+            data,
+        );
+    }
+    image
+}
+
+/// A GNU ar archive of flat names.
+fn ar_of(files: &Files) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, data) in files {
+        out.extend(
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                format!("{name}/"),
+                1_709_294_400,
+                0,
+                0,
+                100644,
+                data.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Every file under `dir`, by its path with forward slashes.
+fn files_in(dir: &Path) -> Files {
+    let mut found = Files::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                found.insert(rel, fs::read(&p).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// Kills a run at `after-journal` once `after` one-unit batches got past it,
+/// restores the archive, then extracts what the restored archive holds into
+/// a second folder: together the two hold every file, each once.
+fn crash_restore_extract(archive: &Path, files: &Files, after: u32) {
+    let out = archive.parent().unwrap().join("out");
+    let after = after.to_string();
+    let crashed = extract(
+        archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", &after),
+        ],
+    );
+    assert!(
+        aborted(&crashed),
+        "after-journal#{after} should have crashed"
+    );
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    assert_ok(&hatchzip(&["restore", a, "-o", o], &[]));
+    for p in side_files(archive) {
+        assert!(!p.exists(), "{} should be removed", p.display());
+    }
+    // 7-Zip, where installed, reads the restored archive as a whole one.
+    if let Ok(t) = Command::new("7z").args(["t", a]).output() {
+        assert!(
+            t.status.success(),
+            "7z t: {}",
+            String::from_utf8_lossy(&t.stdout)
+        );
+    }
+    let rest = archive.parent().unwrap().join("rest");
+    assert_ok(&extract(archive, &rest, &[]));
+    let (done, left) = (files_in(&out), files_in(&rest));
+    assert!(
+        !done.is_empty() && !left.is_empty(),
+        "after {after}: nothing was cut or kept"
+    );
+    for name in done.keys() {
+        assert!(
+            !left.contains_key(name),
+            "{name} is both extracted and restored"
+        );
+    }
+    let mut all = done;
+    all.extend(left);
+    assert!(all == *files, "the two halves are not the archive's files");
+}
+
+/// Few files so a kill lands between units, in folders so a restore has
+/// folder records to keep, one empty.
+fn disc_files() -> Files {
+    let mut files = Files::new();
+    files.insert("game/data/big.pak".into(), noise(300_000, 1));
+    files.insert("game/data/small.pak".into(), noise(70_000, 2));
+    files.insert(
+        "game/config/settings.ini".into(),
+        b"volume=7\n".repeat(2_000),
+    );
+    files.insert("game/empty.txt".into(), Vec::new());
+    files.insert(
+        "game/naïve résumé/日本語.txt".into(),
+        "unicode names survive\n".into(),
+    );
+    files.insert("readme.txt".into(), b"read me\n".to_vec());
+    files
+}
+
+#[test]
+fn an_iso_resumes_after_a_kill() {
+    let files = disc_files();
+    crash_and_resume(
+        |d| write(d, "game.iso", &iso_of(&files, Iso::default())),
+        &files,
+        &[1, 3],
+    );
+}
+
+#[test]
+fn an_iso_with_folders_is_restored_at_every_kill_point() {
+    let files = disc_files();
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &iso_of(&files, Iso::default()));
+        crash_restore_extract(&archive, &files, after);
+    }
+}
+
+#[test]
+fn a_udf_image_resumes_after_a_kill() {
+    let files = disc_files();
+    crash_and_resume(|d| write(d, "game.iso", &udf_of(&files)), &files, &[1, 3]);
+}
+
+#[test]
+fn a_udf_image_with_folders_is_restored_at_every_kill_point() {
+    let files = disc_files();
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &udf_of(&files));
+        crash_restore_extract(&archive, &files, after);
+    }
+}
+
+#[test]
+fn rock_ridge_without_names_takes_the_joliet_names() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert(
+        "My Holiday Photos 2024 (final).txt".into(),
+        b"sun\n".to_vec(),
+    );
+    files.insert("Albums/Beach Day.jpg".into(), noise(5_000, 3));
+    let opts = Iso {
+        rock_ridge_without_names: true,
+        ..Iso::default()
+    };
+    let archive = write(tmp.path(), "photos.iso", &iso_of(&files, opts));
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(files_in(&out), files);
+}
+
+#[test]
+fn bytes_that_are_no_file_are_refused_in_place() {
+    let files = disc_files();
+    let cases = [
+        (
+            "a boot image",
+            Iso {
+                boot_record: true,
+                ..Iso::default()
+            },
+        ),
+        (
+            "32 KiB system area",
+            Iso {
+                mbr: true,
+                ..Iso::default()
+            },
+        ),
+        (
+            "past the end of its volume",
+            Iso {
+                appended: 70_000,
+                ..Iso::default()
+            },
+        ),
+        (
+            "associated files",
+            Iso {
+                associated: true,
+                ..Iso::default()
+            },
+        ),
+    ];
+    for (says, opts) in cases {
+        let tmp = TempDir::new().unwrap();
+        let bytes = iso_of(&files, opts);
+        let archive = write(tmp.path(), "game.iso", &bytes);
+        let out = tmp.path().join("out");
+        let refused = extract(&archive, &out, &[]);
+        assert!(!refused.status.success(), "{says}: extracted in place");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains(says), "{says}: {stderr}");
+        assert!(
+            fs::read(&archive).unwrap() == bytes,
+            "{says}: the image changed"
+        );
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        assert_ok(&hatchzip(
+            &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+            &[],
+        ));
+        assert_eq!(files_in(&out), files, "{says}");
+    }
+}
+
+fn ar_files() -> Files {
+    let mut files = Files::new();
+    for (i, len) in [300_000, 70_000, 5_001, 0, 12].into_iter().enumerate() {
+        files.insert(format!("member{i}.bin"), noise(len, i as u64 + 1));
+    }
+    files
+}
+
+#[test]
+fn an_ar_archive_resumes_after_a_kill() {
+    let files = ar_files();
+    for point in ["after-extract", "after-journal"] {
+        for after in [1, 3] {
+            let tmp = TempDir::new().unwrap();
+            let archive = write(tmp.path(), "pkg.a", &ar_of(&files));
+            let out = tmp.path().join("out");
+            let after = after.to_string();
+            let crashed = extract(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", &after),
+                ],
+            );
+            assert!(aborted(&crashed), "{point}#{after} should have crashed");
+            assert_ok(&extract(&archive, &out, &[]));
+            assert_eq!(files_in(&out), files, "{point}#{after}");
+            assert_consumed(&archive);
+        }
+    }
+}
+
+#[test]
+fn an_ar_archive_is_restored_at_every_kill_point() {
+    let files = ar_files();
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "pkg.a", &ar_of(&files));
+        crash_restore_extract(&archive, &files, after);
+    }
+}
