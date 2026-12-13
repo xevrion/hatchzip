@@ -306,54 +306,18 @@ impl ChecksumFile {
     /// the name its volumes join to (`game.7z` for `game.7z.001`), or for
     /// single volumes.
     pub fn find(storage: &Storage) -> Option<Self> {
-        // An archive handed over open has a name, not a folder to look in.
-        if storage.is_held() {
-            return None;
-        }
-        let primary = storage.primary();
-        let dir = primary.parent().unwrap_or(Path::new(""));
-        let parts: Vec<String> = storage
-            .parts()
-            .iter()
-            .map(|part| file_name(&part.path))
-            .collect();
-        // Only numbered volumes join to a name of their own. Every name of
-        // a RAR set or a split ZIP is one of its volumes.
-        let joined = (parts.len() > 1)
-            .then(|| split_suffix(primary))
-            .flatten()
-            .map(|(base, ..)| file_name(&base));
-
-        // A hash alone on a line names no file, so it is only taken from
-        // the file named after the one it is of.
-        let mut candidates = Vec::new();
-        for ext in ["sha256", "sha512"] {
-            candidates.push((format!("{}.{ext}", file_name(primary)), parts.first()));
-            if let Some(joined) = &joined {
-                candidates.push((format!("{joined}.{ext}"), Some(joined)));
-            }
-        }
-        for bits in ["256", "512"] {
-            for name in ["SHA{}SUMS", "sha{}sums.txt", "SHA{}SUMS.txt", "sha{}sums"] {
-                candidates.push((name.replace("{}", bits), None));
-            }
-        }
-
-        for (name, bare) in candidates {
-            let path = dir.join(name);
-            // Not a folder, a pipe that would never end, or something too
-            // large to be a list of hashes.
-            let small_file = fs::metadata(&path)
-                .is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_CHECKSUM_FILE);
-            if !small_file {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else {
+        let Candidates {
+            parts,
+            joined,
+            files,
+        } = Candidates::of(storage)?;
+        for (path, bare) in files {
+            let Some(Ok(bytes)) = read_small(&path) else {
                 continue;
             };
             let mut whole = None;
             let mut volumes = vec![None; parts.len()];
-            let sums = parse(&text_of(&bytes), bare.map(String::as_str));
+            let sums = parse(&text_of(&bytes), bare.as_deref());
             // Names spelled exactly as on disk first, so a file that lists
             // both game.zip and GAME.zip gives each its own hash. Ignoring
             // case only fills what is still missing.
@@ -390,6 +354,25 @@ impl ChecksumFile {
         None
     }
 
+    /// The first checksum file next to the archive, by the names
+    /// [`Self::find`] looks for, that `find` passed over without a word:
+    /// one that could not be read, or one with no line in a format it
+    /// reads, neither a hash followed by a name as `sha256sum` writes them
+    /// nor a hash alone in the file named after the archive. A front end
+    /// says so instead of leaving it unmentioned. A list of hashes that
+    /// only names other files, in this folder or another, was read, and is
+    /// not one.
+    pub fn unread(storage: &Storage) -> Option<Unread> {
+        Candidates::of(storage)?
+            .files
+            .into_iter()
+            .find_map(|(path, bare)| match read_small(&path)? {
+                Err(e) => Some(Unread::Failed(path, e)),
+                Ok(bytes) => (!parse_lines(&text_of(&bytes), bare.as_deref()).1)
+                    .then_some(Unread::NoLine(path)),
+            })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -417,12 +400,98 @@ impl ChecksumFile {
     }
 }
 
+/// A checksum file [`ChecksumFile::find`] passed over; see
+/// [`ChecksumFile::unread`].
+#[derive(Debug)]
+pub enum Unread {
+    /// None of its lines is in a format HatchZip reads.
+    NoLine(PathBuf),
+    /// Reading it failed.
+    Failed(PathBuf, std::io::Error),
+}
+
+impl Unread {
+    pub fn path(&self) -> &Path {
+        match self {
+            Unread::NoLine(path) | Unread::Failed(path, _) => path,
+        }
+    }
+}
+
+/// The checksum files [`ChecksumFile::find`] looks for, in order, each with
+/// the name a hash alone on one of its lines is given, and the names of the
+/// archive they are matched against.
+struct Candidates {
+    parts: Vec<String>,
+    joined: Option<String>,
+    files: Vec<(PathBuf, Option<String>)>,
+}
+
+impl Candidates {
+    fn of(storage: &Storage) -> Option<Self> {
+        // An archive handed over open has a name, not a folder to look in.
+        if storage.is_held() {
+            return None;
+        }
+        let primary = storage.primary();
+        let dir = primary.parent().unwrap_or(Path::new(""));
+        let parts: Vec<String> = storage
+            .parts()
+            .iter()
+            .map(|part| file_name(&part.path))
+            .collect();
+        // Only numbered volumes join to a name of their own. Every name of
+        // a RAR set or a split ZIP is one of its volumes.
+        let joined = (parts.len() > 1)
+            .then(|| split_suffix(primary))
+            .flatten()
+            .map(|(base, ..)| file_name(&base));
+
+        // A hash alone on a line names no file, so it is only taken from
+        // the file named after the one it is of.
+        let mut files = Vec::new();
+        for ext in ["sha256", "sha512"] {
+            let name = format!("{}.{ext}", file_name(primary));
+            files.push((dir.join(name), parts.first().cloned()));
+            if let Some(joined) = &joined {
+                files.push((dir.join(format!("{joined}.{ext}")), Some(joined.clone())));
+            }
+        }
+        for bits in ["256", "512"] {
+            for name in ["SHA{}SUMS", "sha{}sums.txt", "SHA{}SUMS.txt", "sha{}sums"] {
+                files.push((dir.join(name.replace("{}", bits)), None));
+            }
+        }
+        Some(Self {
+            parts,
+            joined,
+            files,
+        })
+    }
+}
+
+/// The bytes of `path` if it is a file small enough to be a list of hashes:
+/// not a folder, a pipe that would never end, or something too large. Only
+/// for such a file is a failed read given back.
+fn read_small(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
+    let small_file =
+        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_CHECKSUM_FILE);
+    small_file.then(|| fs::read(path))
+}
+
 /// The lines `sha256sum` and `sha512sum` write: the hash, a space, then a
 /// space (text) or a `*` (binary) and the name. Lines of anything else are
 /// passed over, and so are names in another folder. `bare` is the name a
 /// hash alone on its line is given.
 fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
+    parse_lines(content, bare).0
+}
+
+/// [`parse`], and whether any line was in its format, including the lines
+/// it passes over for naming a file in another folder.
+fn parse_lines(content: &str, bare: Option<&str>) -> (Vec<(String, Checksum)>, bool) {
     let mut sums = Vec::new();
+    let mut formatted = false;
     for line in content.lines() {
         // Notepad and PowerShell start a file with a byte order mark.
         let line = line.trim_start_matches('\u{feff}').trim_end();
@@ -434,6 +503,7 @@ fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
         };
         if rest.is_empty() {
             if let Some(name) = bare {
+                formatted = true;
                 sums.push((name.to_string(), sum));
             }
             continue;
@@ -444,12 +514,16 @@ fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
         // Written by hand, the second character is often left out.
         let name = rest.strip_prefix([' ', '*']).unwrap_or(rest);
         let name = name.strip_prefix("./").unwrap_or(name);
-        if name.is_empty() || name.contains(['/', '\\']) {
+        if name.is_empty() {
+            continue;
+        }
+        formatted = true;
+        if name.contains(['/', '\\']) {
             continue;
         }
         sums.push((name.to_string(), sum));
     }
-    sums
+    (sums, formatted)
 }
 
 #[cfg(test)]

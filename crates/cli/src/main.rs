@@ -28,7 +28,7 @@ use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, Waited, display_name, locate};
-use hatchzip_core::sha256::{ChecksumFile, Sha256Sum};
+use hatchzip_core::sha256::{ChecksumFile, Sha256Sum, Unread};
 use hatchzip_core::writers::Writers;
 use hatchzip_core::{human, shown_path};
 
@@ -3032,8 +3032,26 @@ fn extract(
             } else if opts.no_checksum_file {
                 None
             } else {
-                session::find_checksum_file(&job.storage)
-                    .map(|file| check_checksum_file(&job.storage, &file))
+                let file = session::find_checksum_file(&job.storage);
+                // A file named like a checksum file that can't be read, or
+                // holds nothing readable (Get-FileHash's table, certutil's
+                // spaced hex), would otherwise pass for one that was checked.
+                if file.is_none()
+                    && let Some(unread) = ChecksumFile::unread(&job.storage)
+                {
+                    let name = unread.path().file_name().unwrap_or_default();
+                    let name = name.to_string_lossy();
+                    match &unread {
+                        Unread::NoLine(_) => say!(
+                            "  {DIM}note: {name} was not read: no line in a format HatchZip \
+                             reads{DIM:#}"
+                        ),
+                        Unread::Failed(_, e) => {
+                            say!("  {DIM}note: {name} could not be read: {e}{DIM:#}")
+                        }
+                    }
+                }
+                file.map(|file| check_checksum_file(&job.storage, &file))
             };
             match hashed {
                 Some(Ok((algorithm, what))) => {

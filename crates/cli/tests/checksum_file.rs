@@ -200,6 +200,106 @@ fn a_file_that_does_not_list_the_archive_is_not_used() {
     let done = run(&archive, &out, &[], &[]);
     assert_ok(&done);
     assert!(!stdout(&done).contains("SHA-256"), "{}", stdout(&done));
+    // It was read; it just lists other files.
+    assert!(!stdout(&done).contains("was not read"), "{}", stdout(&done));
+    assert_tree(&out, &files());
+}
+
+/// A file named like a checksum file whose lines HatchZip can't read, such
+/// as PowerShell's `Get-FileHash` table or `certutil -hashfile` with its
+/// spaced hex, is not passed over silently: the run says it was not read,
+/// and goes on as it would without it.
+#[test]
+fn a_checksum_file_in_another_format_is_noted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap()).to_uppercase();
+    let spaced: Vec<&str> = (0..sha.len()).step_by(2).map(|i| &sha[i..i + 2]).collect();
+    let path = archive.display();
+    let formats = [
+        (
+            "game.tar.sha256",
+            format!(
+                "\r\nAlgorithm       Hash{pad}Path\r\n---------       ----{pad}----\r\n\
+                 SHA256          {sha}       {path}\r\n\r\n",
+                pad = " ".repeat(60)
+            ),
+        ),
+        (
+            "SHA256SUMS",
+            format!(
+                "SHA256 hash of {path}:\r\n{}\r\nCertUtil: -hashfile command completed \
+                 successfully.\r\n",
+                spaced.join(" ")
+            ),
+        ),
+    ];
+    for (name, text) in formats {
+        let tmp_out = TempDir::new().unwrap();
+        let sidecar = tmp.path().join(name);
+        fs::write(&sidecar, text).unwrap();
+        let out = tmp_out.path().join("out");
+
+        let done = run(&archive, &out, &["--keep-archive"], &[]);
+        assert_ok(&done);
+        let said = stdout(&done);
+        assert!(
+            said.contains(&format!(
+                "{name} was not read: no line in a format HatchZip reads"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("SHA-256 matches"), "{said}");
+        assert_tree(&out, &files());
+        fs::remove_file(&sidecar).unwrap();
+    }
+}
+
+/// A list in `sha256sum`'s format whose lines all name files in another
+/// folder was read: it just has nothing for this archive, so no note.
+#[test]
+fn a_list_naming_only_another_folder_is_not_noted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap());
+    fs::write(
+        tmp.path().join("SHA256SUMS"),
+        format!("{sha}  dist/game.tar\n"),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    let said = stdout(&done);
+    assert!(!said.contains("SHA256SUMS"), "{said}");
+    assert_tree(&out, &files());
+}
+
+/// A checksum file that is there but can't be opened is named, with the
+/// reason, instead of being passed over.
+#[cfg(unix)]
+#[test]
+fn a_checksum_file_that_cannot_be_opened_is_noted() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sidecar = tmp.path().join("game.tar.sha256");
+    fs::write(&sidecar, hex(&fs::read(&archive).unwrap())).unwrap();
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who can read it anyway, such as root, can't test this.
+    if fs::read(&sidecar).is_ok() {
+        return;
+    }
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    let said = stdout(&done);
+    assert!(
+        said.contains("game.tar.sha256 could not be read: Permission denied"),
+        "{said}"
+    );
     assert_tree(&out, &files());
 }
 
