@@ -186,9 +186,13 @@ const KEEP_COPIES: usize = 3;
 const KEEP_BYTES: u64 = 2 << 30;
 /// Copies of the open archive are kept for reopening the same entry without
 /// extracting it again, but opening many entries in turn would otherwise keep
-/// them all until the archive closes. Beyond eight, or the size cap, the
-/// least recently opened ones join the retained copies above.
-pub(crate) const KEEP_OPEN: usize = 8;
+/// them all until the archive closes. Beyond 32, or the size cap, the least
+/// recently opened ones join the retained copies above, but only once
+/// `OPEN_GRACE` has passed since they went to a viewer: on macOS and Linux
+/// nothing stops a delete under a viewer that still shows the file and may
+/// read it again by its path.
+pub(crate) const KEEP_OPEN: usize = 32;
+const OPEN_GRACE: Duration = Duration::from_secs(15 * 60);
 /// A viewer may not have read the file yet a moment after it was launched,
 /// and only Windows refuses to delete a file under it.
 const GRACE: Duration = Duration::from_secs(60);
@@ -222,6 +226,37 @@ pub(crate) fn over_cap<T>(copies: &[T], len: impl Fn(&T) -> u64, keep: usize) ->
         over += 1;
     }
     over
+}
+
+/// Notes `copy` as the most recently opened for `key` in `open`, least
+/// recently opened first, and returns the copies that leave it: the one it
+/// replaces, and those beyond `KEEP_OPEN` or the size cap that went to a
+/// viewer at least `OPEN_GRACE` before `now`.
+pub(crate) fn keep_open<K: PartialEq>(
+    open: &mut Vec<(K, Opened)>,
+    key: K,
+    copy: Arc<Staged>,
+    now: Instant,
+) -> Vec<Opened> {
+    let mut out = Vec::new();
+    if let Some(index) = open.iter().position(|(open, _)| *open == key) {
+        let (_, previous) = open.remove(index);
+        if !Arc::ptr_eq(&previous.copy, &copy) {
+            out.push(previous);
+        }
+    }
+    open.push((key, Opened { copy, at: now }));
+    let over = over_cap(open, |(_, open)| open.copy.len(), KEEP_OPEN);
+    let mut kept = Vec::with_capacity(open.len());
+    for (index, (key, copy)) in open.drain(..).enumerate() {
+        if index < over && now.saturating_duration_since(copy.at) >= OPEN_GRACE {
+            out.push(copy);
+        } else {
+            kept.push((key, copy));
+        }
+    }
+    *open = kept;
+    out
 }
 
 /// Tries to delete the retained copies, oldest first, beyond what
@@ -458,11 +493,11 @@ mod tests {
     }
 
     #[test]
-    fn the_open_archive_keeps_its_eight_latest_copies_under_the_size_cap() {
+    fn the_open_archive_keeps_its_latest_copies_under_the_size_cap() {
         let len = |copy: &(u32, u64)| copy.1;
-        let small: Vec<_> = (1..=8).map(|n| (n, MIB)).collect();
+        let small: Vec<_> = (1..=32).map(|n| (n, MIB)).collect();
         assert_eq!(over_cap(&small, len, KEEP_OPEN), 0);
-        let more: Vec<_> = (1..=11).map(|n| (n, MIB)).collect();
+        let more: Vec<_> = (1..=35).map(|n| (n, MIB)).collect();
         assert_eq!(over_cap(&more, len, KEEP_OPEN), 3);
         let videos = [(1, 900 * MIB), (2, 900 * MIB), (3, 900 * MIB)];
         assert_eq!(over_cap(&videos, len, KEEP_OPEN), 1);
@@ -488,5 +523,56 @@ mod tests {
         drop(held);
         assert!(opened.try_remove(at + GRACE));
         assert!(!path.exists());
+    }
+
+    /// The keys of `open`, least recently opened first.
+    fn keys(open: &[(u32, Opened)]) -> Vec<u32> {
+        open.iter().map(|(key, _)| *key).collect()
+    }
+
+    #[test]
+    fn reopening_moves_a_copy_to_the_end_and_a_new_copy_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let copy = || Arc::new(stage_entry(&archive, "docs/inner/report.txt").unwrap());
+        let now = Instant::now();
+        let mut open = Vec::new();
+        let first = copy();
+        for (key, copy) in [(1, first.clone()), (2, copy()), (3, copy())] {
+            assert!(keep_open(&mut open, key, copy, now).is_empty());
+        }
+        assert_eq!(keys(&open), [1, 2, 3]);
+        // The same copy opened again is kept, now as the latest.
+        let later = now + Duration::from_secs(5);
+        assert!(keep_open(&mut open, 1, first.clone(), later).is_empty());
+        assert_eq!(keys(&open), [2, 3, 1]);
+        assert!(Arc::ptr_eq(&open[2].1.copy, &first));
+        assert_eq!(open[2].1.at, later);
+        // A new copy of the same entry sends the old one out.
+        let replaced = open[0].1.copy.clone();
+        let out = keep_open(&mut open, 2, copy(), later);
+        assert_eq!(out.len(), 1);
+        assert!(Arc::ptr_eq(&out[0].copy, &replaced));
+        assert_eq!(keys(&open), [3, 1, 2]);
+    }
+
+    #[test]
+    fn copies_over_the_open_cap_leave_only_after_the_grace() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let copy = || Arc::new(stage_entry(&archive, "docs/inner/report.txt").unwrap());
+        let start = Instant::now();
+        let mut open = Vec::new();
+        for key in 0..=KEEP_OPEN as u32 {
+            assert!(keep_open(&mut open, key, copy(), start).is_empty());
+        }
+        assert_eq!(open.len(), KEEP_OPEN + 1, "a young copy stays over the cap");
+        let soon = start + OPEN_GRACE - Duration::from_secs(1);
+        assert!(keep_open(&mut open, 100, copy(), soon).is_empty());
+        let out = keep_open(&mut open, 101, copy(), start + OPEN_GRACE);
+        assert_eq!(out.len(), 3);
+        assert_eq!(open.len(), KEEP_OPEN);
+        assert_eq!(keys(&open)[..2], [3, 4]);
+        assert_eq!(keys(&open)[KEEP_OPEN - 2..], [100, 101]);
     }
 }

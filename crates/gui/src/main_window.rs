@@ -2533,24 +2533,16 @@ impl App {
         });
     }
 
-    /// Notes `copy` as the newest for `plan`, and moves the least recently
-    /// opened copies beyond `KEEP_OPEN` to the retained ones.
+    /// Notes `copy` as the newest for `plan`, and moves the copies that
+    /// leave the cache to the retained ones.
     fn keep_open_copy(&self, plan: open_entry::Plan, copy: Arc<open_entry::Staged>) {
-        {
-            let mut open = self.open_copies.borrow_mut();
-            let mut retained = self.retained_copies.borrow_mut();
-            if let Some(index) = open.iter().position(|(open, _)| *open == plan) {
-                let (_, previous) = open.remove(index);
-                if !Arc::ptr_eq(&previous.copy, &copy) {
-                    retained.push(previous);
-                }
-            }
-            let at = Instant::now();
-            open.push((plan, open_entry::Opened { copy, at }));
-            let over =
-                open_entry::over_cap(&open, |(_, open)| open.copy.len(), open_entry::KEEP_OPEN);
-            retained.extend(open.drain(..over).map(|(_, open)| open));
-        }
+        let out = open_entry::keep_open(
+            &mut self.open_copies.borrow_mut(),
+            plan,
+            copy,
+            Instant::now(),
+        );
+        self.retained_copies.borrow_mut().extend(out);
         self.prune_retained_copies();
     }
 
