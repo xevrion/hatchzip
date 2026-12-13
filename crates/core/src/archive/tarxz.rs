@@ -23,8 +23,11 @@
 //! archive is left whole anyway. The tar parser itself is the one both
 //! compressed tars share, see `targz`.
 
+use std::collections::VecDeque;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
@@ -53,6 +56,18 @@ const BUF: usize = targz::BUF;
 /// and xz's presets top out at 256 MiB, so this only refuses archives
 /// built to exhaust the extractor's memory.
 const MAX_DICT: u32 = 1 << 30;
+
+/// Blocks are decoded ahead on other threads while the walk hands out the
+/// one before them ([`Ahead`]). At most this many decoded bytes wait in
+/// blocks not yet reached, besides the block being handed out.
+const AHEAD_BYTES: u64 = 128 << 20;
+
+/// A block larger than this is decoded on the walk's own thread, as it
+/// comes, rather than held whole in memory.
+const AHEAD_ONE: u64 = 64 << 20;
+
+/// The most blocks decoded at once.
+const AHEAD_THREADS: usize = 8;
 
 /// The next step for a cut-off archive. xz writes what it decodes as it
 /// goes and tar extracts each entry as it arrives, so from an untouched
@@ -419,10 +434,19 @@ impl SolidStream for Solid {
 struct Bytes {
     reader: super::storage::Reader,
     left: u64,
+    /// Set when a block decoded ahead is no longer wanted.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Read for Bytes {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self
+            .stop
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Relaxed))
+        {
+            return Err(io::Error::other("no longer needed"));
+        }
         let cap = self.left.min(buf.len() as u64) as usize;
         if cap == 0 {
             return Ok(0);
@@ -447,7 +471,7 @@ impl Read for Bytes {
 struct Stage(Box<dyn Read>);
 
 impl Stage {
-    fn build(b: &Block, storage: &Arc<Storage>) -> Result<Stage> {
+    fn build(b: &Block, storage: &Arc<Storage>, stop: Option<Arc<AtomicBool>>) -> Result<Stage> {
         let mut r = storage.reader(None);
         // The reader starts at the file; the block owns its own slice of it.
         r.seek(SeekFrom::Start(b.data_off))
@@ -456,6 +480,7 @@ impl Stage {
             Bytes {
                 reader: r,
                 left: b.comp_len,
+                stop,
             },
             b,
         )
@@ -530,6 +555,143 @@ struct XzFeed {
     running: Running,
     /// Every block of the stream has been decoded.
     ended: bool,
+    /// Blocks being decoded ahead, `None` where the walk decodes each one
+    /// itself.
+    ahead: Option<Ahead>,
+    /// The block being handed out, decoded ahead and already checked, and
+    /// how much of it is handed out.
+    ready: Option<(Vec<u8>, usize)>,
+}
+
+/// Blocks after the one being handed out, decoded on their own threads,
+/// in order. A block is only taken from here whole and with its check
+/// verified; one that fails in any way is decoded again on the walk's
+/// thread, exactly as without decoding ahead, so damage is found at the
+/// same byte and reported the same way. Nothing ahead of the walk is ever
+/// freed: punches stop at the header of the block the walk is about to
+/// read.
+struct Ahead {
+    jobs: VecDeque<Job>,
+    /// The next block to start.
+    next: usize,
+    threads: usize,
+    stop: Arc<AtomicBool>,
+}
+
+/// A block being decoded ahead.
+struct Job {
+    block: usize,
+    len: u64,
+    thread: JoinHandle<Option<Vec<u8>>>,
+}
+
+impl Ahead {
+    fn new() -> Self {
+        Self {
+            jobs: VecDeque::new(),
+            next: 0,
+            threads: std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(AHEAD_THREADS),
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Starts blocks from `from` on, while threads and memory allow.
+    fn top_up(&mut self, blocks: &[Block], from: usize, storage: &Arc<Storage>, check: Check) {
+        self.next = self.next.max(from);
+        let mut queued: u64 = self.jobs.iter().map(|j| j.len).sum();
+        while self.jobs.len() < self.threads {
+            let Some(b) = blocks.get(self.next) else {
+                return;
+            };
+            let len = b.uncomp_len;
+            if !b.validated || len == 0 || len > AHEAD_ONE {
+                return;
+            }
+            if queued + len > AHEAD_BYTES && !self.jobs.is_empty() {
+                return;
+            }
+            let (b, storage, stop) = (b.clone(), storage.clone(), self.stop.clone());
+            let spawned = std::thread::Builder::new()
+                .name("xz block".into())
+                .spawn(move || decode_whole(&b, &storage, check, stop));
+            // No thread, no harm: the walk decodes the block itself.
+            let Ok(thread) = spawned else {
+                return;
+            };
+            self.jobs.push_back(Job {
+                block: self.next,
+                len,
+                thread,
+            });
+            queued += len;
+            self.next += 1;
+        }
+    }
+
+    /// Block `block`, decoded and checked, if it was started and came out
+    /// whole. Blocks before it are no longer wanted.
+    fn take(&mut self, block: usize) -> Option<Vec<u8>> {
+        while self.jobs.front().is_some_and(|j| j.block < block) {
+            let _ = self.jobs.pop_front()?.thread.join();
+        }
+        if self.jobs.front()?.block != block {
+            return None;
+        }
+        self.jobs.pop_front()?.thread.join().ok().flatten()
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        // No thread outlives the walk: a run that stops early may delete or
+        // truncate the archive right after.
+        self.stop.store(true, Ordering::Relaxed);
+        for job in self.jobs.drain(..) {
+            let _ = job.thread.join();
+        }
+    }
+}
+
+/// One block decoded whole on a thread of its own, or `None` if it does not
+/// decode to exactly its declared size with its check verified.
+fn decode_whole(
+    b: &Block,
+    storage: &Arc<Storage>,
+    check: Check,
+    stop: Arc<AtomicBool>,
+) -> Option<Vec<u8>> {
+    let mut stage = Stage::build(b, storage, Some(stop)).ok()?;
+    let mut out = vec![0u8; usize::try_from(b.uncomp_len).ok()?];
+    let mut at = 0;
+    while at < out.len() {
+        match stage.read(&mut out[at..]).ok()? {
+            0 => return None,
+            n => at += n,
+        }
+    }
+    match check {
+        Check::None => {}
+        Check::Crc32 | Check::Crc64 | Check::Sha256 => {
+            let mut running = Running::new(check);
+            running.update(&out);
+            if stored_check(storage, b, check).ok()? != running.finish() {
+                return None;
+            }
+        }
+        Check::Other { .. } => return None,
+    }
+    Some(out)
+}
+
+/// The check bytes the container stores after a block.
+fn stored_check(storage: &Arc<Storage>, b: &Block, check: Check) -> io::Result<Vec<u8>> {
+    let mut r = storage.reader(None);
+    r.seek(SeekFrom::Start(b.check_off))?;
+    let mut out = vec![0u8; check.size() as usize];
+    r.read_exact(&mut out)?;
+    Ok(out)
 }
 
 impl XzFeed {
@@ -543,7 +705,26 @@ impl XzFeed {
             left: 0,
             running: Running::None,
             ended: false,
+            ahead: None,
+            ready: None,
         }
+    }
+
+    /// Decodes the blocks after the one being read on other threads. For a
+    /// walk over the whole stream; reading a few bytes off the front would
+    /// only waste the work.
+    fn decoding_ahead(mut self) -> Self {
+        self.ahead = Some(Ahead::new());
+        self
+    }
+
+    /// The current block from [`Ahead`], or `None` to decode it here.
+    fn take_ahead(&mut self) -> Option<Vec<u8>> {
+        let ahead = self.ahead.as_mut()?;
+        ahead.top_up(&self.blocks, self.block, &self.storage, self.check);
+        let got = ahead.take(self.block);
+        ahead.top_up(&self.blocks, self.block + 1, &self.storage, self.check);
+        got
     }
 
     /// The block's uncompressed size is what its header says, so reaching
@@ -557,23 +738,12 @@ impl XzFeed {
             Check::None => {}
             Check::Crc32 | Check::Crc64 | Check::Sha256 => {
                 let b = &self.blocks[self.block];
-                let stored = {
-                    let mut r = self.storage.reader(None);
-                    r.seek(SeekFrom::Start(b.check_off)).with_context(|| {
-                        format!(
-                            "reading the check of the archive's block {}",
-                            self.block + 1
-                        )
-                    })?;
-                    let mut out = vec![0u8; self.check.size() as usize];
-                    r.read_exact(&mut out).with_context(|| {
-                        format!(
-                            "reading the check of the archive's block {}",
-                            self.block + 1
-                        )
-                    })?;
-                    out
-                };
+                let stored = stored_check(&self.storage, b, self.check).with_context(|| {
+                    format!(
+                        "reading the check of the archive's block {}",
+                        self.block + 1
+                    )
+                })?;
                 if stored != computed {
                     let name = match self.check {
                         Check::Crc32 => "CRC-32",
@@ -602,7 +772,7 @@ impl XzFeed {
 
 impl Feed for XzFeed {
     fn fill(&mut self, buf: &mut [u8]) -> Result<usize> {
-        if self.stage.is_none() {
+        if self.stage.is_none() && self.ready.is_none() {
             let Some(b) = self.blocks.get(self.block) else {
                 self.ended = true;
                 return Ok(0);
@@ -612,9 +782,29 @@ impl Feed for XzFeed {
                 "the journal's resume point names a block this archive no longer holds \
                  whole, and will not be modified"
             );
-            self.stage = Some(Stage::build(b, &self.storage)?);
-            self.left = b.uncomp_len;
-            self.running = Running::new(self.check);
+            let len = b.uncomp_len;
+            if let Some(whole) = self.take_ahead() {
+                self.ready = Some((whole, 0));
+                self.left = len;
+            } else {
+                let b = &self.blocks[self.block];
+                self.stage = Some(Stage::build(b, &self.storage, None)?);
+                self.left = b.uncomp_len;
+                self.running = Running::new(self.check);
+            }
+        }
+        if let Some((whole, at)) = &mut self.ready {
+            let n = (whole.len() - *at).min(buf.len());
+            buf[..n].copy_from_slice(&whole[*at..*at + n]);
+            *at += n;
+            self.left -= n as u64;
+            if self.left == 0 {
+                // Checked before it was handed over.
+                self.ready = None;
+                self.block += 1;
+                self.ended = self.block == self.blocks.len();
+            }
+            return Ok(n);
         }
         let want = self.left.min(buf.len() as u64) as usize;
         let n = self
@@ -642,7 +832,7 @@ impl Feed for XzFeed {
     fn restartable(&self) -> bool {
         // A block's end is the only place the stream restarts from, and it
         // was just verified: the next block's header is intact.
-        self.stage.is_none() && !self.ended
+        self.stage.is_none() && self.ready.is_none() && !self.ended
     }
 
     fn point(&self, tar_pos: u64, at: TarAt, written: u64) -> Result<Resume> {
@@ -700,7 +890,8 @@ impl Walker {
                 stream.check,
                 stream.blocks.clone(),
                 0,
-            ),
+            )
+            .decoding_ahead(),
             Some(r) => {
                 let s = r.stream.as_ref().ok_or_else(|| {
                     anyhow!("the journal's resume point does not belong to a compressed tar")
@@ -745,6 +936,7 @@ impl Walker {
                     stream.blocks.clone(),
                     block,
                 )
+                .decoding_ahead()
             }
         };
         Ok(Self {
@@ -980,6 +1172,55 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Everything `feed` hands out, and the error it stops at.
+    fn drain(feed: &mut XzFeed) -> (Vec<u8>, Option<String>) {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 7000];
+        loop {
+            match feed.fill(&mut buf) {
+                Ok(0) => return (out, None),
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) => return (out, Some(format!("{e:#}"))),
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_decoded_ahead_read_the_same_as_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.xz");
+        let mut damaged_runs = 0;
+        for name in ["multi", "uneven", "crc32", "sha256", "bcj", "delta"] {
+            let whole = fixture(name).to_vec();
+            let blocks = parse(name).streams[0].blocks.clone();
+            let mut variants = vec![whole.clone()];
+            // A flipped byte in the middle of each block in turn.
+            for b in &blocks {
+                let mut d = whole.clone();
+                d[(b.data_off + b.comp_len / 2) as usize] ^= 0x55;
+                variants.push(d);
+            }
+            for (i, bytes) in variants.iter().enumerate() {
+                std::fs::write(&path, bytes).unwrap();
+                let storage = Arc::new(Storage::open(&path, false).unwrap());
+                let solid = Solid::new(storage.clone(), None).unwrap();
+                let s = &solid.xz.streams[0];
+                let new = || XzFeed::new(storage.clone(), s.check, s.blocks.clone(), 0);
+                let one = drain(&mut new());
+                let ahead = drain(&mut new().decoding_ahead());
+                assert_eq!(one.1, ahead.1, "{name} variant {i}");
+                assert!(one.0 == ahead.0, "{name} variant {i}: the bytes differ");
+                if i == 0 {
+                    assert_eq!(one.1, None, "{name}");
+                    assert_eq!(one.0, decode(name), "{name}");
+                } else if one.1.is_some() {
+                    damaged_runs += 1;
+                }
+            }
+        }
+        assert!(damaged_runs > 0, "no flipped byte was caught");
     }
 
     #[test]
