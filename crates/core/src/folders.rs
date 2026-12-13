@@ -116,10 +116,43 @@ pub fn load(path: &Path, saved: Saved) -> Result<Vec<Folder>> {
 /// skipped; one reached through a link is refused. A mode or time the system
 /// refuses to set is skipped too, and the folder keeps the one it has:
 /// Android's shared storage refuses both on every folder (`EACCES`), and once
-/// every file is out that must not leave the run unable to end. Returns how
-/// many folders kept theirs that way, for the caller to say.
-pub fn apply(folders: &[Folder], out: &Path) -> Result<usize> {
+/// every file is out that must not leave the run unable to end. Returns the
+/// folders that kept theirs that way, for [`refused_warning`].
+pub fn apply(folders: &[Folder], out: &Path) -> Result<Vec<PathBuf>> {
+    // The test suite stands in for such a file system:
+    // `HATCHZIP_FOLDERS_REFUSED` refuses every mode and time.
+    if crate::engine::test_knob("HATCHZIP_FOLDERS_REFUSED").is_some() {
+        let denied = || Err(io::ErrorKind::PermissionDenied.into());
+        return apply_with(folders, out, |_, _| denied(), |_, _| denied());
+    }
     apply_with(folders, out, platform::apply_mode, File::set_modified)
+}
+
+/// What to say of the folders [`apply`] found the system refused, naming
+/// the first few; `None` when there are none.
+pub fn refused_warning(kept: &[PathBuf], out: &Path) -> Option<String> {
+    const NAMED: usize = 3;
+    let names = kept
+        .iter()
+        .take(NAMED)
+        // The folder itself, as a pack's restore lists it, has no path.
+        .map(|p| match p.as_os_str().is_empty() {
+            true => "'.'".to_string(),
+            false => format!("'{}'", p.display()),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (folders, more) = match kept.len() {
+        0 => return None,
+        1 => ("1 folder".to_string(), String::new()),
+        n if n <= NAMED => (format!("{n} folders"), String::new()),
+        n => (format!("{n} folders"), format!(" and {} more", n - NAMED)),
+    };
+    Some(format!(
+        "this system refused the archive's permissions or modified times for {folders} in {} \
+         ({names}{more}), so they keep the default permissions and times",
+        out.display()
+    ))
 }
 
 fn apply_with(
@@ -127,7 +160,7 @@ fn apply_with(
     out: &Path,
     set_mode: impl Fn(&File, Option<u32>) -> io::Result<()>,
     set_time: impl Fn(&File, SystemTime) -> io::Result<()>,
-) -> Result<usize> {
+) -> Result<Vec<PathBuf>> {
     let failed = |f: &Folder, e: anyhow::Error| {
         anyhow!(
             "every file is extracted, but the permissions and time of folder '{}' could not be \
@@ -144,12 +177,14 @@ fn apply_with(
         unlock_one(f, out).map_err(|e| failed(f, e))?;
     }
     order.reverse();
-    let mut kept = 0;
+    let mut kept = Vec::new();
     for f in order {
         if apply_one(f, out, &set_mode, &set_time).map_err(|e| failed(f, e))? {
-            kept += 1;
+            kept.push(f.path.clone());
         }
     }
+    // Deepest first is the order they were set in, not one to read.
+    kept.sort();
     Ok(kept)
 }
 
@@ -416,7 +451,7 @@ mod tests {
 
         // Mode refused: the times are still set.
         let kept = apply_with(&folders, out, no_mode, File::set_modified).unwrap();
-        assert_eq!(kept, 2);
+        assert_eq!(kept, [PathBuf::from("a"), PathBuf::from("a/b")]);
         assert_eq!(
             modified(&out.join("a")),
             fsutil::from_epoch_secs(1_000_000_000).unwrap()
@@ -425,18 +460,56 @@ mod tests {
             modified(&out.join("a/b")),
             fsutil::from_epoch_secs(1_100_000_000).unwrap()
         );
-        // Time refused, or both: nothing stops.
+        // Time refused: the modes are still set, to one no folder is made
+        // with, so this shows it.
+        let private = folders.clone().map(|f| Folder {
+            mode: Some(0o700),
+            ..f
+        });
         assert_eq!(
-            apply_with(&folders, out, platform::apply_mode, no_time).unwrap(),
+            apply_with(&private, out, platform::apply_mode, no_time)
+                .unwrap()
+                .len(),
             2
         );
-        assert_eq!(apply_with(&folders, out, no_mode, no_time).unwrap(), 2);
+        #[cfg(unix)]
+        for p in ["a", "a/b"] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(out.join(p)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{p}");
+        }
+        // Both refused: nothing stops.
+        assert_eq!(
+            apply_with(&folders, out, no_mode, no_time).unwrap().len(),
+            2
+        );
 
         let broken = |_: &File, _: Option<u32>| Err(io::Error::other("disk gone"));
         assert!(apply_with(&folders, out, broken, File::set_modified).is_err());
         let broken_time = |_: &File, _: SystemTime| Err(io::Error::other("disk gone"));
         assert!(apply_with(&folders, out, platform::apply_mode, broken_time).is_err());
-        assert_eq!(apply(&folders, out).unwrap(), 0);
+        assert!(apply(&folders, out).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_warning_names_the_first_folders_it_refused() {
+        let out = Path::new("/out");
+        assert_eq!(refused_warning(&[], out), None);
+        let one = refused_warning(&[PathBuf::from("a")], out).unwrap();
+        assert!(one.contains("for 1 folder in /out ('a')"), "{one}");
+        let names: Vec<PathBuf> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let five = refused_warning(&names, out).unwrap();
+        assert!(
+            five.contains("5 folders in /out ('a', 'b', 'c' and 2 more)"),
+            "{five}"
+        );
+        assert!(
+            five.ends_with("so they keep the default permissions and times"),
+            "{five}"
+        );
     }
 
     /// A folder whose path passes through a link is refused, and what the
