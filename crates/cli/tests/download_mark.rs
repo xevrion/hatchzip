@@ -42,9 +42,11 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file under `out` carries the mark, and has the same modified time
-/// as in `plain`, the same archive extracted without a mark: writing the
-/// stream must not move the time the archive gave the file.
-fn assert_marked(out: &Path, plain: &Path) {
+/// as in `plain`, the same archive extracted without a mark, begun at
+/// `started`: writing the stream must not move the time the archive gave
+/// the file. An entry with no time of its own (the 7z writer records none)
+/// gets the time it was written, which differs between the two runs.
+fn assert_marked(out: &Path, plain: &Path, started: std::time::SystemTime) {
     let files = files_in(out);
     assert!(!files.is_empty());
     for file in files {
@@ -52,9 +54,13 @@ fn assert_marked(out: &Path, plain: &Path) {
             .unwrap_or_else(|e| panic!("{} has no download mark: {e}", file.display()));
         assert_eq!(got, MARK, "{}", file.display());
         let twin = plain.join(file.strip_prefix(out).unwrap());
+        let given = fs::metadata(&twin).unwrap().modified().unwrap();
+        if given >= started {
+            continue;
+        }
         assert_eq!(
             fs::metadata(&file).unwrap().modified().unwrap(),
-            fs::metadata(&twin).unwrap().modified().unwrap(),
+            given,
             "{} lost its modified time",
             file.display()
         );
@@ -76,6 +82,7 @@ fn check(build: impl Fn(&Path) -> PathBuf, extra: &[&str], env: &[(&str, &str)])
     mark(&archive);
 
     let plain = tmp.path().join("plain");
+    let started = std::time::SystemTime::now();
     assert_ok(&run(&unmarked, &plain, extra, env));
     for f in files_in(&plain) {
         assert!(fs::metadata(stream(&f)).is_err(), "{}", f.display());
@@ -84,7 +91,7 @@ fn check(build: impl Fn(&Path) -> PathBuf, extra: &[&str], env: &[(&str, &str)])
     let out = tmp.path().join("out");
     assert_ok(&run(&archive, &out, extra, env));
     assert_tree(&out, &sample_files());
-    assert_marked(&out, &plain);
+    assert_marked(&out, &plain, started);
     assert!(!archive.exists());
 }
 
