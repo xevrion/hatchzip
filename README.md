@@ -101,11 +101,12 @@ The same 200 MB of game data (21 files), packed by the real tools, extracted on 
 
 | | Result |
 |---|---|
-| ZIP extraction speed, same data | 0.25 to 0.35 s, against 1.48 to 1.50 s for `unzip` 6.00, including an fsync `unzip` skips |
+| Peak disk, nearly full disk | 2.39 to 2.44 GB in use at the most, archive included, to extract 2.31 GB of files from a 1.4 to 1.6 GB archive; `unzip`, `bsdtar`, `7zz` and the stream pipes needed 3.76 to 3.97 GB |
+| Time | Slower than the fastest system tool on every format measured: ZIP 20.7 s against 9.4 s for `bsdtar`, tar.xz 33.0 s against 11.9 s |
 | Crash safety | Killed at both unsafe moments of a batch at many points of each format's run; every resume finished with identical output |
 | Works on | Any filesystem that can shrink a file: ext4, btrfs, XFS, NTFS, APFS, and also exFAT and FAT32 USB drives |
 
-Measured on Fedora 43, Intel Core i7-14700HX, SK Hynix NVMe SSD, warm page cache; the disk-space runs used a 220 MiB tmpfs to stand in for a full laptop disk, the speed runs ext4. Speed comes from decompressing files in parallel, so an archive holding one giant file extracts at the speed of a single core.
+The archive table was measured on Fedora 43, Intel Core i7-14700HX, SK Hynix NVMe SSD, warm page cache, with a 220 MiB tmpfs standing in for a full laptop disk. The peak disk and time rows are medians of 3 cold-cache runs on an Apple M6 with macOS 27.0, from [docs/benchmarks.md](docs/benchmarks.md), which has every format, the conditions and the scripts to reproduce them.
 
 The extra space HatchZip needs beyond the output is about the size of the largest single unit it can free at once: one file for ZIP and tar, one solid block for 7z. On filesystems that can punch holes (ext4, XFS, btrfs, tmpfs, NTFS and APFS), a large file stored or deflated in a ZIP, or in a tar, frees its archive bytes every 256 MiB while it is extracted: a ZIP holding one 600 MiB stored file extracted on a 950 MiB tmpfs with 367 MB free, where it needed 629 MB before. A 7z LZMA2 solid block of 512 MiB of output or more that 7-Zip wrote on 4 or more threads does the same, at the first of its restart points after each 256 MiB of output. `hatchzip check` computes the exact figure for any archive.
 
