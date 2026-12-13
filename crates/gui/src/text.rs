@@ -2,7 +2,7 @@
 //! the UI wiring so it can be tested without a window.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hatchzip_core::engine::damaged_path;
@@ -50,6 +50,90 @@ pub fn set_aside(n: usize, output: &Path) -> String {
         "{files} in {}, since {them} no longer in the archive.",
         hatchzip_core::replace::folder(output).display()
     )
+}
+
+/// What else a restore says after its result, in English: the files it
+/// left as they are, then why replaced files stay aside, if any do.
+pub fn restore_left(r: &crate::task::RestoreResult) -> Vec<String> {
+    let mut said = Vec::new();
+    let list = |paths: &[PathBuf]| files_list(paths, &r.output);
+    match r.changed.len() {
+        0 => {}
+        1 => said.push(format!(
+            "1 file that changed after the run was left as it is: {}.",
+            list(&r.changed)
+        )),
+        n => said.push(format!(
+            "{} files that changed after the run were left as they are: {}.",
+            count(n),
+            list(&r.changed)
+        )),
+    }
+    match r.unchecked.len() {
+        0 => {}
+        1 => said.push(format!(
+            "1 file could not be checked against the archive, so it was left as it is: {}.",
+            list(&r.unchecked)
+        )),
+        n => said.push(format!(
+            "{} files could not be checked against the archive, so they were left as they \
+             are: {}.",
+            count(n),
+            list(&r.unchecked)
+        )),
+    }
+    if r.set_aside > 0 {
+        let left = !r.changed.is_empty() || !r.unchecked.is_empty();
+        said.push(match (r.kept || left, r.kept) {
+            (false, _) => set_aside(r.set_aside, &r.output),
+            (true, kept) => set_aside_left(r.set_aside, &r.output, kept),
+        });
+    }
+    said
+}
+
+/// The first few of `paths`, under `output`, for a sentence that already
+/// says how many there are.
+pub fn files_list(paths: &[PathBuf], output: &Path) -> String {
+    const SHOWN: usize = 5;
+    let mut list: Vec<String> = paths
+        .iter()
+        .take(SHOWN)
+        .map(|p| output.join(p).display().to_string())
+        .collect();
+    if paths.len() > SHOWN {
+        list.push("...".to_string());
+    }
+    list.join(", ")
+}
+
+/// [`set_aside`] where some of those paths hold files restore left as they
+/// are; for a kept archive, only those.
+fn set_aside_left(n: usize, output: &Path, kept: bool) -> String {
+    let aside = hatchzip_core::replace::folder(output);
+    match (n, kept) {
+        (1, true) => format!(
+            "1 replaced file remains in {}, since the file at its path was left as it is.",
+            aside.display()
+        ),
+        (n, true) => format!(
+            "{} replaced files remain in {}, since the files at their paths were left as they \
+             are.",
+            count(n),
+            aside.display()
+        ),
+        (1, false) => format!(
+            "1 replaced file remains in {}, since the file at its path was left as it is or is \
+             no longer in the archive.",
+            aside.display()
+        ),
+        (n, false) => format!(
+            "{} replaced files remain in {}, since the files at their paths were left as they \
+             are or are no longer in the archive.",
+            count(n),
+            aside.display()
+        ),
+    }
 }
 
 /// A time remaining, rounded to the unit that matters.
@@ -349,27 +433,37 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
         view.damaged_confirm = !task.keeps_archive();
         view.damaged_note = messages.invoke_damaged_offer(task.keeps_archive());
     }
-    if let Some((entries, output, kept, aside)) = &task.restore_result {
-        let held = messages.invoke_restore_held(plural_count(*entries), count(*entries).into());
-        let mut message = messages
-            .invoke_restore_result(*kept, held, output.display().to_string().into())
-            .to_string();
-        if *aside > 0 {
-            message = messages
-                .invoke_joined(
-                    message.into(),
-                    messages.invoke_restore_aside(
-                        plural_count(*aside),
-                        count(*aside).into(),
-                        hatchzip_core::replace::folder(output)
-                            .display()
-                            .to_string()
-                            .into(),
-                    ),
-                )
-                .to_string();
+    if let Some(r) = &task.restore_result {
+        let held = messages.invoke_restore_held(plural_count(r.entries), count(r.entries).into());
+        let mut message =
+            messages.invoke_restore_result(r.kept, held, r.output.display().to_string().into());
+        let n = |paths: &[PathBuf]| (plural_count(paths.len()), count(paths.len()).into());
+        if !r.changed.is_empty() {
+            let (k, number) = n(&r.changed);
+            let list = files_list(&r.changed, &r.output).into();
+            let more = messages.invoke_restore_changed(k, number, list);
+            message = messages.invoke_joined(message, more);
         }
-        view.message = message.into();
+        if !r.unchecked.is_empty() {
+            let (k, number) = n(&r.unchecked);
+            let list = files_list(&r.unchecked, &r.output).into();
+            let more = messages.invoke_restore_unchecked(k, number, list);
+            message = messages.invoke_joined(message, more);
+        }
+        if r.set_aside > 0 {
+            let aside = hatchzip_core::replace::folder(&r.output)
+                .display()
+                .to_string()
+                .into();
+            let left = !r.changed.is_empty() || !r.unchecked.is_empty();
+            let (k, number) = (plural_count(r.set_aside), count(r.set_aside).into());
+            let more = match r.kept || left {
+                false => messages.invoke_restore_aside(k, number, aside),
+                true => messages.invoke_restore_aside_left(r.kept, k, number, aside),
+            };
+            message = messages.invoke_joined(message, more);
+        }
+        view.message = message;
     }
     if let Some(entries) = task.tested_entries {
         view.message =

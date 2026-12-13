@@ -510,6 +510,20 @@ pub(crate) fn put_back(out: &Path, over: Option<&dyn Fn(&Path) -> bool>) -> Resu
     Ok(stay)
 }
 
+/// The files in the folder whose paths in `out` are taken, relative to
+/// `out`: those a restore of a kept archive could not compare with the
+/// archive, and so leaves aside.
+pub(crate) fn occupied(out: &Path) -> Result<Vec<PathBuf>> {
+    let aside = folder(out);
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    walk(&aside, &aside, &mut files)?;
+    files.retain(|rel| fs::symlink_metadata(out.join(rel)).is_ok_and(|m| !m.is_dir()));
+    Ok(files)
+}
+
 /// For a restore that leaves what was extracted where it is: puts back each
 /// file the person chose to keep ("Skip" or "Keep both") whose path a file
 /// extracted holds, after moving that file beside it under a free name, as

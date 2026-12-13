@@ -517,24 +517,34 @@ fn discard(
         // The archive was never cut, so every entry, a half streamed one
         // included, is compared from its start.
         let given = password_for(journal, password);
-        let whole = Job::reopen_kept_whole(journal, tail.clone(), given)?;
+        // Should it not open, nothing committed is compared, so no replaced
+        // file goes back over one, and discarding the progress goes on.
+        let mut whole = Job::reopen_kept_whole(journal, tail.clone(), given).ok();
         let named = session::named_uncommitted(&job, &out, true);
-        let replaced = match journal.replace {
-            Some(_) => replaced_at_committed(&out, &whole, &named),
-            None => Vec::new(),
+        let (replaced, occupied) = match (&whole, &journal.replace) {
+            (_, None) => (Vec::new(), Vec::new()),
+            (Some(w), Some(_)) => (replaced_at_committed(&out, w, &named), Vec::new()),
+            (None, Some(_)) => {
+                let mut taken = replace::occupied(&out)?;
+                taken.retain(|rel| !named.contains(rel));
+                (Vec::new(), taken)
+            }
         };
-        let all: Vec<PathBuf> = named.iter().chain(&replaced).cloned().collect();
-        // Asked for, and proven, before anything is removed.
-        let whole = with_password(journal, tail, password, &whole, &all)?.unwrap_or(whole);
-        let left = session::clear_for_restore(&job, &whole, &out, true)?;
+        if let Some(w) = whole.take() {
+            let all: Vec<PathBuf> = named.iter().chain(&replaced).cloned().collect();
+            // Asked for, and proven, before anything is removed.
+            whole = Some(with_password(journal, tail, password, &w, &all)?.unwrap_or(w));
+        }
+        let compare = whole.as_ref().unwrap_or(&job);
+        let left = session::clear_for_restore(&job, compare, &out, true)?;
         restored.format = job.format_name;
         restored.entries = job.item_count();
-        drop(job);
         // Committed files are flushed, so a power cut left nothing short of
         // them: only the entry's very bytes may be written over.
-        let (same, unchecked) = session::same_as_entries(&whole, &out, &replaced, false);
+        let (same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
         restored.changed = left.changed;
         restored.unchecked = left.unchecked;
+        restored.unchecked.extend(occupied);
         for rel in replaced {
             if unchecked.contains(&rel) {
                 restored.unchecked.push(rel);

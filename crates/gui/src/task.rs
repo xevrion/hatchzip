@@ -41,6 +41,20 @@ pub enum Queue {
     },
 }
 
+/// What a restore ended with, kept so the window can say it again in
+/// another language.
+#[derive(Clone, Debug)]
+pub struct RestoreResult {
+    pub entries: usize,
+    pub output: PathBuf,
+    pub kept: bool,
+    pub set_aside: usize,
+    /// Files left as they are, relative to `output`: see
+    /// [`crate::work::Update::Restored`].
+    pub changed: Vec<PathBuf>,
+    pub unchecked: Vec<PathBuf>,
+}
+
 pub struct Task {
     pub view: TaskView,
     pub plan: PlanView,
@@ -53,7 +67,7 @@ pub struct Task {
     pub reading_percent: Option<i32>,
     pub tested_entries: Option<usize>,
     pub rate_estimate: Option<(u64, u64)>,
-    pub restore_result: Option<(usize, PathBuf, bool, usize)>,
+    pub restore_result: Option<RestoreResult>,
     pub resumable_failure: Option<String>,
     /// What the finished run could not do, shown after its result.
     pub warning: Option<String>,
@@ -429,8 +443,17 @@ impl Task {
                 output,
                 kept,
                 set_aside,
+                changed,
+                unchecked,
             } => {
-                self.restore_result = Some((entries, output.clone(), kept, set_aside));
+                let result = RestoreResult {
+                    entries,
+                    output: output.clone(),
+                    kept,
+                    set_aside,
+                    changed,
+                    unchecked,
+                };
                 v.phase = Phase::Done;
                 v.fraction = 0.0;
                 v.amounts = "".into();
@@ -454,10 +477,11 @@ impl Task {
                         output.display()
                     )
                 };
-                if set_aside > 0 {
+                for more in crate::text::restore_left(&result) {
                     message.push(' ');
-                    message.push_str(&crate::text::set_aside(set_aside, &output));
+                    message.push_str(&more);
                 }
+                self.restore_result = Some(result);
                 v.message = message.into();
             }
             Update::Failed(f) => {
@@ -741,6 +765,8 @@ mod tests {
             output: "/games/game".into(),
             kept: false,
             set_aside: 0,
+            changed: Vec::new(),
+            unchecked: Vec::new(),
         });
         assert_eq!(t.view.phase, Phase::Done);
         assert_eq!(t.view.heading, "Restore complete");
@@ -757,6 +783,8 @@ mod tests {
             output: "/games/game".into(),
             kept: true,
             set_aside: 0,
+            changed: Vec::new(),
+            unchecked: Vec::new(),
         });
         assert_eq!(
             t.view.message,
@@ -770,6 +798,8 @@ mod tests {
             output: "/games/game".into(),
             kept: false,
             set_aside: 2,
+            changed: Vec::new(),
+            unchecked: Vec::new(),
         });
         assert!(
             t.view.message.ends_with(&format!(
@@ -778,6 +808,33 @@ mod tests {
                 Path::new("/games/game")
                     .join(".hatchzip-replaced")
                     .display()
+            )),
+            "{}",
+            t.view.message
+        );
+
+        // Files restore left as they are are named, and so is why a
+        // replaced file stays aside.
+        let mut t = Task::restore("game.zip");
+        t.apply(Update::Restored {
+            entries: 12,
+            output: "/games/game".into(),
+            kept: true,
+            set_aside: 1,
+            changed: vec!["a.txt".into()],
+            unchecked: vec!["b.txt".into(), "c.txt".into()],
+        });
+        let at = |rel: &str| Path::new("/games/game").join(rel).display().to_string();
+        assert!(
+            t.view.message.ends_with(&format!(
+                "remain in /games/game. 1 file that changed after the run was left as it is: \
+                 {}. 2 files could not be checked against the archive, so they were left as \
+                 they are: {}, {}. 1 replaced file remains in {}, since the file at its path \
+                 was left as it is.",
+                at("a.txt"),
+                at("b.txt"),
+                at("c.txt"),
+                at(".hatchzip-replaced")
             )),
             "{}",
             t.view.message
@@ -827,6 +884,8 @@ mod tests {
             output: "/games/game".into(),
             kept: false,
             set_aside: 0,
+            changed: Vec::new(),
+            unchecked: Vec::new(),
         });
         assert_eq!(t.space, None, "the run it described is gone");
     }
