@@ -350,7 +350,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             (Some(_), _) | (None, None) => primary,
             (None, Some(j)) => j,
         };
-        walk(
+        let unnamed = walk(
             reader,
             from,
             skip.is_some(),
@@ -361,6 +361,24 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             &mut folders,
             &mut metadata_end,
         )?;
+        let mut from = from;
+        // hdiutil writes Rock Ridge without NM entries, so its plain names
+        // are cut to 8.3 and upper case; Joliet has the real ones then.
+        if unnamed && let Some(j) = &joliet {
+            found.clear();
+            walk(
+                reader,
+                j,
+                false,
+                0,
+                len,
+                &mut budget,
+                Some(&mut found),
+                &mut folders,
+                &mut metadata_end,
+            )?;
+            from = j;
+        }
         names_from = Some(from as *const Volume);
     }
     // The other trees' folders need rewriting on restore too.
@@ -399,7 +417,8 @@ fn walk(
     mut found: Option<&mut Vec<Found>>,
     folders: &mut Vec<(u64, u64)>,
     metadata_end: &mut u64,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut unnamed = false;
     let mut seen = HashSet::new();
     let mut stack = vec![(volume.root.clone(), PathBuf::new(), 0usize)];
     let mut records = 0usize;
@@ -432,6 +451,7 @@ fn walk(
             if rr.relocated {
                 continue;
             }
+            unnamed |= rock_ridge && rr.name.is_none();
             let name = match &rr.name {
                 Some(n) => n.clone(),
                 None if volume.joliet => joliet_name(&r.name),
@@ -500,7 +520,7 @@ fn walk(
             });
         }
     }
-    Ok(())
+    Ok(unnamed)
 }
 
 fn checked(path: &Path) -> Result<PathBuf> {
