@@ -91,6 +91,19 @@ fn new_output_folders_are_flushed_before_the_archive_is_cut() {
         "{stderr}"
     );
     assert_unchanged(&before);
+    assert!(!out.exists());
+
+    let retried = extract(&archive, &out, &fail);
+    assert!(
+        !retried.status.success(),
+        "a retried failed flush must stop the run"
+    );
+    let retried_stderr = String::from_utf8_lossy(&retried.stderr);
+    assert!(
+        retried_stderr.contains("simulated output folder flush failure"),
+        "{retried_stderr}"
+    );
+    assert_unchanged(&before);
 
     let existing = tmp.path().join("existing");
     fs::create_dir(&existing).unwrap();
