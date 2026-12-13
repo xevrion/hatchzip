@@ -271,6 +271,16 @@ pub const MAX_LINK_TARGET: usize = 4095;
 #[cfg(target_os = "linux")]
 pub const SYNC_EACH_FILE: bool = false;
 
+/// How much memory a compressed tar's walk may give to blocks decoded ahead
+/// on other threads: their output, their decoders' dictionaries and the
+/// block being handed out, all counted. A 32-bit build gets half.
+#[cfg(target_os = "linux")]
+pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
+    192 << 20
+} else {
+    96 << 20
+};
+
 /// Linux flushes a batch with one `syncfs`, and Android each file as it is
 /// finished: nothing is left for the commit to flush file by file.
 pub const DEFER_FILE_SYNC: bool = false;

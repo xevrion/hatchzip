@@ -155,6 +155,12 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
 /// disk, so each file is flushed on its own.
 pub const SYNC_EACH_FILE: bool = true;
 
+/// A phone shares its memory with every other app, and the system ends a
+/// background app that takes too much, so blocks decoded ahead get half
+/// of what a desktop gives them: three xz `-6` blocks (24 MiB of output and
+/// an 8 MiB dictionary each), the one being handed out included.
+pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
+
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }

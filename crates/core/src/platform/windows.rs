@@ -999,6 +999,15 @@ pub fn shown_path(path: &Path) -> String {
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
+/// How much memory a compressed tar's walk may give to blocks decoded ahead
+/// on other threads: their output, their decoders' dictionaries and the
+/// block being handed out, all counted. A 32-bit build gets half.
+pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
+    192 << 20
+} else {
+    96 << 20
+};
+
 /// A batch's finished files are flushed together at its commit, on many
 /// threads, instead of one at a time as each is finished. Formats decoded
 /// on one thread (a compressed tar, a solid 7z block, RAR) otherwise wait

@@ -25,8 +25,8 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -35,7 +35,7 @@ use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
 use sha2::{Digest, Sha256};
 
 use super::raw::{self, Body, Raw};
-use super::storage::Storage;
+use super::storage::{Reader, Reads, Storage};
 use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
 use super::xz::{Block, Check, Filter, Xz};
 use super::{
@@ -57,17 +57,14 @@ const BUF: usize = targz::BUF;
 /// built to exhaust the extractor's memory.
 const MAX_DICT: u32 = 1 << 30;
 
-/// Blocks are decoded ahead on other threads while the walk hands out the
-/// one before them ([`Ahead`]). At most this many decoded bytes wait in
-/// blocks not yet reached, besides the block being handed out.
-const AHEAD_BYTES: u64 = 128 << 20;
-
-/// A block larger than this is decoded on the walk's own thread, as it
-/// comes, rather than held whole in memory.
-const AHEAD_ONE: u64 = 64 << 20;
-
-/// The most blocks decoded at once.
+/// The most threads that decode blocks ahead of the walk ([`Ahead`]). How
+/// much memory they may take is `platform::DECODE_AHEAD_BYTES`.
 const AHEAD_THREADS: usize = 8;
+
+/// A block decoded ahead is published, and handed out, this much at a time.
+/// The walk never waits on its worker for more than this much decoding,
+/// the same step the engine's stop requests were checked at before.
+const AHEAD_PIECE: usize = 1 << 20;
 
 /// The next step for a cut-off archive. xz writes what it decodes as it
 /// goes and tar extracts each entry as it arrives, so from an untouched
@@ -509,8 +506,7 @@ impl Read for Bytes {
 struct Stage(Box<dyn Read>);
 
 impl Stage {
-    fn build(b: &Block, storage: &Arc<Storage>, stop: Option<Arc<AtomicBool>>) -> Result<Stage> {
-        let mut r = storage.reader(None);
+    fn build(b: &Block, mut r: Reader, stop: Option<Arc<AtomicBool>>) -> Result<Stage> {
         // The reader starts at the file; the block owns its own slice of it.
         r.seek(SeekFrom::Start(b.data_off))
             .with_context(|| "reading the block's compressed data")?;
@@ -537,12 +533,7 @@ impl Stage {
                              which is not supported"
                         );
                     }
-                    // No block borrows from the blocks before it, so no back
-                    // reference reaches past its own output: the declared
-                    // dictionary is an upper bound, and a block of a few KiB
-                    // does not need (or deserve) a gigabyte of it.
-                    let dict =
-                        dict_size.min(b.uncomp_len.clamp(4 * 1024, u64::from(u32::MAX)) as u32);
+                    let dict = dict_for(dict_size, b);
                     Box::new(Lzma2Reader::new(chain, dict, None))
                 }
                 Filter::Delta { dist } => Box::new(DeltaReader::new(chain, dist as usize)),
@@ -559,6 +550,14 @@ impl Stage {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         Read::read(self.0.as_mut(), buf)
     }
+}
+
+/// The dictionary a block's LZMA2 decoder allocates. No block borrows from
+/// the blocks before it, so no back reference reaches past its own output:
+/// the declared dictionary is an upper bound, and a block of a few KiB does
+/// not need (or deserve) a gigabyte of it.
+fn dict_for(dict_size: u32, b: &Block) -> u32 {
+    dict_size.min(b.uncomp_len.clamp(4 * 1024, u64::from(u32::MAX)) as u32)
 }
 
 fn bcjer(arch: u64, inner: Box<dyn Read>, start: usize) -> Result<BcjReader<Box<dyn Read>>> {
@@ -596,88 +595,185 @@ struct XzFeed {
     /// Blocks being decoded ahead, `None` where the walk decodes each one
     /// itself.
     ahead: Option<Ahead>,
-    /// The block being handed out, decoded ahead and already checked, and
-    /// how much of it is handed out.
-    ready: Option<(Vec<u8>, usize)>,
+    /// The block being handed out from [`Ahead`], and how much of it is
+    /// handed out.
+    taking: Option<(Arc<Slot>, usize)>,
 }
 
-/// Blocks after the one being handed out, decoded on their own threads,
-/// in order. A block is only taken from here whole and with its check
-/// verified; one that fails in any way is decoded again on the walk's
-/// thread, exactly as without decoding ahead, so damage is found at the
-/// same byte and reported the same way. Nothing ahead of the walk is ever
-/// freed: punches stop at the header of the block the walk is about to
-/// read.
+/// Blocks decoded ahead of the walk by a small pool of threads, in order,
+/// within `platform::DECODE_AHEAD_BYTES`: every queued block's output and
+/// its decoder's dictionary count against it, the block being handed out
+/// included, and a block that would not fit by itself is decoded on the
+/// walk's thread as before.
+///
+/// A worker publishes its block [`AHEAD_PIECE`] at a time, and the walk
+/// hands out exactly what the walk's own decoder would have: as much as
+/// each read asks for, up to the block's end, since an LZMA2 read fills
+/// its buffer or fails. It waits only for the bytes the read needs, and
+/// the bytes that end a block only once the block's check has passed.
+/// When a worker fails in any way, the walk's own decoder takes over at
+/// the byte the walk has reached, so damage is found at the same byte and
+/// reported the same way as without decoding ahead. Nothing ahead of the
+/// walk is ever freed: punches stop at the header of the block the walk is
+/// about to read.
 struct Ahead {
-    jobs: VecDeque<Job>,
-    /// The next block to start.
+    /// From the block being handed out on, in order: block index, what it
+    /// counts against the memory budget, and where its worker publishes.
+    queue: VecDeque<(usize, u64, Arc<Slot>)>,
+    /// The next block to queue.
     next: usize,
-    threads: usize,
+    /// Where workers take their blocks from; `None` until the first one.
+    send: Option<mpsc::Sender<Task>>,
+    workers: Vec<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
+    storage: Arc<Storage>,
+    check: Check,
 }
 
-/// A block being decoded ahead.
-struct Job {
-    block: usize,
-    len: u64,
-    thread: JoinHandle<Option<Vec<u8>>>,
+/// A block for a worker.
+struct Task {
+    block: Block,
+    slot: Arc<Slot>,
+}
+
+/// What a worker has decoded of one block so far.
+#[derive(Default)]
+struct Slot {
+    got: Mutex<Got>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Got {
+    data: Vec<u8>,
+    /// `Some(true)` once the whole block is in `data` and its check passed,
+    /// `Some(false)` once the worker has stopped short of that.
+    end: Option<bool>,
+    /// What the worker read of the archive for the block, its check
+    /// included, set with `end`.
+    read: u64,
+}
+
+impl Slot {
+    fn publish(&self, piece: &[u8], end: Option<bool>) {
+        let mut got = self.got.lock().unwrap_or_else(PoisonError::into_inner);
+        got.data.extend_from_slice(piece);
+        got.end = got.end.or(end);
+        self.changed.notify_all();
+    }
+
+    fn finish(&self, whole: bool, read: u64) {
+        let mut got = self.got.lock().unwrap_or_else(PoisonError::into_inner);
+        got.read = read;
+        got.end = got.end.or(Some(whole));
+        self.changed.notify_all();
+    }
+}
+
+/// What a block decoded ahead holds in memory at most: its output and its
+/// decoder's dictionary.
+fn ahead_cost(b: &Block) -> u64 {
+    let dict = b.filters.iter().fold(0, |d, f| match *f {
+        Filter::Lzma2 { dict_size } => d + u64::from(dict_for(dict_size.min(MAX_DICT), b)),
+        _ => d,
+    });
+    b.uncomp_len + dict
 }
 
 impl Ahead {
-    fn new() -> Self {
+    fn new(storage: Arc<Storage>, check: Check) -> Self {
         Self {
-            jobs: VecDeque::new(),
+            queue: VecDeque::new(),
             next: 0,
-            threads: std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(AHEAD_THREADS),
+            send: None,
+            workers: Vec::new(),
             stop: Arc::new(AtomicBool::new(false)),
+            storage,
+            check,
         }
     }
 
-    /// Starts blocks from `from` on, while threads and memory allow.
-    fn top_up(&mut self, blocks: &[Block], from: usize, storage: &Arc<Storage>, check: Check) {
+    /// Queues blocks from `from` on, while memory allows.
+    fn top_up(&mut self, blocks: &[Block], from: usize) {
         self.next = self.next.max(from);
-        let mut queued: u64 = self.jobs.iter().map(|j| j.len).sum();
-        while self.jobs.len() < self.threads {
+        let budget = crate::platform::DECODE_AHEAD_BYTES;
+        let mut held: u64 = self.queue.iter().map(|q| q.1).sum();
+        while self.queue.len() <= AHEAD_THREADS {
             let Some(b) = blocks.get(self.next) else {
                 return;
             };
-            let len = b.uncomp_len;
-            if !b.validated || len == 0 || len > AHEAD_ONE {
+            let cost = ahead_cost(b);
+            if !b.validated || b.uncomp_len == 0 || held + cost > budget {
                 return;
             }
-            if queued + len > AHEAD_BYTES && !self.jobs.is_empty() {
+            if self.send.is_none() && !self.start(cost) {
                 return;
             }
-            let (b, storage, stop) = (b.clone(), storage.clone(), self.stop.clone());
-            let spawned = std::thread::Builder::new()
-                .name("xz block".into())
-                .spawn(move || decode_whole(&b, &storage, check, stop));
-            // No thread, no harm: the walk decodes the block itself.
-            let Ok(thread) = spawned else {
-                return;
+            let slot = Arc::new(Slot::default());
+            let task = Task {
+                block: b.clone(),
+                slot: slot.clone(),
             };
-            self.jobs.push_back(Job {
-                block: self.next,
-                len,
-                thread,
-            });
-            queued += len;
+            if self.send.as_ref().is_none_or(|s| s.send(task).is_err()) {
+                return;
+            }
+            self.queue.push_back((self.next, cost, slot));
+            held += cost;
+            debug_assert!(held <= budget);
             self.next += 1;
         }
     }
 
-    /// Block `block`, decoded and checked, if it was started and came out
-    /// whole. Blocks before it are no longer wanted.
-    fn take(&mut self, block: usize) -> Option<Vec<u8>> {
-        while self.jobs.front().is_some_and(|j| j.block < block) {
-            let _ = self.jobs.pop_front()?.thread.join();
+    /// Starts the pool: as many workers as cores, at most [`AHEAD_THREADS`],
+    /// and no more than blocks of `cost` fit in memory at once.
+    fn start(&mut self, cost: u64) -> bool {
+        let fit = (crate::platform::DECODE_AHEAD_BYTES / cost.max(1)).max(1) as usize;
+        let n = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(AHEAD_THREADS)
+            .min(fit);
+        let (send, take) = mpsc::channel::<Task>();
+        let take = Arc::new(Mutex::new(take));
+        for _ in 0..n {
+            let (take, storage, stop, check) = (
+                take.clone(),
+                self.storage.clone(),
+                self.stop.clone(),
+                self.check,
+            );
+            let spawned = std::thread::Builder::new()
+                .name("xz blocks".into())
+                .spawn(move || work(&take, &storage, &stop, check));
+            match spawned {
+                Ok(h) => self.workers.push(h),
+                // No thread, no harm: the walk decodes the blocks itself.
+                Err(_) => break,
+            }
         }
-        if self.jobs.front()?.block != block {
-            return None;
+        if self.workers.is_empty() {
+            return false;
         }
-        self.jobs.pop_front()?.thread.join().ok().flatten()
+        self.send = Some(send);
+        true
+    }
+
+    /// Where block `block` is being decoded, if it was queued. Blocks
+    /// before it are no longer wanted.
+    fn slot(&mut self, block: usize) -> Option<Arc<Slot>> {
+        while self.queue.front().is_some_and(|q| q.0 < block) {
+            self.queue.pop_front();
+        }
+        self.queue
+            .front()
+            .filter(|q| q.0 == block)
+            .map(|q| q.2.clone())
+    }
+
+    /// The block being handed out is done with.
+    fn done(&mut self, block: usize) {
+        if self.queue.front().is_some_and(|q| q.0 == block) {
+            self.queue.pop_front();
+        }
     }
 }
 
@@ -686,46 +782,88 @@ impl Drop for Ahead {
         // No thread outlives the walk: a run that stops early may delete or
         // truncate the archive right after.
         self.stop.store(true, Ordering::Relaxed);
-        for job in self.jobs.drain(..) {
-            let _ = job.thread.join();
+        self.send = None;
+        for h in self.workers.drain(..) {
+            let _ = h.join();
         }
     }
 }
 
-/// One block decoded whole on a thread of its own, or `None` if it does not
-/// decode to exactly its declared size with its check verified.
-fn decode_whole(
+/// A worker: decodes the blocks it is given until the walk is dropped.
+fn work(
+    take: &Mutex<mpsc::Receiver<Task>>,
+    storage: &Arc<Storage>,
+    stop: &Arc<AtomicBool>,
+    check: Check,
+) {
+    loop {
+        let task = {
+            let take = take.lock().unwrap_or_else(PoisonError::into_inner);
+            take.recv()
+        };
+        let Ok(task) = task else {
+            return;
+        };
+        if stop.load(Ordering::Relaxed) {
+            task.slot.finish(false, 0);
+            continue;
+        }
+        let reads = Arc::new(Reads::default());
+        let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            decode_published(&task.block, storage, &reads, check, stop, &task.slot)
+        }));
+        task.slot
+            .finish(whole.unwrap_or(false), reads.done.load(Ordering::Relaxed));
+    }
+}
+
+/// Decodes one block into `slot`, a piece at a time, through a reader that
+/// counts nowhere. Whether it came out whole with its check passed.
+fn decode_published(
     b: &Block,
     storage: &Arc<Storage>,
+    reads: &Arc<Reads>,
     check: Check,
-    stop: Arc<AtomicBool>,
-) -> Option<Vec<u8>> {
-    let mut stage = Stage::build(b, storage, Some(stop)).ok()?;
-    let mut out = vec![0u8; usize::try_from(b.uncomp_len).ok()?];
-    let mut at = 0;
-    while at < out.len() {
-        match stage.read(&mut out[at..]).ok()? {
-            0 => return None,
-            n => at += n,
+    stop: &Arc<AtomicBool>,
+    slot: &Slot,
+) -> bool {
+    let Ok(mut stage) = Stage::build(b, storage.reader_apart(reads.clone()), Some(stop.clone()))
+    else {
+        return false;
+    };
+    let mut running = Running::new(check);
+    let mut piece = vec![0u8; AHEAD_PIECE];
+    let mut left = b.uncomp_len;
+    // Its exact size up front: grown a piece at a time, a block would
+    // briefly take twice its size at every doubling.
+    slot.got
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .data
+        .reserve_exact(left as usize);
+    while left > 0 {
+        let want = left.min(AHEAD_PIECE as u64) as usize;
+        match stage.read(&mut piece[..want]) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => {
+                running.update(&piece[..n]);
+                slot.publish(&piece[..n], None);
+                left -= n as u64;
+            }
         }
     }
     match check {
-        Check::None => {}
+        Check::None => true,
         Check::Crc32 | Check::Crc64 | Check::Sha256 => {
-            let mut running = Running::new(check);
-            running.update(&out);
-            if stored_check(storage, b, check).ok()? != running.finish() {
-                return None;
-            }
+            stored_check(storage.reader_apart(reads.clone()), b, check)
+                .is_ok_and(|s| s == running.finish())
         }
-        Check::Other { .. } => return None,
+        Check::Other { .. } => false,
     }
-    Some(out)
 }
 
 /// The check bytes the container stores after a block.
-fn stored_check(storage: &Arc<Storage>, b: &Block, check: Check) -> io::Result<Vec<u8>> {
-    let mut r = storage.reader(None);
+fn stored_check(mut r: Reader, b: &Block, check: Check) -> io::Result<Vec<u8>> {
     r.seek(SeekFrom::Start(b.check_off))?;
     let mut out = vec![0u8; check.size() as usize];
     r.read_exact(&mut out)?;
@@ -744,25 +882,99 @@ impl XzFeed {
             running: Running::None,
             ended: false,
             ahead: None,
-            ready: None,
+            taking: None,
         }
     }
 
-    /// Decodes the blocks after the one being read on other threads. For a
-    /// walk over the whole stream; reading a few bytes off the front would
-    /// only waste the work.
+    /// Decodes blocks on other threads ahead of the walk. For a walk over
+    /// the whole stream; reading a few bytes off the front would only waste
+    /// the work.
     fn decoding_ahead(mut self) -> Self {
-        self.ahead = Some(Ahead::new());
+        self.ahead = Some(Ahead::new(self.storage.clone(), self.check));
         self
     }
 
-    /// The current block from [`Ahead`], or `None` to decode it here.
-    fn take_ahead(&mut self) -> Option<Vec<u8>> {
-        let ahead = self.ahead.as_mut()?;
-        ahead.top_up(&self.blocks, self.block, &self.storage, self.check);
-        let got = ahead.take(self.block);
-        ahead.top_up(&self.blocks, self.block + 1, &self.storage, self.check);
-        got
+    /// Hands out the next bytes of a block decoded ahead: exactly what the
+    /// walk's own decoder would. `None` once the worker has failed short of
+    /// those bytes, for the walk's decoder to take over at `at`.
+    fn take(&mut self, buf: &mut [u8]) -> Option<usize> {
+        let (slot, at) = self.taking.as_mut()?;
+        let len = self.blocks[self.block].uncomp_len as usize;
+        let n = (len - *at).min(buf.len());
+        let ends = *at + n == len;
+        let mut got = slot.got.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let have = got.data.len() >= *at + n;
+            match got.end {
+                // The bytes that end the block go out with its check passed.
+                Some(true) => break,
+                Some(false) if !have || ends => return None,
+                _ if have && !ends => break,
+                _ => {}
+            }
+            got = slot
+                .changed
+                .wait(got)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        buf[..n].copy_from_slice(&got.data[*at..*at + n]);
+        let read = got.read;
+        drop(got);
+        // The progress counts the block's compressed bytes as its output
+        // goes out, and with its last byte what its worker read in all.
+        let b = &self.blocks[self.block];
+        let packed = |out: usize| b.comp_len * out as u64 / len as u64;
+        let counted = if ends {
+            read.saturating_sub(packed(*at))
+        } else {
+            packed(*at + n) - packed(*at)
+        };
+        self.storage
+            .reads()
+            .done
+            .fetch_add(counted, Ordering::Relaxed);
+        *at += n;
+        self.left -= n as u64;
+        Some(n)
+    }
+
+    /// The worker of the block being handed out failed: the walk's own
+    /// decoder decodes it again up to where the walk is, takes back what
+    /// was counted of it, and goes on from there.
+    fn take_over(&mut self) -> Result<()> {
+        let (_, at) = self.taking.take().expect("a block decoded ahead");
+        let b = &self.blocks[self.block];
+        let len = b.uncomp_len as usize;
+        let counted = b.comp_len * at as u64 / len as u64;
+        let _ = self
+            .storage
+            .reads()
+            .done
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
+                Some(d.saturating_sub(counted))
+            });
+        let mut stage = Stage::build(b, self.storage.reader(None), None)?;
+        self.running = Running::new(self.check);
+        let mut skip = vec![0u8; AHEAD_PIECE.min(at.max(1))];
+        let mut done = 0;
+        while done < at {
+            let want = (at - done).min(skip.len());
+            let n = stage
+                .read(&mut skip[..want])
+                .with_context(|| format!("decoding the archive's block {}", self.block + 1))?;
+            if n == 0 {
+                bail!(
+                    "the archive's block {} decodes {} bytes short of what its container says; \
+                     it is damaged",
+                    self.block + 1,
+                    len - done
+                );
+            }
+            self.running.update(&skip[..n]);
+            done += n;
+        }
+        self.stage = Some(stage);
+        Ok(())
     }
 
     /// The block's uncompressed size is what its header says, so reaching
@@ -776,12 +988,13 @@ impl XzFeed {
             Check::None => {}
             Check::Crc32 | Check::Crc64 | Check::Sha256 => {
                 let b = &self.blocks[self.block];
-                let stored = stored_check(&self.storage, b, self.check).with_context(|| {
-                    format!(
-                        "reading the check of the archive's block {}",
-                        self.block + 1
-                    )
-                })?;
+                let stored =
+                    stored_check(self.storage.reader(None), b, self.check).with_context(|| {
+                        format!(
+                            "reading the check of the archive's block {}",
+                            self.block + 1
+                        )
+                    })?;
                 if stored != computed {
                     let name = match self.check {
                         Check::Crc32 => "CRC-32",
@@ -810,7 +1023,7 @@ impl XzFeed {
 
 impl Feed for XzFeed {
     fn fill(&mut self, buf: &mut [u8]) -> Result<usize> {
-        if self.stage.is_none() && self.ready.is_none() {
+        if self.stage.is_none() && self.taking.is_none() {
             let Some(b) = self.blocks.get(self.block) else {
                 self.ended = true;
                 return Ok(0);
@@ -820,29 +1033,44 @@ impl Feed for XzFeed {
                 "the journal's resume point names a block this archive no longer holds \
                  whole, and will not be modified"
             );
-            let len = b.uncomp_len;
-            if let Some(whole) = self.take_ahead() {
-                self.ready = Some((whole, 0));
-                self.left = len;
-            } else {
-                let b = &self.blocks[self.block];
-                self.stage = Some(Stage::build(b, &self.storage, None)?);
-                self.left = b.uncomp_len;
-                self.running = Running::new(self.check);
+            self.left = b.uncomp_len;
+            let slot = self.ahead.as_mut().and_then(|a| {
+                a.top_up(&self.blocks, self.block);
+                a.slot(self.block)
+            });
+            match slot {
+                Some(slot) => self.taking = Some((slot, 0)),
+                None => {
+                    let b = &self.blocks[self.block];
+                    self.stage = Some(Stage::build(b, self.storage.reader(None), None)?);
+                    self.running = Running::new(self.check);
+                }
             }
         }
-        if let Some((whole, at)) = &mut self.ready {
-            let n = (whole.len() - *at).min(buf.len());
-            buf[..n].copy_from_slice(&whole[*at..*at + n]);
-            *at += n;
-            self.left -= n as u64;
-            if self.left == 0 {
-                // Checked before it was handed over.
-                self.ready = None;
-                self.block += 1;
-                self.ended = self.block == self.blocks.len();
+        if self.taking.is_some() {
+            match self.take(buf) {
+                Some(n) => {
+                    if self.left == 0 {
+                        // Its check passed before its last bytes went out.
+                        self.taking = None;
+                        if let Some(a) = self.ahead.as_mut() {
+                            a.done(self.block);
+                        }
+                        self.block += 1;
+                        self.ended = self.block == self.blocks.len();
+                        if let Some(a) = self.ahead.as_mut() {
+                            a.top_up(&self.blocks, self.block);
+                        }
+                    }
+                    return Ok(n);
+                }
+                None => {
+                    if let Some(a) = self.ahead.as_mut() {
+                        a.done(self.block);
+                    }
+                    self.take_over()?;
+                }
             }
-            return Ok(n);
         }
         let want = self.left.min(buf.len() as u64) as usize;
         let n = self
@@ -870,7 +1098,7 @@ impl Feed for XzFeed {
     fn restartable(&self) -> bool {
         // A block's end is the only place the stream restarts from, and it
         // was just verified: the next block's header is intact.
-        self.stage.is_none() && self.ready.is_none() && !self.ended
+        self.stage.is_none() && self.taking.is_none() && !self.ended
     }
 
     fn point(&self, tar_pos: u64, at: TarAt, written: u64) -> Result<Resume> {
@@ -1213,16 +1441,24 @@ mod tests {
     }
 
     /// Everything `feed` hands out, and the error it stops at.
-    fn drain(feed: &mut XzFeed) -> (Vec<u8>, Option<String>) {
+    /// Everything `feed` hands out, the size of each fill, and the error it
+    /// stops at. Fills ask for varying sizes, as the tar parser's do.
+    fn drain(feed: &mut XzFeed) -> (Vec<u8>, Vec<usize>, Option<String>) {
         let mut out = Vec::new();
-        let mut buf = vec![0u8; 7000];
-        loop {
-            match feed.fill(&mut buf) {
-                Ok(0) => return (out, None),
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-                Err(e) => return (out, Some(format!("{e:#}"))),
+        let mut sizes = Vec::new();
+        let mut buf = vec![0u8; 3 << 20];
+        let asks = [7000, 512, 1 << 20, 3 << 20, 1, 65536];
+        for ask in asks.iter().cycle() {
+            match feed.fill(&mut buf[..*ask]) {
+                Ok(0) => return (out, sizes, None),
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    sizes.push(n);
+                }
+                Err(e) => return (out, sizes, Some(format!("{e:#}"))),
             }
         }
+        unreachable!()
     }
 
     #[test]
@@ -1246,14 +1482,32 @@ mod tests {
                 let solid = Solid::new(storage.clone(), None).unwrap();
                 let s = &solid.xz.streams[0];
                 let new = || XzFeed::new(storage.clone(), s.check, s.blocks.clone(), 0);
+                let reads = storage.reads();
+                let counted = |r: &super::super::storage::Reads| {
+                    (
+                        r.done.load(Ordering::Relaxed),
+                        r.gaps.load(Ordering::Relaxed),
+                    )
+                };
+                let start = counted(&reads);
+                storage.expect_reads(0);
                 let one = drain(&mut new());
+                let one_counted = counted(&reads);
+                storage.expect_reads(0);
                 let ahead = drain(&mut new().decoding_ahead());
-                assert_eq!(one.1, ahead.1, "{name} variant {i}");
+                let ahead_counted = counted(&reads);
+                let one_counted = (one_counted.0, one_counted.1 - start.1);
+                let ahead_counted = (ahead_counted.0, ahead_counted.1 - start.1 - one_counted.1);
+                assert_eq!(one.2, ahead.2, "{name} variant {i}");
                 assert!(one.0 == ahead.0, "{name} variant {i}: the bytes differ");
+                assert_eq!(one.1, ahead.1, "{name} variant {i}: the fills differ");
                 if i == 0 {
-                    assert_eq!(one.1, None, "{name}");
+                    assert_eq!(one.2, None, "{name}");
                     assert_eq!(one.0, decode(name), "{name}");
-                } else if one.1.is_some() {
+                    // Only what the walk takes is counted, once.
+                    assert_eq!(one_counted.0, ahead_counted.0, "{name}: progress");
+                    assert_eq!(ahead_counted.1, one_counted.1, "{name}: gaps");
+                } else if one.2.is_some() {
                     damaged_runs += 1;
                 }
             }
