@@ -62,6 +62,7 @@
     <string name="progress_title">Extracting</string>
     <!-- Percent, bytes out, bytes in all. -->
     <string name="progress_bytes">%1$s, %2$s of %3$s</string>
+    <string name="progress_amount">%1$s of %2$s</string>
     <!-- Files out, files in all; the form follows the second. -->
     <plurals name="progress_files">
         <item quantity="one">%1$d of %2$d file</item>
@@ -105,4 +106,29 @@
     <string name="split_folder_text">Choose the folder that holds every part of it. HatchZip opens them all through that folder, extracts them in place and deletes each part once it is emptied. The folder access is given back when the extraction ends.</string>
     <string name="split_folder_choose">Choose folder</string>
     <string name="split_folder_cancel">Cancel</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Extract without the extra space</string>
+    <string name="home_hero_description">Files move from the archive into a folder while the archive shrinks, so the storage used stays about the same.</string>
+    <string name="home_how">How it works</string>
+    <string name="home_step_pick">Pick a zip, 7z or tar archive.</string>
+    <string name="home_step_check">See how much space it needs before anything changes.</string>
+    <string name="home_step_extract">Files come out one by one while the archive shrinks, until nothing is left of it.</string>
+    <string name="check_compare_hatchzip">HatchZip needs</string>
+    <string name="check_compare_other">Another app would need</string>
+    <string name="check_free_up">Free up space</string>
+    <string name="details">Details</string>
+    <string name="progress_paused_title">Paused</string>
+    <string name="label_archive">Archive left</string>
+    <string name="label_files">Files out</string>
+    <string name="progress_got_back">Space you got back</string>
+    <string name="action_open_folder">Open folder</string>
+    <string name="check_archive_removed">The archive is removed as it empties, so its space comes back.</string>
+    <string name="check_archive_kept">The archive is kept as it is.</string>
+    <string name="progress_archive_removed">The archive was removed.</string>
+    <string name="progress_archive_kept">The archive was kept.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
 </resources>

@@ -80,6 +80,8 @@ data class StartedRun(
     val grantUri: String = uri,
     /** The grant on the output folder the person chose, held until the run ends; null for Download/HatchZip. */
     val outputTreeUri: String? = null,
+    /** The archive's size when the run began, for the screen that shows it shrinking; 0 when unknown. */
+    val archiveBytes: Long = 0,
 ) {
     /** Every persisted grant the run holds. */
     val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
@@ -346,7 +348,7 @@ class CheckViewModel(
         }
         return when (r) {
             is EngineResult.Ok ->
-                StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir, picked.grantUri, outputTree)
+                StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir, picked.grantUri, outputTree, ready.archive.sizeBytes)
             is EngineResult.Err -> {
                 _state.value = askAgain(ready.archive, r.error) ?: CheckState.Failed(ready.archive.displayName, r.error)
                 null

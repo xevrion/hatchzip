@@ -43,6 +43,7 @@
     <string name="check_password_wrong">पासवर्ड गलत है।</string>
     <string name="progress_title">एक्सट्रैक्ट हो रहा है</string>
     <string name="progress_bytes">%1$s, %3$s में से %2$s</string>
+    <string name="progress_amount">%2$s में से %1$s</string>
     <plurals name="progress_files">
         <item quantity="one">%2$d में से %1$d फ़ाइल</item>
         <item quantity="other">%2$d में से %1$d फ़ाइलें</item>
@@ -77,4 +78,29 @@
     <string name="split_folder_text">वह फ़ोल्डर चुनें जिसमें इसके सभी वॉल्यूम हों। HatchZip उसी फ़ोल्डर से सभी वॉल्यूम खोलता है, उन्हें उसी जगह एक्सट्रैक्ट करता है और हर वॉल्यूम खाली होते ही उसे हटा देता है। एक्सट्रैक्शन खत्म होने पर फ़ोल्डर की अनुमति लौटा दी जाती है।</string>
     <string name="split_folder_choose">फ़ोल्डर चुनें</string>
     <string name="split_folder_cancel">रद्द करें</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">बिना अतिरिक्त जगह के एक्सट्रैक्ट करें</string>
+    <string name="home_hero_description">फ़ाइलें आर्काइव से एक फ़ोल्डर में जाती हैं और आर्काइव छोटा होता जाता है, इसलिए इस्तेमाल हुई जगह लगभग उतनी ही रहती है।</string>
+    <string name="home_how">यह कैसे काम करता है</string>
+    <string name="home_step_pick">zip, 7z या tar आर्काइव चुनें।</string>
+    <string name="home_step_check">कुछ भी बदलने से पहले देखें कि कितनी जगह चाहिए।</string>
+    <string name="home_step_extract">फ़ाइलें एक-एक करके निकलती हैं और आर्काइव छोटा होता जाता है, जब तक उसमें कुछ नहीं बचता।</string>
+    <string name="check_compare_hatchzip">HatchZip को चाहिए</string>
+    <string name="check_compare_other">किसी दूसरे ऐप को चाहिए होती</string>
+    <string name="check_free_up">जगह खाली करें</string>
+    <string name="details">विवरण</string>
+    <string name="progress_paused_title">रुका हुआ</string>
+    <string name="label_archive">बचा हुआ आर्काइव</string>
+    <string name="label_files">निकली फ़ाइलें</string>
+    <string name="progress_got_back">वापस मिली जगह</string>
+    <string name="action_open_folder">फ़ोल्डर खोलें</string>
+    <string name="check_archive_removed">आर्काइव खाली होते-होते हटता जाता है, इसलिए उसकी जगह वापस मिलती है।</string>
+    <string name="check_archive_kept">आर्काइव जैसा है वैसा ही रखा जाता है।</string>
+    <string name="progress_archive_removed">आर्काइव हटा दिया गया।</string>
+    <string name="progress_archive_kept">आर्काइव रखा गया।</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d फ़ाइल</item>
+        <item quantity="other">%d फ़ाइलें</item>
+    </plurals>
 </resources>

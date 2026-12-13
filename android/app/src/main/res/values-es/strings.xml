@@ -44,6 +44,7 @@
     <string name="check_password_wrong">Contraseña incorrecta.</string>
     <string name="progress_title">Extrayendo</string>
     <string name="progress_bytes">%1$s, %2$s de %3$s</string>
+    <string name="progress_amount">%1$s de %2$s</string>
     <plurals name="progress_files">
         <item quantity="one">%1$d de %2$d fichero</item>
         <item quantity="many">%1$d de %2$d ficheros</item>
@@ -79,4 +80,30 @@
     <string name="split_folder_text">Elige la carpeta que contiene todos sus volúmenes. HatchZip los abre todos a través de esa carpeta, los extrae en su sitio y borra cada volumen en cuanto queda vacío. El acceso a la carpeta se devuelve cuando termina la extracción.</string>
     <string name="split_folder_choose">Elegir carpeta</string>
     <string name="split_folder_cancel">Cancelar</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Extrae sin espacio de más</string>
+    <string name="home_hero_description">Los ficheros pasan del archivo a una carpeta mientras el archivo se reduce, así que el espacio ocupado se mantiene casi igual.</string>
+    <string name="home_how">Cómo funciona</string>
+    <string name="home_step_pick">Elige un archivo zip, 7z o tar.</string>
+    <string name="home_step_check">Mira cuánto espacio necesita antes de que cambie nada.</string>
+    <string name="home_step_extract">Los ficheros salen uno a uno mientras el archivo se reduce, hasta que no queda nada de él.</string>
+    <string name="check_compare_hatchzip">HatchZip necesita</string>
+    <string name="check_compare_other">Otra aplicación necesitaría</string>
+    <string name="check_free_up">Liberar espacio</string>
+    <string name="details">Detalles</string>
+    <string name="progress_paused_title">En pausa</string>
+    <string name="label_archive">Queda del archivo</string>
+    <string name="label_files">Ficheros extraídos</string>
+    <string name="progress_got_back">Espacio recuperado</string>
+    <string name="action_open_folder">Abrir carpeta</string>
+    <string name="check_archive_removed">El archivo se elimina a medida que se vacía, así que su espacio se recupera.</string>
+    <string name="check_archive_kept">El archivo se conserva tal cual.</string>
+    <string name="progress_archive_removed">Se eliminó el archivo.</string>
+    <string name="progress_archive_kept">Se conservó el archivo.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d fichero</item>
+        <item quantity="many">%d ficheros</item>
+        <item quantity="other">%d ficheros</item>
+    </plurals>
 </resources>

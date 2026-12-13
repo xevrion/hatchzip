@@ -137,4 +137,6 @@ val JAVA_LIBRARIES = listOf(
     "org.jetbrains.kotlin",
     "org.jetbrains.kotlinx",
     "org.jspecify",
-).map { Notice(it, "Apache-2.0") }
+).map { Notice(it, "Apache-2.0") } +
+    // The icons, copied as vector drawables from google/material-design-icons.
+    Notice("Material Symbols", "Apache-2.0")

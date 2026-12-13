@@ -43,6 +43,7 @@
     <string name="check_password_wrong">Yanlış şifre.</string>
     <string name="progress_title">Çıkarılıyor</string>
     <string name="progress_bytes">%1$s, %3$s içinden %2$s</string>
+    <string name="progress_amount">%2$s içinden %1$s</string>
     <plurals name="progress_files">
         <item quantity="one">%1$d / %2$d dosya</item>
         <item quantity="other">%1$d / %2$d dosya</item>
@@ -77,4 +78,29 @@
     <string name="split_folder_text">Tüm parçalarının bulunduğu klasörü seçin. HatchZip hepsini bu klasör üzerinden açar, yerinde çıkarır ve her parçayı boşaldığı anda siler. Klasör erişimi çıkarma bittiğinde geri verilir.</string>
     <string name="split_folder_choose">Klasör seç</string>
     <string name="split_folder_cancel">İptal</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Fazladan alan olmadan çıkarın</string>
+    <string name="home_hero_description">Dosyalar arşivden bir klasöre geçerken arşiv küçülür, bu yüzden kullanılan alan neredeyse aynı kalır.</string>
+    <string name="home_how">Nasıl çalışır</string>
+    <string name="home_step_pick">Bir zip, 7z veya tar arşivi seçin.</string>
+    <string name="home_step_check">Hiçbir şey değişmeden önce ne kadar alan gerektiğini görün.</string>
+    <string name="home_step_extract">Dosyalar tek tek çıkarken arşiv küçülür, sonunda ondan hiçbir şey kalmaz.</string>
+    <string name="check_compare_hatchzip">HatchZip\'in ihtiyacı</string>
+    <string name="check_compare_other">Başka bir uygulamanın ihtiyacı</string>
+    <string name="check_free_up">Alan boşalt</string>
+    <string name="details">Ayrıntılar</string>
+    <string name="progress_paused_title">Duraklatıldı</string>
+    <string name="label_archive">Arşivden kalan</string>
+    <string name="label_files">Çıkan dosyalar</string>
+    <string name="progress_got_back">Geri kazanılan alan</string>
+    <string name="action_open_folder">Klasörü aç</string>
+    <string name="check_archive_removed">Arşiv boşaldıkça kaldırılır, böylece alanı geri gelir.</string>
+    <string name="check_archive_kept">Arşiv olduğu gibi tutulur.</string>
+    <string name="progress_archive_removed">Arşiv kaldırıldı.</string>
+    <string name="progress_archive_kept">Arşiv tutuldu.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d dosya</item>
+        <item quantity="other">%d dosya</item>
+    </plurals>
 </resources>
