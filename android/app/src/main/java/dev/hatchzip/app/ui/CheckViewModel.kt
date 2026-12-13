@@ -116,7 +116,8 @@ class CheckViewModel(
     /** The output folder the person chose on this screen, whose grant this screen holds until a run takes it. */
     private var chosen: ChosenFolder? = null
 
-    private enum class Phase { Opening, Open, Starting, Started, Handed }
+    /** [Released]: handed over, and this screen's holds given back, since the run holds the grants itself. */
+    private enum class Phase { Opening, Open, Starting, Started, Handed, Released }
 
     init {
         // ATOMIC and NonCancellable: the engine owns the descriptor from the
@@ -311,6 +312,16 @@ class CheckViewModel(
                 phase = Phase.Handed
             }
             onStarted(started)
+            // The run holds its grants now (RunController.adopt). This
+            // screen's holds go at once, not when it is cleared after its
+            // exit animation: a short run can finish first, and its
+            // release would then find the grant still held and keep it.
+            synchronized(lock) {
+                if (cleared || phase != Phase.Handed) return@launch
+                picked.grantUris.forEach(GrantsInUse::letGo)
+                chosen?.let { GrantsInUse.letGo(it.treeUri) }
+                phase = Phase.Released
+            }
         }
     }
 
@@ -366,7 +377,7 @@ class CheckViewModel(
             cleared = true
             // The holds the Start screen took for this pick; a run started
             // from it holds the grants itself (RunController.adopt).
-            picked.grantUris.forEach(GrantsInUse::letGo)
+            if (phase != Phase.Released) picked.grantUris.forEach(GrantsInUse::letGo)
             when (phase) {
                 // The engine call in flight sees cleared and cleans up.
                 Phase.Opening, Phase.Starting -> Unit
@@ -379,6 +390,7 @@ class CheckViewModel(
                     chosen?.let { GrantsInUse.letGo(it.treeUri) }
                 }
                 Phase.Handed -> chosen?.let { GrantsInUse.letGo(it.treeUri) }
+                Phase.Released -> Unit
             }
         }
     }
