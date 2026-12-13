@@ -181,6 +181,18 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         None if !no_data.is_empty() => groups.push((metadata_end.min(len), no_data)),
         None => {}
     }
+    // A resumed run's image passed this when it started; by now the blocks
+    // of links already made may be cut and read as zeros.
+    if resuming.is_none()
+        && let Some(f) = found
+            .iter()
+            .find(|f| f.kind == Kind::Symlink && f.target.as_ref().is_none_or(|t| t.is_empty()))
+    {
+        bail!(
+            "'{}' is a link whose target HatchZip can't read. Nothing was modified",
+            f.path.display()
+        );
+    }
     let mut units = Vec::new();
     let mut kept = Vec::new();
     for (start, members) in groups {

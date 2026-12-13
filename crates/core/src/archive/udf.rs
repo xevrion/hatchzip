@@ -340,13 +340,28 @@ fn dstring(raw: &[u8]) -> String {
     }
 }
 
-/// A symbolic link's path components, joined with `/`.
+/// A symbolic link's target: its path components joined with `/`, or the
+/// data as text when it is no components, as hdiutil writes it. Empty when
+/// it is neither; the link is refused then.
 fn link_target(raw: &[u8]) -> Vec<u8> {
+    if let Some(target) = components(raw) {
+        return target;
+    }
+    let text = std::str::from_utf8(raw).unwrap_or_default();
+    if text.contains('\0') {
+        return Vec::new();
+    }
+    text.as_bytes().to_vec()
+}
+
+/// ECMA-167 path components, or `None` when the data is not a whole run of
+/// valid ones naming something.
+fn components(raw: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut at = 0;
-    while at + 4 <= raw.len() {
-        let (kind, n) = (raw[at], raw[at + 1] as usize);
-        let id = raw.get(at + 4..at + 4 + n).unwrap_or_default();
+    while at < raw.len() {
+        let (kind, n) = (*raw.get(at)?, *raw.get(at + 1)? as usize);
+        let id = raw.get(at + 4..at + 4 + n)?;
         let part = match kind {
             1 | 2 => {
                 out.clear();
@@ -356,8 +371,8 @@ fn link_target(raw: &[u8]) -> Vec<u8> {
             }
             3 => b"..".to_vec(),
             4 => b".".to_vec(),
-            5 => dstring(id).into_bytes(),
-            _ => Vec::new(),
+            5 if !id.is_empty() => dstring(id).into_bytes(),
+            _ => return None,
         };
         if !out.is_empty() && out.last() != Some(&b'/') {
             out.push(b'/');
@@ -365,7 +380,7 @@ fn link_target(raw: &[u8]) -> Vec<u8> {
         out.extend(part);
         at += 4 + n;
     }
-    out
+    (!out.is_empty()).then_some(out)
 }
 
 /// Where stretches of a file's data lie: logical offset, image offset and
@@ -556,5 +571,12 @@ mod tests {
         let mut raw = vec![2, 0, 0, 0, 3, 0, 0, 0];
         raw.extend([5, 4, 0, 0, 8, b'a', b'b', b'c']);
         assert_eq!(link_target(&raw), b"/../abc");
+    }
+
+    #[test]
+    fn a_target_written_as_text_is_taken_as_it_is() {
+        assert_eq!(link_target(b"../a.bin"), b"../a.bin");
+        assert_eq!(link_target(&[0, 0, 0, 0]), b"");
+        assert_eq!(link_target(&[]), b"");
     }
 }

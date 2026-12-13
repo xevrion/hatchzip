@@ -348,12 +348,19 @@ fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
 /// one physical partition holding the file set, the entries, the folders
 /// and then the data.
 fn udf_of(files: &Files) -> Vec<u8> {
+    udf_with_links(files, &[])
+}
+
+/// [`udf_of`] with symbolic links, each a path and the bytes of its
+/// target. Their data lies after the files', as hdiutil writes it.
+fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
     const PARTITION: usize = 260;
     let dirs: Vec<String> = folders_of(files).into_iter().collect();
     let entries: Vec<(String, bool)> = dirs
         .iter()
         .map(|d| (d.clone(), true))
         .chain(files.keys().map(|f| (f.clone(), false)))
+        .chain(links.iter().map(|(p, _)| (p.to_string(), false)))
         .collect();
     let entry_block: BTreeMap<&str, u32> = entries
         .iter()
@@ -379,6 +386,7 @@ fn udf_of(files: &Files) -> Vec<u8> {
     let mut contents: Vec<(String, Vec<u8>)> =
         dirs.iter().map(|d| (d.clone(), dir_bytes(d, 0))).collect();
     contents.extend(files.iter().map(|(p, d)| (p.clone(), d.clone())));
+    contents.extend(links.iter().map(|(p, d)| (p.to_string(), d.clone())));
     for (path, data) in &contents {
         data_block.insert(path.clone(), next);
         next += data.len().div_ceil(SECTOR) as u32;
@@ -428,7 +436,12 @@ fn udf_of(files: &Files) -> Vec<u8> {
     for (path, data) in &contents {
         let is_dir = dirs.contains(path) && !files.contains_key(path);
         let block = entry_block[path.as_str()];
-        let kind = if is_dir { 4 } else { 5 };
+        let is_link = links.iter().any(|(p, _)| p == path);
+        let kind = match (is_dir, is_link) {
+            (true, _) => 4,
+            (_, true) => 12,
+            _ => 5,
+        };
         let entry = file_entry(kind, data.len(), data_block[path], block);
         put(&mut image, (PARTITION + block as usize) * SECTOR, &entry);
         put(
@@ -716,4 +729,19 @@ fn an_ar_archive_is_restored_at_every_kill_point() {
         let archive = write(tmp.path(), "pkg.a", &ar_of(&files));
         crash_restore_extract(&archive, &files, after);
     }
+}
+
+#[test]
+fn a_udf_link_with_no_readable_target_is_refused() {
+    let files = disc_files();
+    let links = [("game/broken", vec![0, 0, 0, 0])];
+    let tmp = TempDir::new().unwrap();
+    let bytes = udf_with_links(&files, &links);
+    let archive = write(tmp.path(), "game.iso", &bytes);
+    let out = tmp.path().join("out");
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "extracted");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("game/broken"), "{stderr}");
+    assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
 }
