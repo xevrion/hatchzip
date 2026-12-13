@@ -21,10 +21,11 @@ android {
         minSdk = 30
         // Play's current requirement.
         targetSdk = 36
-        // CI passes both from the tag (ci/version.sh); a local build keeps
-        // these.
+        // CI passes both from the tag (ci/version.sh). Any other build
+        // takes the workspace version from Cargo.toml, as version.sh does
+        // off a tag, so About never shows a made-up number.
         versionCode = (findProperty("hatchzip.versionCode") as String?)?.toInt() ?: 1
-        versionName = findProperty("hatchzip.versionName") as String? ?: "0.1.0"
+        versionName = findProperty("hatchzip.versionName") as String? ?: workspaceVersion()
 
         // The emulator job runs these with `am instrument`; see ci/emulator.sh.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -37,6 +38,10 @@ android {
     }
 
     buildTypes {
+        // A debug build runs the fake engine; About says so.
+        debug {
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -119,4 +124,14 @@ dependencies {
     // AboutTest drives the Compose tree inside the app instead.
     androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+}
+
+/** The `[workspace.package]` version in the repository's Cargo.toml. */
+fun workspaceVersion(): String {
+    val cargo = rootDir.resolve("../../Cargo.toml").readLines()
+    return cargo.dropWhile { it.trim() != "[workspace.package]" }
+        .drop(1)
+        .takeWhile { !it.startsWith("[") }
+        .firstNotNullOfOrNull { Regex("""^version\s*=\s*"([^"]+)"""").find(it.trim())?.groupValues?.get(1) }
+        ?: error("no [workspace.package] version in Cargo.toml")
 }

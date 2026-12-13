@@ -9,12 +9,35 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.annotation.StringRes
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import dev.hatchzip.app.ui.LocalNavScope
+import dev.hatchzip.app.ui.LocalSharedScope
+import dev.hatchzip.app.ui.LocalStill
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -112,9 +135,18 @@ private sealed interface Screen {
     data class Progress(val run: StartedRun) : Screen
 }
 
-/** One screen on the stack, owning its view models; they are cleared when it is popped. */
+/**
+ * One screen on the stack, owning its view models; they are cleared once it
+ * is popped and its exit animation has ended. [order] grows with each new
+ * entry, so a transition knows whether it goes forward or back.
+ */
 private class Entry(val screen: Screen) : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
+    val order = next.getAndIncrement()
+
+    private companion object {
+        val next = AtomicLong()
+    }
 }
 
 /**
@@ -127,23 +159,37 @@ private class HomeSaved(val handle: SavedStateHandle) : ViewModel()
 private class Navigation : ViewModel() {
     val stack = mutableStateListOf(Entry(Screen.Home))
 
+    /**
+     * Entries popped while their screen still animates out. Their view
+     * models live until [settle]: clearing them at once would have the
+     * leaving screen make new ones, opening its archive again.
+     */
+    private val leaving = mutableListOf<Entry>()
+
     fun push(screen: Screen): Entry = Entry(screen).also { stack.add(it) }
 
     fun pop() {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex).viewModelStore.clear()
+        if (stack.size > 1) leaving += stack.removeAt(stack.lastIndex)
     }
 
     fun replaceTop(screen: Screen) {
         val old = stack.removeAt(stack.lastIndex)
         stack.add(Entry(screen))
-        old.viewModelStore.clear()
+        leaving += old
     }
 
     fun home() {
         while (stack.size > 1) pop()
     }
 
+    /** The screen transition has ended: the popped entries' view models go. */
+    fun settle() {
+        leaving.forEach { it.viewModelStore.clear() }
+        leaving.clear()
+    }
+
     override fun onCleared() {
+        settle()
         stack.forEach { it.viewModelStore.clear() }
     }
 }
@@ -218,13 +264,50 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         homeVm.folderChosen(uri?.toString())
     }
 
-    BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
+    // Back follows the finger (predictive back): the screen below is drawn
+    // as the gesture goes, and letting go either pops or springs back.
+    val screens = remember { SeekableTransitionState(top) }
+    val still = LocalStill.current
+    LaunchedEffect(top, still) {
+        if (still) screens.snapTo(top) else screens.animateTo(top)
+    }
+    PredictiveBackHandler(enabled = nav.stack.size > 1) { events ->
+        val below = nav.stack[nav.stack.lastIndex - 1]
+        try {
+            events.collect { if (!still) screens.seekTo(it.progress.coerceIn(0f, 1f), below) }
+            nav.pop()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { screens.animateTo(screens.currentState) }
+            throw e
+        }
+    }
+    val transition = rememberTransition(screens, label = "screens")
+    LaunchedEffect(transition.currentState, transition.targetState, transition.isRunning) {
+        if (!transition.isRunning && transition.currentState == transition.targetState) nav.settle()
+    }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    when (val screen = top.screen) {
+    SharedTransitionLayout {
+        transition.AnimatedContent(
+            transitionSpec = {
+                // Material's shared axis: forward slides in from the end, back from the start.
+                val forward = targetState.order > initialState.order
+                val sign = (if (forward) 1 else -1) * (if (rtl) -1 else 1)
+                val enter = slideInHorizontally(tween(400, easing = EmphasizedDecelerate)) { sign * it / 6 } +
+                    fadeIn(tween(250, delayMillis = 80))
+                val exit = slideOutHorizontally(tween(400, easing = EmphasizedDecelerate)) { -sign * it / 6 } +
+                    fadeOut(tween(150)) +
+                    (if (forward) scaleOut(tween(400), targetScale = 1f) else scaleOut(tween(400), targetScale = 0.92f))
+                (enter togetherWith exit).apply { targetContentZIndex = if (forward) 1f else 0f }
+            },
+            contentKey = { it.order },
+        ) { entry ->
+            CompositionLocalProvider(LocalSharedScope provides this@SharedTransitionLayout, LocalNavScope provides this) {
+    when (val screen = entry.screen) {
         Screen.Home -> {
             // Again when the service's run stops, so Home offers it at once.
             val active by app.runs.state.collectAsStateWithLifecycle()
-            LaunchedEffect(top, active?.running) { homeVm.refresh() }
+            LaunchedEffect(entry, active?.running) { homeVm.refresh() }
             HomeScreen(
                 state = homeState,
                 onPick = {
@@ -248,9 +331,9 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             )
         }
         Screen.About -> AboutScreen(version, onLicenseTexts = { nav.push(Screen.LicenseTexts) }, onBack = nav::pop)
-        Screen.LicenseTexts -> LicenseTextsScreen()
+        Screen.LicenseTexts -> LicenseTextsScreen(onBack = nav::pop)
         is Screen.Check -> {
-            val vm: CheckViewModel = viewModel(top) {
+            val vm: CheckViewModel = viewModel(entry) {
                 CheckViewModel(app.engine, app.grants, Dispatchers.IO, screen.picked, app.outputs, app.documents)
             }
             val state by vm.state.collectAsStateWithLifecycle()
@@ -289,11 +372,17 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             )
         }
         is Screen.Progress -> {
-            val vm: ProgressViewModel = viewModel(top) {
+            val vm: ProgressViewModel = viewModel(entry) {
                 ProgressViewModel(app.runs, screen.run)
             }
             val state by vm.state.collectAsStateWithLifecycle()
             ProgressScreen(state = state, onPause = vm::pause, onDone = nav::home)
         }
     }
+            }
+        }
+    }
 }
+
+/** The easing Material uses for things coming to rest. */
+private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)

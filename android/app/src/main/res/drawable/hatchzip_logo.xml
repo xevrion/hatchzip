@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HatchZip's logo, assets/icon/hatchzip.svg on its own 16 unit grid: the
+  gold lid over the black box with "HZ". The same paths as the launcher
+  icon's foreground, without the launcher's padding.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#F2B705"
+        android:pathData="M0 0h16v3h-1V2H1v1H0z" />
+    <path
+        android:fillColor="#1A1A1A"
+        android:pathData="M1 4h14v12H1z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M2 6h2v3h2V6h2v8H6v-3H4v3H2zM9 6h5v2l-3 4h3v2H9v-2l3-4H9z" />
+</vector>
