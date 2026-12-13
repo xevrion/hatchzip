@@ -17,10 +17,10 @@ pub use super::unix::{hold_exclusive, open_exclusive};
 pub use super::unix::{SYMLINKS, file_on_filesystem_of, name_problem, safe_name};
 
 pub use super::unix::{
-    LINKS_COME_BACK, Uncached, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, download_mark, file_identity, flush_open, flush_renamed,
-    foreign_owner, hard_link_beneath, is_locked, journal_save_orders_renames, link_count,
-    local_parts, local_time, mark_download, meta_identity, mode_hides, name_len, names,
+    LINKS_COME_BACK, Uncached, allocated_bytes, allocation_unit, apply_mode, create_new_no_follow,
+    create_symlink, create_symlink_new, device, download_mark, file_identity, flush_open,
+    flush_renamed, foreign_owner, hard_link_beneath, is_locked, journal_save_orders_renames,
+    link_count, local_parts, local_time, mark_download, meta_identity, mode_hides, name_len, names,
     no_hard_links, open_existing_no_follow, open_folder_no_follow, open_read_no_follow,
     open_source, opened_for_writing, others_can_read, path_identity, path_len, read_at,
     read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,

@@ -63,6 +63,14 @@ pub fn total_space(path: &Path) -> u64 {
     fs4::total_space(existing_ancestor(path)).unwrap_or(0)
 }
 
+/// The unit the disk holding `path` allocates files in, which the space
+/// plan rounds every file up to. Never below 4 KiB, what the plan assumed
+/// before it asked: a smaller unit is rare, and a file system that can't
+/// say, or says something odd, is better counted too high than too low.
+pub fn allocation_unit(path: &Path) -> u64 {
+    platform::allocation_unit(&existing_ancestor(path)).map_or(4096, |unit| unit.max(4096))
+}
+
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     platform::same_filesystem(&existing_ancestor(a), &existing_ancestor(b))
 }

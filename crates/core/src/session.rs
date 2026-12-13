@@ -2016,9 +2016,11 @@ pub fn plan(
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
+    // Files are counted in the blocks the output's disk allocates.
+    let block = fsutil::allocation_unit(out);
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
-    let (normal_needs, normal_end) = job.space_needed(!resuming, false);
+    let (normal_needs, normal_end) = job.space_needed(!resuming, false, block);
     let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
         (
             (normal_needs, normal_end),
@@ -2028,7 +2030,7 @@ pub fn plan(
         job.selected_volumes_space(out, !resuming)
     } else {
         let reclaims = job.storage.on_filesystem_of(out);
-        (job.space_needed(!resuming, reclaims), reclaims)
+        (job.space_needed(!resuming, reclaims, block), reclaims)
     };
     // The saved index is deleted at the end, when the archive is kept too.
     let tail = job.storage.original_len().saturating_sub(job.tail_start) as i128;
@@ -2697,12 +2699,16 @@ mod tests {
         let archive = sample_zip(&dir);
         let out = dir.join("out");
         let job = Job::open(&archive, false, None, Default::default()).unwrap();
+        // Every file in whole blocks of the disk, with its record, and a
+        // block each for the output folder and `data` in it.
+        let block = fsutil::allocation_unit(&out);
         let files: u64 = job
             .units
             .iter()
             .flat_map(|u| &u.items)
-            .map(|i| i.size.next_multiple_of(4096))
-            .sum();
+            .map(|i| i.size.next_multiple_of(block) + crate::engine::ENTRY_RECORD)
+            .sum::<u64>()
+            + 2 * block;
         let tail = job.storage.original_len() - job.tail_start;
 
         let keep = plan(&job, &out, false, 0, true).unwrap();

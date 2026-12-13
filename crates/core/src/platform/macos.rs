@@ -9,8 +9,8 @@ pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
 
 pub use super::unix::{
-    LINKS_COME_BACK, SYMLINKS, Uncached, allocated_bytes, apply_mode, create_new_no_follow,
-    create_symlink, create_symlink_new, device, download_mark, file_identity,
+    LINKS_COME_BACK, SYMLINKS, Uncached, allocated_bytes, allocation_unit, apply_mode,
+    create_new_no_follow, create_symlink, create_symlink_new, device, download_mark, file_identity,
     file_on_filesystem_of, flush_open, flush_renamed, foreign_owner, hard_link_beneath,
     hold_exclusive, is_locked, journal_save_orders_renames, link_count, local_parts, local_time,
     mark_download, meta_identity, mode_hides, name_len, name_problem, names, no_hard_links,

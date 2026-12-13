@@ -164,10 +164,19 @@ impl Listing {
     /// while it streams needs its data offsets, which a listing doesn't
     /// have. So `peak` is never below what `hatchzip check` asks for the
     /// same archive, and can be above it for one large stored or deflated
-    /// entry on a filesystem that punches holes.
-    pub fn space_needed(&self, reclaims: bool) -> (u64, i128) {
+    /// entry on a filesystem that punches holes. `block` is the unit the
+    /// output's disk allocates files in ([`fsutil::allocation_unit`]).
+    pub fn space_needed(&self, reclaims: bool, block: u64) -> (u64, i128) {
         let tail = self.len - self.tail_start;
-        engine::replay(&self.units, self.len, tail, true, reclaims, |_, _| None)
+        engine::replay(
+            &self.units,
+            self.len,
+            tail,
+            true,
+            reclaims,
+            block,
+            |_, _| None,
+        )
     }
 
     /// The space plan for extracting into `out` an archive that sits, or
@@ -185,8 +194,9 @@ impl Listing {
         self.check_destination(&out)?;
         let reclaims = fsutil::same_filesystem(archive_dir, &out);
         let free = fsutil::available_space(&out)?;
-        let (normal_needs, normal_end) = self.space_needed(false);
-        let (in_place_needs, in_place_end) = self.space_needed(reclaims);
+        let block = fsutil::allocation_unit(&out);
+        let (normal_needs, normal_end) = self.space_needed(false, block);
+        let (in_place_needs, in_place_end) = self.space_needed(reclaims, block);
         // The saved index is deleted at the end, when the archive is kept too.
         let tail = (self.len - self.tail_start) as i128;
         let normal_end = normal_end - if reclaims { tail } else { 0 };
@@ -307,6 +317,7 @@ pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::ENTRY_RECORD;
     use std::path::PathBuf;
 
     fn file(name: &str, size: u64) -> Entry {
@@ -483,7 +494,12 @@ mod tests {
     fn hard_links_count_at_their_targets_size() {
         let link = entry("link", EntryKind::HardLink("./data.bin".into()));
         let listing = zip_like(vec![link, file("data.bin", 10_240)]).unwrap();
-        assert_eq!(listing.space_needed(false).0, 50 + 2 * 12_288);
+        // The index, the output folder, and two files of 12 KiB each with
+        // their records.
+        assert_eq!(
+            listing.space_needed(false, 4096).0,
+            50 + 4096 + 2 * (12_288 + ENTRY_RECORD)
+        );
         let total: u64 = listing
             .units()
             .iter()
@@ -588,20 +604,114 @@ mod tests {
         assert!(err.to_string().contains("not a folder"), "{err}");
     }
 
-    /// Three 10 KiB files, each rounded up to 12 KiB of 4 KiB blocks, in
-    /// units of 150, 100 and 100 bytes with a 50 byte index: kept, every
-    /// file and the saved index; in place, the last unit done peaks with
-    /// every file out and only its own 100 bytes of archive left.
+    /// Three 10 KiB files, each rounded up to 12 KiB of 4 KiB blocks plus
+    /// its record, in units of 150, 100 and 100 bytes with a 50 byte index,
+    /// and a block for the output folder: kept, every file and the saved
+    /// index; in place, the last unit done peaks with every file out and
+    /// only its own 100 bytes of archive left.
     #[test]
     fn the_replay_counts_files_and_frees_units() {
         let listing = zip_like((0..3).map(|i| file(&format!("f{i}"), 10_240)).collect()).unwrap();
+        let files = 4096 + 3 * (12_288 + ENTRY_RECORD);
         assert_eq!(
-            listing.space_needed(false),
-            (50 + 3 * 12_288, 50 + 3 * 12_288)
+            listing.space_needed(false, 4096),
+            (50 + files, 50 + files as i128)
         );
-        let (peak, end) = listing.space_needed(true);
-        assert_eq!(peak, 50 + 3 * 12_288 - 250);
-        assert_eq!(end, 3 * 12_288 - 350);
+        let (peak, end) = listing.space_needed(true, 4096);
+        assert_eq!(peak, 50 + files - 250);
+        assert_eq!(end, files as i128 - 350);
+    }
+
+    /// Issue 603: a file of one byte takes a whole block of the output's
+    /// disk, whatever the block, and one of exactly two blocks takes two.
+    #[test]
+    fn every_file_takes_whole_blocks_of_the_disk() {
+        let tiny = zip_like((0..2_000).map(|i| file(&format!("f{i}"), 1)).collect()).unwrap();
+        for block in [4096, 65_536] {
+            let (peak, _) = tiny.space_needed(false, block);
+            assert!(peak >= 2_000 * block, "{block}: {peak}");
+            let exact = zip_like(vec![file("f", 2 * block)]).unwrap();
+            // The index, the output folder, and the file with its record.
+            assert_eq!(
+                exact.space_needed(false, block).0,
+                50 + block + 2 * block + ENTRY_RECORD
+            );
+        }
+    }
+
+    /// Issue 603: each folder the run creates takes a block of its own, as
+    /// a folder does on ext4, once however many files are in it.
+    #[test]
+    fn every_folder_takes_a_block() {
+        let flat = zip_like((0..1_000).map(|i| file(&format!("f{i}"), 1)).collect()).unwrap();
+        let nested = (0..1_000).map(|i| file(&format!("d{i}/f"), 1)).collect();
+        let nested = zip_like(nested).unwrap();
+        let shared = (0..1_000).map(|i| file(&format!("d/e/f{i}"), 1)).collect();
+        let shared = zip_like(shared).unwrap();
+        for block in [4096, 65_536] {
+            let flat = flat.space_needed(false, block).0;
+            assert_eq!(nested.space_needed(false, block).0, flat + 1_000 * block);
+            assert_eq!(shared.space_needed(false, block).0, flat + 2 * block);
+            // Folder entries of their own are not counted twice.
+            let listed = zip_like(vec![
+                entry("d", EntryKind::Dir),
+                entry("d/e", EntryKind::Dir),
+                file("d/e/f", 1),
+            ])
+            .unwrap();
+            let one = zip_like(vec![file("f", 1)]).unwrap();
+            assert_eq!(
+                listed.space_needed(false, block).0,
+                one.space_needed(false, block).0 + 2 * block
+            );
+        }
+    }
+
+    /// The pair measured on ext4 with 4 KiB blocks in issue 603: two stored
+    /// ZIPs of 8,192 one-byte entries, 1,056,790 bytes each with the same
+    /// offsets (a 57 byte local header and entry, and a 589,846 byte
+    /// central directory), one named `group-00000-file-00000.txt` and the
+    /// other `group-00000/file-00000.txt`. Both used to plan 33,087,545
+    /// bytes. The nested one stopped after 6,010 files, and even crediting
+    /// the whole ZIP and leaving out the output folder it needed 66,048,000:
+    /// 8,192 blocks of files and 8,192 of folders, less the archive.
+    #[test]
+    fn the_nested_zip_from_issue_603_is_planned_for() {
+        let pair = |sep: &str| {
+            let units = (0..8_192u64)
+                .map(|i| ListedUnit {
+                    start: i * 57,
+                    entries: vec![file(&format!("group-{i:05}{sep}file-{i:05}.txt"), 1)],
+                })
+                .collect();
+            Listing::new(1_056_790, 8_192 * 57, units).unwrap()
+        };
+        let (flat, nested) = (pair("-"), pair("/"));
+        let (flat, _) = flat.space_needed(true, 4096);
+        let (nested, _) = nested.space_needed(true, 4096);
+        assert!(flat >= 33_554_432 - 1_056_790, "flat plans {flat}");
+        assert!(nested >= 66_048_000, "nested plans {nested}");
+        assert_eq!(nested, flat + 8_192 * 4096);
+    }
+
+    /// The plan for a real folder counts in the blocks of its disk.
+    #[test]
+    fn the_plan_counts_the_blocks_of_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let block = fsutil::allocation_unit(&out);
+        let n = 3_000;
+        let flat = zip_like((0..n).map(|i| file(&format!("f{i}"), 1)).collect()).unwrap();
+        let nested = zip_like((0..n).map(|i| file(&format!("d{i}/f"), 1)).collect()).unwrap();
+        let flat = flat.plan(&out, dir.path(), 0, true).unwrap();
+        let nested = nested.plan(&out, dir.path(), 0, true).unwrap();
+        assert!(flat.needed >= n * block, "{} for {n} files", flat.needed);
+        assert!(
+            nested.needed >= flat.needed + n * block,
+            "{} with folders, {} without",
+            nested.needed,
+            flat.needed
+        );
     }
 
     #[test]

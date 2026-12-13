@@ -1820,6 +1820,64 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
     Ok((u64::from(high) << 32) | u64::from(low))
 }
 
+/// The cluster size of the volume holding `dir`: a file of one byte that
+/// NTFS doesn't keep inside its file record takes this much. It is the
+/// figure `GetDiskFreeSpaceW` gives, asked of an open handle instead of a
+/// volume root, which subst drives and mounted folders make hard to find.
+pub fn allocation_unit(dir: &Path) -> io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // FILE_FS_SIZE_INFORMATION, which only the native call returns.
+    const FILE_FS_SIZE_INFORMATION: i32 = 3;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FsSize {
+        total_units: i64,
+        available_units: i64,
+        sectors_per_unit: u32,
+        bytes_per_sector: u32,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryVolumeInformationFile(
+            handle: HANDLE,
+            status: *mut IO_STATUS_BLOCK,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            class: i32,
+        ) -> i32;
+    }
+    // No access rights are needed to ask about the volume, and a folder
+    // opens only with backup semantics.
+    let folder = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)?;
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut size = FsSize::default();
+    // SAFETY: the handle is open for as long as `folder` is, and `size` has
+    // the layout and length this information class writes.
+    let result = unsafe {
+        NtQueryVolumeInformationFile(
+            folder.as_raw_handle(),
+            &mut status,
+            (&raw mut size).cast(),
+            std::mem::size_of::<FsSize>() as u32,
+            FILE_FS_SIZE_INFORMATION,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::other(format!(
+            "could not read the volume's cluster size (status {result:#x})"
+        )));
+    }
+    Ok(u64::from(size.sectors_per_unit) * u64::from(size.bytes_per_sector))
+}
+
 /// Whether this system can treat different names as one file on a case-sensitive
 /// filesystem. Moot here, since no folder counts as one.
 pub const NORMALIZES_NAMES: bool = false;
