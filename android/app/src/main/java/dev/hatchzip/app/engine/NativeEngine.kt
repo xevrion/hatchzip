@@ -104,6 +104,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             SpacePlan(
                 outputDir = o.getString("outputDir"),
                 neededBytes = o.getLong("needed"),
+                normalNeedsBytes = o.optLong("normalNeeds", 0),
                 freeBytes = o.getLong("free"),
                 solidBlockBound = o.getBoolean("solidBlockBound"),
                 archiveKeptWhole = o.getBoolean("archiveKeptWhole"),

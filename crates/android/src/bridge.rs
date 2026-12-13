@@ -175,6 +175,10 @@ pub struct Opened {
 pub struct Plan {
     pub output_dir: PathBuf,
     pub needed: u64,
+    /// What an extraction that keeps the archive would need free, as any
+    /// other extractor does: every file. The Check screen sets `needed`
+    /// against it.
+    pub normal_needs: u64,
     pub free: u64,
     pub solid_block_bound: bool,
     pub archive_kept_whole: bool,
@@ -787,6 +791,7 @@ impl Bridge {
                 return Ok(Plan {
                     output_dir: journal.output,
                     needed: 0,
+                    normal_needs: 0,
                     free,
                     solid_block_bound: false,
                     archive_kept_whole: journal.keep,
@@ -803,6 +808,7 @@ impl Bridge {
         Ok(Plan {
             output_dir: out,
             needed: plan.needed,
+            normal_needs: plan.normal_needs,
             free: plan.free,
             solid_block_bound: plan.solid_block_bound,
             archive_kept_whole: plan.archive_kept_whole,

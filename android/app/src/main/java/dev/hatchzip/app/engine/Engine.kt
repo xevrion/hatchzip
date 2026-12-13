@@ -194,6 +194,11 @@ data class SpacePlan(
     val renamedCount: Int = 0,
     /** The first of those, as the archive names them and as they come out. */
     val renamedNames: List<RenamedName> = emptyList(),
+    /**
+     * What another extractor would need free: room for every file, with the
+     * archive kept. 0 when the engine doesn't say (a run only finishing).
+     */
+    val normalNeedsBytes: Long = 0,
 ) {
     val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
 
