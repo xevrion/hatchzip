@@ -83,6 +83,38 @@ pub fn case_sensitive(_dir: &Path) -> bool {
     false
 }
 
+/// Whether `file` is on the file system `path` is on. A document picked
+/// through the system picker comes opened on the file system under shared
+/// storage (`/data/media`), while the output path goes through the FUSE
+/// mount over it (`/storage/emulated`), so their device numbers differ on
+/// one and the same disk, and nothing cut from the archive would count as
+/// freed for the output. Where they differ, the file is looked up again by
+/// the path its descriptor names, its path on that FUSE mount: when that
+/// path is still this file (the FUSE daemon passes inode numbers through,
+/// and the length matches too) and is on the device of `path`, both are on
+/// that one mount and so on the one volume behind it. An SD card or USB
+/// drive is a FUSE mount of its own, with its own device number. FUSE gives
+/// no `f_fsid` to compare instead: it is 0 on every mount.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if super::unix::file_on_filesystem_of(file, path) {
+        return true;
+    }
+    let (Ok(held), Ok(out)) = (file.metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    let Ok(named) = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) else {
+        return false;
+    };
+    std::fs::metadata(named).is_ok_and(|m| {
+        m.is_file()
+            && held.is_file()
+            && m.ino() == held.ino()
+            && m.len() == held.len()
+            && m.dev() == out.dev()
+    })
+}
+
 /// Shared storage is a FUSE file system that refuses symbolic links, and
 /// they are made last, after the archive is gone, so an archive holding one
 /// is refused up front instead.
