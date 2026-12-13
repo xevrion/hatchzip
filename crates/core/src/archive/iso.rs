@@ -111,6 +111,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     let Scan {
         found,
         mut metadata_end,
+        unlisted,
         ..
     } = scan;
     metadata_end = metadata_end.next_multiple_of(SECTOR);
@@ -135,10 +136,16 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             }
         }
     }
-    let mut in_place = None;
+    let mut in_place = unlisted.map(|what| {
+        format!(
+            "the image holds {what}, which is not one of its files, so extracting it in place \
+             would delete it unseen"
+        )
+    });
     let starts: Vec<u64> = by_start.keys().copied().collect();
     if let Some(&first) = starts.first()
         && first < metadata_end
+        && in_place.is_none()
     {
         in_place = Some(
             "the image keeps folder records after the start of file data, so its files can't \
@@ -246,6 +253,9 @@ struct Scan {
     folders: Vec<(u64, u64)>,
     /// Where each volume descriptor lies.
     descriptors: Vec<u64>,
+    /// Bytes no file lists, which a cut would free unseen: a boot image,
+    /// a partition table, data past the volume or an associated file.
+    unlisted: Option<&'static str>,
     udf: bool,
 }
 
@@ -257,6 +267,8 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut path_tables = Vec::new();
     let mut found_end = false;
     let mut udf = false;
+    let mut unlisted = None;
+    let mut volume_end = None;
     // ISO 9660's descriptors, then UDF's recognition sequence (BEA01,
     // NSR02 or NSR03, TEA01), either of which may be missing.
     for n in 0..MOST_DESCRIPTORS {
@@ -285,6 +297,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         }
         metadata_end = at + SECTOR;
         match sector[0] {
+            0 => unlisted = Some("a boot image"),
             255 => found_end = true,
             1 | 2 => {
                 if u16::from_le_bytes([sector[128], sector[129]]) as u64 != SECTOR {
@@ -304,6 +317,9 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                     }
                 }
                 descriptors.push(at);
+                if sector[0] == 1 {
+                    volume_end = Some(le32(&sector[80..]) as u64 * SECTOR);
+                }
                 let escape = &sector[88..120];
                 let is_joliet = sector[0] == 2
                     && [b"%/@", b"%/C", b"%/E"]
@@ -331,11 +347,20 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     for (at, size) in path_tables {
         metadata_end = metadata_end.max(at + size);
     }
+    if volume_end.is_some_and(|end| len > end) {
+        unlisted = Some("data past the end of its volume, such as an added partition");
+    }
+    // Hybrid images keep an MBR or GPT for USB boot here.
+    let system_area = read_at(reader, 0, FIRST_DESCRIPTOR * SECTOR, len)?;
+    if system_area.iter().any(|&b| b != 0) {
+        unlisted = Some("a partition table or boot code in its 32 KiB system area");
+    }
 
     let mut folders = Vec::new();
     let mut budget = MOST_DIRECTORY_BYTES;
     let mut found = Vec::new();
     let mut names_from = None;
+    let mut associated = false;
     // UDF gives the names where the image has it: on a Windows image the
     // ISO 9660 side holds only a note saying so.
     if udf {
@@ -360,6 +385,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             Some(&mut found),
             &mut folders,
             &mut metadata_end,
+            &mut associated,
         )?;
         let mut from = from;
         // hdiutil writes Rock Ridge without NM entries, so its plain names
@@ -376,6 +402,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 Some(&mut found),
                 &mut folders,
                 &mut metadata_end,
+                &mut associated,
             )?;
             from = j;
         }
@@ -394,14 +421,19 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 None,
                 &mut folders,
                 &mut metadata_end,
+                &mut associated,
             )?;
         }
+    }
+    if associated {
+        unlisted = Some("associated files, such as Mac resource forks");
     }
     Ok(Scan {
         found,
         metadata_end,
         folders,
         descriptors,
+        unlisted,
         udf,
     })
 }
@@ -417,6 +449,7 @@ fn walk(
     mut found: Option<&mut Vec<Found>>,
     folders: &mut Vec<(u64, u64)>,
     metadata_end: &mut u64,
+    associated: &mut bool,
 ) -> Result<bool> {
     let mut unnamed = false;
     let mut seen = HashSet::new();
@@ -440,7 +473,11 @@ fn walk(
             if records > MOST_RECORDS {
                 bail!(damaged("it holds too many folder records"));
             }
-            if r.name == [0] || r.name == [1] || r.flags & ASSOCIATED != 0 {
+            if r.flags & ASSOCIATED != 0 {
+                *associated = true;
+                continue;
+            }
+            if r.name == [0] || r.name == [1] {
                 continue;
             }
             let rr = if rock_ridge {
