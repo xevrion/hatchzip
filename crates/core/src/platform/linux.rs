@@ -17,10 +17,10 @@ pub use super::unix::{hold_exclusive, open_exclusive};
 pub use super::unix::{SYMLINKS, file_on_filesystem_of, name_problem, safe_name};
 
 pub use super::unix::{
-    LINKS_COME_BACK, Uncached, allocated_bytes, allocation_unit, apply_mode, create_new_no_follow,
-    create_symlink, create_symlink_new, device, download_mark, file_identity, flush_open,
-    flush_renamed, foreign_owner, hard_link_beneath, is_locked, journal_save_orders_renames,
-    link_count, local_parts, local_time, mark_download, meta_identity, mode_hides, name_len, names,
+    LINKS_COME_BACK, Uncached, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
+    create_symlink_new, device, download_mark, file_identity, flush_open, flush_renamed,
+    foreign_owner, hard_link_beneath, is_locked, journal_save_orders_renames, link_count,
+    local_parts, local_time, mark_download, meta_identity, mode_hides, name_len, names,
     no_hard_links, open_existing_no_follow, open_folder_no_follow, open_read_no_follow,
     open_source, opened_for_writing, others_can_read, path_identity, path_len, read_at,
     read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
@@ -491,6 +491,21 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 
 const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
+const NFS_MAGIC: i64 = 0x6969;
+
+/// The unit files take space in where `dir` lives, from `statvfs`, except
+/// where that figure is not one. ZFS reports its record size, 128 KiB by
+/// default and often 1 MiB, which is only the largest block a file gets: a
+/// small file takes one block of its own size, rounded to the pool's
+/// sector, 4 KiB at most in practice. NFS reports the size it transfers in,
+/// and the server's own file system decides what a file takes. Both are
+/// counted in 4 KiB, what the plan assumed before it asked.
+pub fn allocation_unit(dir: &Path) -> io::Result<u64> {
+    match filesystem(dir) {
+        Some((ZFS_MAGIC | NFS_MAGIC, _)) => Ok(4096),
+        _ => super::unix::allocation_unit(dir),
+    }
+}
 
 /// The most of a punched range the filesystem may keep allocated at each end.
 /// btrfs only frees an extent once nothing references any of it, and its

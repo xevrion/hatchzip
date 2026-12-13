@@ -4852,10 +4852,17 @@ impl Run<'_> {
         let room = batch_room(avail, fsutil::total_space(out));
         let budget = room.max(first).min(BATCH_MAX_BYTES.max(first));
         let max_units = test_knob("HATCHZIP_BATCH_ENTRIES").map_or(BATCH_MAX_UNITS, |n| n as usize);
+        // The folders the units after the first create take a block each,
+        // as in the plan. Those of the first are left out of its check
+        // above: some may be there already, and the plan counted them.
+        let folders = new_folders(&units[start..units.len().min(start + max_units)]);
         let mut used = 0u64;
         let mut end = start;
         while end < units.len() && end - start < max_units {
-            let size = need(&units[end]);
+            let mut size = need(&units[end]);
+            if end > start {
+                size = size.saturating_add(folders[end - start].saturating_mul(block));
+            }
             if end > start && used.saturating_add(size) > budget {
                 break;
             }
