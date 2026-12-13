@@ -350,7 +350,10 @@ fn parse_stream_end<R: Read + Seek>(
         if *unpadded < cs {
             return Err(invalid("an index record is smaller than the check"));
         }
-        let total = (unpadded - cs).div_ceil(4) * 4 + cs;
+        let total = (unpadded - cs)
+            .checked_next_multiple_of(4)
+            .and_then(|n| n.checked_add(cs))
+            .ok_or_else(|| invalid("an index record overflows"))?;
         if total > pos {
             return Err(invalid(
                 "the index records do not fit the space of the stream",
@@ -608,7 +611,7 @@ impl<'a> Cur<'a> {
                 return Ok(v);
             }
             shift += 7;
-            if shift > 63 {
+            if shift >= 63 {
                 return Err(invalid("a multibyte integer overflows 63 bits"));
             }
         }
@@ -800,5 +803,44 @@ mod tests {
     #[test]
     fn crc32_matches_the_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn ten_byte_varint_and_overflowing_index_are_refused() {
+        for bad in [[0x80; 9], [0xFF; 9]] {
+            let mut bytes = bad.to_vec();
+            bytes.push(if bad[0] == 0x80 { 0x02 } else { 0x01 });
+            let err = Cur::new(&bytes).varint().unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+
+        // Minimal stream with Check::None whose index puts a 10-byte u64::MAX
+        // varint in unpadded: must return InvalidData instead of panicking.
+        let mut index = vec![0x00, 0x01];
+        index.extend_from_slice(&[0xFF; 9]);
+        index.extend_from_slice(&[0x01, 0x00]);
+        while index.len() % 4 != 0 {
+            index.push(0);
+        }
+        let index_crc = crc32(&index);
+        index.extend_from_slice(&index_crc.to_le_bytes());
+
+        let backward_size = ((index.len() / 4) - 1) as u32;
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&[0xFD, b'7', b'z', b'X', b'Z', 0x00, 0x00, 0x00]);
+        let head_crc = crc32(&stream[6..8]);
+        stream.extend_from_slice(&head_crc.to_le_bytes());
+        stream.extend_from_slice(&index);
+
+        let mut foot_body = Vec::new();
+        foot_body.extend_from_slice(&backward_size.to_le_bytes());
+        foot_body.extend_from_slice(&[0x00, 0x00]);
+        let foot_crc = crc32(&foot_body);
+        stream.extend_from_slice(&foot_crc.to_le_bytes());
+        stream.extend_from_slice(&foot_body);
+        stream.extend_from_slice(b"YZ");
+
+        let err = Xz::parse(&mut Cursor::new(&stream), stream.len() as u64).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }
