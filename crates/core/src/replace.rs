@@ -709,16 +709,64 @@ fn free_name(path: &Path) -> PathBuf {
     free_name_avoiding(path, |_| false)
 }
 
+fn trim_to_units(s: &str, max: usize) -> &str {
+    let mut used = 0;
+    let mut end = 0;
+    let mut buf = [0u8; 4];
+    for (i, ch) in s.char_indices() {
+        let len = platform::name_len(OsStr::new(ch.encode_utf8(&mut buf)));
+        if used + len > max {
+            break;
+        }
+        used += len;
+        end = i + ch.len_utf8();
+    }
+    &s[..end]
+}
+
 /// [`free_name`], also passing over the names `avoid` holds.
 fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> PathBuf {
     let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
+    let base_len = platform::path_len(path)
+        .saturating_sub(platform::name_len(path.file_name().unwrap_or_default()));
+    let max_name = 255usize.min(platform::MAX_PATH_LEN.saturating_sub(base_len));
+    let stem_units = platform::name_len(stem);
+    let ext_units = platform::name_len(&ext);
     let mut n = 2u64;
     loop {
-        let mut name = stem.to_os_string();
-        name.push(format!(" ({n})"));
-        name.push(&ext);
+        let suffix = format!(" ({n})");
+        let suffix_units = suffix.len();
+        let mut name = OsString::new();
+        if stem_units + suffix_units + ext_units <= max_name {
+            name.push(stem);
+            name.push(&suffix);
+            name.push(&ext);
+        } else if let (Some(stem_s), Some(ext_s)) = (stem.to_str(), ext.to_str()) {
+            if ext_units + suffix_units < max_name {
+                name.push(trim_to_units(stem_s, max_name - ext_units - suffix_units));
+                name.push(&suffix);
+                name.push(ext_s);
+            } else if suffix_units < max_name {
+                let joined = format!("{stem_s}{ext_s}");
+                name.push(trim_to_units(&joined, max_name - suffix_units));
+                name.push(&suffix);
+            } else {
+                name.push(stem);
+                name.push(&suffix);
+                name.push(&ext);
+            }
+        } else {
+            name.push(stem);
+            name.push(&suffix);
+            name.push(&ext);
+        }
         let candidate = path.with_file_name(name);
-        if fs::symlink_metadata(&candidate).is_err() && !avoid(&candidate) {
+        if suffix_units >= max_name {
+            return candidate;
+        }
+        if matches!(fs::symlink_metadata(&candidate), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            && !avoid(&candidate)
+        {
             return candidate;
         }
         n += 1;
@@ -1164,5 +1212,41 @@ mod tests {
         assert_eq!(put_back(&out, true).unwrap(), 0);
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine");
         assert!(fs::symlink_metadata(folder(&out)).is_err());
+    }
+
+    #[test]
+    fn free_name_and_settle_stay_within_name_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let aside = folder(&out);
+        fs::create_dir_all(&aside).unwrap();
+
+        let name = format!("{}.txt", "a".repeat(251));
+        fs::write(out.join(&name), b"from-archive").unwrap();
+        fs::write(aside.join(&name), b"original").unwrap();
+
+        let cand = free_name(&out.join(&name));
+        assert!(platform::name_len(cand.file_name().unwrap()) <= 255);
+
+        let moved = settle(
+            &out,
+            &Replace {
+                moved: true,
+                keep: vec![],
+                both: vec![PathBuf::from(&name)],
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(fs::read(out.join(&name)).unwrap(), b"original");
+        assert_eq!(
+            fs::read(out.join(&moved[0].beside)).unwrap(),
+            b"from-archive"
+        );
+        assert!(platform::name_len(moved[0].beside.file_name().unwrap()) <= 255);
+
+        let long_ext = format!("a.{}", "b".repeat(253));
+        assert!(platform::name_len(free_name(&out.join(&long_ext)).file_name().unwrap()) <= 255);
     }
 }
