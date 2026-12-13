@@ -1,7 +1,10 @@
 package dev.hatchzip.app
 
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.NativeEngine
@@ -12,6 +15,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -68,7 +73,9 @@ class NativeExtractTest {
         val archiveSha = Device.sha256(archive.readBytes())
         val engine = NativeEngine(File(Device.app.noBackupFilesDir, "native-extract-test").path)
 
-        val fd = ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_WRITE).detachFd()
+        val (fd, picked) = openAsPicked(archive)
+        // fromFd works on a copy of the descriptor, closed here.
+        val archiveDevice = ParcelFileDescriptor.fromFd(fd).use { Os.fstat(it.fileDescriptor).st_dev }
         val primary = onPrimaryStorage(fd)
         assertTrue("Download is not seen as primary storage", primary)
         val opened = engine.open(fd, "file://${archive.path}", name, primary && inPlace).ok("open")
@@ -76,6 +83,20 @@ class NativeExtractTest {
         val plan = engine.plan(opened.handle, out.path).ok("plan")
         assertEquals(out.path, plan.outputDir)
         assertTrue("The plan says it does not fit: $plan", plan.fits)
+        // In place, the bytes cut from the archive are free for the files
+        // after them, so the run needs less than the whole output (about
+        // 4.2 MB of 5.7 here: half the archive's entries are compressed, so
+        // its 2.6 MB can't cover the output's difference). The picker's
+        // descriptor is on the disk under the FUSE mount the output path goes
+        // through, and comparing their device numbers alone charged every
+        // byte and then some. Only for that archive: the folder one holds
+        // 8 bytes, less than any plan's slack.
+        val outputBytes = files.values.sumOf { it.size.toLong() }
+        if (kind == "files" && inPlace) {
+            assertTrue("In place, the plan charges the whole output: $plan", plan.neededBytes < outputBytes)
+        } else if (kind == "files") {
+            assertTrue("Kept, the plan must charge the whole output: $plan", plan.neededBytes >= outputBytes)
+        }
 
         val started = System.currentTimeMillis()
         val run = engine.start(opened.handle, out.path).ok("start")
@@ -92,7 +113,10 @@ class NativeExtractTest {
             val f = File(out, path)
             !f.isFile || !f.readBytes().contentEquals(bytes)
         }.keys
-        val left = archive.length()
+        // Through the provider, as the app's deleteIfEmptied reads it: the
+        // run cut the archive through a descriptor on the disk under the
+        // FUSE mount, and by path FUSE can still give the old length.
+        val left = Device.app.contentResolver.openFileDescriptor(picked, "r")!!.use { it.statSize }
         val archiveKept = Device.sha256(archive.readBytes()) == archiveSha
         val archiveRight = if (inPlace) left == 0L && progress.archiveEmptied && progress.bytesFreed == size
         else archiveKept && !progress.archiveEmptied && progress.bytesFreed == 0L
@@ -115,6 +139,9 @@ class NativeExtractTest {
                 "bytes_freed" to progress.bytesFreed,
                 "archive_emptied" to progress.archiveEmptied,
                 "archive_kept" to archiveKept,
+                "archive_device" to archiveDevice,
+                "output_device" to Os.stat(shared.path).st_dev,
+                "needed_bytes" to plan.neededBytes,
                 "millis" to millis,
             ),
         )
@@ -139,6 +166,23 @@ class NativeExtractTest {
 
         out.deleteRecursively()
         archive.delete()
+    }
+
+    /**
+     * Opens [file] read and write as the system picker hands a document over:
+     * through its MediaStore URI, which the provider opens on the disk under
+     * the FUSE mount, not through it. Returns the descriptor and that URI.
+     */
+    private fun openAsPicked(file: File): Pair<Int, Uri> {
+        val scanned = CountDownLatch(1)
+        var uri: Uri? = null
+        MediaScannerConnection.scanFile(Device.app, arrayOf(file.path), null) { _, found ->
+            uri = found
+            scanned.countDown()
+        }
+        check(scanned.await(30, TimeUnit.SECONDS)) { "The media scanner did not answer for $file" }
+        val found = checkNotNull(uri) { "The media scanner gave no URI for $file" }
+        return Device.app.contentResolver.openFileDescriptor(found, "rw")!!.detachFd() to found
     }
 
     /**
