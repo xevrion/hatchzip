@@ -63,6 +63,11 @@ def write_disk_image(path, size, rng, corpus):
                 f.write(os.urandom(MIB))
 
 
+# Shrinks the test data: file counts and the large files' sizes are multiplied by it.
+# SCALE=0.2 gives a tree of about 460 MB and a 205 MiB image, for quick comparisons.
+SCALE = float(os.environ.get("SCALE", 1))
+
+
 def gen(work):
     rng = random.Random(SEED)
     tree = os.path.join(work, "data", "tree")
@@ -70,7 +75,7 @@ def gen(work):
         sys.exit(f"{tree} exists; remove it first")
     corpus = make_corpus(rng, 16 * MIB)
     # Many small files: text and source, 64 B to 256 KiB, log-uniform, in nested folders.
-    for i in range(14000):
+    for i in range(round(14000 * SCALE)):
         d = os.path.join(tree, "docs", f"d{i % 40:02d}", f"s{(i // 40) % 25:02d}")
         os.makedirs(d, exist_ok=True)
         size = int(2 ** rng.uniform(6, 18))
@@ -79,23 +84,24 @@ def gen(work):
             f.write(corpus[off:off + size])
     # Already compressed media: random bytes. 150 photos of 1 to 4 MiB, 3 videos of 256 MiB.
     os.makedirs(os.path.join(tree, "photos"))
-    for i in range(150):
+    for i in range(round(150 * SCALE)):
         with open(os.path.join(tree, "photos", f"img{i:03d}.jpg"), "wb") as f:
             f.write(os.urandom(rng.randint(1 * MIB, 4 * MIB)))
     os.makedirs(os.path.join(tree, "videos"))
     for i in range(3):
         with open(os.path.join(tree, "videos", f"clip{i}.mp4"), "wb") as f:
-            for _ in range(256):
+            for _ in range(round(256 * SCALE)):
                 f.write(os.urandom(MIB))
     os.makedirs(os.path.join(tree, "vm"))
-    write_disk_image(os.path.join(tree, "vm", "disk.img"), 640 * MIB, rng, corpus)
+    write_disk_image(os.path.join(tree, "vm", "disk.img"), round(640 * SCALE) * MIB, rng, corpus)
     # The single stream: a 1 GiB disk image.
-    write_disk_image(os.path.join(work, "data", "disk.img"), 1024 * MIB, rng, corpus)
+    write_disk_image(os.path.join(work, "data", "disk.img"), round(1024 * SCALE) * MIB, rng, corpus)
     data = os.path.join(work, "data")
     manifest = {"tree": listing(data, "tree"), "img": listing(data, "disk.img")}
     json.dump(manifest, open(os.path.join(data, "manifest.json"), "w"))
     t = manifest["tree"]
-    print(f"tree: {len(t)} files, {sum(v[0] for v in t.values()) / MIB:.0f} MiB")
+    sizes = [v[0] for v in t.values() if isinstance(v[0], int)]
+    print(f"tree: {len(sizes)} files, {sum(sizes) / MIB:.0f} MiB")
 
 
 def sha256(path):
@@ -138,7 +144,7 @@ def sh(cmd, cwd=None):
                    env=dict(os.environ, COPYFILE_DISABLE="1"))
 
 
-def pack(work):
+def pack(work, only=None):
     data, arc = os.path.join(work, "data"), os.path.join(work, "archives")
     os.makedirs(arc, exist_ok=True)
     tar = "bsdtar --no-mac-metadata -cf - tree"
@@ -153,6 +159,8 @@ def pack(work):
         "disk.img.xz": f"xz -T0 -6 -k -c disk.img > {arc}/disk.img.xz",
     }
     for name in ARCHIVES:
+        if only and name not in only:
+            continue
         if not os.path.exists(os.path.join(arc, name)):
             t = time.monotonic()
             sh(jobs[name], cwd=data)
@@ -381,8 +389,8 @@ if __name__ == "__main__":
     if not a or a[0] not in ("gen", "pack", "run", "report"):
         sys.exit(__doc__)
     w = os.path.abspath(a[1])
-    {"gen": lambda: gen(w), "pack": lambda: pack(w), "report": lambda: report(w, a[2] if len(a) > 2 else None),
-     "run": lambda: run(w, a[2], int(os.environ.get("RUNS", 3)),
-                        os.environ.get("ONLY", "").split(",") if os.environ.get("ONLY") else None,
+    only = os.environ.get("ONLY", "").split(",") if os.environ.get("ONLY") else None
+    {"gen": lambda: gen(w), "pack": lambda: pack(w, only), "report": lambda: report(w, a[2] if len(a) > 2 else None),
+     "run": lambda: run(w, a[2], int(os.environ.get("RUNS", 3)), only,
                         os.environ.get("TOOLS", "").split(",") if os.environ.get("TOOLS") else None),
      }[a[0]]()

@@ -16,7 +16,7 @@ python3 bench/bench.py report $W                     # the tables below
 rm -rf $W
 ```
 
-`ONLY=tree.zip,tree.7z` limits `run` to some archives, `TOOLS="hatchzip,unzip"` to some tools, and `RUNS=5` changes the count. A run waits until the 1-minute load average is at most `LOAD_LIMIT`, by default half the cores (see [Machine](#machine) for the limit these results were taken with). `TIGHT_SLACK` is explained under [Tight disk](#tight-disk). The raw results behind this page are in [`bench/results/2026-12-13-apple-m6.jsonl`](../bench/results/2026-12-13-apple-m6.jsonl); `python3 bench/bench.py report $W bench/results/2026-12-13-apple-m6.jsonl` prints the tables from them.
+`ONLY=tree.zip,tree.7z` limits `pack` and `run` to some archives, `TOOLS="hatchzip,unzip"` to some tools, and `RUNS=5` changes the count. A run waits until the 1-minute load average is at most `LOAD_LIMIT`, by default half the cores (see [Machine](#machine) for the limit these results were taken with). `TIGHT_SLACK` is explained under [Tight disk](#tight-disk). `SCALE=0.2` makes `gen` write a fifth of the data (2,800 small files, 30 photos, 3 videos of 51 MiB, a 128 MiB VM disk and a 205 MiB image, about 460 MB in the tree), for quicker comparisons; times measured at one scale are not comparable with another's. The raw results behind this page are in [`bench/results/2026-12-13-apple-m6.jsonl`](../bench/results/2026-12-13-apple-m6.jsonl); `python3 bench/bench.py report $W bench/results/2026-12-13-apple-m6.jsonl` prints the tables from them.
 
 ### How a run is measured
 
