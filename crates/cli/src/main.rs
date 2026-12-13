@@ -2298,6 +2298,9 @@ fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<
     if let Some(list) = &done.list {
         eprintln!("This list is also in {}.", shown_path(list));
     }
+    if let Some(warning) = &done.warning {
+        eprintln!("warning: {warning}");
+    }
     say!("The archive was not modified.");
     Ok(if done.complete() { 0 } else { EXIT_SKIPPED })
 }

@@ -16,6 +16,7 @@
 
 pub mod archive;
 mod chosen;
+mod download_mark;
 pub mod engine;
 mod folders;
 mod fsutil;

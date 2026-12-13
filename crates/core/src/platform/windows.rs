@@ -1421,6 +1421,156 @@ pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
     Ok(())
 }
 
+/// The stream Windows keeps a downloaded file's origin in (the Mark of the
+/// Web), which SmartScreen and Office look at before opening the file.
+fn zone_stream(path: &Path) -> std::path::PathBuf {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream.into()
+}
+
+/// Browsers write a few hundred bytes. Anything far past that is not a mark
+/// a browser wrote.
+const MAX_DOWNLOAD_MARK: usize = 16 * 1024;
+
+/// What a mark too large to copy is replaced with: the Internet zone alone,
+/// which is what SmartScreen goes by, without the addresses.
+const INTERNET_ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// The download mark of the archive at `archive`, if it has one. Explorer
+/// and 7-Zip copy it to every file they extract, so Windows still asks
+/// before running a program that came out of a downloaded archive. An
+/// archive on a file system without streams, such as FAT32, has none.
+pub fn download_mark(archive: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+
+    let stream = match File::open(zone_stream(archive)) {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == io::ErrorKind::NotFound || streams_unsupported(&e) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut mark = Vec::new();
+    stream
+        .take(MAX_DOWNLOAD_MARK as u64 + 1)
+        .read_to_end(&mut mark)?;
+    if mark.len() > MAX_DOWNLOAD_MARK {
+        return Ok(Some(INTERNET_ZONE.to_vec()));
+    }
+    Ok(Some(mark))
+}
+
+/// Gives `file`, open for writing, the download mark `mark`. The stream is
+/// opened relative to the file's own handle, never by name, so nothing put
+/// at the file's path in the meantime, such as a junction, can send it
+/// elsewhere. It is closed before this returns: the caller sets the file's
+/// modified time after it, since writing a stream changes the time. An
+/// output on a file system without streams can't take it, as with Explorer.
+pub fn mark_download(file: &File, mark: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: HANDLE,
+        object_name: *const UnicodeString,
+        attributes: u32,
+        security_descriptor: *const std::ffi::c_void,
+        security_quality_of_service: *const std::ffi::c_void,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtCreateFile(
+            handle: *mut HANDLE,
+            access: u32,
+            attributes: *const ObjectAttributes,
+            status: *mut IO_STATUS_BLOCK,
+            allocation: *const i64,
+            file_attributes: u32,
+            share: u32,
+            disposition: u32,
+            options: u32,
+            ea: *const std::ffi::c_void,
+            ea_len: u32,
+        ) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+    const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const FILE_OVERWRITE_IF: u32 = 5;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+
+    let name: Vec<u16> = ":Zone.Identifier".encode_utf16().collect();
+    let name = UnicodeString {
+        length: (name.len() * 2) as u16,
+        maximum_length: (name.len() * 2) as u16,
+        buffer: name.as_ptr(),
+    };
+    let attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: file.as_raw_handle(),
+        object_name: &name,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: std::ptr::null(),
+        security_quality_of_service: std::ptr::null(),
+    };
+    let mut stream: HANDLE = std::ptr::null_mut();
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: every pointer is to a value that outlives the call, `file`'s
+    // handle is open for as long as `file` is, and the handle written to
+    // `stream` on success is owned below and closed once.
+    let result = unsafe {
+        NtCreateFile(
+            &mut stream,
+            FILE_GENERIC_WRITE,
+            &attributes,
+            &mut status,
+            std::ptr::null(),
+            0,
+            0,
+            FILE_OVERWRITE_IF,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if result < 0 {
+        // SAFETY: only maps one number to another.
+        let e = io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32);
+        return if streams_unsupported(&e) {
+            Ok(())
+        } else {
+            Err(e)
+        };
+    }
+    // SAFETY: the call succeeded, so `stream` is a handle this owns alone.
+    let stream = File::from(unsafe { OwnedHandle::from_raw_handle(stream) });
+    (&stream).write_all(mark)
+}
+
+/// What opening a `file:stream` name answers on a file system without
+/// alternate data streams.
+fn streams_unsupported(e: &io::Error) -> bool {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_NAME: i32 = 123;
+    matches!(
+        e.raw_os_error(),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_NAME)
+    )
+}
+
 /// Windows symlinks need admin rights or developer mode, so the target is
 /// stored in a small text file instead, the way Git does it.
 pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {

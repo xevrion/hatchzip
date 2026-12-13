@@ -58,6 +58,7 @@ use crate::archive::{
     self, BlockRestarts, Codec, DamagedData, Fault, Format, Item, Kind, PasswordCheck, Proof, Sink,
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
+use crate::download_mark::{self, Mark};
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::renames::Renames;
 use crate::writers::{self, Pool, Writers};
@@ -169,6 +170,8 @@ pub struct Job {
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
+    /// The archive's download mark; see [`crate::download_mark`].
+    mark: Arc<Mark>,
 }
 
 /// Files waiting for [`Job::flush_finished`], shared with the writer
@@ -1113,6 +1116,7 @@ impl Job {
         top: u64,
         recorded: Option<Renames>,
     ) -> Result<Self> {
+        let mark = Arc::new(Mark::of(&storage));
         let mut units = opened.units;
         let renamed = recorded.unwrap_or_else(|| Renames::plan(&units));
         renamed.apply(&mut units);
@@ -1139,6 +1143,7 @@ impl Job {
             unflushed: Unflushed::default(),
             writers: Writers::Auto,
             renamed,
+            mark,
         })
     }
 
@@ -1264,6 +1269,11 @@ impl Job {
     /// the job.
     pub(crate) fn unflushed(&self) -> Unflushed {
         Arc::clone(&self.unflushed)
+    }
+
+    /// The archive's download mark, for the writer threads.
+    pub(crate) fn mark(&self) -> Arc<Mark> {
+        Arc::clone(&self.mark)
     }
 
     /// Flushes every file noted by [`Job::defer_flush`], before anything
@@ -2970,6 +2980,7 @@ impl OpenFile {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
+        job.mark.give(&self.file, &self.part);
         if let Some(t) = self.item.mtime {
             self.file.set_modified(t)?;
         }
@@ -3365,9 +3376,15 @@ impl Run<'_> {
                 let width = self.stream_writers(next, &out);
                 let extracted = match width {
                     0 => self.stream_solid(next, walk, reclaims, &out, None, &*on_bytes),
-                    _ => writers::run(width, self.job.unflushed(), &*on_bytes, |pool| {
-                        self.stream_solid(next, walk, reclaims, &out, Some(pool), &*on_bytes)
-                    }),
+                    _ => writers::run(
+                        width,
+                        self.job.unflushed(),
+                        self.job.mark(),
+                        &*on_bytes,
+                        |pool| {
+                            self.stream_solid(next, walk, reclaims, &out, Some(pool), &*on_bytes)
+                        },
+                    ),
                 };
                 self.progress.on_bytes = on_bytes;
                 let extracted =
@@ -4121,6 +4138,7 @@ impl Run<'_> {
                 "its data does not match its checksum (CRC mismatch)",
             ));
         }
+        self.job.mark.give(&file, part);
         if let Some(t) = item.mtime {
             file.set_modified(t)?;
         }
@@ -4805,9 +4823,13 @@ impl Run<'_> {
             self.extract_with(batch, out, None)
         } else {
             let on_bytes = &*self.progress.on_bytes;
-            writers::run(width, self.job.unflushed(), on_bytes, |pool| {
-                self.extract_with(batch, out, Some(pool))
-            })
+            writers::run(
+                width,
+                self.job.unflushed(),
+                self.job.mark(),
+                on_bytes,
+                |pool| self.extract_with(batch, out, Some(pool)),
+            )
         };
         // Lets the test suite fill the disk after a batch of more units
         // than `HATCHZIP_FULL_ABOVE` has written its files, as APFS does
@@ -4968,6 +4990,7 @@ impl Run<'_> {
         // Last, since every file, link and put-back file changes its
         // folder's time.
         let warning = set_folders(&self.journal, &self.paths, out)?;
+        let warning = download_mark::join(warning, self.job.mark.warning());
         let done = Finished::of(&self.journal, warning, out, beside);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
@@ -6691,7 +6714,7 @@ impl DiskSink<'_> {
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
-        if let Err(e) = self.copy(item, data, dst, &mut tally) {
+        if let Err(e) = self.copy(item, data, dst, &part, &mut tally) {
             return self.failed(index, item, e, &tally, &dest, &part);
         }
         // A deferred flush reopens the file by its new name, which flushes
@@ -6803,13 +6826,15 @@ impl DiskSink<'_> {
         }
     }
 
-    /// Writes `data` to `dst`. `tally` is left holding what was written,
-    /// also when this fails, which is what is saved of a damaged entry.
+    /// Writes `data` to `dst`, the part file at `part`. `tally` is left
+    /// holding what was written, also when this fails, which is what is
+    /// saved of a damaged entry.
     fn copy(
         &mut self,
         item: &Item,
         data: &mut dyn Read,
         mut dst: File,
+        part: &Path,
         tally: &mut Tally,
     ) -> Result<()> {
         let on_bytes = self.on_bytes;
@@ -6818,6 +6843,7 @@ impl DiskSink<'_> {
             on_bytes(bytes.len() as u64);
             Ok(())
         })?;
+        self.watch.job.mark.give(&dst, part);
         if let Some(t) = item.mtime {
             dst.set_modified(t)?;
         }
