@@ -77,6 +77,18 @@ interface Engine {
     fun restore(run: RunId): EngineResult<Restored>
 
     /**
+     * [restore] with the archive's [password], and the files it left as they
+     * are. The engine asks for the password of an encrypted archive
+     * ([ErrorKind.PasswordNeeded], [ErrorKind.WrongPassword]) only when it
+     * needs it to check a file before removing it, with nothing changed.
+     */
+    fun restoreWith(run: RunId, password: String?): EngineResult<RestoreResult> =
+        when (val r = restore(run)) {
+            is EngineResult.Ok -> EngineResult.Ok(RestoreResult(r.value))
+            is EngineResult.Err -> r
+        }
+
+    /**
      * Drops a run's progress without its archive. Only for an archive the
      * person confirmed is gone: what was left of an archive extracted in
      * place can't be given back after this.
@@ -268,6 +280,19 @@ data class UnfinishedRun(
     /** Every persisted grant this run holds: the archive's, and the output folder's if one was chosen. */
     val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
 }
+
+/**
+ * How [Engine.restoreWith] ended, and the files it left as they are because
+ * they [changed] after the run or could not be checked against the archive
+ * ([unchecked]), the first few of each by name.
+ */
+data class RestoreResult(
+    val how: Restored,
+    val changed: Int = 0,
+    val unchecked: Int = 0,
+    val changedNames: List<String> = emptyList(),
+    val uncheckedNames: List<String> = emptyList(),
+)
 
 /** How [Engine.restore] ended. */
 enum class Restored {

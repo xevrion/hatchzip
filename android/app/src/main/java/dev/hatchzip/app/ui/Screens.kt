@@ -119,7 +119,10 @@ fun HomeScreen(
     onKeepRun: () -> Unit = {},
     onChooseFolder: () -> Unit = {},
     onSkipFolder: () -> Unit = {},
+    onRestorePassword: (String) -> Unit = {},
+    onCancelRestorePassword: () -> Unit = {},
 ) {
+    state.askPassword?.let { ask -> RestorePasswordDialog(ask, onRestorePassword, onCancelRestorePassword) }
     state.askFolder?.let { (name) ->
         AlertDialog(
             onDismissRequest = onSkipFolder,
@@ -539,6 +542,45 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
             }
         }
     }
+}
+
+/** Asks for the password a run's restore needs, as [PasswordPrompt] does for a new run. */
+@Composable
+private fun RestorePasswordDialog(ask: RestorePassword, onPassword: (String) -> Unit, onCancel: () -> Unit) {
+    // remember, never rememberSaveable: the password must not reach the
+    // saved instance state, which outlives the process.
+    var entered by remember(ask) { mutableStateOf("") }
+    val submit = { if (entered.isNotEmpty()) onPassword(entered) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        icon = { Icon(painterResource(R.drawable.ic_lock), contentDescription = null) },
+        title = { Text(stringResource(R.string.restore_password_title, ask.run.displayName)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(if (ask.wrong) R.string.check_password_wrong else R.string.check_password_needed),
+                    color = if (ask.wrong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    modifier = Announced,
+                )
+                OutlinedTextField(
+                    value = entered,
+                    onValueChange = { entered = it },
+                    label = { Text(stringResource(R.string.check_password)) },
+                    singleLine = true,
+                    isError = ask.wrong,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = submit, enabled = entered.isNotEmpty()) { Text(stringResource(R.string.action_continue)) }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.split_folder_cancel)) } },
+    )
 }
 
 @Composable

@@ -326,6 +326,8 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                     }) { folderPicker.launch(homeState.askFolder?.uri?.let(Uri::parse)) }
                 },
                 onSkipFolder = { homeVm.folderChosen(null) },
+                onRestorePassword = homeVm::submitRestorePassword,
+                onCancelRestorePassword = homeVm::cancelRestorePassword,
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
             )
