@@ -558,6 +558,13 @@ const FLUSH_THREADS: usize = 32;
 /// several at a time, as [`stage_file`] flushes a file written for `out`.
 /// Every file is tried, and only then is the first failure, in the order of
 /// `files`, returned with its index.
+///
+/// The flush goes through a new descriptor. A write error the system met
+/// after the writing descriptor was closed, and reported only to that one,
+/// may not come back from this flush. Windows has always flushed this way
+/// and accepts the same gap. Where the archive is freed, the read back that
+/// follows each flush still compares every file's length and content
+/// before anything claims it.
 pub fn flush_files(files: &[PathBuf], out: &Path) -> Result<(), (usize, std::io::Error)> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
