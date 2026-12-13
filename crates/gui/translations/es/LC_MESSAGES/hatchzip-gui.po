@@ -629,6 +629,10 @@ msgstr[0] "{0} de {1} archivo completado."
 msgstr[1] "{0} de {1} archivos completados."
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "No se pudo pasar {} a la ventana de HatchZip que ya está abierta, así que puede que no se añada allí. Si no se añade, elige de nuevo la misma opción del menú cuando esa ventana termine."
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "Sin completar: {}. Elegir de nuevo la misma opción del menú en uno lo reanuda o muestra por qué se detuvo."
 

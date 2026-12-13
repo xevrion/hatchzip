@@ -44,12 +44,13 @@ fn run(launch: Launch) -> Result<()> {
     }
     // Before anything else starts, so a process that only hands its archives
     // to the window already running for the same menu entry exits at once.
-    let (launch, queue) = match launch {
+    let (launch, queue, stuck) = match launch {
         Launch::Task(task) => match gather::start(task) {
-            Some((task, queue)) => (Launch::Task(task), queue),
-            None => return Ok(()),
+            gather::Started::Run(task, queue) => (Launch::Task(task), queue, false),
+            gather::Started::Stuck(task) => (Launch::Task(task), None, true),
+            gather::Started::HandedOff => return Ok(()),
         },
-        other => (other, None),
+        other => (other, None, false),
     };
     // Checked before any window opens: the main window opens a file it is
     // given as an archive, and GNOME Files offers the folder entry on files
@@ -68,6 +69,7 @@ fn run(launch: Launch) -> Result<()> {
     locale::follow_system();
     match launch {
         Launch::Main(archive) => main_window::run(archive, pick_pack, drops),
+        Launch::Task(task) if stuck => task_window::not_handed_over(&task.archives),
         Launch::Task(task) => task_window::run(task, queue),
         Launch::RegisterShell | Launch::UnregisterShell | Launch::Pack(_) => {
             unreachable!("handled above")

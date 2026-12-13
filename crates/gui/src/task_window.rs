@@ -103,6 +103,35 @@ pub fn run(mut args: TaskArgs, queue: Option<Owner>) -> Result<()> {
     Ok(())
 }
 
+/// Tells the person their archives were neither handed to the window
+/// already open nor taken back to run here, so a right-click that did
+/// nothing visible is never silent.
+pub fn not_handed_over(archives: &[PathBuf]) -> Result<()> {
+    let settings = Settings::saved();
+    let ui = TaskWindow::new()?;
+    crate::locale::apply(settings.language.as_deref());
+    let names: Vec<String> = archives
+        .iter()
+        .map(|a| {
+            a.file_name()
+                .unwrap_or(a.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let text = ui
+        .global::<Messages>()
+        .invoke_queue_not_handed_over(names.join(", ").into());
+    eprintln!("hatchzip-gui: {text}");
+    rfd::MessageDialog::new()
+        .set_title("HatchZip")
+        .set_description(text.as_str())
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+    Ok(())
+}
+
 /// The task and request for one archive. The main window's reserved space
 /// and verification settings apply. The archive is kept when the menu entry
 /// says so or when the main window's setting does, so someone who never

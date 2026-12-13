@@ -636,6 +636,10 @@ msgstr[1] "Завершено архивов: {0} из {1}."
 msgstr[2] "Завершено архивов: {0} из {1}."
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "Не удалось передать {} в уже открытое окно HatchZip, поэтому он может туда не попасть. Если так и будет, снова выберите тот же пункт меню, когда это окно завершит работу."
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "Не завершено: {}. Если снова выбрать тот же пункт меню для такого архива, работа продолжится или будет показана причина остановки."
 
