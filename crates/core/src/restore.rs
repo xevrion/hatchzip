@@ -14,8 +14,11 @@
 //! 2. Build the new index in memory. Anything restore refuses, it refuses
 //!    here, before writing anything.
 //! 3. Delete output files of batches that were never committed, as a resume
-//!    does: those entries are still in the archive. Make the links the
-//!    journal holds for entries already cut off.
+//!    does: those entries are still in the archive. A file at an entry's own
+//!    path goes only while it holds the entry's bytes; anything else was
+//!    put there after the run stopped and stays (see
+//!    [`session::clear_for_restore`]). Make the links the journal holds for
+//!    entries already cut off.
 //! 4. Save the journal with `restoring` set to the bytes step 5 overwrites.
 //!    From here on, any HatchZip run that finds the journal first cuts the
 //!    archive back to `committed_len` and puts those bytes back.
@@ -81,6 +84,13 @@ pub struct Restored {
     /// ([`engine::DAMAGED_LIST`]), since the journal that recorded them is
     /// gone. `None` if there are none, or if it could not be written.
     pub damaged_list: Option<std::path::PathBuf>,
+    /// Files at the paths of entries that restore would have removed, or
+    /// put a replaced file back over, left as they are because they are not
+    /// what the extraction wrote there: they changed after it stopped, or
+    /// could not be compared with their entries. Relative to `output`.
+    /// Whatever they replaced stays in the replaced files folder, counted
+    /// in `set_aside`.
+    pub changed: Vec<PathBuf>,
 }
 
 /// What restore is given for a RAR with encrypted file names, which can
@@ -342,7 +352,7 @@ fn restore_loaded(
         );
     }
 
-    session::clear_uncommitted(&job, &out)?;
+    let changed = session::clear_for_restore(&job, &job, &out, false)?;
     let make: Vec<Link> = make.into_iter().cloned().collect();
     engine::make_links(&make, &out).map_err(|e| {
         anyhow::anyhow!(
@@ -429,7 +439,7 @@ fn restore_loaded(
     // Files extracted in place are the only copy of their entries now, so
     // a replaced file whose path one of them holds stays aside, unless the
     // person chose to keep it: then that file is moved beside it.
-    let (set_aside, beside) = put_back(&mut journal, paths, false, &left)?;
+    let (set_aside, beside) = put_back(&mut journal, paths, None, &left)?;
     let damaged_list = engine::leave_damaged_list(&journal, &out);
 
     remove(&paths.journal)?;
@@ -456,6 +466,7 @@ fn restore_loaded(
         beside,
         damaged: journal.damaged,
         damaged_list,
+        changed,
     })
 }
 
@@ -463,7 +474,8 @@ fn restore_loaded(
 /// nothing to rebuild: uncommitted output, including the open streamed file,
 /// is deleted, and the progress files go. Committed files stay, except
 /// where they replaced a file: the archive still holds them, so the
-/// replaced file goes back.
+/// replaced file goes back over one that still holds its entry's bytes.
+/// One changed since stays, with the replaced file left aside.
 fn discard(
     journal: &mut Journal,
     tail: Arc<Tail>,
@@ -481,19 +493,34 @@ fn discard(
         beside: Vec::new(),
         damaged: journal.damaged.clone(),
         damaged_list: None,
+        changed: Vec::new(),
     };
     // Moved away by the person: nothing says which files are half written,
     // and nothing else is left to do.
     let present = journal.archive_present();
+    let mut ours = Vec::new();
     if present {
-        let job = open_left(journal, tail, password, &primary, "discarded")?;
-        session::clear_discarded(&job, &journal.output)?;
+        let job = open_left(journal, tail.clone(), password, &primary, "discarded")?;
+        // The archive was never cut, so every entry, a half streamed one
+        // included, is compared from its start.
+        let whole = Job::reopen_kept_whole(journal, tail, password_for(journal, password)).ok();
+        let compare = whole.as_ref().unwrap_or(&job);
+        restored.changed = session::clear_for_restore(&job, compare, &journal.output, true)?;
         restored.format = job.format_name;
         restored.entries = job.item_count();
+        drop(job);
+        if let Some(whole) = whole.filter(|_| journal.replace.is_some()) {
+            let (same, differ) = compare_replaced(journal, &whole, &restored.changed);
+            ours = same;
+            restored.changed.extend(differ);
+            restored.changed.sort();
+        }
     }
     // Without the archive, an extracted file may be the last copy, and
     // nothing is left to extract.
-    (restored.set_aside, restored.beside) = put_back(journal, paths, present, &HashSet::new())?;
+    let over = |to: &Path| crate::platform::path_identity(to).is_ok_and(|id| ours.contains(&id));
+    let over: Option<&dyn Fn(&Path) -> bool> = present.then_some(&over);
+    (restored.set_aside, restored.beside) = put_back(journal, paths, over, &HashSet::new())?;
     restored.damaged_list = engine::leave_damaged_list(journal, &journal.output);
     paths.remove()?;
     Ok(restored)
@@ -510,7 +537,7 @@ pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
     if paths.exists() {
         let (mut journal, _) = Journal::load(paths)?;
         (discarded.set_aside, discarded.beside) =
-            put_back(&mut journal, paths, false, &HashSet::new())?;
+            put_back(&mut journal, paths, None, &HashSet::new())?;
         discarded.damaged_list = engine::leave_damaged_list(&journal, &journal.output);
     }
     paths.remove()?;
@@ -523,14 +550,16 @@ pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
 /// deletes a file at the path of an entry left to do as its own: a restore
 /// carries on putting files back, and an extraction moves them aside again.
 ///
-/// Unless `over`, what was extracted stays, and a file the person chose to
+/// With `over`, a file goes back over what is at its path where `over`
+/// says that is the archive's copy (see [`replace::put_back`]). Without,
+/// what was extracted stays, and a file the person chose to
 /// keep goes back under its own name with that copy moved beside it (see
 /// [`replace::put_back_chosen`]), to no name of an entry in `left`, which
 /// holds them by [`fold`]. Returns how many stay, and where each copy went.
 fn put_back(
     journal: &mut Journal,
     paths: &Paths,
-    over: bool,
+    over: Option<&dyn Fn(&Path) -> bool>,
     left: &HashSet<String>,
 ) -> Result<(usize, Vec<replace::Beside>)> {
     let Some(r) = journal.replace.as_mut() else {
@@ -540,10 +569,39 @@ fn put_back(
     let r = r.clone();
     journal.save(paths)?;
     let beside = match over {
-        true => Vec::new(),
-        false => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
+        Some(_) => Vec::new(),
+        None => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
     };
     Ok((replace::put_back(&journal.output, over)?, beside))
+}
+
+/// For a kept archive whose extraction replaced files: compares each file
+/// it committed at the path of a file it set aside with its entry, which
+/// the archive still holds. Returns what those that hold the entry's bytes
+/// are, which a replaced file may go back over and lose nothing, and the
+/// paths of the rest, which changed after the run. `skip` are paths already
+/// found changed. `whole` is the archive with every entry
+/// ([`Job::reopen_kept_whole`]); where it can't be opened, nothing is
+/// written over, and each replaced file whose path is taken stays aside.
+fn compare_replaced(
+    journal: &Journal,
+    job: &Job,
+    skip: &[PathBuf],
+) -> (Vec<crate::platform::Identity>, Vec<PathBuf>) {
+    let out = &journal.output;
+    let aside = replace::folder(out);
+    let rels: Vec<PathBuf> = job
+        .units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::File && !skip.contains(&i.path))
+        .filter(|i| fs::symlink_metadata(aside.join(&i.path)).is_ok())
+        .filter(|i| fs::symlink_metadata(out.join(&i.path)).is_ok_and(|m| m.is_file()))
+        .map(|i| i.path.clone())
+        .collect();
+    let same = session::same_as_entries(job, out, &rels);
+    let differ = rels.into_iter().filter(|r| !same.contains_key(r)).collect();
+    (same.into_values().collect(), differ)
 }
 
 /// `rel` as [`put_back`] compares it with the entries left, which a volume
