@@ -304,6 +304,10 @@ pub fn shown_path(path: &Path) -> String {
     }
 }
 
+/// Explorer starts a classic menu verb once per selected file, so the first
+/// process waits for the others before its window starts.
+pub const ONE_PROCESS_PER_FILE: bool = true;
+
 /// `%APPDATA%\HatchZip`, which roams with the user's profile.
 pub fn config_dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;

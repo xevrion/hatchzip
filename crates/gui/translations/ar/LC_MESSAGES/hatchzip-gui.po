@@ -658,6 +658,20 @@ msgstr[5] "الأرشيف {0} من {1}. لم يبدأ {2} أرشيف آخر بع
 msgid "Not started: {}."
 msgstr "لم يبدأ بعد: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "اكتمل {0} من {1} أرشيف."
+msgstr[1] "اكتمل {0} من أرشيف واحد."
+msgstr[2] "اكتمل {0} من أرشيفين."
+msgstr[3] "اكتمل {0} من {1} أرشيفات."
+msgstr[4] "اكتمل {0} من {1} أرشيفًا."
+msgstr[5] "اكتمل {0} من {1} أرشيف."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "لم يكتمل: {}. اختيار عنصر القائمة نفسه لأحدها مرة أخرى يستأنفه أو يبيّن سبب توقفه."
+
 msgid "Required: {}. Available: {}."
 msgstr "المطلوب: {0}. المتاح: {1}."
 

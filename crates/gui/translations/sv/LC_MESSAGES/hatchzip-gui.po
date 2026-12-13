@@ -622,6 +622,16 @@ msgstr[1] "Arkiv {} av {}. Ytterligare {} arkiv väntar i kön."
 msgid "Not started: {}."
 msgstr "Väntar i kön: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{} av {} arkiv är klart."
+msgstr[1] "{} av {} arkiv är klara."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Inte klara: {}. Välj samma menyalternativ för ett av dem igen för att fortsätta eller se varför det stoppade."
+
 msgid "Required: {}. Available: {}."
 msgstr "Utrymme som behövs: {}. Tillgängligt: {}."
 

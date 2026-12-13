@@ -25,6 +25,13 @@ pub enum Queue {
     All {
         of: usize,
     },
+    /// The queue ended with some archives not completed: they failed, were
+    /// refused, or still wait to be resumed.
+    Ended {
+        done: usize,
+        of: usize,
+        stopped: Vec<String>,
+    },
     Waiting {
         at: usize,
         of: usize,

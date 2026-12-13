@@ -628,6 +628,17 @@ msgstr[2] "Архив {0} из {1}. Ещё {2} архивов не обрабо�
 msgid "Not started: {}."
 msgstr "Не обработано: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "Обработано архивов: {0} из {1}."
+msgstr[1] "Обработано архивов: {0} из {1}."
+msgstr[2] "Обработано архивов: {0} из {1}."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Не завершено: {}. Если снова выбрать тот же пункт меню для такого архива, работа продолжится или будет показана причина остановки."
+
 msgid "Required: {}. Available: {}."
 msgstr "Требуется: {}. Доступно: {}."
 

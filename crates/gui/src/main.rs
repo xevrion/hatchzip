@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 use hatchzip_gui::args::{Args, Launch};
-use hatchzip_gui::{APP_ID, backend, locale, main_window, report, shell, task_window};
+use hatchzip_gui::{APP_ID, backend, gather, locale, main_window, report, shell, task_window};
 
 fn main() -> ExitCode {
     let launch = Args::parse().launch();
@@ -42,6 +42,15 @@ fn run(launch: Launch) -> Result<()> {
         }
         _ => {}
     }
+    // Before anything else starts, so a process that only hands its archives
+    // to the window already running for the same menu entry exits at once.
+    let (launch, queue) = match launch {
+        Launch::Task(task) => match gather::start(task) {
+            Some((task, queue)) => (Launch::Task(task), queue),
+            None => return Ok(()),
+        },
+        other => (other, None),
+    };
     // Checked before any window opens: the main window opens a file it is
     // given as an archive, and GNOME Files offers the folder entry on files
     // too.
@@ -59,7 +68,7 @@ fn run(launch: Launch) -> Result<()> {
     locale::follow_system();
     match launch {
         Launch::Main(archive) => main_window::run(archive, pick_pack, drops),
-        Launch::Task(task) => task_window::run(task),
+        Launch::Task(task) => task_window::run(task, queue),
         Launch::RegisterShell | Launch::UnregisterShell | Launch::Pack(_) => {
             unreachable!("handled above")
         }

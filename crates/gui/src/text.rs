@@ -433,11 +433,17 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
             messages.invoke_queue_of(plural_count(*at), plural_count(*of))
         }
         crate::task::Queue::All { of } => messages.invoke_queue_all(plural_count(*of)),
+        crate::task::Queue::Ended { done, of, .. } => {
+            messages.invoke_queue_ended(plural_count(*done), plural_count(*of))
+        }
         crate::task::Queue::Waiting { at, of, left, .. } => {
             messages.invoke_queue_waiting(plural_count(*at), plural_count(*of), plural_count(*left))
         }
     };
     view.rest = match &task.queue {
+        crate::task::Queue::Ended { stopped, .. } => {
+            messages.invoke_queue_stopped(stopped.join(", ").into())
+        }
         crate::task::Queue::Waiting { rest, .. } if !rest.is_empty() => {
             messages.invoke_queue_rest(rest.join(", ").into())
         }

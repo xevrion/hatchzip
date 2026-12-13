@@ -622,6 +622,16 @@ msgstr[1] "Archivo {0} de {1}. Quedan {2} archivos por empezar."
 msgid "Not started: {}."
 msgstr "Pendientes: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{0} de {1} archivo completado."
+msgstr[1] "{0} de {1} archivos completados."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Sin completar: {}. Elegir de nuevo la misma opción del menú en uno lo reanuda o muestra por qué se detuvo."
+
 msgid "Required: {}. Available: {}."
 msgstr "Necesario: {}. Disponible: {}."
 

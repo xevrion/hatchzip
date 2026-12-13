@@ -53,6 +53,8 @@ HatchZip shows whether the files will fit before it changes anything. The archiv
 
 **Extract here** puts an archive with one folder or one file at its top next to the archive. An archive with several files or folders at its top goes into a new folder named after it, so its files never mix with what is already there. The progress window closes when the extraction completes; to keep it open, clear **Close the progress window when extraction completes** in the app's [settings](#settings).
 
+With several archives selected, one progress window extracts them one after another, checking the space for each just before it starts, so they never compete for the disk. An archive that fails or does not fit makes way for the next, and the window names the archives that did not complete once the others are done.
+
 The contents list shows folders first and sorts names in natural order, so `part2` comes before `part10`.
 
 To take only some files or folders out, select them in the app's contents list (Ctrl+click or Cmd+click adds a row, Shift+click a range, Space the row under the cursor), then choose **Extract selected…** and the destination folder. Only those are extracted, and the archive is always kept.

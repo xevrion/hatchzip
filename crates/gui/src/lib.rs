@@ -6,6 +6,7 @@ pub mod args;
 pub mod backend;
 mod drag;
 mod entries;
+pub mod gather;
 pub mod locale;
 pub mod main_window;
 mod open_entry;
