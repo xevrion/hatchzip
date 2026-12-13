@@ -28,7 +28,7 @@
 //! other. Whether a run does this is decided once, before anything is
 //! written; `docs/design/stream-batch-flush.md` has the reasoning.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -181,7 +181,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         })?;
         Ok(links_and_folders)
     });
-    let (links, made) = match read {
+    let (links, made, written) = match read {
         Ok(v) => v,
         Err(e) => return Err(stopped(e, &done)),
     };
@@ -189,8 +189,16 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         finish_unnamed(unnamed, &links, &made, out, &mut done).map_err(|e| stopped(e, &done))?;
         return Ok(done);
     }
-    engine::make_links(&links, out).map_err(|e| stopped(e, &done))?;
-    done.links = links.len() as u64;
+    let mut allowed = Vec::with_capacity(links.len());
+    for link in links {
+        if link.hard && !written.contains(&link.target) {
+            done.not_linked.push(link.path);
+        } else {
+            allowed.push(link);
+        }
+    }
+    engine::make_links(&allowed, out).map_err(|e| stopped(e, &done))?;
+    done.links = allowed.len() as u64;
     folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
 }
@@ -286,9 +294,10 @@ fn read_entries(
     keep_free: u64,
     done: &mut Streamed,
     unnamed: &mut Option<Unnamed>,
-) -> Result<(Vec<Link>, Vec<folders::Folder>)> {
+) -> Result<(Vec<Link>, Vec<folders::Folder>, HashSet<PathBuf>)> {
     let mut links = Vec::new();
     let mut made = HashMap::new();
+    let mut written = HashSet::new();
     let mut seen = Seen::default();
     let mut headers = Vec::new();
     let mut first = true;
@@ -333,6 +342,7 @@ fn read_entries(
                 done: &mut *done,
                 links: &mut links,
                 made: &mut made,
+                written: &mut written,
                 seen: &mut seen,
                 unnamed: unnamed.as_mut(),
             };
@@ -342,7 +352,7 @@ fn read_entries(
         let read = counted.read;
         skip_rest(input, size, read)?;
     }
-    Ok((links, made.into_values().flatten().collect()))
+    Ok((links, made.into_values().flatten().collect(), written))
 }
 
 fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
@@ -488,6 +498,7 @@ struct Run<'a> {
     done: &'a mut Streamed,
     links: &'a mut Vec<Link>,
     made: &'a mut HashMap<PathBuf, Option<folders::Folder>>,
+    written: &'a mut HashSet<PathBuf>,
     seen: &'a mut Seen,
     unnamed: Option<&'a mut Unnamed>,
 }
@@ -592,6 +603,7 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
                 Some(u) => write_unnamed(e, &item, out, u, made, done)?,
                 None => {
                     write_file(e, &item, out, made)?;
+                    run.written.insert(path.clone());
                     done.files += 1;
                     done.bytes += item.size;
                 }
