@@ -1384,7 +1384,11 @@
   }
 
   form.addEventListener('submit', (e) => e.preventDefault());
-  filesIn.addEventListener('change', analyze);
+  filesIn.addEventListener('change', () => {
+    sizeIn.value = '';
+    sizeRow.hidden = true;
+    analyze();
+  });
   let typing = 0;
   const later = () => {
     clearTimeout(typing);
