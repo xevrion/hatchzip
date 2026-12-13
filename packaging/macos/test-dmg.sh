@@ -44,6 +44,9 @@ plutil -lint "$app/Contents/Info.plist"
 [ "$(defaults read "$app/Contents/Info" CFBundleExecutable)" = hatchzip-gui ]
 [ -s "$app/Contents/Resources/HatchZip.icns" ]
 [ -s "$app/Contents/Resources/man/man1/hatchzip.1" ]
+for f in hatchzip.bash _hatchzip hatchzip.fish hz.bash _hz hz.fish; do
+    [ -s "$app/Contents/Resources/completions/$f" ] || { echo "no completions/$f in the app" >&2; exit 1; }
+done
 
 "$app/Contents/MacOS/hatchzip" --version
 python3 .github/scripts/smoke.py "$app/Contents/MacOS/hatchzip"
