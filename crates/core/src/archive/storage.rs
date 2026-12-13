@@ -1410,6 +1410,18 @@ impl Storage {
         }
     }
 
+    /// A reader of the whole archive that counts into `reads` instead of
+    /// the run's own counts: not in the progress, and not as
+    /// [`Reads::gaps`]. For decoding ahead of a walk, which counts the bytes
+    /// itself as the walk takes them, so that work thrown away or a read
+    /// that failed ahead of the walk never shows.
+    pub fn reader_apart(&self, reads: Arc<Reads>) -> Reader {
+        Reader {
+            reads,
+            ..self.reader(None)
+        }
+    }
+
     /// Counts what every reader made from now on reads into `reads`, a pass
     /// over the whole archive by default.
     pub fn count_reads(&mut self, reads: Arc<Reads>) {

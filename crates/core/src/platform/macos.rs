@@ -261,6 +261,15 @@ pub const MAX_LINK_TARGET: usize = 1023;
 /// [`sync_batch`].
 pub const SYNC_EACH_FILE: bool = true;
 
+/// How much memory a compressed tar's walk may give to blocks decoded ahead
+/// on other threads: their output, their decoders' dictionaries and the
+/// block being handed out, all counted. A 32-bit build gets half.
+pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
+    192 << 20
+} else {
+    96 << 20
+};
+
 /// Each file is flushed or staged as it is finished.
 pub const DEFER_FILE_SYNC: bool = false;
 
