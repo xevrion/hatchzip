@@ -255,6 +255,54 @@ fn a_checksum_file_in_another_format_is_noted() {
     }
 }
 
+/// A list in `sha256sum`'s format whose lines all name files in another
+/// folder was read: it just has nothing for this archive, so no note.
+#[test]
+fn a_list_naming_only_another_folder_is_not_noted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap());
+    fs::write(
+        tmp.path().join("SHA256SUMS"),
+        format!("{sha}  dist/game.tar\n"),
+    )
+    .unwrap();
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    let said = stdout(&done);
+    assert!(!said.contains("SHA256SUMS"), "{said}");
+    assert_tree(&out, &files());
+}
+
+/// A checksum file that is there but can't be opened is named, with the
+/// reason, instead of being passed over.
+#[cfg(unix)]
+#[test]
+fn a_checksum_file_that_cannot_be_opened_is_noted() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sidecar = tmp.path().join("game.tar.sha256");
+    fs::write(&sidecar, hex(&fs::read(&archive).unwrap())).unwrap();
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who can read it anyway, such as root, can't test this.
+    if fs::read(&sidecar).is_ok() {
+        return;
+    }
+    let out = tmp.path().join("out");
+
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    let said = stdout(&done);
+    assert!(
+        said.contains("game.tar.sha256 could not be read: Permission denied"),
+        "{said}"
+    );
+    assert_tree(&out, &files());
+}
+
 #[test]
 fn a_split_set_is_checked_volume_by_volume() {
     let tmp = TempDir::new().unwrap();

@@ -312,7 +312,7 @@ impl ChecksumFile {
             files,
         } = Candidates::of(storage)?;
         for (path, bare) in files {
-            let Some(bytes) = read_small(&path) else {
+            let Some(Ok(bytes)) = read_small(&path) else {
                 continue;
             };
             let mut whole = None;
@@ -355,21 +355,22 @@ impl ChecksumFile {
     }
 
     /// The first checksum file next to the archive, by the names
-    /// [`Self::find`] looks for, that holds no line in a format it reads:
-    /// no hash followed by a name as `sha256sum` writes them, nor a hash
-    /// alone in the file named after the archive. `find` passes such a file
-    /// over, so a front end can say it was not read instead of leaving it
-    /// unmentioned. A list of hashes that only names other files was read,
-    /// and is not one.
-    pub fn unread(storage: &Storage) -> Option<PathBuf> {
+    /// [`Self::find`] looks for, that `find` passed over without a word:
+    /// one that could not be read, or one with no line in a format it
+    /// reads, neither a hash followed by a name as `sha256sum` writes them
+    /// nor a hash alone in the file named after the archive. A front end
+    /// says so instead of leaving it unmentioned. A list of hashes that
+    /// only names other files, in this folder or another, was read, and is
+    /// not one.
+    pub fn unread(storage: &Storage) -> Option<Unread> {
         Candidates::of(storage)?
             .files
             .into_iter()
-            .find(|(path, bare)| {
-                read_small(path)
-                    .is_some_and(|bytes| parse(&text_of(&bytes), bare.as_deref()).is_empty())
+            .find_map(|(path, bare)| match read_small(&path)? {
+                Err(e) => Some(Unread::Failed(path, e)),
+                Ok(bytes) => (!parse_lines(&text_of(&bytes), bare.as_deref()).1)
+                    .then_some(Unread::NoLine(path)),
             })
-            .map(|(path, _)| path)
     }
 
     pub fn path(&self) -> &Path {
@@ -396,6 +397,24 @@ impl ChecksumFile {
             Some(&file_name(&self.path)),
             cancelled,
         )
+    }
+}
+
+/// A checksum file [`ChecksumFile::find`] passed over; see
+/// [`ChecksumFile::unread`].
+#[derive(Debug)]
+pub enum Unread {
+    /// None of its lines is in a format HatchZip reads.
+    NoLine(PathBuf),
+    /// Reading it failed.
+    Failed(PathBuf, std::io::Error),
+}
+
+impl Unread {
+    pub fn path(&self) -> &Path {
+        match self {
+            Unread::NoLine(path) | Unread::Failed(path, _) => path,
+        }
     }
 }
 
@@ -452,14 +471,12 @@ impl Candidates {
 }
 
 /// The bytes of `path` if it is a file small enough to be a list of hashes:
-/// not a folder, a pipe that would never end, or something too large.
-fn read_small(path: &Path) -> Option<Vec<u8>> {
+/// not a folder, a pipe that would never end, or something too large. Only
+/// for such a file is a failed read given back.
+fn read_small(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
     let small_file =
         fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_CHECKSUM_FILE);
-    if !small_file {
-        return None;
-    }
-    fs::read(path).ok()
+    small_file.then(|| fs::read(path))
 }
 
 /// The lines `sha256sum` and `sha512sum` write: the hash, a space, then a
@@ -467,7 +484,14 @@ fn read_small(path: &Path) -> Option<Vec<u8>> {
 /// passed over, and so are names in another folder. `bare` is the name a
 /// hash alone on its line is given.
 fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
+    parse_lines(content, bare).0
+}
+
+/// [`parse`], and whether any line was in its format, including the lines
+/// it passes over for naming a file in another folder.
+fn parse_lines(content: &str, bare: Option<&str>) -> (Vec<(String, Checksum)>, bool) {
     let mut sums = Vec::new();
+    let mut formatted = false;
     for line in content.lines() {
         // Notepad and PowerShell start a file with a byte order mark.
         let line = line.trim_start_matches('\u{feff}').trim_end();
@@ -479,6 +503,7 @@ fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
         };
         if rest.is_empty() {
             if let Some(name) = bare {
+                formatted = true;
                 sums.push((name.to_string(), sum));
             }
             continue;
@@ -489,12 +514,16 @@ fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
         // Written by hand, the second character is often left out.
         let name = rest.strip_prefix([' ', '*']).unwrap_or(rest);
         let name = name.strip_prefix("./").unwrap_or(name);
-        if name.is_empty() || name.contains(['/', '\\']) {
+        if name.is_empty() {
+            continue;
+        }
+        formatted = true;
+        if name.contains(['/', '\\']) {
             continue;
         }
         sums.push((name.to_string(), sum));
     }
-    sums
+    (sums, formatted)
 }
 
 #[cfg(test)]
