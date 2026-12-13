@@ -52,6 +52,7 @@ class MessagesTest {
         assertEquals(Message.Text(R.string.error_damaged), detail(ErrorDetail.Damaged))
         assertEquals(Message.Text(R.string.error_refused_name), detail(ErrorDetail.RefusedName))
         assertEquals(Message.Text(R.string.error_unsupported), detail(ErrorDetail.Unsupported))
+        assertEquals(Message.Text(R.string.error_all_extracted), detail(ErrorDetail.AllExtracted))
     }
 
     /** A kind added to the bridge before the app has text for it shows the core's English alone. */

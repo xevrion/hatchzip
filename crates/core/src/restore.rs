@@ -149,6 +149,20 @@ fn restore_named(archive: &Path, output: Option<&Path>, password: Password) -> R
     restore_loaded(journal, tail, &paths, primary, password)
 }
 
+/// Restore is refused because every entry is already extracted: there is
+/// nothing to put back, and only finishing the extraction is left. Front
+/// ends look for this error to say so in their own words.
+#[derive(Debug)]
+pub struct AllExtracted(&'static str);
+
+impl std::fmt::Display for AllExtracted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for AllExtracted {}
+
 /// [`restore`] for an archive handed over open as `file`, called `name`,
 /// whose progress files are `paths` ([`Paths::held`]). Refused, with
 /// nothing changed, unless `file` is the one the extraction began on (see
@@ -202,16 +216,23 @@ fn restore_loaded(
     // file that is no longer the original and no longer an archive.
     if journal.done {
         if !journal.links.is_empty() {
-            bail!(
+            return Err(AllExtracted(
                 "every entry is already extracted, so there is nothing to restore; only the \
-                 links remain to be created. Run extract to create them"
-            );
+                 links remain to be created. Run extract to create them",
+            )
+            .into());
         }
-        bail!("every entry is already extracted; run extract to complete the cleanup");
+        return Err(AllExtracted(
+            "every entry is already extracted; run extract to complete the cleanup",
+        )
+        .into());
     }
     if !journal.archive_present() {
         session::check_first_part_gone(&journal)?;
-        bail!("all entries are already extracted. Run extract to complete the cleanup");
+        return Err(AllExtracted(
+            "all entries are already extracted. Run extract to complete the cleanup",
+        )
+        .into());
     }
     // A streamed entry gives its archive bytes back while it is extracted,
     // and the journal holds a resume point exactly as long as some are gone.
@@ -238,12 +259,16 @@ fn restore_loaded(
     let job = open_left(&journal, tail.clone(), password, &primary, "restored")?;
     if job.units.is_empty() {
         if !journal.links.is_empty() {
-            bail!(
+            return Err(AllExtracted(
                 "every entry is already extracted, so there is nothing to restore; only the \
-                 links remain to be created. Run extract to create them"
-            );
+                 links remain to be created. Run extract to create them",
+            )
+            .into());
         }
-        bail!("all entries are already extracted. Run extract to complete the extraction");
+        return Err(AllExtracted(
+            "all entries are already extracted. Run extract to complete the extraction",
+        )
+        .into());
     }
     let out = journal.output.clone();
     let keep = journal.committed_len;

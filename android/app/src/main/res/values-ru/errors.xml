@@ -13,6 +13,7 @@
     <string name="error_damaged">Этот файл повреждён или не является архивом.</string>
     <string name="error_refused_name">Одно из имён в этом архиве нельзя использовать здесь.</string>
     <string name="error_unsupported">Этот архив использует то, что HatchZip не может извлечь.</string>
+    <string name="error_all_extracted">Всё уже извлечено. Нажмите «Продолжить», чтобы завершить.</string>
     <string name="open_failed">Не удалось открыть архив.</string>
     <string name="open_not_archive">HatchZip не может открыть %1$s. Он извлекает архивы zip, 7z и tar, включая .tar.gz, .tar.bz2, .tar.xz и .tar.zst.</string>
     <string name="share_file_path">Это приложение передало путь к файлу, а HatchZip не может открыть его без разрешения на доступ к хранилищу. Используйте «Выбрать архив».</string>

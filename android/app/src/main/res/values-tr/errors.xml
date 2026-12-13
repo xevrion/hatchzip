@@ -13,6 +13,7 @@
     <string name="error_damaged">Bu dosya hasarlı veya bir arşiv değil.</string>
     <string name="error_refused_name">Bu arşivdeki bir ad burada kullanılamıyor.</string>
     <string name="error_unsupported">Bu arşiv, HatchZip\'in çıkaramadığı bir şey kullanıyor.</string>
+    <string name="error_all_extracted">Her şey zaten çıkarıldı. Bitirmek için Devam et\'e dokunun.</string>
     <string name="open_failed">Arşiv açılamadı.</string>
     <string name="open_not_archive">HatchZip %1$s dosyasını açamıyor. zip, 7z ve tar arşivlerini çıkarır; .tar.gz, .tar.bz2, .tar.xz ve .tar.zst dahil.</string>
     <string name="share_file_path">Bu uygulama bir dosya yolu verdi; HatchZip bunu depolama izni olmadan açamaz. Bunun yerine Arşiv seç\'i kullanın.</string>

@@ -13,6 +13,7 @@
     <string name="error_damaged">Este fichero está dañado o no es un archivo.</string>
     <string name="error_refused_name">Un nombre de este archivo no se puede usar aquí.</string>
     <string name="error_unsupported">Este archivo usa algo que HatchZip no puede extraer.</string>
+    <string name="error_all_extracted">Ya se ha extraído todo. Toca Continuar para terminar.</string>
     <string name="open_failed">No se ha podido abrir el archivo.</string>
     <string name="open_not_archive">HatchZip no puede abrir %1$s. Extrae archivos zip, 7z y tar, incluidos .tar.gz, .tar.bz2, .tar.xz y .tar.zst.</string>
     <string name="share_file_path">Esa app entregó una ruta de archivo, que HatchZip no puede abrir sin un permiso de almacenamiento. Usa Elegir un archivo.</string>

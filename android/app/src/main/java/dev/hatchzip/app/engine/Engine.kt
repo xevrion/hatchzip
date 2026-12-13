@@ -139,6 +139,8 @@ sealed interface ErrorDetail {
     data object Damaged : ErrorDetail
     data object RefusedName : ErrorDetail
     data object Unsupported : ErrorDetail
+    /** Restore refused: every entry is already out, and Continue finishes the run. */
+    data object AllExtracted : ErrorDetail
     /** The bridge sent a kind this app doesn't know: its English is shown alone. */
     data object UnknownKind : ErrorDetail
 }
