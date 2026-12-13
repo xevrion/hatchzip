@@ -128,6 +128,9 @@ pub(crate) fn scan(
     if tag_id(&anchor) != 2 {
         bail!(damaged("its UDF anchor is missing"));
     }
+    // A partition may start below it; a cut must not reach it while
+    // anything is left, or a resumed run could not find the files.
+    *metadata_end = (*metadata_end).max((ANCHOR + 1) * SECTOR);
     let (vds_len, vds_at) = (le32(&anchor[16..]) as u64, le32(&anchor[20..]) as u64);
     let mut partitions: Vec<(u16, u64)> = Vec::new();
     let mut lvd = None;

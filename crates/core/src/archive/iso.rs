@@ -150,8 +150,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         && in_place.is_none()
     {
         in_place = Some(
-            "the image keeps folder records after the start of file data, so its files can't \
-             be cut from the end one by one"
+            "the image keeps folder records or its UDF anchor after the start of file data, so \
+             its files can't be cut from the end one by one"
                 .to_string(),
         );
     }

@@ -354,13 +354,18 @@ fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
 /// one physical partition holding the file set, the entries, the folders
 /// and then the data.
 fn udf_of(files: &Files) -> Vec<u8> {
-    udf_with_links(files, &[])
+    udf_at(files, 260, &[])
 }
 
 /// [`udf_of`] with symbolic links, each a path and the bytes of its
 /// target. Their data lies after the files', as hdiutil writes it.
 fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    const PARTITION: usize = 260;
+    udf_at(files, 260, links)
+}
+
+/// [`udf_with_links`] with its partition at sector `partition`. One starting
+/// below 256 must end there too, past what the anchor needs.
+fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let dirs: Vec<String> = folders_of(files).into_iter().collect();
     let entries: Vec<(String, bool)> = dirs
         .iter()
@@ -401,14 +406,19 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
         *data = dir_bytes(path, data_block[path.as_str()]);
     }
     let blocks = next as usize;
-    let mut image = vec![0u8; (PARTITION + blocks + 1) * SECTOR];
+    assert!(
+        partition > 256 || partition + blocks <= 256,
+        "data over the anchor"
+    );
+    let last = (partition + blocks).max(257);
+    let mut image = vec![0u8; (last + 1) * SECTOR];
     for (n, id) in [b"BEA01", b"NSR02", b"TEA01"].into_iter().enumerate() {
         put(&mut image, (16 + n) * SECTOR + 1, id);
         put(&mut image, (16 + n) * SECTOR + 6, &[1]);
     }
     let mut pd = vec![0u8; 512];
     pd[22..24].copy_from_slice(&le16(0));
-    pd[188..192].copy_from_slice(&le32(PARTITION as u32));
+    pd[188..192].copy_from_slice(&le32(partition as u32));
     pd[192..196].copy_from_slice(&le32(blocks as u32));
     tag(&mut pd, 5, 32, 512 - 16);
     put(&mut image, 32 * SECTOR, &pd);
@@ -424,7 +434,6 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
     tag(&mut td, 8, 34, 512 - 16);
     put(&mut image, 34 * SECTOR, &td);
     // Anchors at 256 and in the last sector, which 7-Zip expects as well.
-    let last = PARTITION + blocks;
     for location in [256, last] {
         let mut anchor = vec![0u8; 512];
         for at in [16, 24] {
@@ -438,7 +447,7 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
     fsd[400..404].copy_from_slice(&le32(SECTOR as u32));
     fsd[404..408].copy_from_slice(&le32(entry_block[""]));
     tag(&mut fsd, 256, 0, 512 - 16);
-    put(&mut image, PARTITION * SECTOR, &fsd);
+    put(&mut image, partition * SECTOR, &fsd);
     for (path, data) in &contents {
         let is_dir = dirs.contains(path) && !files.contains_key(path);
         let block = entry_block[path.as_str()];
@@ -449,10 +458,10 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
             _ => 5,
         };
         let entry = file_entry(kind, data.len(), data_block[path], block);
-        put(&mut image, (PARTITION + block as usize) * SECTOR, &entry);
+        put(&mut image, (partition + block as usize) * SECTOR, &entry);
         put(
             &mut image,
-            (PARTITION + data_block[path] as usize) * SECTOR,
+            (partition + data_block[path] as usize) * SECTOR,
             data,
         );
     }
@@ -829,4 +838,26 @@ fn an_interleaved_file_is_refused_even_kept() {
         assert!(stderr.contains("interleaved"), "{stderr}");
         assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
     }
+}
+
+#[test]
+fn a_udf_partition_around_the_anchor_is_refused_in_place() {
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(60_000, 4));
+    files.insert("b.bin".into(), noise(50_000, 5));
+    let tmp = TempDir::new().unwrap();
+    let bytes = udf_at(&files, 40, &[]);
+    let archive = write(tmp.path(), "game.iso", &bytes);
+    let out = tmp.path().join("out");
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "extracted in place");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("anchor"), "{stderr}");
+    assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+        &[],
+    ));
+    assert_eq!(files_in(&out), files);
 }
