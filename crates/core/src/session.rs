@@ -1780,7 +1780,7 @@ pub fn default_output(primary: &Path) -> PathBuf {
     } else {
         for ext in [
             ".zip", ".7z", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst",
-            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe",
+            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".iso",
         ] {
             if lower.ends_with(ext) && name.len() > ext.len() {
                 name.truncate(name.len() - ext.len());
@@ -2821,6 +2821,9 @@ mod tests {
         assert_eq!(name("game.tbz2"), Path::new("game"));
         assert_eq!(name("game.tbz"), Path::new("game"));
         assert_eq!(name("game.part.rar"), Path::new("game.part"));
+        assert_eq!(name("tool_1.0_all.deb"), Path::new("tool_1.0_all"));
+        assert_eq!(name("tool-1.0.x86_64.rpm"), Path::new("tool-1.0.x86_64"));
+        assert_eq!(name("disc.ISO"), Path::new("disc"));
         assert_eq!(name("notes.txt"), Path::new("notes.txt-extracted"));
     }
 

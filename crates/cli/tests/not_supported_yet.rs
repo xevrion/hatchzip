@@ -60,14 +60,48 @@ fn a_dmg_is_refused_naming_7zip() {
     );
 }
 
+/// Refused as broken: the archive is read, so the words are its own, not
+/// the "doesn't extract yet" ones.
+fn damaged(name: &str, bytes: &[u8], says: &str) {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join(name);
+    fs::write(&archive, bytes).unwrap();
+    let a = archive.to_str().unwrap();
+    for run in [
+        hatchzip(&["check", a], &[]),
+        extract(&archive, &tmp.path().join("out"), &[]),
+    ] {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(4), "{name}: {stderr}");
+        assert!(stderr.contains(says), "{name}: {stderr}");
+        assert!(stderr.contains("Nothing was modified"), "{name}: {stderr}");
+        assert!(!stderr.contains("doesn't extract yet"), "{name}: {stderr}");
+    }
+    assert_eq!(fs::read(&archive).unwrap(), bytes, "{name}");
+    assert_no_side_files(&archive);
+}
+
+/// Extracted: what comes out of it is `file` holding `data`.
+fn extracts(name: &str, bytes: &[u8], file: &str, data: &[u8]) {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join(name);
+    fs::write(&archive, bytes).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{name}: {stderr}");
+    assert_eq!(fs::read(out.join(file)).unwrap(), data, "{name}");
+}
+
+/// An ISO is read now, so a volume descriptor with no image behind it is a
+/// broken image, not one HatchZip doesn't know.
 #[test]
-fn an_iso_is_refused_naming_7zip() {
+fn an_iso_that_is_only_a_descriptor_is_damaged() {
     for at in [0x8001, 0x8801, 0x9001] {
-        refused(
+        damaged(
             "game.iso",
             &iso(0x9800, at),
-            "game.iso is a disk image (.iso), which HatchZip doesn't extract yet. 7-Zip can \
-             extract it; see",
+            "this disc image can't be read",
         );
     }
 }
@@ -181,47 +215,28 @@ fn a_xar_or_pkg_is_refused_naming_xar_and_pkgutil() {
 }
 
 #[test]
-fn a_deb_is_refused_naming_dpkg_deb() {
-    refused(
+fn a_deb_extracts_its_members() {
+    extracts(
         "tool.deb",
         &ar("debian-binary", b"2.0\n"),
-        &format!(
-            "tool.deb is a Debian package (.deb), which HatchZip doesn't extract yet. dpkg-deb -x \
-             extracts it, or ar x and then tar on the data.tar inside{SEE}"
-        ),
+        "debian-binary",
+        b"2.0\n",
     );
 }
 
-/// A static library is an ar archive too, but not a Debian package.
+/// A static library is an ar archive too, and extracts the same way.
 #[test]
-fn a_plain_ar_archive_gets_the_generic_words() {
-    let bytes = ar("hello.o/", &noise(100, 7));
-    refused(
-        "libhello.a",
-        &bytes,
-        &format!(
-            "libhello.a is an ar archive, which HatchZip doesn't extract yet. ar x extracts it{SEE}"
-        ),
-    );
-    // Even when it is named like one.
-    let tmp = TempDir::new().unwrap();
-    let deb = tmp.path().join("tool.deb");
-    fs::write(&deb, &bytes).unwrap();
-    let run = hatchzip(&["check", deb.to_str().unwrap()], &[]);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("is an ar archive,"), "{stderr}");
-    assert!(!stderr.contains("Debian"), "{stderr}");
+fn a_plain_ar_archive_extracts_its_members() {
+    let data = noise(100, 7);
+    extracts("libhello.a", &ar("hello.o/", &data), "hello.o", &data);
 }
 
 #[test]
-fn an_rpm_is_refused_naming_rpm2cpio() {
-    refused(
+fn an_rpm_with_no_headers_is_damaged() {
+    damaged(
         "tool.rpm",
         &with(b"\xED\xAB\xEE\xDB\x03\x00\x00\x00", 8),
-        &format!(
-            "tool.rpm is an RPM package (.rpm), which HatchZip doesn't extract yet. rpm2cpio \
-             piped into cpio -id extracts it, and so does 7-Zip{SEE}"
-        ),
+        "this RPM package can't be read",
     );
 }
 
