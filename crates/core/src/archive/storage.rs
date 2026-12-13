@@ -1066,6 +1066,22 @@ impl Storage {
         &self.parts
     }
 
+    /// The download mark every extracted file gets: the first volume's, for
+    /// a split set. A file handed over open is only called by its name,
+    /// which may open another file, so it has none here.
+    pub(crate) fn download_mark(&self) -> Result<Option<Arc<[u8]>>> {
+        if self.held {
+            return Ok(None);
+        }
+        let mark = platform::download_mark(self.primary()).with_context(|| {
+            format!(
+                "reading the download mark of {}. Nothing was modified",
+                platform::shown_path(self.primary())
+            )
+        })?;
+        Ok(mark.map(Arc::from))
+    }
+
     pub fn record(&self) -> Vec<(PathBuf, u64)> {
         self.parts.iter().map(|p| (p.path.clone(), p.len)).collect()
     }

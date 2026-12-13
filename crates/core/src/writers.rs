@@ -142,6 +142,8 @@ struct Task {
     /// Leave the part file whatever happens. In a stream, a part file can
     /// hold bytes a resume point claims, whose archive bytes are freed.
     keep_part: bool,
+    /// The archive's download mark; see [`engine::mark_download`].
+    mark: Option<Arc<[u8]>>,
     chunks: Receiver<Msg>,
     held: SyncSender<()>,
     /// Told once the writer is done with the file, however it went.
@@ -170,6 +172,7 @@ pub(crate) struct Pool<'a> {
     failed: &'a Failure,
     /// Bytes handed to writers and not written yet.
     queued: &'a Arc<AtomicU64>,
+    mark: Option<Arc<[u8]>>,
 }
 
 /// The decoder's side of one file being written.
@@ -197,12 +200,13 @@ impl Finished {
 }
 
 /// Runs `body` with `width` writer threads, then waits for every one of
-/// them to finish what it was given. A writer's failure is returned when
+/// them to finish what it was given. Every file they write gets `mark`. A writer's failure is returned when
 /// `body` succeeded, or failed only with the error standing in for that
 /// failure ([`earlier`]); any other error of `body`'s is returned as it is.
 pub(crate) fn run<R>(
     width: usize,
     unflushed: Unflushed,
+    mark: Option<Arc<[u8]>>,
     on_bytes: &(dyn Fn(u64) + Sync),
     body: impl FnOnce(&Pool) -> Result<R>,
 ) -> Result<R> {
@@ -222,6 +226,7 @@ pub(crate) fn run<R>(
             tasks,
             failed: &failed,
             queued: &queued,
+            mark,
         };
         let result = body(&pool);
         // No more files: each writer ends once it has finished its own.
@@ -287,6 +292,7 @@ impl Pool<'_> {
             shared,
             flush,
             keep_part,
+            mark: self.mark.clone(),
             chunks: rx,
             held,
             finished,
@@ -645,6 +651,7 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
     engine::crash_point("writers-in-flight");
     // Once the decoder has handed over the whole file and gone on.
     panic_for_test(task);
+    engine::mark_download(&task.part, task.mark.as_deref())?;
     if let Some(t) = task.item.mtime {
         file.set_modified(t)?;
     }
@@ -694,7 +701,7 @@ mod tests {
             mtime: None,
         };
         let seen = AtomicU64::new(u64::MAX);
-        let ran = run(2, Unflushed::default(), &|_| {}, |pool| {
+        let ran = run(2, Unflushed::default(), None, &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), false, false, false)?;
             // A send after the writer failed returns its failure.
             let mut met = false;
@@ -830,7 +837,7 @@ mod tests {
     fn run_returns_a_writer_failure_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran = run(2, Unflushed::default(), &|_| {}, |pool| {
+        let ran = run(2, Unflushed::default(), None, &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
             file.send(vec![7; 16])?;
             file.done()?.wait();
@@ -845,7 +852,7 @@ mod tests {
     fn run_puts_the_failure_before_its_stand_in() {
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran: Result<()> = run(2, Unflushed::default(), &|_| {}, |pool| {
+        let ran: Result<()> = run(2, Unflushed::default(), None, &|_| {}, |pool| {
             let file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
             file.done()?.wait();
             // The next file is refused with a stand-in.
@@ -858,7 +865,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran: Result<()> = run(2, Unflushed::default(), &|_| {}, |pool| {
+        let ran: Result<()> = run(2, Unflushed::default(), None, &|_| {}, |pool| {
             pool.start(&item, &dest, &part, dir.path(), true, false, false)?
                 .done()?
                 .wait();

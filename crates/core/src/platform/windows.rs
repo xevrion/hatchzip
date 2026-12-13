@@ -1412,6 +1412,79 @@ pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
     Ok(())
 }
 
+/// The stream Windows keeps a downloaded file's origin in (the Mark of the
+/// Web), which SmartScreen and Office look at before opening the file.
+fn zone_stream(path: &Path) -> std::path::PathBuf {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream.into()
+}
+
+/// Browsers write a few hundred bytes. Anything far past that is not a mark
+/// a browser wrote.
+const MAX_DOWNLOAD_MARK: usize = 16 * 1024;
+
+/// The download mark of the archive at `archive`, if it has one. Explorer
+/// and 7-Zip copy it to every file they extract, so Windows still asks
+/// before running a program that came out of a downloaded archive. An
+/// archive on a file system without streams, such as FAT32, has none.
+pub fn download_mark(archive: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+
+    let stream = match File::open(zone_stream(archive)) {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == io::ErrorKind::NotFound || streams_unsupported(&e) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut mark = Vec::new();
+    stream
+        .take(MAX_DOWNLOAD_MARK as u64 + 1)
+        .read_to_end(&mut mark)?;
+    if mark.len() > MAX_DOWNLOAD_MARK {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "its download mark (the Zone.Identifier stream) is larger than any browser writes",
+        ));
+    }
+    Ok(Some(mark))
+}
+
+/// Gives the file at `path` the download mark `mark`. It is written before
+/// the file's modified time is set, since writing a stream changes the
+/// file's time, and through a handle closed before that. An output on a
+/// file system without streams can't take it, as with Explorer.
+pub fn mark_download(path: &Path, mark: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(zone_stream(path))
+        .and_then(|mut stream| stream.write_all(mark));
+    match written {
+        Err(e) if streams_unsupported(&e) => Ok(()),
+        written => written,
+    }
+}
+
+/// What opening a `file:stream` name answers on a file system without
+/// alternate data streams.
+fn streams_unsupported(e: &io::Error) -> bool {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_NAME: i32 = 123;
+    matches!(
+        e.raw_os_error(),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_NAME)
+    )
+}
+
 /// Windows symlinks need admin rights or developer mode, so the target is
 /// stored in a small text file instead, the way Git does it.
 pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {

@@ -626,6 +626,16 @@ pub fn android_safe_name(name: &str, n: u32) -> String {
 #[cfg(not(target_os = "android"))]
 pub const SYMLINKS: bool = true;
 
+/// Only Windows marks downloaded files, in a stream these systems lack.
+pub fn download_mark(_archive: &Path) -> io::Result<Option<Vec<u8>>> {
+    Ok(None)
+}
+
+/// See [`download_mark`]: there is never a mark to give here.
+pub fn mark_download(_path: &Path, _mark: &[u8]) -> io::Result<()> {
+    Ok(())
+}
+
 /// A path as messages show it, which here is the path itself.
 pub fn shown_path(path: &Path) -> String {
     path.display().to_string()

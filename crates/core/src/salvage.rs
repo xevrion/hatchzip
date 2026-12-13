@@ -437,6 +437,11 @@ fn salvage_one(
         }
         (Dest::File(path), None) => {
             let (p, f, made) = part.take().expect("a file entry has its part file");
+            if let Err(e) = engine::mark_download(&p, src.mark.as_deref()) {
+                drop(f);
+                discard(&p, made.as_deref());
+                return Err(e);
+            }
             if let Some(t) = h.mtime {
                 let _ = f.set_modified(t);
             }
@@ -1180,6 +1185,8 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
 struct Source {
     reader: Reader,
     len: u64,
+    /// The archive's download mark, which every salvaged file gets.
+    mark: Option<std::sync::Arc<[u8]>>,
     /// Keeps the volumes open for `reader`.
     _storage: Storage,
 }
@@ -1192,6 +1199,7 @@ impl Source {
         Ok(Self {
             reader: storage.reader(None),
             len: storage.original_len(),
+            mark: storage.download_mark()?,
             _storage: storage,
         })
     }
