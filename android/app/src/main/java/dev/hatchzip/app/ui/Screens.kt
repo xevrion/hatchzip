@@ -261,6 +261,9 @@ fun CheckScreen(
                     if (plan.keptForOtherVolume) {
                         Text(stringResource(R.string.check_kept_other_volume), style = MaterialTheme.typography.bodyMedium)
                     }
+                    if (plan.keptNotInPlace) {
+                        Text(stringResource(R.string.check_kept_not_in_place), style = MaterialTheme.typography.bodyMedium)
+                    }
                     if (plan.archiveKeptWhole) {
                         Text(stringResource(R.string.check_kept_whole), style = MaterialTheme.typography.bodyMedium)
                     }

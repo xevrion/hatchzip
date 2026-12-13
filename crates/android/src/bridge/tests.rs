@@ -420,6 +420,7 @@ fn extracts_in_place_on_primary_storage() {
     // opened on the lower file system and an output path through FUSE have
     // different device numbers on the same storage.
     assert!(!plan.kept_for_other_volume);
+    assert!(!plan.kept_not_in_place);
 
     let run = s
         .bridge
@@ -436,6 +437,53 @@ fn extracts_in_place_on_primary_storage() {
     s.bridge.finish(&run).unwrap();
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(opened.handle);
+}
+
+/// A `.tar.zst` in one zstd frame can't give back any of its space as it is
+/// extracted, so the run keeps it, as the CLI refuses it without
+/// `--keep-archive`. The plan says that is why, so the Check screen can,
+/// and the archive comes out of the run as it went in.
+#[test]
+fn an_archive_refused_in_place_is_kept_and_the_plan_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("one-frame.tar.zst");
+    let mut files = Vec::new();
+    let mut tar = tar::Builder::new(Vec::new());
+    for i in 0..40 {
+        let name = format!("docs/note{i}.txt");
+        let body: Vec<u8> = (0..(2000 + i * 17)).map(|n| (n % 251) as u8).collect();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, &name, body.as_slice())
+            .unwrap();
+        files.push((name, body));
+    }
+    let tar = tar.into_inner().unwrap();
+    fs::write(&archive, zstd::encode_all(tar.as_slice(), 3).unwrap()).unwrap();
+    let original = fs::read(&archive).unwrap();
+    let mut bridge = Bridge::new(dir.path().join("state"));
+    bridge.in_place = true;
+    let out = dir.path().join("Download/HatchZip/one-frame");
+
+    let opened = bridge
+        .open(open_rw(&archive), URI, "one-frame.tar.zst", true)
+        .unwrap();
+    let plan = bridge.plan(opened.handle, &out, None, false).unwrap();
+    assert!(plan.kept_not_in_place, "{plan:?}");
+    assert!(!plan.kept_for_other_volume);
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert!(!end.archive_emptied);
+    assert_eq!(end.bytes_freed, 0);
+    assert_extracted(&out, &files);
+    assert_eq!(fs::read(&archive).unwrap(), original);
+    bridge.finish(&run).unwrap();
+    bridge.release(opened.handle);
 }
 
 /// A folder the person chose on another volume (an SD card for an archive

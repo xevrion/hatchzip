@@ -183,6 +183,11 @@ data class SpacePlan(
      * needed is for every file.
      */
     val keptForOtherVolume: Boolean = false,
+    /**
+     * The archive can't be extracted in place, as a .tar.xz in one xz block
+     * can't: it is kept, and the space needed is for every file.
+     */
+    val keptNotInPlace: Boolean = false,
     /** How many names shared storage refuses and the run changes to ones it takes. */
     val renamedCount: Int = 0,
     /** The first of those, as the archive names them and as they come out. */
