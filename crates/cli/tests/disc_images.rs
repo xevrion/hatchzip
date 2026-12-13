@@ -70,6 +70,8 @@ struct Iso {
     mbr: bool,
     appended: usize,
     associated: bool,
+    /// Every file record gets a file unit size, as interleaved files have.
+    interleaved: bool,
 }
 
 /// One directory record. `extent` is a sector number.
@@ -175,7 +177,11 @@ fn iso_of(files: &Files, opts: Iso) -> Vec<u8> {
             let (extent, size) = at(&path, is_dir);
             let flags = if is_dir { 2 } else { 0 };
             let su = if joliet_tree { Vec::new() } else { su(false) };
-            rs.push(record(extent, size, flags, &name, &su));
+            let mut r = record(extent, size, flags, &name, &su);
+            if opts.interleaved && !is_dir {
+                r[26] = 1;
+            }
+            rs.push(r);
         }
         rs
     };
@@ -798,4 +804,29 @@ fn a_udf_link_with_no_readable_target_is_refused() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("broken"), "{stderr}");
     assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
+}
+
+#[test]
+fn an_interleaved_file_is_refused_even_kept() {
+    let files = disc_files();
+    let tmp = TempDir::new().unwrap();
+    let opts = Iso {
+        interleaved: true,
+        ..Iso::default()
+    };
+    let bytes = iso_of(&files, opts);
+    let archive = write(tmp.path(), "game.iso", &bytes);
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    for keep in [false, true] {
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        let refused = hatchzip(&args, &[]);
+        assert!(!refused.status.success(), "keep {keep}: extracted");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("interleaved"), "{stderr}");
+        assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
+    }
 }

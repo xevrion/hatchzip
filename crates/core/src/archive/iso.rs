@@ -57,6 +57,8 @@ struct Record {
     name: Vec<u8>,
     system_use: Vec<u8>,
     date: [u8; 7],
+    /// File unit size or gap set: the data alternates with other data.
+    interleaved: bool,
 }
 
 const DIR: u8 = 0x02;
@@ -537,6 +539,7 @@ fn walk(
                 continue;
             }
             let mut extents = vec![(r.extent, r.size)];
+            let mut interleaved = r.interleaved;
             let mut last = r;
             while last.flags & MULTI_EXTENT != 0 {
                 let Some(next) = entries.get(i) else {
@@ -544,7 +547,17 @@ fn walk(
                 };
                 i += 1;
                 extents.push((next.extent, next.size));
+                interleaved |= next.interleaved;
                 last = next;
+            }
+            // Its data is spread in units between other data, which would be
+            // read as one run and come out wrong.
+            if interleaved && found.is_some() {
+                bail!(
+                    "'{}' is recorded interleaved, which HatchZip can't read yet. Nothing was \
+                     modified",
+                    path.display()
+                );
             }
             let Some(found) = found.as_deref_mut() else {
                 continue;
@@ -641,6 +654,7 @@ fn record(raw: &[u8]) -> Option<Record> {
         name: raw[33..name_end].to_vec(),
         system_use: raw.get(su_start..total).unwrap_or_default().to_vec(),
         date,
+        interleaved: raw[26] != 0 || raw[27] != 0,
     })
 }
 
