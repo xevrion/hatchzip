@@ -520,7 +520,7 @@ fn clean_stale_in(dir: &Path, age: Duration) {
             && path != ours
             && (!preview || crate::open_entry::preview_is_unlocked(&path))
         {
-            let _ = fs::remove_dir_all(&path);
+            crate::platform::remove_preview_dir(&path);
         }
     }
 }
@@ -894,6 +894,11 @@ mod tests {
         let readonly = preview.join("copy.txt");
         fs::write(&readonly, "temporary preview").unwrap();
         crate::platform::mark_preview_readonly(&readonly).unwrap();
+        let nested_dir = preview.join("nested");
+        fs::create_dir(&nested_dir).unwrap();
+        let nested_readonly = nested_dir.join("inner.txt");
+        fs::write(&nested_readonly, "nested preview").unwrap();
+        crate::platform::mark_preview_readonly(&nested_readonly).unwrap();
         fs::create_dir(&other).unwrap();
         clean_stale_in(dir.path(), Duration::from_secs(3600));
         assert!(stale.exists(), "recent");

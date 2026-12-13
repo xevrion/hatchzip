@@ -58,6 +58,34 @@ pub(crate) fn remove_preview_file(path: &Path) {
     }
 }
 
+pub(crate) fn remove_preview_dir(path: &Path) {
+    if fs::remove_dir_all(path).is_ok() {
+        return;
+    }
+    remove_readonly_tree(path);
+    let _ = fs::remove_dir_all(path);
+}
+
+fn remove_readonly_tree(dir: &Path) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            remove_readonly_tree(&path);
+            let _ = fs::remove_dir(&path);
+        } else if kind.is_file() {
+            remove_preview_file(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Hand the staged document to its registered Windows viewer.
 pub(crate) fn open_preview(entry: &Path) -> Result<()> {
     fn wide(text: &OsStr) -> Vec<u16> {
