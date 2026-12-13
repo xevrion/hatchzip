@@ -80,6 +80,8 @@ data class StartedRun(
     val grantUri: String = uri,
     /** The grant on the output folder the person chose, held until the run ends; null for Download/HatchZip. */
     val outputTreeUri: String? = null,
+    /** The archive's size when the run began, for the screen that shows it shrinking; 0 when unknown. */
+    val archiveBytes: Long = 0,
 ) {
     /** Every persisted grant the run holds. */
     val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
@@ -114,7 +116,8 @@ class CheckViewModel(
     /** The output folder the person chose on this screen, whose grant this screen holds until a run takes it. */
     private var chosen: ChosenFolder? = null
 
-    private enum class Phase { Opening, Open, Starting, Started, Handed }
+    /** [Released]: handed over, and this screen's holds given back, since the run holds the grants itself. */
+    private enum class Phase { Opening, Open, Starting, Started, Handed, Released }
 
     init {
         // ATOMIC and NonCancellable: the engine owns the descriptor from the
@@ -309,6 +312,16 @@ class CheckViewModel(
                 phase = Phase.Handed
             }
             onStarted(started)
+            // The run holds its grants now (RunController.adopt). This
+            // screen's holds go at once, not when it is cleared after its
+            // exit animation: a short run can finish first, and its
+            // release would then find the grant still held and keep it.
+            synchronized(lock) {
+                if (cleared || phase != Phase.Handed) return@launch
+                picked.grantUris.forEach(GrantsInUse::letGo)
+                chosen?.let { GrantsInUse.letGo(it.treeUri) }
+                phase = Phase.Released
+            }
         }
     }
 
@@ -346,7 +359,7 @@ class CheckViewModel(
         }
         return when (r) {
             is EngineResult.Ok ->
-                StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir, picked.grantUri, outputTree)
+                StartedRun(r.value, ready.archive.handle, ready.archive.displayName, picked.uri, ready.plan.outputDir, picked.grantUri, outputTree, ready.archive.sizeBytes)
             is EngineResult.Err -> {
                 _state.value = askAgain(ready.archive, r.error) ?: CheckState.Failed(ready.archive.displayName, r.error)
                 null
@@ -364,7 +377,7 @@ class CheckViewModel(
             cleared = true
             // The holds the Start screen took for this pick; a run started
             // from it holds the grants itself (RunController.adopt).
-            picked.grantUris.forEach(GrantsInUse::letGo)
+            if (phase != Phase.Released) picked.grantUris.forEach(GrantsInUse::letGo)
             when (phase) {
                 // The engine call in flight sees cleared and cleans up.
                 Phase.Opening, Phase.Starting -> Unit
@@ -377,6 +390,7 @@ class CheckViewModel(
                     chosen?.let { GrantsInUse.letGo(it.treeUri) }
                 }
                 Phase.Handed -> chosen?.let { GrantsInUse.letGo(it.treeUri) }
+                Phase.Released -> Unit
             }
         }
     }

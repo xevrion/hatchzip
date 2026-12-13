@@ -3,6 +3,7 @@ package dev.hatchzip.app
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -22,7 +23,7 @@ class AboutTest {
 
     @Test
     fun opensFromStart() {
-        compose.onNodeWithText(text(R.string.home_about)).performClick()
+        compose.onNodeWithContentDescription(text(R.string.home_about)).performClick()
 
         val activity = compose.activity
         val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: ""
@@ -42,7 +43,7 @@ class AboutTest {
         compose.onNodeWithText("== adler2", substring = true).assertIsDisplayed()
         compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
-        compose.onNodeWithText(text(R.string.action_back)).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(text(R.string.action_back)).performClick()
         compose.onNodeWithText(text(R.string.home_pick)).assertIsDisplayed()
     }
 }

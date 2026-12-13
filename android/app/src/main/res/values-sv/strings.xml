@@ -43,6 +43,7 @@
     <string name="check_password_wrong">Fel lösenord.</string>
     <string name="progress_title">Packar upp</string>
     <string name="progress_bytes">%1$s, %2$s av %3$s</string>
+    <string name="progress_amount">%1$s av %2$s</string>
     <plurals name="progress_files">
         <item quantity="one">%1$d av %2$d fil</item>
         <item quantity="other">%1$d av %2$d filer</item>
@@ -77,4 +78,29 @@
     <string name="split_folder_text">Välj mappen som innehåller alla dess volymer. HatchZip öppnar dem genom den mappen, packar upp dem på plats och tar bort varje volym när den är tömd. Åtkomsten till mappen lämnas tillbaka när uppackningen är klar.</string>
     <string name="split_folder_choose">Välj mapp</string>
     <string name="split_folder_cancel">Avbryt</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Packa upp utan extra utrymme</string>
+    <string name="home_hero_description">Filerna flyttas från arkivet till en mapp medan arkivet krymper, så det använda utrymmet förblir ungefär detsamma.</string>
+    <string name="home_how">Så fungerar det</string>
+    <string name="home_step_pick">Välj ett zip-, 7z- eller tar-arkiv.</string>
+    <string name="home_step_check">Se hur mycket utrymme som behövs innan något ändras.</string>
+    <string name="home_step_extract">Filerna kommer ut en i taget medan arkivet krymper, tills inget finns kvar av det.</string>
+    <string name="check_compare_hatchzip">HatchZip behöver</string>
+    <string name="check_compare_other">En annan app skulle behöva</string>
+    <string name="check_free_up">Frigör utrymme</string>
+    <string name="details">Detaljer</string>
+    <string name="progress_paused_title">Pausad</string>
+    <string name="label_archive">Kvar av arkivet</string>
+    <string name="label_files">Uppackade filer</string>
+    <string name="progress_got_back">Utrymme du fick tillbaka</string>
+    <string name="action_open_folder">Öppna mappen</string>
+    <string name="check_archive_removed">Arkivet tas bort medan det töms, så dess utrymme kommer tillbaka.</string>
+    <string name="check_archive_kept">Arkivet behålls som det är.</string>
+    <string name="progress_archive_removed">Arkivet togs bort.</string>
+    <string name="progress_archive_kept">Arkivet behölls.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d fil</item>
+        <item quantity="other">%d filer</item>
+    </plurals>
 </resources>

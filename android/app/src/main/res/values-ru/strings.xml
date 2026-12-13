@@ -45,6 +45,7 @@
     <string name="check_password_wrong">Неверный пароль.</string>
     <string name="progress_title">Извлечение</string>
     <string name="progress_bytes">%1$s, %2$s из %3$s</string>
+    <string name="progress_amount">%1$s из %2$s</string>
     <plurals name="progress_files">
         <item quantity="one">%1$d из %2$d файла</item>
         <item quantity="few">%1$d из %2$d файлов</item>
@@ -81,4 +82,31 @@
     <string name="split_folder_text">Выберите папку, в которой лежат все его тома. HatchZip открывает их через эту папку, извлекает на месте и удаляет каждый том, как только он опустеет. Доступ к папке возвращается, когда извлечение закончится.</string>
     <string name="split_folder_choose">Выбрать папку</string>
     <string name="split_folder_cancel">Отмена</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Извлечение без лишнего места</string>
+    <string name="home_hero_description">Файлы переходят из архива в папку, а архив уменьшается, поэтому занятое место почти не меняется.</string>
+    <string name="home_how">Как это работает</string>
+    <string name="home_step_pick">Выберите архив zip, 7z или tar.</string>
+    <string name="home_step_check">Посмотрите, сколько места нужно, до каких-либо изменений.</string>
+    <string name="home_step_extract">Файлы извлекаются один за другим, а архив уменьшается, пока от него ничего не останется.</string>
+    <string name="check_compare_hatchzip">HatchZip нужно</string>
+    <string name="check_compare_other">Другому приложению нужно</string>
+    <string name="check_free_up">Освободить место</string>
+    <string name="details">Подробности</string>
+    <string name="progress_paused_title">Приостановлено</string>
+    <string name="label_archive">Осталось в архиве</string>
+    <string name="label_files">Извлечено файлов</string>
+    <string name="progress_got_back">Освобождено места</string>
+    <string name="action_open_folder">Открыть папку</string>
+    <string name="check_archive_removed">Архив удаляется по мере опустошения, поэтому его место возвращается.</string>
+    <string name="check_archive_kept">Архив сохраняется как есть.</string>
+    <string name="progress_archive_removed">Архив удалён.</string>
+    <string name="progress_archive_kept">Архив сохранён.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d файл</item>
+        <item quantity="few">%d файла</item>
+        <item quantity="many">%d файлов</item>
+        <item quantity="other">%d файла</item>
+    </plurals>
 </resources>
