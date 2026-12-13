@@ -22,6 +22,8 @@ use crate::fsutil;
 pub const NAME: &str = "ar";
 pub const MAGIC: &[u8] = b"!<arch>\n";
 const HEADER: u64 = 60;
+/// More than any toolchain writes; a damaged size can't take all memory.
+const MOST_LONG_NAMES: u64 = 64 << 20;
 
 struct Member {
     data_start: u64,
@@ -84,6 +86,9 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         let name = match raw {
             b"/" | b"/SYM64/" | b"__.SYMDEF" | b"__.SYMDEF SORTED" => None,
             b"//" => {
+                if size > MOST_LONG_NAMES {
+                    bail!(damaged("its long-name table is larger than any archive's"));
+                }
                 long_names.clear();
                 (&mut reader)
                     .take(size)

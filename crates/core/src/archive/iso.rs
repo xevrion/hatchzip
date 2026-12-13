@@ -15,7 +15,7 @@
 //! records of files already extracted, in every tree the image has, and
 //! shrinks the volume size in each descriptor to what is left.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +36,8 @@ const MOST_DESCRIPTORS: u64 = 64;
 const MOST_DEPTH: usize = 64;
 const MOST_DIRECTORY_BYTES: u64 = 512 << 20;
 const MOST_RECORDS: usize = 4_000_000;
+/// How much of a folder is read at once.
+const DIRECTORY_PIECE: u64 = 1 << 20;
 
 /// Whether the file holds an ISO 9660 volume descriptor where one belongs.
 pub(crate) fn is_iso(at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
@@ -618,8 +620,20 @@ fn read_dir(reader: &mut Reader, dir: &Record, len: u64, budget: &mut u64) -> Re
     *budget = budget
         .checked_sub(size)
         .ok_or_else(|| damaged("its folders are larger than any disc's"))?;
-    let data = read_at(reader, dir.extent, size, len)?;
     let mut out = Vec::new();
+    // In pieces, so a damaged size costs reads, not one huge allocation.
+    let mut at = 0;
+    while at < size {
+        let n = DIRECTORY_PIECE.min(size - at);
+        let data = read_at(reader, dir.extent + at, n, len)?;
+        for_records(&data, &mut out)?;
+        at += n;
+    }
+    Ok(out)
+}
+
+/// Parses the records of whole sectors in `data` into `out`.
+fn for_records(data: &[u8], out: &mut Vec<Record>) -> Result<()> {
     for sector in data.chunks(SECTOR as usize) {
         let mut at = 0;
         while at < sector.len() && sector[at] != 0 {
@@ -631,7 +645,7 @@ fn read_dir(reader: &mut Reader, dir: &Record, len: u64, budget: &mut u64) -> Re
             at += n;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn record(raw: &[u8]) -> Option<Record> {
@@ -867,7 +881,7 @@ impl Worker for IsoWorker<'_> {
             }
             let mut parts = Extents {
                 reader: &mut self.reader,
-                left: f.extents.clone(),
+                left: f.extents.iter().copied().collect(),
                 current: None,
                 zeros: false,
             };
@@ -880,7 +894,7 @@ impl Worker for IsoWorker<'_> {
 /// A file's extents read one after another.
 struct Extents<'a> {
     reader: &'a mut Reader,
-    left: Vec<(u64, u64)>,
+    left: VecDeque<(u64, u64)>,
     current: Option<u64>,
     zeros: bool,
 }
@@ -890,10 +904,9 @@ impl Read for Extents<'_> {
         loop {
             match self.current {
                 Some(0) | None => {
-                    if self.left.is_empty() {
+                    let Some((at, n)) = self.left.pop_front() else {
                         return Ok(0);
-                    }
-                    let (at, n) = self.left.remove(0);
+                    };
                     self.zeros = at == ZEROS;
                     if !self.zeros {
                         self.reader.seek(SeekFrom::Start(at))?;
@@ -969,8 +982,8 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
             continue;
         }
         let size = size.next_multiple_of(SECTOR);
-        let data = read_at(&mut reader, extent, size, len)?;
-        for (s, sector) in data.chunks(SECTOR as usize).enumerate() {
+        for s in 0..size / SECTOR {
+            let sector = read_at(&mut reader, extent + s * SECTOR, SECTOR, len)?;
             let mut out = Vec::with_capacity(SECTOR as usize);
             let mut at = 0;
             let mut changed = false;
@@ -989,7 +1002,7 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
             }
             if changed {
                 out.resize(SECTOR as usize, 0);
-                patches.push((extent + s as u64 * SECTOR, out));
+                patches.push((extent + s * SECTOR, out));
             }
         }
     }

@@ -26,6 +26,8 @@ const ANCHOR: u64 = 256;
 const MOST_DEPTH: usize = 64;
 const MOST_ENTRIES: usize = 4_000_000;
 const MOST_EXTENTS: usize = 1_000_000;
+/// For all files together, so a damaged image can't take all memory.
+const MOST_ALL_EXTENTS: usize = 4_000_000;
 
 /// A file identifier record as it lies in the image, for restore to mark it
 /// deleted: its bytes and where each of them is.
@@ -245,6 +247,7 @@ pub(crate) fn scan(
     }
     let (root_block, root_part) = (le32(&fsd[404..]), le16(&fsd[408..]));
     let mut found = Vec::new();
+    let mut all_extents = 0;
     let mut seen = HashSet::new();
     let mut stack = vec![(root_part, root_block, PathBuf::new(), 0usize)];
     while let Some((part, block, prefix, depth)) = stack.pop() {
@@ -302,6 +305,10 @@ pub(crate) fn scan(
                 )
             })?;
             let entry = Entry::read(reader, &volume, child_part, child_block, len, metadata_end)?;
+            all_extents += entry.extents.len();
+            if all_extents > MOST_ALL_EXTENTS {
+                bail!(damaged("its files have too many extents"));
+            }
             let (kind, extents, size, target) = match entry.file_type {
                 4 => {
                     stack.push((child_part, child_block, path.clone(), depth + 1));
