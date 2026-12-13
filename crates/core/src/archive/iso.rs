@@ -123,7 +123,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     let mut no_data = Vec::new();
     for (i, f) in found.iter().enumerate() {
         match f.extents.iter().find(|e| e.1 > 0 && e.0 != ZEROS) {
-            Some(&(start, _)) if f.kind == Kind::File => by_start.entry(start).or_default().push(i),
+            Some(&(start, _)) if has_data(f) => by_start.entry(start).or_default().push(i),
             _ => no_data.push(i),
         }
     }
@@ -908,6 +908,12 @@ impl Read for Extents<'_> {
 /// Bytes to write over the image, each at its offset.
 type Patches = Vec<(u64, Vec<u8>)>;
 
+/// Whether the item's unit is where its data lies: a file, or a UDF link
+/// whose target is a block of its own.
+fn has_data(f: &Found) -> bool {
+    matches!(f.kind, Kind::File | Kind::Symlink)
+}
+
 /// Where a file's recorded data starts, if it has any.
 fn first_data(f: &Found) -> Option<u64> {
     f.extents
@@ -929,7 +935,7 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
     let first_start = scan
         .found
         .iter()
-        .filter(|f| f.kind == Kind::File)
+        .filter(|f| has_data(f))
         .filter_map(first_data)
         .min();
     let gone = |r: &Record| -> bool {
@@ -975,7 +981,7 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
     }
     for f in &scan.found {
         let start = match first_data(f) {
-            Some(at) if f.kind == Kind::File => Some(at),
+            Some(at) if has_data(f) => Some(at),
             _ => first_start,
         };
         if let Some(fid) = &f.fid

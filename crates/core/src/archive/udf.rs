@@ -284,7 +284,9 @@ pub(crate) fn scan(
                     let (raw, _) = entry.data(reader, len, budget)?;
                     let target = link_target(&raw);
                     let n = target.len() as u64;
-                    (Kind::Symlink, Vec::new(), n, Some(target))
+                    // Its block goes with the unit it lies in, so a cut never
+                    // takes it before the link is made.
+                    (Kind::Symlink, entry.extents.clone(), n, Some(target))
                 }
                 other => bail!(
                     "'{text}' is a UDF entry of type {other}, which HatchZip cannot create. \

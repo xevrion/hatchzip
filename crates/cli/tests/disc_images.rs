@@ -731,6 +731,59 @@ fn an_ar_archive_is_restored_at_every_kill_point() {
     }
 }
 
+/// ECMA-167 path components: a parent, then a name.
+fn components(parent: bool, name: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    if parent {
+        out.extend([3, 0, 0, 0]);
+    }
+    let id = dstring(name);
+    out.extend([5, id.len() as u8, 0, 0]);
+    out.extend(id);
+    out
+}
+
+#[cfg(unix)]
+fn link_in(out: &Path, path: &str) -> PathBuf {
+    fs::read_link(out.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn udf_links_keep_their_targets_through_a_kill() {
+    let files = disc_files();
+    let links = [
+        ("game/to_readme", components(true, "readme.txt")),
+        ("game/plain", b"../readme.txt".to_vec()),
+    ];
+    let build = |d: &Path| write(d, "game.iso", &udf_with_links(&files, &links));
+    for crash in [None, Some(1), Some(2), Some(3)] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let out = tmp.path().join("out");
+        if let Some(after) = crash {
+            let after = after.to_string();
+            let crashed = extract(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", "after-extract"),
+                    ("HATCHZIP_CRASH_AFTER", &after),
+                ],
+            );
+            assert!(
+                aborted(&crashed),
+                "after-extract#{after} should have crashed"
+            );
+        }
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(link_in(&out, "game/to_readme"), Path::new("../readme.txt"));
+        assert_eq!(link_in(&out, "game/plain"), Path::new("../readme.txt"));
+        assert_consumed(&archive);
+    }
+}
+
 #[test]
 fn a_udf_link_with_no_readable_target_is_refused() {
     let files = disc_files();
