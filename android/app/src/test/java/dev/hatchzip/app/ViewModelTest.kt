@@ -532,6 +532,28 @@ class ViewModelTest {
         assertFalse("content://tree/Files" in grants.held)
     }
 
+    /**
+     * A phone that restarted seconds after the pick has lost the grant
+     * Android had not written down yet. Opening the document would only fail
+     * with the system's Permission Denial, so Continue asks for the pick that
+     * finds the run again, and opens nothing.
+     */
+    @Test
+    fun continuingAnInPlaceRunWhoseGrantIsGoneAsksToPickItAgain() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val documents = TestDocumentOpener(grants, descriptors)
+        val home = home(grants, documents = documents)
+        advanceUntilIdle()
+        val run = UnfinishedRun(RunId("lost"), "photos.zip", "content://docs/photos.zip", "$PARENT/photos", 10 * MB, 100 * MB, inPlace = true)
+
+        home.continueRun(run)
+        advanceUntilIdle()
+
+        assertEquals(Message.Text(R.string.home_pick_again, listOf("photos.zip")), home.state.value.message)
+        assertNull(home.takeOpened())
+        assertTrue(descriptors.sizes.isEmpty())
+    }
+
     @Test
     fun aRunContinuedAfterTheProcessDiedKeepsItsChosenFolderGrant() = runTest(dispatcher) {
         val records = kotlin.io.path.createTempFile("runs", ".tsv").toFile().apply { delete() }

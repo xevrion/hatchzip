@@ -23,6 +23,7 @@
     <string name="home_progress_dropped">%1$s ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
     <string name="home_unreadable_dropped">HatchZip artık %1$s dosyasını okuyamıyor, bu yüzden ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
     <string name="home_unreachable_kept">HatchZip %1$s dosyasına erişemiyor. SD kartta veya USB bellekteyse yeniden takıp tekrar deneyin. Çıkarma işlemi korunuyor.</string>
+    <string name="home_pick_again">HatchZip artık %1$s dosyasına erişemiyor; telefon seçildikten hemen sonra yeniden başlarsa bu olur. Çıkarma işlemine devam etmek için Arşiv seç ile yeniden seçin.</string>
     <string name="home_closed_before_start">HatchZip, %1$s çıkarılmaya başlamadan önce kapatıldı. Hiçbir şey değiştirilmedi.</string>
     <string name="home_finished_while_closed">%1$s, HatchZip kapanmadan önce tamamlandı. Klasöründe hâlâ boş bir %1$s varsa kendiniz silin.</string>
     <string name="home_try_again_kept">Yeniden deneyin; çıkarma işlemi korunuyor.</string>

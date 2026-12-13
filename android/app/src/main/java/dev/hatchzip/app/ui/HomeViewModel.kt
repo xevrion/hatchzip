@@ -254,6 +254,14 @@ class HomeViewModel(
      * is not mounted, so that can't tell a removed drive from a deleted file.
      */
     fun continueRun(run: UnfinishedRun) {
+        // Android writes a persisted grant down some seconds after it was
+        // taken, so a phone that restarted right after the pick has lost it,
+        // and nothing can open the document by its URI again. Picking the
+        // archive again finds this run (open), so that is what is asked.
+        if (run.inPlace && run.treeUri == null && !grants.holds(run.documentUri)) {
+            _state.update { it.copy(message = Message.Text(R.string.home_pick_again, listOf(run.displayName))) }
+            return
+        }
         // A split set is found again through its folder grant, as open does.
         if (run.inPlace || run.treeUri != null) return open(run.documentUri, takeGrant = false, continuing = true)
         openWith(onFail = {
