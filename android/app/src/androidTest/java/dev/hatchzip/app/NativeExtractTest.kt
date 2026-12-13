@@ -60,7 +60,7 @@ class NativeExtractTest {
         val archiveSha = Device.sha256(archive.readBytes())
         val engine = NativeEngine(File(Device.app.noBackupFilesDir, "native-extract-test").path)
 
-        val fd = openAsPicked(archive)
+        val (fd, picked) = openAsPicked(archive)
         // fromFd works on a copy of the descriptor, closed here.
         val archiveDevice = ParcelFileDescriptor.fromFd(fd).use { Os.fstat(it.fileDescriptor).st_dev }
         val primary = onPrimaryStorage(fd)
@@ -99,7 +99,10 @@ class NativeExtractTest {
             val f = File(out, path)
             !f.isFile || !f.readBytes().contentEquals(bytes)
         }.keys
-        val left = archive.length()
+        // Through the provider, as the app's deleteIfEmptied reads it: the
+        // run cut the archive through a descriptor on the disk under the
+        // FUSE mount, and by path FUSE can still give the old length.
+        val left = Device.app.contentResolver.openFileDescriptor(picked, "r")!!.use { it.statSize }
         val archiveKept = Device.sha256(archive.readBytes()) == archiveSha
         val archiveRight = if (inPlace) left == 0L && progress.archiveEmptied && progress.bytesFreed == size
         else archiveKept && !progress.archiveEmptied && progress.bytesFreed == 0L
@@ -154,9 +157,9 @@ class NativeExtractTest {
     /**
      * Opens [file] read and write as the system picker hands a document over:
      * through its MediaStore URI, which the provider opens on the disk under
-     * the FUSE mount, not through it.
+     * the FUSE mount, not through it. Returns the descriptor and that URI.
      */
-    private fun openAsPicked(file: File): Int {
+    private fun openAsPicked(file: File): Pair<Int, Uri> {
         val scanned = CountDownLatch(1)
         var uri: Uri? = null
         MediaScannerConnection.scanFile(Device.app, arrayOf(file.path), null) { _, found ->
@@ -165,7 +168,7 @@ class NativeExtractTest {
         }
         check(scanned.await(30, TimeUnit.SECONDS)) { "The media scanner did not answer for $file" }
         val found = checkNotNull(uri) { "The media scanner gave no URI for $file" }
-        return Device.app.contentResolver.openFileDescriptor(found, "rw")!!.detachFd()
+        return Device.app.contentResolver.openFileDescriptor(found, "rw")!!.detachFd() to found
     }
 
     /** A ZIP with stored and deflated entries in nested folders, and its contents by path. */
