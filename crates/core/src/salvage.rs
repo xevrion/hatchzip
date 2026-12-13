@@ -729,12 +729,24 @@ fn decode(
     }
     let (crc, usize, next) = if h.descriptor() {
         match descriptor_at(src, end, &got, h.zip64)? {
-            Some(len) => (got.crc, got.usize, end + len),
+            Some(len) => (got.crc, got.usize, end.saturating_add(len)),
             None => {
-                let truncated = src.len < end + 16;
+                let mut sig = [0; 4];
+                let signed = src.read_at(end, &mut sig)? == 4 && sig == DESCRIPTOR;
+                let need = u64::from(if signed { 4u8 } else { 0 })
+                    + if h.zip64 || got.csize > u32::MAX as u64 || got.usize > u32::MAX as u64 {
+                        20
+                    } else {
+                        12
+                    };
+                let truncated = src.len.saturating_sub(end) < need;
                 return Ok(Err(Fail {
                     why: if truncated { Loss::Cut } else { Loss::Checksum },
-                    end: Some(past(src, end)?),
+                    end: if truncated {
+                        None
+                    } else {
+                        Some(past(src, end)?)
+                    },
                 }));
             }
         }
@@ -815,7 +827,13 @@ fn stored_to_descriptor(
         let scan = if last { n } else { CHUNK };
         let mut hashed = 0;
         for i in 0..scan {
-            if !buf[i..n].starts_with(&DESCRIPTOR) {
+            let signed = buf[i..n].starts_with(&DESCRIPTOR);
+            let unsigned_end = |len: usize| {
+                let after = i + len;
+                (last && after == n)
+                    || (after + 4 <= n && buf[after] == b'P' && is_next_signature(&buf[after..n]))
+            };
+            if !signed && !unsigned_end(12) && !unsigned_end(20) {
                 continue;
             }
             crc.update(&buf[hashed..i]);
@@ -827,16 +845,20 @@ fn stored_to_descriptor(
                 csize: size,
                 usize: size,
             };
-            let fields = &buf[i + 4..n];
-            if let Some(len) = descriptor_fields(fields, &got, h.zip64) {
-                return Ok(Ok((start + size + 4 + len as u64, size, got.crc)));
+            let skip = if signed { 4 } else { 0 };
+            let fields = &buf[i + skip..n];
+            if let Some(len) = descriptor_fields(fields, &got, h.zip64)
+                && (signed || unsigned_end(len))
+            {
+                return Ok(Ok((start + size + (skip + len) as u64, size, got.crc)));
             }
             if sized_only.is_none()
                 && let Some(stored) = u32_at(fields, 0)
             {
                 got.crc = stored;
                 sized_only = descriptor_fields(fields, &got, h.zip64)
-                    .map(|len| start + size + 4 + len as u64);
+                    .filter(|&len| signed || unsigned_end(len))
+                    .map(|len| start + size + (skip + len) as u64);
             }
         }
         crc.update(&buf[hashed..scan]);
@@ -926,6 +948,11 @@ fn descriptor_at(src: &mut Source, at: u64, got: &Got, zip64: bool) -> Result<Op
     Ok(descriptor_fields(rest, got, zip64).map(|len| (skip + len) as u64))
 }
 
+fn is_next_signature(b: &[u8]) -> bool {
+    b.get(..4)
+        .is_some_and(|s| [LOCAL, CENTRAL, END, END64].iter().any(|sig| s == sig))
+}
+
 /// The length of the descriptor fields in `b` (after any signature) when
 /// they hold `got`'s CRC-32 and sizes, in the 32-bit or the ZIP64 layout.
 fn descriptor_fields(b: &[u8], got: &Got, zip64: bool) -> Option<usize> {
@@ -940,7 +967,11 @@ fn descriptor_fields(b: &[u8], got: &Got, zip64: bool) -> Option<usize> {
             .then_some(20)
     };
     match zip64 {
-        true => long().or_else(short),
+        true => long().or_else(|| {
+            let tail = b.get(12..)?;
+            let clean_end = tail.is_empty() && got.usize != (got.csize >> 32);
+            (clean_end || is_next_signature(tail)).then(short).flatten()
+        }),
         false => short().or_else(long),
     }
 }
@@ -955,9 +986,7 @@ fn skip_descriptor(src: &mut Source, at: u64) -> Result<u64> {
     let signed = b.starts_with(&DESCRIPTOR);
     let lens: &[usize] = if signed { &[16, 24] } else { &[12, 20] };
     for &len in lens {
-        if b.get(len..len + 4)
-            .is_some_and(|s| [LOCAL, CENTRAL, END, END64].iter().any(|sig| s == sig))
-        {
+        if b.get(len..).is_some_and(is_next_signature) {
             return Ok(len as u64);
         }
     }
