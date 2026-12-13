@@ -274,9 +274,10 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
 /// A batch's finished files are staged together at its commit or resume
 /// point, several at a time ([`super::flush_files`]), not one at a time on
 /// the thread that wrote them. A compressed tar is decoded on one thread,
-/// which otherwise waited for each `fsync` in turn: a `.tar.gz` of 2,834
-/// files (433 MiB) took 1.90 s in place instead of 2.40 s (medians of 5
-/// cold runs, Apple M6). Each `fsync` still comes before the batch's one
+/// which otherwise waited for each `fsync` in turn: a `.tar.gz` of 20,000
+/// files of 1 to 4 KB took 3.04 s in place instead of 3.89 s (medians of 7
+/// cold runs, Apple M6); one of 2,834 larger files gained nothing
+/// measurable. Each `fsync` still comes before the batch's one
 /// `F_FULLFSYNC` and before anything claims the file. A file its owner may
 /// not read is flushed as it is finished; see [`super::defers_flush`].
 pub const DEFER_FILE_SYNC: bool = true;
