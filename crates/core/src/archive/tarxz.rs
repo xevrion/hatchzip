@@ -63,8 +63,12 @@ const CUT_NEXT: &str = "To get the files, copy or download the archive again. Fr
 
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
-const fn make_crc64_table() -> [u64; 256] {
-    let mut table = [0; 256];
+/// `[0]` is the usual byte table; `[k]` carries a byte's CRC through `k`
+/// more zero bytes, so sixteen bytes fold in with sixteen independent
+/// lookups ("slice-by-16"). A byte at a time, the check took about as long
+/// as decoding the block.
+const fn make_crc64_tables() -> [[u64; 256]; 16] {
+    let mut t = [[0; 256]; 16];
     let mut i = 0;
     while i < 256 {
         let mut crc = i as u64;
@@ -77,13 +81,23 @@ const fn make_crc64_table() -> [u64; 256] {
             };
             j += 1;
         }
-        table[i] = crc;
+        t[0][i] = crc;
         i += 1;
     }
-    table
+    let mut k = 1;
+    while k < 16 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = t[k - 1][i];
+            t[k][i] = (prev >> 8) ^ t[0][(prev & 0xFF) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    t
 }
 
-const CRC64_TABLE: [u64; 256] = make_crc64_table();
+static CRC64_TABLES: [[u64; 256]; 16] = make_crc64_tables();
 
 /// CRC-64/XZ, what most xz archives check their blocks with. lzma-rust2
 /// keeps its own private.
@@ -98,10 +112,34 @@ impl Crc64 {
     }
 
     fn update(&mut self, data: &[u8]) {
-        for &byte in data {
-            let index = ((self.state ^ u64::from(byte)) & 0xFF) as usize;
-            self.state = (self.state >> 8) ^ CRC64_TABLE[index];
+        let t = &CRC64_TABLES;
+        let at = |k: usize, v: u64, byte: u32| t[k][((v >> (8 * byte)) & 0xFF) as usize];
+        let mut crc = self.state;
+        let mut chunks = data.chunks_exact(16);
+        for c in &mut chunks {
+            let a = crc ^ u64::from_le_bytes(c[..8].try_into().expect("16 bytes"));
+            let b = u64::from_le_bytes(c[8..].try_into().expect("16 bytes"));
+            crc = at(15, a, 0)
+                ^ at(14, a, 1)
+                ^ at(13, a, 2)
+                ^ at(12, a, 3)
+                ^ at(11, a, 4)
+                ^ at(10, a, 5)
+                ^ at(9, a, 6)
+                ^ at(8, a, 7)
+                ^ at(7, b, 0)
+                ^ at(6, b, 1)
+                ^ at(5, b, 2)
+                ^ at(4, b, 3)
+                ^ at(3, b, 4)
+                ^ at(2, b, 5)
+                ^ at(1, b, 6)
+                ^ at(0, b, 7);
         }
+        for &byte in chunks.remainder() {
+            crc = (crc >> 8) ^ t[0][((crc ^ u64::from(byte)) & 0xFF) as usize];
+        }
+        self.state = crc;
     }
 
     fn finalize(self) -> u64 {
@@ -987,6 +1025,37 @@ mod tests {
         let mut crc = Crc64::new();
         crc.update(b"123456789");
         assert_eq!(crc.finalize(), 0x995D_C9BB_DF19_39FA);
+    }
+
+    #[test]
+    fn crc64_is_the_same_however_the_data_is_split() {
+        // A byte at a time, as the check was computed before slice-by-16.
+        fn bytewise(data: &[u8]) -> u64 {
+            let mut crc = u64::MAX;
+            for &b in data {
+                crc = (crc >> 8) ^ CRC64_TABLES[0][((crc ^ u64::from(b)) & 0xFF) as usize];
+            }
+            crc ^ u64::MAX
+        }
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let data: Vec<u8> = (0..1000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        for len in [0, 1, 15, 16, 17, 31, 32, 33, 255, 1000] {
+            let want = bytewise(&data[..len]);
+            for cut in [0, 1, 7, 16, len / 2, len] {
+                let cut = cut.min(len);
+                let mut crc = Crc64::new();
+                crc.update(&data[..cut]);
+                crc.update(&data[cut..len]);
+                assert_eq!(crc.finalize(), want, "len {len}, cut {cut}");
+            }
+        }
     }
 
     #[test]
