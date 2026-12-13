@@ -521,11 +521,6 @@ const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
 
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
-}
-
 /// An alternate data stream of the item at `path`, by name, if it has any:
 /// the one the system lists ahead of the others. Every file's own data is
 /// the stream `::$DATA`.
@@ -538,7 +533,7 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
         WIN32_FIND_STREAM_DATA,
     };
 
-    let name = wide(path);
+    let name = verbatim_wide(path)?;
     // SAFETY: all zeros is a valid `WIN32_FIND_STREAM_DATA`.
     let mut data: WIN32_FIND_STREAM_DATA = unsafe { std::mem::zeroed() };
     // SAFETY: `name` is NUL-terminated and `data` is a local the call fills.
@@ -590,7 +585,7 @@ fn own_permissions(path: &Path) -> io::Result<bool> {
     use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
 
-    let name = wide(path);
+    let name = verbatim_wide(path)?;
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
     // SAFETY: `name` is NUL-terminated; the two pointers are locals the call
@@ -1920,11 +1915,10 @@ pub fn special_file(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
 
 /// The reparse tag of the item at `path`, which the directory entry holds.
 fn reparse_tag(path: &Path) -> Option<u32> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wide = verbatim_wide(path).ok()?;
     // SAFETY: all zeros is a valid `WIN32_FIND_DATAW`.
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: `wide` is NUL-terminated and `data` is a local the call fills.
@@ -1943,11 +1937,9 @@ fn reparse_tag(path: &Path) -> Option<u32> {
 /// `MOVEFILE_REPLACE_EXISTING`, this does not. The new name is flushed
 /// before the call returns, like [`rename_flushed`].
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-    let (f, t) = (wide(from), wide(to));
+    let (f, t) = (verbatim_wide(from)?, verbatim_wide(to)?);
     // SAFETY: both strings are NUL-terminated and outlive the call.
     if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
@@ -2566,6 +2558,36 @@ mod tests {
                 "punching was off for an archive past MAX_PATH"
             );
         }
+
+        fs::remove_dir_all(verbatim(&dir)).unwrap();
+    }
+
+    #[test]
+    fn raw_win32_path_helpers_work_past_max_path() {
+        use std::path::{Path, PathBuf};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = tmp.path().to_path_buf();
+        while super::path_len(&dir) <= 260 {
+            dir.push("long-path-section-0123456789");
+        }
+        let from = dir.join("from.bin");
+        let to = dir.join("to.bin");
+        let verbatim = |p: &Path| -> PathBuf { format!(r"\\?\{}", p.display()).into() };
+        fs::create_dir_all(verbatim(&dir)).unwrap();
+        fs::write(verbatim(&from), b"payload").unwrap();
+
+        super::rename_no_replace(&from, &to).unwrap();
+        assert_eq!(fs::read(verbatim(&to)).unwrap(), b"payload");
+        assert!(!verbatim(&from).exists());
+
+        fs::write(verbatim(&from), b"second").unwrap();
+        let err = super::rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        assert!(super::alternate_stream(&to).unwrap().is_none());
+        super::own_permissions(&to).unwrap();
+        assert!(super::reparse_tag(&to).is_some());
 
         fs::remove_dir_all(verbatim(&dir)).unwrap();
     }
