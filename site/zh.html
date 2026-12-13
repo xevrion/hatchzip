@@ -225,8 +225,8 @@
 <tr><th scope="row"><span class="nw">7-Zip</span> 默认设置创建的 7z（1 个固实块）</th><td data-label="unzip / 7-Zip">需要 380 MB</td><td data-label="HatchZip">未做任何改动即拒绝：单个固实块必须全部解压出来后才能释放，因此需要 200 MB 可用空间</td></tr>
 </tbody>
 </table>
-<p>同样数据的 ZIP 解压耗时 0.25 到 0.35 s（其中包括 <code>unzip</code> 省略的一次 fsync），而 <code>unzip</code> 6.00 需要 1.48 到 1.50 s。为测试崩溃安全性，在每种格式解压过程中的许多时间点，分别在每个批次最易出问题的两个时机强制终止进程；每次继续解压后的输出都完全一致。</p>
-<p class="note">测试环境：Fedora 43，Intel Core i7-14700HX，SK Hynix NVMe SSD，页面缓存已预热；磁盘空间测试使用 220 MiB 的 tmpfs 模拟空间已满的笔记本电脑磁盘，速度测试使用 ext4。速度提升来自并行解压多个文件，因此只包含一个超大文件的压缩包只能以单核速度解压。</p>
+<p>在快满的磁盘上，HatchZip 从 1.4 到 1.6 GB 的压缩包中解压出 2.31 GB 的文件，磁盘占用峰值（含压缩包）为 2.39 到 2.44 GB。<code>unzip</code>、<code>bsdtar</code>、<code>7zz</code> 和流式管道需要 3.76 到 3.97 GB。在测试的每种格式上，HatchZip 都比最快的系统工具慢：ZIP 耗时 20.7 s，<code>bsdtar</code> 为 9.4 s；tar.xz 耗时 33.0 s，<code>bsdtar</code> 为 11.9 s。为测试崩溃安全性，在每种格式解压过程中的许多时间点，分别在每个批次最易出问题的两个时机强制终止进程；每次继续解压后的输出都完全一致。</p>
+<p class="note">上表测试环境：Fedora 43，Intel Core i7-14700HX，SK Hynix NVMe SSD，页面缓存已预热，使用 220 MiB 的 tmpfs 模拟空间已满的笔记本电脑磁盘。磁盘占用峰值和耗时为 Apple M6、macOS 27.0 上 3 次冷缓存运行的中位数；<a href="https://github.com/xevrion/hatchzip/blob/main/docs/benchmarks.md">基准测试</a>列出了每种格式的结果、测试条件和复现脚本。</p>
 </section>
 
 <section aria-labelledby="limits">

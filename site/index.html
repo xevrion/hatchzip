@@ -224,8 +224,8 @@
 <tr><th scope="row">7z from <span class="nw">7-Zip</span> with default settings (1 solid block)</th><td data-label="unzip / 7-Zip">Needs 380 MB</td><td data-label="HatchZip">Refused before touching anything: one solid block can't be freed until all of it is out, so it needs 200 MB free</td></tr>
 </tbody>
 </table>
-<p>ZIP extraction of the same data took 0.25 to 0.35 s, against 1.48 to 1.50 s for <code>unzip</code> 6.00, including an fsync <code>unzip</code> skips. For crash safety, the process was killed at both unsafe moments of a batch at many points of each format's run; every resume finished with identical output.</p>
-<p class="note">Measured on Fedora 43, Intel Core i7-14700HX, SK Hynix NVMe SSD, warm page cache; the disk-space runs used a 220 MiB tmpfs to stand in for a full laptop disk, the speed runs ext4. Speed comes from decompressing files in parallel, so an archive holding one giant file extracts at the speed of a single core.</p>
+<p>On a nearly full disk, HatchZip extracted 2.31 GB of files from a 1.4 to 1.6 GB archive with 2.39 to 2.44 GB of disk in use at the most, archive included. <code>unzip</code>, <code>bsdtar</code>, <code>7zz</code> and the stream pipes needed 3.76 to 3.97 GB. HatchZip was slower than the fastest system tool on every format measured: ZIP took 20.7 s against 9.4 s for <code>bsdtar</code>, tar.xz 33.0 s against 11.9 s. For crash safety, the process was killed at both unsafe moments of a batch at many points of each format's run; every resume finished with identical output.</p>
+<p class="note">The table was measured on Fedora 43, Intel Core i7-14700HX, SK Hynix NVMe SSD, warm page cache, with a 220 MiB tmpfs standing in for a full laptop disk. The peak disk and time figures are medians of 3 cold-cache runs on an Apple M6 with macOS 27.0; <a href="https://github.com/xevrion/hatchzip/blob/main/docs/benchmarks.md">the benchmarks</a> have every format, the conditions and the scripts to reproduce them.</p>
 </section>
 
 <section aria-labelledby="limits">
