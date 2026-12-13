@@ -26,6 +26,7 @@
     <string name="open_read_only">This app can\'t change that file. Copy the archive to this phone first.</string>
     <string name="home_restored">%1$s is a normal archive again</string>
     <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_restored_left">%1$s is a normal archive again. Files left as they are: %2$d changed after the extraction, %3$d could not be checked against the archive.\n%4$s</string>
     <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in %2$s</string>
     <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in %2$s</string>
     <string name="home_unreachable_kept">HatchZip can\'t reach %1$s. If it is on an SD card or USB drive, put it back and try again. The extraction is kept.</string>

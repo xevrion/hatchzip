@@ -184,6 +184,29 @@ impl std::error::Error for AllExtracted {}
 /// [`session::open_held`]). An extraction that kept the archive only loses
 /// its progress; the caller deletes nothing either way.
 pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Restored> {
+    restore_held_named(file, name, paths, Password::NotTaken)
+}
+
+/// [`restore_held`] for a front end that takes a password, as
+/// [`restore_with_password`]: restore asks for one with
+/// [`archive::PasswordNeeded`] when it needs it to check a file an
+/// encrypted entry was extracted to, and refuses a wrong one, before
+/// anything is touched.
+pub fn restore_held_with_password(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    password: Option<&str>,
+) -> Result<Restored> {
+    restore_held_named(file, name, paths, Password::Given(password))
+}
+
+fn restore_held_named(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    password: Password,
+) -> Result<Restored> {
     if !paths.exists() {
         bail!(
             "{} is not partially extracted; there is nothing to restore",
@@ -202,7 +225,7 @@ pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Resto
         );
     }
     let (journal, tail) = session::load_held(file, Vec::new(), name, paths, Some(run))?;
-    restore_loaded(journal, tail, paths, name.to_path_buf(), Password::NotTaken)
+    restore_loaded(journal, tail, paths, name.to_path_buf(), password)
 }
 
 /// Whether [`restore`] could give back the archive of this extraction, for a

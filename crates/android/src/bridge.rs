@@ -302,6 +302,52 @@ pub struct Unfinished {
     pub output_tree_uri: Option<String>,
 }
 
+/// How [`Bridge::restore`] ended, and the files it left as they are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreReport {
+    pub how: Restored,
+    /// How many files restore left because they changed after the run.
+    pub changed: usize,
+    /// How many it left because it could not compare them with the
+    /// archive: an encrypted entry's without the password, or a damaged one.
+    pub unchecked: usize,
+    /// The first few of each, relative to the output folder.
+    pub changed_names: Vec<String>,
+    pub unchecked_names: Vec<String>,
+}
+
+impl RestoreReport {
+    /// How many names of each list the app is given to show.
+    const NAMES: usize = 5;
+
+    fn only(how: Restored) -> Self {
+        Self {
+            how,
+            changed: 0,
+            unchecked: 0,
+            changed_names: Vec::new(),
+            unchecked_names: Vec::new(),
+        }
+    }
+
+    fn rebuilt(r: &hatchzip_core::restore::Restored) -> Self {
+        let names = |l: &[PathBuf]| {
+            l.iter()
+                .take(Self::NAMES)
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        };
+        Self {
+            how: Restored::Rebuilt,
+            changed: r.changed.len(),
+            unchecked: r.unchecked.len(),
+            changed_names: names(&r.changed),
+            unchecked_names: names(&r.unchecked),
+        }
+    }
+}
+
 /// How [`Bridge::restore`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Restored {
@@ -1074,7 +1120,13 @@ impl Bridge {
     /// dropped here: without its archive this refuses, and the app asks the
     /// person before [`Bridge::forget`]. The files already extracted stay in
     /// the output folder either way.
-    pub fn restore(&self, run: &str) -> BridgeResult<Restored> {
+    ///
+    /// The `password` of an encrypted archive is asked for only when restore
+    /// needs it, to check a file an encrypted entry was extracted to before
+    /// removing it: without one it answers [`ErrorKind::PasswordNeeded`], and
+    /// [`ErrorKind::WrongPassword`] for a wrong one, with nothing changed.
+    /// It is never kept.
+    pub fn restore(&self, run: &str, password: Option<&str>) -> BridgeResult<RestoreReport> {
         let _changing = lock(&self.changing);
         if self
             .slot(run)
@@ -1094,12 +1146,13 @@ impl Bridge {
             .find(|a| a.uri == record.uri)
             .cloned();
         let restored = match open {
-            Some(archive) => match hatchzip_core::restore::restore_held(
+            Some(archive) => match hatchzip_core::restore::restore_held_with_password(
                 &archive.file,
                 Path::new(&record.name),
                 &paths,
+                password,
             ) {
-                Ok(_) => Restored::Rebuilt,
+                Ok(r) => RestoreReport::rebuilt(&r),
                 // Refused, not failed: the document at that URI is no longer
                 // the file the run began on (replaced or edited), and nothing
                 // will hand that file over again. A run that kept its archive
@@ -1108,13 +1161,13 @@ impl Bridge {
                 // still be somewhere, and the refusal says why.
                 Err(e) if record.keep && BridgeError::from_core(&e).kind == ErrorKind::Refused => {
                     core(session::discard_held(&paths))?;
-                    Restored::Forgotten
+                    RestoreReport::only(Restored::Forgotten)
                 }
                 Err(e) => return Err(BridgeError::from_core(&e)),
             },
             None if record.keep => {
                 core(session::discard_held(&paths))?;
-                Restored::Forgotten
+                RestoreReport::only(Restored::Forgotten)
             }
             None => {
                 return Err(BridgeError::new(

@@ -227,7 +227,7 @@ Password-protected ZIP (ZipCrypto and AES) and 7z archives, including 7z with en
 - The bridge proves the password with `Job::check_password` in both `plan` and `start`, before the record or the journal is written and before anything is cut, so a wrong password never leaves a run behind.
 - The Check screen shows a password field on either error and asks again on a wrong one. The field's text lives in a `remember`, never a `rememberSaveable`, and the ViewModel keeps the password in memory only until `start` succeeds.
 - The password is never written down: not in `record.json`, not in the journal, not in `SharedPreferences` or the saved instance state, and never logged. Only the run's thread holds it, inside the core's `Job`. A run continued after the app was killed or the phone restarted goes through the Check screen again, whose plan asks for the password again.
-- Restore takes no password here, where the desktop app and the command line ask for one. A file it would remove that came from an encrypted entry is left where it is, unchecked, and the app does not list such files yet. A 7z with encrypted names can be continued, not restored, after a partial extraction, as everywhere.
+- Restore asks for the archive's password when it needs it to check a file an encrypted entry was extracted to before removing it (`Native.restoreWith`), as the desktop app and the command line do; nothing keeps the password after the app is closed. Its message says how many files were left as they are and names the first few. A 7z with encrypted names can be continued, not restored, after a partial extraction, as everywhere.
 
 ## RAR: out of milestone 1
 

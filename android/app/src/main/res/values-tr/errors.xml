@@ -21,6 +21,7 @@
     <string name="open_read_only">Bu uygulama o dosyayı değiştiremiyor. Önce arşivi bu telefona kopyalayın.</string>
     <string name="home_restored">%1$s yeniden normal bir arşiv</string>
     <string name="home_only_progress_dropped">Yalnızca %1$s ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
+    <string name="home_restored_left">%1$s yeniden normal bir arşiv. Olduğu gibi bırakılan dosyalar: %2$d tanesi çıkarma işleminden sonra değişti, %3$d tanesi arşivle karşılaştırılamadı.\n%4$s</string>
     <string name="home_progress_dropped">%1$s ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
     <string name="home_unreadable_dropped">HatchZip artık %1$s dosyasını okuyamıyor, bu yüzden ilerlemesi silindi; çıkarılan klasör %2$s içinde kalıyor</string>
     <string name="home_unreachable_kept">HatchZip %1$s dosyasına erişemiyor. SD kartta veya USB bellekteyse yeniden takıp tekrar deneyin. Çıkarma işlemi korunuyor.</string>
