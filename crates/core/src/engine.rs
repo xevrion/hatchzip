@@ -1008,6 +1008,32 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
+        Self::reopen_journaled(journal, tail, writable, password, reads, false)
+    }
+
+    /// A kept archive was never cut, so it still holds the units its
+    /// extraction committed. Opens it read only with those as well, for a
+    /// restore to compare a file the run committed with its entry before
+    /// it writes over that file.
+    pub(crate) fn reopen_kept_whole(
+        journal: &Journal,
+        tail: Arc<Tail>,
+        password: Option<&str>,
+    ) -> Result<Self> {
+        if !journal.keep {
+            bail!("only a kept archive still holds the entries its extraction committed");
+        }
+        Self::reopen_journaled(journal, tail, false, password, Default::default(), true)
+    }
+
+    fn reopen_journaled(
+        journal: &Journal,
+        tail: Arc<Tail>,
+        writable: bool,
+        password: Option<&str>,
+        reads: Arc<Reads>,
+        whole: bool,
+    ) -> Result<Self> {
         if journal.selected_volumes() && journal.keep {
             let samples = journal.kept_volume_samples()?;
             for (i, (path, expected_len)) in journal.active_parts().iter().enumerate() {
@@ -1075,7 +1101,8 @@ impl Job {
                 storage.primary().display()
             );
         }
-        let point = journal.resume.as_ref();
+        // A whole kept archive is read from its start, past any point.
+        let point = journal.resume.as_ref().filter(|_| !whole);
         // Names are read as the run that began recorded, whatever detection
         // would say now: the paths of the entries left, and of files a batch
         // wrote but never committed, must be the ones it used. A journal
@@ -1094,7 +1121,12 @@ impl Job {
             )?
         };
         let renamed = Renames::recorded(&journal.renamed)?;
-        let mut job = Self::build_named(storage, opened, journal.committed_len, Some(renamed))?;
+        let top = if whole {
+            u64::MAX
+        } else {
+            journal.committed_len
+        };
+        let mut job = Self::build_named(storage, opened, top, Some(renamed))?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -1112,7 +1144,7 @@ impl Job {
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
-        if let Some(r) = &journal.resume {
+        if let Some(r) = journal.resume.as_ref().filter(|_| !whole) {
             // Only the highest uncommitted unit is ever streamed, so a point
             // for any other one means the journal and archive disagree.
             if job.units.first().map(|u| u.start) != Some(r.unit) {
@@ -2121,10 +2153,33 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        self.compare_with(out, rels, false)
+    }
+
+    /// [`Self::compare_existing`] that also counts as the same a file whose
+    /// every byte is either the entry's or zero, up to a length no longer
+    /// than the entry's: what a power cut leaves of a file written and not
+    /// yet flushed. Restore removes such a file as its run's own, and loses
+    /// nothing the archive does not hold.
+    pub(crate) fn compare_written(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+    ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        self.compare_with(out, rels, true)
+    }
+
+    fn compare_with(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+        zeroed: bool,
+    ) -> Result<HashMap<PathBuf, platform::Identity>> {
         let mut sink = CompareSink {
             out,
             renamed: &self.renamed,
             rels,
+            zeroed,
             same: HashMap::new(),
             ours: vec![0; BUF_SIZE],
             theirs: vec![0; BUF_SIZE],
@@ -7041,6 +7096,8 @@ struct CompareSink<'a> {
     out: &'a Path,
     renamed: &'a Renames,
     rels: &'a HashSet<PathBuf>,
+    /// See [`Job::compare_written`].
+    zeroed: bool,
     same: HashMap<PathBuf, platform::Identity>,
     ours: Vec<u8>,
     theirs: Vec<u8>,
@@ -7051,18 +7108,33 @@ impl CompareSink<'_> {
     /// it with `file` on the way.
     fn file(&mut self, data: &mut dyn Read, mut file: Option<File>) -> Result<bool> {
         let mut equal = file.is_some();
+        // The file ended before the entry, which only `zeroed` allows.
+        let mut ended = false;
         loop {
             let n = read_full(data, &mut self.ours)?;
             if n == 0 {
                 break;
             }
-            if equal && let Some(f) = file.as_mut() {
-                equal = read_full(f, &mut self.theirs[..n]).is_ok_and(|m| m == n)
-                    && self.theirs[..n] == self.ours[..n];
+            if equal
+                && !ended
+                && let Some(f) = file.as_mut()
+            {
+                let (ours, theirs) = (&self.ours[..n], &mut self.theirs[..n]);
+                equal = match read_full(f, theirs) {
+                    Ok(m) if m == n && theirs[..] == ours[..] => true,
+                    Ok(m) if self.zeroed => {
+                        ended = m < n;
+                        theirs[..m].iter().zip(ours).all(|(t, o)| t == o || *t == 0)
+                    }
+                    _ => false,
+                };
             }
         }
         // The file must end where the entry does.
-        if equal && let Some(f) = file.as_mut() {
+        if equal
+            && !ended
+            && let Some(f) = file.as_mut()
+        {
             equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
         }
         Ok(equal)

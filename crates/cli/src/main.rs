@@ -2065,20 +2065,38 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     }
     say!("Extracted files remain in {}.", shown_path(&r.output));
     report_beside(&r.beside, &r.output);
+    if !r.changed.is_empty() {
+        let n = r.changed.len();
+        let files = match n {
+            1 => "1 file that changed after the run was left as it is".to_string(),
+            _ => format!("{n} files changed after the run were left as they are"),
+        };
+        say!("{files}:");
+        for rel in &r.changed {
+            say!("  {}", shown_path(&r.output.join(rel)));
+        }
+    }
     if r.set_aside > 0 {
-        let (files, them) = if r.set_aside == 1 {
-            (
-                "1 replaced file remains",
-                "the file extracted at its path is",
-            )
-        } else {
-            (
-                &*format!("{} replaced files remain", r.set_aside),
-                "the files extracted at their paths are",
-            )
+        let (files, them) = match (r.set_aside == 1, r.kept) {
+            (true, false) => (
+                "1 replaced file remains".to_string(),
+                "the file extracted at its path is no longer in the archive",
+            ),
+            (false, false) => (
+                format!("{} replaced files remain", r.set_aside),
+                "the files extracted at their paths are no longer in the archive",
+            ),
+            (true, true) => (
+                "1 replaced file remains".to_string(),
+                "the file at its path is not the one the extraction wrote",
+            ),
+            (false, true) => (
+                format!("{} replaced files remain", r.set_aside),
+                "the files at their paths are not the ones the extraction wrote",
+            ),
         };
         say!(
-            "{files} in {}, since {them} no longer in the archive.",
+            "{files} in {}, since {them}.",
             shown_path(&hatchzip_core::replace::folder(&r.output))
         );
     }

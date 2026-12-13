@@ -1073,3 +1073,56 @@ fn a_zip_with_bytes_after_its_end_record_restores() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// A file put at the path of an entry the run had not committed yet, once
+/// the run stopped, is the person's: restore leaves it as it is and names
+/// it, and the entry goes back into the archive. The run's own file at the
+/// path of another such entry still goes.
+#[test]
+fn restore_leaves_a_file_changed_where_an_uncommitted_entry_was() {
+    for keep in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let files = Files::from([
+            ("a.txt".to_string(), b"the archive's a\n".to_vec()),
+            ("b.txt".to_string(), b"the archive's b\n".to_vec()),
+            ("c.txt".to_string(), b"the archive's c\n".to_vec()),
+        ]);
+        let archive = zip_of(tmp.path(), "game.zip", &files);
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        // c.txt is committed, b.txt is extracted and not.
+        let crashed = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(!crashed.status.success(), "keep {keep}");
+        assert_eq!(fs::read(out.join("b.txt")).unwrap(), files["b.txt"]);
+        fs::write(out.join("b.txt"), b"mine, written after the run\n").unwrap();
+
+        let run = restore(&archive, &[]);
+        assert_ok(&run);
+        let said = String::from_utf8_lossy(&run.stdout).replace('\\', "/");
+        assert_eq!(
+            fs::read(out.join("b.txt")).unwrap(),
+            b"mine, written after the run\n",
+            "keep {keep}"
+        );
+        assert!(said.contains("left as it is"), "keep {keep}: {said}");
+        assert!(said.contains("b.txt"), "keep {keep}: {said}");
+        let listing = read_zip(fs::read(&archive).unwrap());
+        assert_eq!(
+            listing.files.get("b.txt"),
+            Some(&files["b.txt"]),
+            "keep {keep}"
+        );
+        assert_side_files_gone(&archive);
+    }
+}

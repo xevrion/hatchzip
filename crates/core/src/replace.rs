@@ -447,10 +447,11 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
 }
 
 /// Moves the files set aside back to their paths, for a restore. A file
-/// whose path is taken stays in the folder, unless `over`: in place, what
-/// was extracted there may be the only copy of that entry. Returns how many
-/// stay; the folder is deleted when none do.
-pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
+/// whose path is taken stays in the folder, unless `over` says what is
+/// there may go: in place, what was extracted there may be the only copy
+/// of that entry, and in a kept run it may have changed since. Returns how
+/// many stay; the folder is deleted when none do.
+pub(crate) fn put_back(out: &Path, over: Option<&dyn Fn(&Path) -> bool>) -> Result<usize> {
     let aside = folder(out);
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         return Ok(0);
@@ -473,7 +474,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
                         .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
                 }
             }
-            Ok(m) if over && !m.is_dir() => {
+            Ok(m) if !m.is_dir() && over.is_some_and(|ours| ours(&to)) => {
                 // The file waits under its own name, and what was extracted
                 // at its path may be spelt otherwise: `B.TXT` over the
                 // archive's `b.txt`. A rename over it would keep `b.txt` on
@@ -1135,7 +1136,7 @@ mod tests {
         set_aside(&job, &out, true).unwrap();
         assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
 
-        assert_eq!(put_back(&out, false).unwrap(), 0);
+        assert_eq!(put_back(&out, None).unwrap(), 0);
         assert!(fs::symlink_metadata(&aside).is_err());
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine, top");
         assert_eq!(fs::read(out.join("sub/deep.bin")).unwrap(), b"mine, deep");
@@ -1157,11 +1158,14 @@ mod tests {
         set_aside(&job, &out, true).unwrap();
         fs::write(out.join("top.txt"), b"extracted").unwrap();
 
-        assert_eq!(put_back(&out, false).unwrap(), 1);
+        assert_eq!(put_back(&out, None).unwrap(), 1);
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"extracted");
         assert_eq!(fs::read(folder(&out).join("top.txt")).unwrap(), b"mine");
 
-        assert_eq!(put_back(&out, true).unwrap(), 0);
+        // Only over a file that is said to be the archive's copy.
+        assert_eq!(put_back(&out, Some(&|_: &Path| false)).unwrap(), 1);
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"extracted");
+        assert_eq!(put_back(&out, Some(&|_: &Path| true)).unwrap(), 0);
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine");
         assert!(fs::symlink_metadata(folder(&out)).is_err());
     }

@@ -1,7 +1,7 @@
 //! Opening an archive for extraction and working out whether it fits. Shared
 //! by the command line and the GUI, so the two never disagree.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2475,18 +2475,38 @@ pub fn find_checksum_file(storage: &Storage) -> Option<crate::sha256::ChecksumFi
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
 pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, false)
+    clear_output(job, out, false, None).map(drop)
 }
 
-/// Discards a kept run's uncommitted output, including its open file. The
-/// untouched archive holds that file; normal resume must preserve it.
-pub(crate) fn clear_discarded(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, true)
+/// For a restore, what [`clear_uncommitted`] deletes, or for a kept run
+/// also its open file (`discard`), with one difference: a file at an
+/// entry's own path goes only while it holds the entry's bytes, or what a
+/// power cut leaves of them ([`Job::compare_written`]). The run stopped,
+/// so the person may have put a file of their own there since, and
+/// nothing but its bytes tells it from the run's. Restore puts
+/// the entry back into the archive either way, so a file left loses
+/// nothing and one removed is in the archive. Part files and `.damaged`
+/// files carry the run's own suffix and go as before. Returns the files
+/// left, relative to `out`. Entries are decoded from `compare`, which is
+/// `job` or, for a kept archive, the archive with every entry, which can
+/// decode a half streamed one from its start.
+pub(crate) fn clear_for_restore(
+    job: &Job,
+    compare: &Job,
+    out: &Path,
+    discard: bool,
+) -> Result<Vec<PathBuf>> {
+    clear_output(job, out, discard, Some(compare))
 }
 
-fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
+fn clear_output(
+    job: &Job,
+    out: &Path,
+    discard: bool,
+    compare: Option<&Job>,
+) -> Result<Vec<PathBuf>> {
     check_no_links_on_the_way(job, out)?;
-    let found = if discard {
+    let mut found = if discard {
         job.discarded_output(out)
     } else {
         job.uncommitted(out)
@@ -2510,10 +2530,61 @@ fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
             }
         }
     }
+    let mut named = Vec::new();
+    if compare.is_some() {
+        let entries: HashSet<&Path> = job
+            .units
+            .iter()
+            .flat_map(|u| &u.items)
+            .filter(|i| i.kind == crate::archive::Kind::File)
+            .map(|i| i.path.as_path())
+            .collect();
+        found.retain(|(p, _)| match p.strip_prefix(out) {
+            Ok(rel) if entries.contains(rel) => {
+                named.push(rel.to_path_buf());
+                false
+            }
+            _ => true,
+        });
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
-    Ok(())
+    let same = compare.map_or_else(HashMap::new, |c| same_as_entries(c, out, &named));
+    let mut left = Vec::new();
+    for rel in named {
+        match same.get(&rel) {
+            Some(id) if removed_if_same(out, &rel, id) => {}
+            _ => left.push(rel),
+        }
+    }
+    Ok(left)
+}
+
+/// [`Job::compare_written`] for `rels`, where a unit that can't be decoded
+/// again, such as a damaged one or one that needs a password restore isn't
+/// given, only counts its own files as different. A file found different
+/// is never removed or written over, so an error here costs nothing but
+/// a file left where it is.
+pub(crate) fn same_as_entries(
+    job: &Job,
+    out: &Path,
+    rels: &[PathBuf],
+) -> HashMap<PathBuf, crate::platform::Identity> {
+    if rels.is_empty() {
+        return HashMap::new();
+    }
+    let all: HashSet<PathBuf> = rels.iter().cloned().collect();
+    if let Ok(same) = job.compare_written(out, &all) {
+        return same;
+    }
+    let mut same = HashMap::new();
+    for rel in rels {
+        if let Ok(one) = job.compare_written(out, &HashSet::from([rel.clone()])) {
+            same.extend(one);
+        }
+    }
+    same
 }
 
 /// Refuses to delete `path` unless every name from `out` down to it is
