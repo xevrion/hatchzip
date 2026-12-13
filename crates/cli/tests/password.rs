@@ -535,3 +535,84 @@ fn test_command_checks_encrypted_data() {
         Some(5)
     );
 }
+
+/// Restore compares a file at the path of an entry the run had not
+/// committed with that entry before removing it, and an encrypted entry
+/// needs the password for that. Without one it is refused with nothing
+/// touched, a wrong one too; with it, the run's own file goes, so the
+/// archive extracts again, and a file changed since stays.
+#[test]
+fn restoring_an_encrypted_zip_needs_the_password_to_check_files() {
+    for keep in [false, true] {
+        for changed in [false, true] {
+            let at = format!("keep {keep}, changed {changed}");
+            let tmp = TempDir::new().unwrap();
+            let files = Files::from([
+                ("a.txt".to_string(), b"the archive's a\n".to_vec()),
+                ("b.txt".to_string(), b"the archive's b\n".to_vec()),
+                ("c.txt".to_string(), b"the archive's c\n".to_vec()),
+            ]);
+            let archive = build_zip(tmp.path(), &files, Crypto::Legacy);
+            let out = tmp.path().join("out");
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+            args.extend(["--password", PW]);
+            if keep {
+                args.push("--keep-archive");
+            }
+            // c.txt is committed, b.txt is extracted and not.
+            let crashed = hatchzip(
+                &args,
+                &[
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", "after-extract"),
+                    ("HATCHZIP_CRASH_AFTER", "1"),
+                ],
+            );
+            assert!(!crashed.status.success(), "{at}");
+            let b = out.join("b.txt");
+            assert_eq!(fs::read(&b).unwrap(), files["b.txt"], "{at}");
+            if changed {
+                fs::write(&b, b"mine\n").unwrap();
+            }
+            let held = fs::read(&b).unwrap();
+            let before = fs::read(&archive).unwrap();
+            let restore = |pw: Option<&str>| {
+                let mut args = vec!["restore", a, "-o", o];
+                if let Some(pw) = pw {
+                    args.extend(["--password", pw]);
+                }
+                hatchzip(&args, &[])
+            };
+
+            for pw in [None, Some("wrong")] {
+                let refused = restore(pw);
+                assert!(!refused.status.success(), "{at}, {pw:?}");
+                assert_eq!(fs::read(&b).unwrap(), held, "{at}, {pw:?}");
+                assert_eq!(fs::read(&archive).unwrap(), before, "{at}, {pw:?}");
+                assert!(side_files(&archive)[0].exists(), "{at}, {pw:?}");
+            }
+
+            let restored = restore(Some(PW));
+            assert_ok(&restored);
+            let said = String::from_utf8_lossy(&restored.stdout);
+            assert!(!said.contains("could not be checked"), "{at}: {said}");
+            if changed {
+                assert_eq!(fs::read(&b).unwrap(), b"mine\n", "{at}");
+                assert!(said.contains("changed after the run"), "{at}: {said}");
+            } else {
+                assert!(!b.exists(), "{at}");
+                // What is left extracts again as any archive would. A kept
+                // archive still holds the committed entry, whose file stays.
+                let fresh = tmp.path().join("fresh");
+                let to = if keep { &fresh } else { &out };
+                let t = to.to_str().unwrap();
+                let mut again = vec!["extract", a, "-o", t, "--keep-free", "0", "--yes"];
+                again.extend(["--password", PW]);
+                assert_ok(&hatchzip(&again, &[]));
+                assert_tree(to, &files);
+            }
+            assert_no_side_files(&archive);
+        }
+    }
+}

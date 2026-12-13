@@ -2049,8 +2049,9 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     let name = r.archive.file_name().unwrap_or_default().to_string_lossy();
     if flagged && given.is_some() {
         eprintln!(
-            "warning: the password was not used. {name} has no encrypted file names, and restore \
-             only needs the password of a RAR archive whose file names are encrypted."
+            "warning: the password was not used. Restore only needs one for a RAR archive whose \
+             file names are encrypted, or to check files it would remove that an encrypted entry \
+             of {name} was extracted to, and there were none."
         );
     }
     if r.kept {
@@ -2066,34 +2067,50 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     say!("Extracted files remain in {}.", shown_path(&r.output));
     report_beside(&r.beside, &r.output);
     if !r.changed.is_empty() {
-        let n = r.changed.len();
-        let files = match n {
+        let files = match r.changed.len() {
             1 => "1 file that changed after the run was left as it is".to_string(),
-            _ => format!("{n} files changed after the run were left as they are"),
+            n => format!("{n} files changed after the run were left as they are"),
         };
         say!("{files}:");
         for rel in &r.changed {
             say!("  {}", shown_path(&r.output.join(rel)));
         }
     }
+    if !r.unchecked.is_empty() {
+        let files = match r.unchecked.len() {
+            1 => "1 file could not be checked against the archive, so it was left as it is"
+                .to_string(),
+            n => format!(
+                "{n} files could not be checked against the archive, so they were left as they are"
+            ),
+        };
+        say!("{files} (an encrypted entry needs its password, or the entry is damaged):");
+        for rel in &r.unchecked {
+            say!("  {}", shown_path(&r.output.join(rel)));
+        }
+    }
     if r.set_aside > 0 {
-        let (files, them) = match (r.set_aside == 1, r.kept) {
-            (true, false) => (
-                "1 replaced file remains".to_string(),
-                "the file extracted at its path is no longer in the archive",
-            ),
-            (false, false) => (
-                format!("{} replaced files remain", r.set_aside),
-                "the files extracted at their paths are no longer in the archive",
-            ),
-            (true, true) => (
-                "1 replaced file remains".to_string(),
-                "the file at its path is not the one the extraction wrote",
-            ),
-            (false, true) => (
-                format!("{} replaced files remain", r.set_aside),
-                "the files at their paths are not the ones the extraction wrote",
-            ),
+        let one = r.set_aside == 1;
+        let files = match one {
+            true => "1 replaced file remains".to_string(),
+            false => format!("{} replaced files remain", r.set_aside),
+        };
+        let listed = !r.changed.is_empty() || !r.unchecked.is_empty();
+        let them = match (r.kept, listed, one) {
+            (true, _, true) => "the file at its path is listed above",
+            (true, _, false) => "the files at their paths are listed above",
+            (false, false, true) => "the file extracted at its path is no longer in the archive",
+            (false, false, false) => {
+                "the files extracted at their paths are no longer in the archive"
+            }
+            (false, true, true) => {
+                "the file at its path is listed above, or was extracted and is no longer in the \
+                 archive"
+            }
+            (false, true, false) => {
+                "the file at each one's path is listed above, or was extracted and is no longer \
+                 in the archive"
+            }
         };
         say!(
             "{files} in {}, since {them}.",

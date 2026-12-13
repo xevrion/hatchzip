@@ -534,57 +534,58 @@ fn restoring_a_kept_archive_puts_every_file_back() {
 /// had not committed yet was is left the same way.
 #[test]
 fn restoring_a_kept_archive_leaves_files_changed_after_the_run() {
-    let (_tmp, archive, out) = setup();
-    let before = fs::read(&archive).unwrap();
-    let crashed = run(
-        &["extract", "--replace", "--keep-archive", "--keep-free", "0"],
-        &archive,
-        &out,
-        &[
-            ("HATCHZIP_BATCH_ENTRIES", "1"),
-            ("HATCHZIP_CRASH_AT", "after-extract"),
-            ("HATCHZIP_CRASH_AFTER", "3"),
-        ],
-    );
-    assert!(!crashed.status.success());
-    // readme.txt, f5 and f4 are committed; f3 is extracted and not.
-    assert_eq!(
-        fs::read(out.join("game/many/f3")).unwrap(),
-        files()["game/many/f3"]
-    );
-    fs::write(out.join("game/readme.txt"), b"my edit of the new readme\n").unwrap();
-    fs::write(out.join("game/many/f3"), b"my own f3\n").unwrap();
+    // An edit, and a cut that leaves the start of the archive's copy, which
+    // a committed file, flushed before its commit, never is.
+    for edit in [&b"my edit of the new readme\n"[..], &b"new "[..]] {
+        let (_tmp, archive, out) = setup();
+        let before = fs::read(&archive).unwrap();
+        let crashed = run(
+            &["extract", "--replace", "--keep-archive", "--keep-free", "0"],
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+                ("HATCHZIP_CRASH_AFTER", "3"),
+            ],
+        );
+        assert!(!crashed.status.success());
+        // readme.txt, f5 and f4 are committed; f3 is extracted and not.
+        assert_eq!(
+            fs::read(out.join("game/many/f3")).unwrap(),
+            files()["game/many/f3"]
+        );
+        fs::write(out.join("game/readme.txt"), edit).unwrap();
+        fs::write(out.join("game/many/f3"), b"my own f3\n").unwrap();
 
-    let restored = restore(&archive, &out);
-    assert_ok(&restored);
-    let said = String::from_utf8_lossy(&restored.stdout).replace('\\', "/");
-    assert_eq!(
-        fs::read(out.join("game/readme.txt")).unwrap(),
-        b"my edit of the new readme\n"
-    );
-    assert_eq!(fs::read(out.join("game/many/f3")).unwrap(), b"my own f3\n");
-    assert_eq!(
-        fs::read(out.join(ASIDE).join("game/readme.txt")).unwrap(),
-        old()["game/readme.txt"]
-    );
-    assert_eq!(
-        fs::read(out.join(ASIDE).join("game/many/f3")).unwrap(),
-        old()["game/many/f3"]
-    );
-    assert!(
-        said.contains("2 files changed after the run were left as they are"),
-        "{said}"
-    );
-    assert!(
-        said.contains("game/readme.txt") && said.contains("game/many/f3"),
-        "{said}"
-    );
-    // Every other file the run replaced goes back.
-    for name in ["game/data/a.pak", "mine.txt"] {
-        assert_eq!(fs::read(out.join(name)).unwrap(), old()[name], "{name}");
+        let restored = restore(&archive, &out);
+        assert_ok(&restored);
+        let said = String::from_utf8_lossy(&restored.stdout).replace('\\', "/");
+        assert_eq!(fs::read(out.join("game/readme.txt")).unwrap(), edit);
+        assert_eq!(fs::read(out.join("game/many/f3")).unwrap(), b"my own f3\n");
+        assert_eq!(
+            fs::read(out.join(ASIDE).join("game/readme.txt")).unwrap(),
+            old()["game/readme.txt"]
+        );
+        assert_eq!(
+            fs::read(out.join(ASIDE).join("game/many/f3")).unwrap(),
+            old()["game/many/f3"]
+        );
+        assert!(
+            said.contains("2 files changed after the run were left as they are"),
+            "{said}"
+        );
+        assert!(
+            said.contains("game/readme.txt") && said.contains("game/many/f3"),
+            "{said}"
+        );
+        // Every other file the run replaced goes back.
+        for name in ["game/data/a.pak", "mine.txt"] {
+            assert_eq!(fs::read(out.join(name)).unwrap(), old()[name], "{name}");
+        }
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert_no_side_files(&archive);
     }
-    assert_eq!(fs::read(&archive).unwrap(), before);
-    assert_no_side_files(&archive);
 }
 
 #[test]
