@@ -603,8 +603,10 @@ msgstr "选择默认目标文件夹"
 msgid "Archive {} of {}"
 msgstr "压缩包 {0} / {1}"
 
-msgid "All {} archives completed."
-msgstr "所有 {} 个压缩包均已完成。"
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "所有 {} 个压缩包均已完成。"
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."

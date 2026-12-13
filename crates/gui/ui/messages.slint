@@ -96,7 +96,7 @@ export global Messages {
     public function task-resumable-error() -> string { return @tr("Progress is saved; the extraction can be resumed."); }
 
     public function queue-of(at: int, of: int) -> string { return @tr("Archive {} of {}", at, of); }
-    public function queue-all(of: int) -> string { return @tr("All {} archives completed.", of); }
+    public function queue-all(of: int) -> string { return @tr("1 archive completed." | "All {} archives completed." % of, of); }
     public function queue-waiting(at: int, of: int, left: int) -> string { return @tr("Archive {} of {}. 1 more archive has not started." | "Archive {} of {}. {} more archives have not started." % left, at, of, left); }
     public function queue-rest(names: string) -> string { return @tr("Not started: {}.", names); }
     public function queue-ended(done: int, of: int) -> string { return @tr("{} of {} archive completed." | "{} of {} archives completed." % of, done, of); }

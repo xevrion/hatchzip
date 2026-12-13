@@ -616,8 +616,12 @@ msgstr "Выбрать папку назначения по умолчанию"
 msgid "Archive {} of {}"
 msgstr "Архив {0} из {1}"
 
-msgid "All {} archives completed."
-msgstr "Все архивы обработаны ({})."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "Все архивы завершены ({})."
+msgstr[1] "Все архивы завершены ({})."
+msgstr[2] "Все архивы завершены ({})."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."

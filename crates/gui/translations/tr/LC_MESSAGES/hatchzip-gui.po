@@ -608,8 +608,11 @@ msgstr "Varsayılan hedef klasörü seç"
 msgid "Archive {} of {}"
 msgstr "Arşiv {0}/{1}"
 
-msgid "All {} archives completed."
-msgstr "{} arşivin hepsi tamamlandı."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} arşiv tamamlandı."
+msgstr[1] "{} arşivin hepsi tamamlandı."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
