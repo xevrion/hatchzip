@@ -326,9 +326,10 @@ fn run(mut command: Command) -> Result<u8> {
         return extract_stdin(command);
     }
     match &mut command {
-        Command::Extract { target, .. } | Command::Check { target, .. } => {
-            resolve(&mut target.secret)?
-        }
+        Command::Extract {
+            target, salvage, ..
+        } if !*salvage => resolve(&mut target.secret)?,
+        Command::Check { target, .. } => resolve(&mut target.secret)?,
         Command::List { secret, .. } | Command::Test { secret, .. } => resolve(secret)?,
         _ => {}
     }
