@@ -100,6 +100,7 @@ export global Messages {
     public function queue-waiting(at: int, of: int, left: int) -> string { return @tr("Archive {} of {}. 1 more archive has not started." | "Archive {} of {}. {} more archives have not started." % left, at, of, left); }
     public function queue-rest(names: string) -> string { return @tr("Not started: {}.", names); }
     public function queue-ended(done: int, of: int) -> string { return @tr("{} of {} archive completed." | "{} of {} archives completed." % of, done, of); }
+    public function queue-not-handed-over(names: string) -> string { return @tr("{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done.", names); }
     public function queue-stopped(names: string) -> string { return @tr("Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped.", names); }
 
     public function replace-question(file: string, folder: string) -> string { return @tr("'{}' already exists in {}.", file, folder); }

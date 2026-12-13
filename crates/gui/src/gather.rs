@@ -72,6 +72,21 @@ pub enum Joined {
     /// No queue to join (the folder can't be written, a path can't be
     /// written down, or the owner never answered): run alone, as before.
     Alone,
+    /// The owner never took the job, and it can't be taken back either: the
+    /// owner may still take it later, so running it here could run it
+    /// twice. The person is told instead.
+    Stuck,
+}
+
+/// What a process started from the menu does.
+#[derive(Debug)]
+pub enum Started {
+    /// Open the task window for these archives, owning the queue if any.
+    Run(TaskArgs, Option<Owner>),
+    /// Another window took the archives; exit.
+    HandedOff,
+    /// The archives could be neither handed over nor taken back; say so.
+    Stuck(TaskArgs),
 }
 
 /// Which menu entry this is. Archives join only a queue for the same entry:
@@ -91,20 +106,25 @@ pub fn key(task: &TaskArgs) -> String {
     }
 }
 
-/// Joins the queue for `task` in the user's own settings folder, never a
+/// Joins the queue for `task` in the user's own queue folder, never a
 /// shared temporary one: a job file is an order to extract, and so to
-/// delete, an archive. `None` when this process handed its archives over
-/// and should exit; otherwise the archives to run, this process's first,
-/// and the queue it owns, if any.
-pub fn start(mut task: TaskArgs) -> Option<(TaskArgs, Option<Owner>)> {
-    let Some(dir) = crate::platform::queue_dir() else {
-        return Some((task, None));
-    };
-    match join(&dir, &key(&task), &task.archives, PATIENCE) {
-        Joined::HandedOff => None,
-        Joined::Alone => Some((task, None)),
+/// delete, an archive.
+pub fn start(task: TaskArgs) -> Started {
+    match crate::platform::queue_dir() {
+        Some(dir) => start_in(&dir, task, crate::platform::ONE_PROCESS_PER_FILE, PATIENCE),
+        None => Started::Run(task, None),
+    }
+}
+
+/// [`start`] in `dir`. `wait` collects the rest of a selection whose files
+/// arrive one process each.
+fn start_in(dir: &Path, mut task: TaskArgs, wait: bool, patience: Duration) -> Started {
+    match join(dir, &key(&task), &task.archives, patience) {
+        Joined::HandedOff => Started::HandedOff,
+        Joined::Alone => Started::Run(task, None),
+        Joined::Stuck => Started::Stuck(task),
         Joined::Owner(owner) => {
-            let more = if crate::platform::ONE_PROCESS_PER_FILE {
+            let more = if wait {
                 owner.collect(QUIET, QUIET_CAP)
             } else {
                 owner.take()
@@ -114,9 +134,9 @@ pub fn start(mut task: TaskArgs) -> Option<(TaskArgs, Option<Owner>)> {
             // later right-click gets its own window and asks for its own,
             // instead of landing in the folder picked for these.
             if matches!(task.kind, TaskKind::ExtractFiles(_)) {
-                return Some((task, None));
+                return Started::Run(task, None);
             }
-            Some((task, Some(owner)))
+            Started::Run(task, Some(owner))
         }
     }
 }
@@ -201,7 +221,8 @@ pub fn join(dir: &Path, key: &str, archives: &[PathBuf], patience: Duration) -> 
 fn withdraw(job: &Path) -> Joined {
     match remove_job(job) {
         Removal::Removed => Joined::Alone,
-        Removal::Gone | Removal::Stuck => Joined::HandedOff,
+        Removal::Gone => Joined::HandedOff,
+        Removal::Stuck => Joined::Stuck,
     }
 }
 
@@ -390,7 +411,9 @@ mod tests {
                             Some(all)
                         }
                         Joined::HandedOff => None,
-                        Joined::Alone => panic!("archive{i} was left to run alone"),
+                        Joined::Alone | Joined::Stuck => {
+                            panic!("archive{i} was left to run alone")
+                        }
                     }
                 })
             })
@@ -439,7 +462,7 @@ mod tests {
                     format!("owner\n{}\n", list.join("\n"))
                 }
                 Joined::HandedOff => "handed\n".to_owned(),
-                Joined::Alone => "alone\n".to_owned(),
+                Joined::Alone | Joined::Stuck => "alone\n".to_owned(),
             };
             fs::write(out, result).unwrap();
             return;
@@ -531,6 +554,53 @@ mod tests {
         assert_eq!(job_count(dir.path()), 0);
     }
 
+    /// "Extract files" collects the selection, then lets go before its folder
+    /// picker opens: a later one gets its own window and picker instead of
+    /// landing in the folder picked for the first. Other entries keep
+    /// taking archives.
+    #[test]
+    fn a_later_extract_files_gets_its_own_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = |names: &[&str]| TaskArgs {
+            kind: TaskKind::ExtractFiles(None),
+            archives: paths(names),
+            keep_archive: false,
+        };
+        let Started::Run(task, queue) = start_in(dir.path(), files(&["a.zip"]), false, PATIENCE)
+        else {
+            panic!("the first one runs");
+        };
+        assert_eq!(task.archives, paths(&["a.zip"]));
+        assert!(queue.is_none(), "no queue is kept while the picker is open");
+        // The first window is still open (its picker showing) when this
+        // one starts: it runs on its own, with its own picker.
+        match start_in(dir.path(), files(&["b.zip"]), false, PATIENCE) {
+            Started::Run(task, None) => assert_eq!(task.archives, paths(&["b.zip"])),
+            other => panic!("a window of its own, not {other:?}"),
+        }
+        assert_eq!(job_count(dir.path()), 0);
+
+        let here = |names: &[&str]| TaskArgs {
+            kind: TaskKind::ExtractHere,
+            archives: paths(names),
+            keep_archive: false,
+        };
+        let Started::Run(_, Some(_owner)) = start_in(dir.path(), here(&["c.zip"]), false, PATIENCE)
+        else {
+            panic!("Extract here keeps its queue");
+        };
+        // Nobody takes it in this test, so it is taken back.
+        assert!(matches!(
+            start_in(
+                dir.path(),
+                here(&["d.zip"]),
+                false,
+                Duration::from_millis(200)
+            ),
+            Started::Run(_, None)
+        ));
+    }
+
     /// Each menu entry has its own queue.
     #[test]
     fn other_entries_do_not_join() {
@@ -607,7 +677,7 @@ mod tests {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
         let joined = waiter.join().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(matches!(joined, Joined::HandedOff), "{joined:?}");
+        assert!(matches!(joined, Joined::Stuck), "{joined:?}");
         assert_eq!(job_count(dir.path()), 1);
     }
 

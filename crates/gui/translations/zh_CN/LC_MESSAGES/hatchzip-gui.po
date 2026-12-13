@@ -619,6 +619,10 @@ msgid_plural "{} of {} archives completed."
 msgstr[0] "已完成 {0} / {1} 个压缩包。"
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "无法将 {} 交给已打开的 HatchZip 窗口，因此它可能不会加入该窗口。如果没有加入，请在该窗口完成后再次选择同一菜单项。"
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "未完成：{}。对其中一个再次选择同一菜单项，即可继续或查看停止原因。"
 

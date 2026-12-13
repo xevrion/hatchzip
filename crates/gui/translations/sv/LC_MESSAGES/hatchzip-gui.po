@@ -629,6 +629,10 @@ msgstr[0] "{} av {} arkiv är klart."
 msgstr[1] "{} av {} arkiv är klara."
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{} kunde inte lämnas över till HatchZip-fönstret som redan är öppet, så det kanske inte läggs till där. Om det inte gör det, välj samma menyalternativ igen när det fönstret är klart."
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "Inte klara: {}. Välj samma menyalternativ för ett av dem igen för att fortsätta eller se varför det stoppade."
 

@@ -669,6 +669,10 @@ msgstr[4] "اكتمل {0} من {1} أرشيفًا."
 msgstr[5] "اكتمل {0} من {1} أرشيف."
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "تعذّر تسليم {} إلى نافذة HatchZip المفتوحة بالفعل، لذا قد لا يُضاف إليها. إن لم يُضَف، فاختر عنصر القائمة نفسه مرة أخرى بعد انتهاء تلك النافذة."
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "لم يكتمل: {}. اختيار عنصر القائمة نفسه لأحدها مرة أخرى يستأنفه أو يبيّن سبب توقفه."
 

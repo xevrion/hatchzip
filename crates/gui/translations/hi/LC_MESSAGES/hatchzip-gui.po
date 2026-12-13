@@ -629,6 +629,10 @@ msgstr[0] "{1} में से {0} आर्काइव पूरा हुआ
 msgstr[1] "{1} में से {0} आर्काइव पूरे हुए।"
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{} को पहले से खुली HatchZip विंडो को नहीं सौंपा जा सका, इसलिए हो सकता है वह वहाँ न जुड़े। अगर न जुड़े, तो वह विंडो पूरी होने पर वही मेनू विकल्प फिर से चुनें।"
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "पूरे नहीं हुए: {}। किसी एक पर वही मेनू विकल्प फिर से चुनने पर वह वहीं से जारी होता है या रुकने का कारण दिखाता है।"
 

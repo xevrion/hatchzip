@@ -668,6 +668,10 @@ msgstr[0] "{0}/{1} arşiv tamamlandı."
 msgstr[1] "{0}/{1} arşiv tamamlandı."
 
 # Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{} zaten açık olan HatchZip penceresine aktarılamadı, bu yüzden oraya eklenmeyebilir. Eklenmezse, o pencere işini bitirince aynı menü öğesini yeniden seçin."
+
+# Draft: needs a native speaker's check.
 msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
 msgstr "Tamamlanmadı: {}. Biri için aynı menü öğesini yeniden seçmek onu sürdürür ya da neden durduğunu gösterir."
 
