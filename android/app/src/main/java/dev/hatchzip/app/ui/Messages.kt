@@ -56,6 +56,7 @@ internal fun localized(error: EngineError, kinds: Map<ErrorKind, Int> = kindText
         ErrorDetail.Damaged -> Message.Text(R.string.error_damaged)
         ErrorDetail.RefusedName -> Message.Text(R.string.error_refused_name)
         ErrorDetail.Unsupported -> Message.Text(R.string.error_unsupported)
+        ErrorDetail.AllExtracted -> Message.Text(R.string.error_all_extracted)
         ErrorDetail.UnknownKind -> return null
         null -> null
     } ?: kinds[error.kind]?.let { Message.Text(it) }

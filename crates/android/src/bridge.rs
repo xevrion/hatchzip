@@ -80,6 +80,9 @@ pub enum Detail {
     Damaged,
     RefusedName,
     Unsupported,
+    /// Restore was refused because every entry is already out: only
+    /// finishing the run, which Continue does, is left.
+    AllExtracted,
 }
 
 /// `T` as a context layer or anywhere in the error's source chain.
@@ -114,6 +117,9 @@ impl Detail {
         }
         if find::<archive::Damaged>(e).is_some() {
             return Some(Self::Damaged);
+        }
+        if find::<hatchzip_core::restore::AllExtracted>(e).is_some() {
+            return Some(Self::AllExtracted);
         }
         None
     }
@@ -344,6 +350,11 @@ struct Record {
     /// written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inode: Option<u64>,
+    /// Every file in the archive, counted when the run began, so a run that
+    /// goes on counts the files already out too. 0 in records written
+    /// before it was kept.
+    #[serde(default)]
+    files_total: u64,
 }
 
 fn began() -> bool {
@@ -487,6 +498,15 @@ impl Archive {
     }
 }
 
+/// How many files `units` hold, links and folders aside.
+fn files_of<'a>(units: impl IntoIterator<Item = &'a hatchzip_core::archive::Unit>) -> u64 {
+    units
+        .into_iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::File)
+        .count() as u64
+}
+
 /// A run's numbers, shared with its thread.
 struct Slot {
     stop: AtomicBool,
@@ -507,20 +527,22 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(job: &Job, journal: &Journal, held: Arc<Archive>) -> Self {
+    /// `files_total`: every file in the archive, from the run's record; 0
+    /// when the record predates it, and then only the files left count.
+    fn new(job: &Job, journal: &Journal, held: Arc<Archive>, files_total: u64) -> Self {
+        let done_before = journal.total_size.saturating_sub(job.remaining_size());
+        // A run that goes on: what earlier runs extracted counts as one unit
+        // already out, so the files are counted from the archive's start.
+        let files_left = files_of(&job.units);
+        let before = (files_total > files_left).then(|| (done_before, files_total - files_left));
         // Units are extracted from the last to the first.
-        let units = job
-            .units
-            .iter()
-            .rev()
-            .map(|u| {
-                let files = u.items.iter().filter(|i| i.kind == Kind::File).count();
-                (u.size(), files as u64)
-            })
+        let units = before
+            .into_iter()
+            .chain(job.units.iter().rev().map(|u| (u.size(), files_of([u]))))
             .collect();
         Slot {
             stop: AtomicBool::new(false),
-            done: AtomicU64::new(journal.total_size.saturating_sub(job.remaining_size())),
+            done: AtomicU64::new(done_before),
             total: AtomicU64::new(journal.total_size),
             archive_len: AtomicU64::new(journal.committed_len),
             original_len: job.storage.original_len(),
@@ -849,6 +871,7 @@ impl Bridge {
                     kept_for_other_volume,
                     started: false,
                     inode: archive.file.metadata().ok().map(|m| m.ino()),
+                    files_total: files_of(&job.units),
                 };
                 write_record(&self.run_dir(&key), &record)
                     .map_err(|e| BridgeError::from_core(&e))?;
@@ -904,7 +927,8 @@ impl Bridge {
                 return Ok(key);
             }
         };
-        let slot = Arc::new(Slot::new(&job, &journal, archive.clone()));
+        let files_total = read_record(&self.run_dir(&key)).map_or(0, |r| r.files_total);
+        let slot = Arc::new(Slot::new(&job, &journal, archive.clone(), files_total));
         lock(&self.runs).insert(key.clone(), slot.clone());
         if let Err(e) = spawn(job, journal, paths, slot) {
             // The journal is written, so the run stays listed as paused.

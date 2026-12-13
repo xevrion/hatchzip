@@ -1047,6 +1047,75 @@ fn a_run_past_its_last_commit_is_finished_by_start() {
     assert!(s.bridge.list_runs().is_empty());
 }
 
+/// A run that goes on after it was killed counts every file in the archive,
+/// the ones the first run extracted included, not only those it has left.
+#[test]
+fn a_run_that_goes_on_counts_the_files_already_out() {
+    let (s, files) = setup(6);
+    let out = s.parent.join("counted");
+    let state = s.bridge.state_dir.clone();
+    // A first run that began here, so its record holds the count, killed
+    // after two of its six one-entry batches.
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "orphan.zip", true)
+        .unwrap();
+    let journal = state.join(RUNS).join(run_key(URI)).join("journal");
+    let child = run_child(
+        "bridge::tests::child_runs_until_it_crashes",
+        &[
+            ("BRIDGE_CHILD_ARCHIVE", s.archive.to_str().unwrap()),
+            ("BRIDGE_CHILD_STATE", state.to_str().unwrap()),
+            ("BRIDGE_CHILD_OUT", out.to_str().unwrap()),
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    assert!(!child.status.success(), "the child finished");
+    assert!(journal.exists());
+    let listed = s.bridge.list_runs();
+    assert!(listed[0].bytes_done > 0 && listed[0].bytes_done < listed[0].bytes_total);
+
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert_eq!(end.files_total, files.len() as u64);
+    assert_eq!(end.files_done, files.len() as u64);
+    assert_extracted(&out, &files);
+    s.bridge.finish(&run).unwrap();
+}
+
+/// Restore of a run past its last commit is refused, as there is nothing to
+/// put back, with a detail the app turns into "tap Continue". The run and
+/// its files stay, and Continue still finishes it.
+#[test]
+fn restoring_a_run_past_its_last_commit_says_continue() {
+    let (s, files) = setup(6);
+    let out = s.parent.join("all-out");
+    crash_past_the_last_commit(&s, &out, false);
+
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "orphan.zip", true)
+        .unwrap();
+    let refused = s.bridge.restore(&run_key(URI)).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Refused, "{refused:?}");
+    assert_eq!(refused.detail, Some(Detail::AllExtracted), "{refused:?}");
+    assert_eq!(s.bridge.list_runs().len(), 1);
+
+    let run = s
+        .bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    assert_eq!(s.bridge.progress(&run).state, RunState::Finished);
+    assert_extracted(&out, &files);
+    s.bridge.finish(&run).unwrap();
+}
+
 /// Review item 6: a kept run past its last commit plans as kept.
 #[test]
 fn a_kept_run_past_its_last_commit_plans_as_kept() {
@@ -1115,6 +1184,7 @@ fn a_record_without_a_journal_is_a_finished_run() {
             output_tree: None,
             kept_for_other_volume: false,
             inode: None,
+            files_total: 0,
         },
     )
     .unwrap();

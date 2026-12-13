@@ -13,6 +13,7 @@
     <string name="error_damaged">此文件已损坏，或者不是压缩包。</string>
     <string name="error_refused_name">此压缩包中的某个名称无法在此处使用。</string>
     <string name="error_unsupported">此压缩包使用了 HatchZip 无法解压的内容。</string>
+    <string name="error_all_extracted">所有内容都已解压。点按“继续”即可完成。</string>
     <string name="open_failed">无法打开压缩包。</string>
     <string name="open_not_archive">HatchZip 无法打开 %1$s。它可以解压 zip、7z 和 tar 压缩包，包括 .tar.gz、.tar.bz2、.tar.xz 和 .tar.zst。</string>
     <string name="share_file_path">该应用传来的是文件路径，HatchZip 没有存储权限无法打开。请改用“选择压缩包”。</string>

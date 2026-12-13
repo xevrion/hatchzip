@@ -194,6 +194,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         "damaged" -> ErrorDetail.Damaged
         "refusedName" -> ErrorDetail.RefusedName
         "unsupported" -> ErrorDetail.Unsupported
+        "allExtracted" -> ErrorDetail.AllExtracted
         else -> null
     }
 

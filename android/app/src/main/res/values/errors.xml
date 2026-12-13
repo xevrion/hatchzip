@@ -18,6 +18,7 @@
     <string name="error_damaged">This file is damaged, or it is not an archive.</string>
     <string name="error_refused_name">A name in this archive can\'t be used here.</string>
     <string name="error_unsupported">This archive uses something HatchZip can\'t extract.</string>
+    <string name="error_all_extracted">Everything is already extracted. Tap Continue to finish.</string>
     <string name="open_failed">The archive could not be opened.</string>
     <string name="open_not_archive">HatchZip can\'t open %1$s. It extracts zip, 7z and tar archives, including .tar.gz, .tar.bz2, .tar.xz and .tar.zst.</string>
     <string name="share_file_path">That app handed over a file path, which HatchZip can\'t open without a storage permission. Use Pick an archive instead.</string>

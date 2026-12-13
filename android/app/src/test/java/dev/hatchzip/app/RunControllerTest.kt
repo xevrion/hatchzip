@@ -5,6 +5,7 @@ import dev.hatchzip.app.engine.ArchiveHandle
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineError
 import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.ErrorDetail
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.OpenedArchive
 import dev.hatchzip.app.engine.Progress
@@ -327,6 +328,31 @@ class RunControllerTest {
         override fun restore(run: RunId): EngineResult<Restored> {
             calls += "restore ${run.id}"
             return EngineResult.Err(EngineError(ErrorKind.Refused, "its file number is not the one the extraction began on"))
+        }
+    }
+
+    /** Every entry is out: the engine refuses to restore it, and Continue is what finishes it. */
+    private class AllOut(listed: List<UnfinishedRun>) : Finished(listed = listed) {
+        override fun restore(run: RunId): EngineResult<Restored> {
+            calls += "restore ${run.id}"
+            return EngineResult.Err(
+                EngineError(ErrorKind.Refused, "every entry is already extracted", ErrorDetail.AllExtracted),
+            )
+        }
+    }
+
+    @Test
+    fun restoringARunWhoseEntriesAreAllOutSaysContinueAndKeepsIt() {
+        val engine = AllOut(listOf(cut))
+        val grants = TestGrants(cut.documentUri)
+        home(engine, grants, Opener()) { home ->
+            home.restore(cut)
+            advanceUntilIdle()
+            assertNull("offered to forget a run Continue finishes", home.state.value.forgetting)
+            assertEquals(Message.Text(R.string.error_all_extracted), home.state.value.message)
+            assertEquals(listOf(cut), home.state.value.runs)
+            assertTrue(cut.documentUri in grants.held)
+            assertTrue(engine.calls.none { it.startsWith("forget") })
         }
     }
 

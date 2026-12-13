@@ -17,6 +17,7 @@ import dev.hatchzip.app.releaseUnlessARunHolds
 import dev.hatchzip.app.isMisnamedSplitZipPart
 import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.ErrorDetail
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.Restored
 import dev.hatchzip.app.engine.RunId
@@ -455,6 +456,11 @@ class HomeViewModel(
         }
         try {
             val result = engine.restore(run.run)
+            // Every entry is out: nothing to put back, and nothing to drop
+            // either, since Continue finishes it.
+            if (result is EngineResult.Err && result.error.detail == ErrorDetail.AllExtracted) {
+                return RestoreAttempt.Failed(Message.Text(R.string.error_all_extracted))
+            }
             val refused = result is EngineResult.Err &&
                 result.error.kind in setOf(ErrorKind.Refused, ErrorKind.Mismatch, ErrorKind.NotInPlace)
             return if (refused) RestoreAttempt.Unrestorable(Message.Failed((result as EngineResult.Err).error)) else RestoreAttempt.Done(result)
