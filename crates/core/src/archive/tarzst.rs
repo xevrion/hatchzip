@@ -287,6 +287,75 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
     Ok(frames)
 }
 
+/// Serves the frame walk's small reads from large ones. The walk reads a
+/// 3-byte header for every block, at most 128 KiB apart; from a disk that
+/// had none of the archive cached, one read each cost about a tenth of a
+/// run (pzstd, 2,800 files). Read in 1 MiB pieces, the archive goes by in
+/// order, and the scan that decodes it next finds it cached.
+struct Window<R> {
+    inner: R,
+    buf: Vec<u8>,
+    /// Where `buf` starts in `inner`, and how much of it is filled.
+    start: u64,
+    filled: usize,
+    pos: u64,
+}
+
+impl<R: Read + Seek> Window<R> {
+    fn new(inner: R) -> Self {
+        Self::sized(inner, 1 << 20)
+    }
+
+    fn sized(inner: R, size: usize) -> Self {
+        Self {
+            inner,
+            buf: vec![0; size],
+            start: 0,
+            filled: 0,
+            pos: 0,
+        }
+    }
+}
+
+impl<R: Read + Seek> Read for Window<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.start || self.pos >= self.start + self.filled as u64 {
+            self.inner.seek(SeekFrom::Start(self.pos))?;
+            self.start = self.pos;
+            self.filled = 0;
+            while self.filled < self.buf.len() {
+                match self.inner.read(&mut self.buf[self.filled..])? {
+                    0 => break,
+                    n => self.filled += n,
+                }
+            }
+        }
+        let at = (self.pos - self.start) as usize;
+        let n = (self.filled - at.min(self.filled)).min(out.len());
+        out[..n].copy_from_slice(&self.buf[at..at + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Read + Seek> Seek for Window<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(p) => p,
+            SeekFrom::Current(d) => self
+                .pos
+                .checked_add_signed(d)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?,
+            SeekFrom::End(_) => {
+                // Not used by the walk; kept exact rather than cached.
+                self.filled = 0;
+                self.inner.seek(to)?
+            }
+        };
+        Ok(self.pos)
+    }
+}
+
 /// What the format refuses about a parsed stream before anything is
 /// decoded. A window over the cap or a dictionary is valid zstd that this
 /// build cannot extract in place.
@@ -358,7 +427,7 @@ impl Solid {
             }
         };
         let frames = {
-            let mut reader = storage.reader(None);
+            let mut reader = Window::new(storage.reader(None));
             parse_frames(&mut reader, storage.original_len(), from_byte)
                 .context("reading the zstd stream's structure")?
         };
@@ -443,17 +512,19 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    storage.expect_reads(
-        storage
-            .original_len()
-            .saturating_sub(from.map_or(0, |r| r.bit / 8)),
-    );
+    let total = storage
+        .original_len()
+        .saturating_sub(from.map_or(0, |r| r.bit / 8));
+    storage.expect_reads(total);
     let read = (|| -> Result<(Solid, Vec<Item>, Profile)> {
         let mut solid = if is_raw {
             Solid::new_raw(storage.clone(), from)?
         } else {
             Solid::new(storage.clone(), from)?
         };
+        // The frame walk read the archive through once already, in large
+        // reads; the progress shown is the scan's.
+        storage.expect_reads(total);
         let (items, profile) = super::scan(storage, &solid, from)?;
         raw::counted(&mut solid.raw, &items)?;
         Ok((solid, items, profile))
@@ -923,6 +994,41 @@ mod tests {
     fn frames(name: &str) -> Vec<Frame> {
         let b = bytes(name);
         parse_frames(&mut Cursor::new(b), b.len() as u64, 0).unwrap()
+    }
+
+    #[test]
+    fn the_frame_walk_reads_the_same_through_a_window() {
+        let names = [
+            "one",
+            "two",
+            "skip",
+            "seekable",
+            "pzstd",
+            "nocheck_two",
+            "dict",
+            "bad_check",
+            "truncated",
+            "bad_magic",
+        ];
+        for name in names {
+            let b = bytes(name);
+            // Cut anywhere, so every refusal of a short archive is met too.
+            let cuts: Vec<usize> = (0..=b.len())
+                .step_by(b.len() / 97 + 1)
+                .chain([b.len()])
+                .collect();
+            for cut in cuts {
+                let b = &b[..cut];
+                let direct =
+                    parse_frames(&mut Cursor::new(b), cut as u64, 0).map_err(|e| format!("{e:#}"));
+                for size in [1, 3, 7, 64, 1 << 20] {
+                    let mut w = Window::sized(Cursor::new(b), size);
+                    let windowed =
+                        parse_frames(&mut w, cut as u64, 0).map_err(|e| format!("{e:#}"));
+                    assert_eq!(windowed, direct, "{name} cut at {cut}, window {size}");
+                }
+            }
+        }
     }
 
     fn refused(name: &str) -> String {
