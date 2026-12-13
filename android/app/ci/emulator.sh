@@ -84,6 +84,14 @@ instrument NativeExtractTest native-extract || status=1
 lines native_extract | tee "$out/native-extract.jsonl"
 adb logcat -d >"$out/logcat-native-extract.txt"
 
+# In place, the plan counts what is cut from the archive as free, for a
+# document from MediaStore, Downloads and the phone's own storage, and again
+# after a cut and a pause.
+adb logcat -c
+instrument InPlaceCreditTest in-place-credit || status=1
+lines in_place_credit | tee "$out/in-place-credit.jsonl"
+adb logcat -d >"$out/logcat-in-place-credit.txt"
+
 # Deleting an emptied archive through the check the app runs (same file
 # number through two descriptors, and empty).
 adb logcat -c
