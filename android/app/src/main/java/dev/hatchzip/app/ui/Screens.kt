@@ -391,10 +391,9 @@ fun ProgressScreen(state: ProgressState, onPause: () -> Unit, onDone: () -> Unit
 private fun Long.toPluralCount(): Int = coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
 const val REPO_URL = "https://github.com/xevrion/hatchzip"
-const val HATCH_URL = "https://github.com/Xnick417x/hatchzip-android"
 
 /** Who ported HatchZip to Android first and ran the phone probes (docs/android.md). */
-const val HATCH_AUTHOR = "@Xnick417x"
+const val HATCH_AUTHOR = "Xnick417x"
 
 @Composable
 fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit) {
@@ -417,7 +416,6 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
 
             Text(stringResource(R.string.about_thanks), style = MaterialTheme.typography.titleMedium, modifier = Heading)
             Text(stringResource(R.string.about_credits, HATCH_AUTHOR), style = MaterialTheme.typography.bodyLarge)
-            TextButton(onClick = { open(uri, HATCH_URL) }) { Text(HATCH_URL.removePrefix("https://")) }
 
             Text(stringResource(R.string.about_licenses), style = MaterialTheme.typography.titleMedium, modifier = Heading)
             Text(stringResource(R.string.about_licenses_intro), style = MaterialTheme.typography.bodyMedium)
