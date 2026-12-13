@@ -83,6 +83,8 @@ fn extracts_a_held_archive_and_reports_progress() {
     let plan = s.bridge.plan(opened.handle, &out, None, false).unwrap();
     assert_eq!(plan.output_dir, out);
     assert!(plan.needed > 0 && plan.free > 0);
+    // In place never needs more than keeping the archive would.
+    assert!(plan.normal_needs >= plan.needed, "{plan:?}");
     // Looking writes nothing.
     assert!(!s.bridge.state_dir.join(RUNS).exists());
 

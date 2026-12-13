@@ -89,6 +89,8 @@ class FakeEngine(
                 // In place, the run needs room for about one batch plus the reserve.
                 neededBytes = RESERVE + remaining / 8,
                 freeBytes = freeBytes(outputDir),
+                // Another extractor needs room for every file.
+                normalNeedsBytes = RESERVE + remaining,
             ),
         )
     }
