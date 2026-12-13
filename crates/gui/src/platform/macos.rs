@@ -40,6 +40,10 @@ pub(crate) fn remove_preview_file(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+pub(crate) fn remove_preview_dir(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
+}
+
 pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
 
