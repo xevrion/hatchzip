@@ -11,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.Base64
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -36,13 +37,25 @@ class NativeExtractTest {
     fun extractsAZipKeepingItWhenNotOnPrimaryStorage() = extract(inPlace = false)
 
     /**
+     * Folder entries with a Unix mode, as `zip -r`, Windows and macOS write
+     * them. Shared storage refuses `fchmod` on a folder (EACCES), which
+     * stopped every such run at its last step, with every file out.
+     */
+    @Test
+    fun extractsAZipWithFolderEntriesInPlace() = extract(inPlace = true, kind = "folders", write = ::writeFolderZip)
+
+    /**
      * [inPlace]: the archive is handed over as on primary storage, which the
      * app reads from the descriptor ([onPrimaryStorage]); otherwise as if it
      * were elsewhere, where a run keeps it.
      */
-    private fun extract(inPlace: Boolean) {
+    private fun extract(
+        inPlace: Boolean,
+        kind: String = "files",
+        write: (File) -> Map<String, ByteArray> = ::writeZip,
+    ) {
         val api = Build.VERSION.SDK_INT
-        val mode = if (inPlace) "in-place" else "kept"
+        val mode = (if (inPlace) "in-place" else "kept") + if (kind == "files") "" else "-$kind"
         val name = "native-extract-$mode-api$api.zip"
         val shared = File("/storage/emulated/0/Download/${Device.FOLDER}").apply { mkdirs() }
         val archive = File(shared, name)
@@ -50,7 +63,7 @@ class NativeExtractTest {
         out.deleteRecursively()
         archive.delete()
 
-        val files = writeZip(archive)
+        val files = write(archive)
         val size = archive.length()
         val archiveSha = Device.sha256(archive.readBytes())
         val engine = NativeEngine(File(Device.app.noBackupFilesDir, "native-extract-test").path)
@@ -128,6 +141,15 @@ class NativeExtractTest {
         archive.delete()
     }
 
+    /**
+     * `zip -X` of `a/one.txt` and `a/b/two.txt`, with the folder entries
+     * `a/` and `a/b/` at mode 0755, which ZipOutputStream can't write.
+     */
+    private fun writeFolderZip(file: File): Map<String, ByteArray> {
+        file.writeBytes(Base64.getDecoder().decode(FOLDER_ZIP))
+        return mapOf("a/one.txt" to "one\n".toByteArray(), "a/b/two.txt" to "two\n".toByteArray())
+    }
+
     /** A ZIP with stored and deflated entries in nested folders, and its contents by path. */
     private fun writeZip(file: File): Map<String, ByteArray> {
         val random = Random(42)
@@ -165,3 +187,6 @@ class NativeExtractTest {
         is EngineResult.Err -> throw AssertionError("$step failed: ${error.kind} ${error.message}")
     }
 }
+
+private const val FOLDER_ZIP =
+    "UEsDBAoAAAAAAH2CjV0AAAAAAAAAAAAAAAACAAAAYS9QSwMECgAAAAAAfYKNXZ+oF/gEAAAABAAAAAkAAABhL29uZS50eHRvbmUKUEsDBAoAAAAAAH2CjV0AAAAAAAAAAAAAAAAEAAAAYS9iL1BLAwQKAAAAAAB9go1ddAgXlgQAAAAEAAAACwAAAGEvYi90d28udHh0dHdvClBLAQIeAwoAAAAAAH2CjV0AAAAAAAAAAAAAAAACAAAAAAAAAAAAEADtQQAAAABhL1BLAQIeAwoAAAAAAH2CjV2fqBf4BAAAAAQAAAAJAAAAAAAAAAEAAACkgSAAAABhL29uZS50eHRQSwECHgMKAAAAAAB9go1dAAAAAAAAAAAAAAAABAAAAAAAAAAAABAA7UFLAAAAYS9iL1BLAQIeAwoAAAAAAH2CjV10CBeWBAAAAAQAAAALAAAAAAAAAAEAAACkgW0AAABhL2IvdHdvLnR4dFBLBQYAAAAABAAEANIAAACaAAAAAAA="
