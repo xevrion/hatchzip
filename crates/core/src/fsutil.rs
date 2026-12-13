@@ -20,15 +20,35 @@ pub fn available_space(path: &Path) -> Result<u64> {
     // The same, read from a file each time, so a test can free space while
     // a run waits for it.
     if cfg!(debug_assertions)
-        && let Some(free) = std::env::var_os("HATCHZIP_FREE_FILE")
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|v| v.trim().parse().ok())
+        && let Some(file) = std::env::var_os("HATCHZIP_FREE_FILE")
     {
-        return Ok(free);
+        return free_file(Path::new(&file));
     }
     let probe = existing_ancestor(path);
     platform::available_space(&probe)
         .with_context(|| format!("reading free space of {}", platform::shown_path(&probe)))
+}
+
+/// The free space a test wrote to `file`. A test rewrites it while a run
+/// waits, and a look that lands between the truncate and the write finds it
+/// empty. Taking the real disk's free space then let a waiting run go on,
+/// or a plan fit, at a random moment, so it reads again until the file
+/// holds a number.
+fn free_file(file: &Path) -> Result<u64> {
+    let mut tries = 0;
+    loop {
+        if let Some(free) = fs::read_to_string(file)
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+        {
+            return Ok(free);
+        }
+        tries += 1;
+        if tries == 1000 {
+            anyhow::bail!("no free space in {}", file.display());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// The size of the disk holding `path`. With the test suite's free space
@@ -720,5 +740,29 @@ mod tests {
             );
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_test_free_space_is_never_the_real_disk_while_it_is_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("free");
+        fs::write(&file, "0").unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (file, done) = (file.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    fs::write(&file, (n % 2).to_string()).unwrap();
+                    n += 1;
+                }
+            })
+        };
+        for _ in 0..20_000 {
+            let free = free_file(&file).unwrap();
+            assert!(free <= 1, "{free}");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
     }
 }
