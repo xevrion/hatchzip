@@ -323,6 +323,52 @@ Navigation stays the app's own back stack (`Navigation` in `MainActivity.kt`), w
 - RTL: layouts use start/end only; the bars fill from the start edge; the breadcrumb separator mirrors. No shipped language is RTL today (the app ships English, Spanish, Hindi, Russian, Swedish, Turkish and Simplified Chinese), so RTL is covered by screenshot tests with `LayoutDirection.Rtl` rather than a language.
 - Every new string goes into `values/strings.xml` and all six translations in the same pull request, drafted from each catalog's existing terms and flagged for a native speaker's check in the pull request. `StringsTest` keeps passing.
 
+## Findings from the release build
+
+The QA pass on the release build found six things the screens must handle. The functional fixes (folder permissions on FUSE, the space plan, the grant message, the single-block hint) are QA's; the states below are how the screens show them.
+
+### Removed or kept, said every time
+
+Neither Check nor Done says what happens to the archive. Both get one row that always says it:
+
+| Case | Check | Done |
+|---|---|---|
+| In place | "The archive is removed as it empties, so its space comes back." | "The archive was removed, 12 MB back." |
+| Kept (shared read only, another volume, can't shrink as it goes) | "The archive is kept as it is." plus the reason | "The archive was kept." |
+
+The crate on Check is drawn whole with a small lock badge when the archive is kept, so the kept case looks different before anyone reads it.
+
+### An archive that can't shrink as it goes
+
+A `.tar.xz` of one xz block or a `.tar.zst` of one frame can't free anything until it ends, so it is kept, and today that shows only as "0 B freed". Check gets a kept state for it: the verdict still says whether it fits, the "HatchZip needs" bar equals "another app would need" (the ghost bar merges into it), and an info row gives the reason in one sentence with the message QA adds. Extracting shows the archive bar staying full instead of shrinking, and Done says "The archive was kept."
+
+### Notifications
+
+One notification per state, on the same id, so a new one replaces the old instead of piling up in a group:
+
+| State | Notification | Actions |
+|---|---|---|
+| Running | Ongoing, determinate progress, the archive's name, percent and files | Pause |
+| Paused | Not ongoing, the progress where it stopped | Resume (opens Check for that run) |
+| Finished | "12 MB back", the folder name | Open folder |
+| Stopped | The translated first line of the error | Open HatchZip |
+
+- The running notification is posted the moment the service starts (`startForeground` before the first engine poll), with `setForegroundServiceBehavior(FOREGROUND_SERVICE_IMMEDIATE)`, so it doesn't wait about 10 s and its Pause is never folded into a group.
+- Finished and stopped replace the run's own notification; a new run cancels any finished or paused one from earlier runs.
+- The boot-time "paused" notification is cancelled when that run is continued, restored or forgotten, and on startup when its run no longer exists.
+
+### Pick the archive again
+
+After a reboot soon after picking, the grant can be gone, and Continue shows a raw "Permission Denial" snackbar. The run card gets a state of its own instead: an error-tinted card with "HatchZip lost access to this archive" (QA's message), a primary **Pick it again** button that opens the picker in the archive's folder, and Restore left as it is. A pick of any other document is refused with the reason.
+
+### A refusal with a next step
+
+The Readme/README case clash (and any refused name) gets the refused layout with a next step under the reason: the clashing names listed (first five), then "Extract it on a computer, or choose a folder on storage that keeps upper and lower case apart" with **Choose another folder** as the bottom action when the app can offer one, else **Pick another archive**.
+
+### Totals after Continue
+
+Done after a continued run counts only that session's files and space. Done shows the run's totals: files as "1,804 files" from `filesTotal`, and the space back from the archive's size where the run's whole size is known. Until the engine reports whole-run figures, Done leaves out the files-so-far count rather than show a wrong one.
+
 ## Tests
 
 - `ScreenshotTest` (Paparazzi) grows from 6 to about 20 goldens: each screen state above, in light and dark, plus RTL and font scale 2.0 for Check and Extracting. Goldens are re-recorded deliberately in the pull request that changes a screen, and the diff images are attached to it.
@@ -343,8 +389,10 @@ Each one small, with its goldens and emulator screenshots, in this order:
 4. **feat(android): redesign the Start screen**: the explainer illustration, the pick button in a bottom bar, run cards with progress and status, bottom sheets for restore and forget.
 5. **feat(android): redesign the Check screen**: crate header, verdict, the space bars, the "Saves to" row, notes as list items, refused and password layouts, "Free up space".
 6. **feat(android): show the archive shrinking while it extracts**: the Extracting screen, wavy progress, speed and time left, the two animated bars, throttled TalkBack announcements.
-7. **feat(android): done, paused and stopped states**: the success animation, "Open folder", space got back, the paused and stopped layouts, error details collapsed.
-8. **feat(android): two panes on wide screens, RTL and font-scale tests**: the 600 dp layouts and the extra goldens.
+7. **feat(android): done, paused and stopped states**: the success animation, "Open folder", space got back, the removed or kept row, run totals after Continue, the paused and stopped layouts, error details collapsed.
+8. **feat(android): one notification per run state**: running with Pause posted at once, paused with Resume, finished with Open folder, stale ones cancelled (`ExtractionService`, `BootReceiver`; coordinated with QA, who may touch the same files).
+9. **feat(android): pick the archive again, and refusals with a next step**: the lost-grant run card and the refused layouts, once QA's messages are in.
+10. **feat(android): two panes on wide screens, RTL and font-scale tests**: the 600 dp layouts and the extra goldens.
 
 Pull requests 1 and 3 are independent of the rest; 2 lands before 4 to 7, which can then go in any order.
 
@@ -352,7 +400,6 @@ Pull requests 1 and 3 are independent of the rest; 2 lands before 4 to 7, which 
 
 - New features: a history of finished extractions, settings, extracting several archives at once.
 - Arabic or any other new language. Adding one is a separate decision; this plan only keeps RTL working.
-- Changing the notification beyond its icon and colour.
 
 ## Evidence
 
