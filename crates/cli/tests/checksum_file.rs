@@ -200,7 +200,59 @@ fn a_file_that_does_not_list_the_archive_is_not_used() {
     let done = run(&archive, &out, &[], &[]);
     assert_ok(&done);
     assert!(!stdout(&done).contains("SHA-256"), "{}", stdout(&done));
+    // It was read; it just lists other files.
+    assert!(!stdout(&done).contains("was not read"), "{}", stdout(&done));
     assert_tree(&out, &files());
+}
+
+/// A file named like a checksum file whose lines HatchZip can't read, such
+/// as PowerShell's `Get-FileHash` table or `certutil -hashfile` with its
+/// spaced hex, is not passed over silently: the run says it was not read,
+/// and goes on as it would without it.
+#[test]
+fn a_checksum_file_in_another_format_is_noted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let sha = hex(&fs::read(&archive).unwrap()).to_uppercase();
+    let spaced: Vec<&str> = (0..sha.len()).step_by(2).map(|i| &sha[i..i + 2]).collect();
+    let path = archive.display();
+    let formats = [
+        (
+            "game.tar.sha256",
+            format!(
+                "\r\nAlgorithm       Hash{pad}Path\r\n---------       ----{pad}----\r\n\
+                 SHA256          {sha}       {path}\r\n\r\n",
+                pad = " ".repeat(60)
+            ),
+        ),
+        (
+            "SHA256SUMS",
+            format!(
+                "SHA256 hash of {path}:\r\n{}\r\nCertUtil: -hashfile command completed \
+                 successfully.\r\n",
+                spaced.join(" ")
+            ),
+        ),
+    ];
+    for (name, text) in formats {
+        let tmp_out = TempDir::new().unwrap();
+        let sidecar = tmp.path().join(name);
+        fs::write(&sidecar, text).unwrap();
+        let out = tmp_out.path().join("out");
+
+        let done = run(&archive, &out, &["--keep-archive"], &[]);
+        assert_ok(&done);
+        let said = stdout(&done);
+        assert!(
+            said.contains(&format!(
+                "{name} was not read: no line in a format HatchZip reads"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("SHA-256 matches"), "{said}");
+        assert_tree(&out, &files());
+        fs::remove_file(&sidecar).unwrap();
+    }
 }
 
 #[test]

@@ -3032,8 +3032,19 @@ fn extract(
             } else if opts.no_checksum_file {
                 None
             } else {
-                session::find_checksum_file(&job.storage)
-                    .map(|file| check_checksum_file(&job.storage, &file))
+                let file = session::find_checksum_file(&job.storage);
+                // A file named like a checksum file that holds nothing
+                // readable (Get-FileHash's table, certutil's spaced hex)
+                // would otherwise pass for one that was checked.
+                if file.is_none()
+                    && let Some(unread) = ChecksumFile::unread(&job.storage)
+                {
+                    say!(
+                        "  {DIM}note: {} was not read: no line in a format HatchZip reads{DIM:#}",
+                        unread.file_name().unwrap_or_default().to_string_lossy()
+                    );
+                }
+                file.map(|file| check_checksum_file(&job.storage, &file))
             };
             match hashed {
                 Some(Ok((algorithm, what))) => {
