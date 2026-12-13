@@ -13,9 +13,11 @@ The image holds nothing else, so its free space moves only with the run.
 Standard library only. See docs/benchmarks.md.
 """
 
+import hashlib
 import json
 import os
 import random
+import resource
 import shutil
 import statistics
 import subprocess
@@ -89,21 +91,40 @@ def gen(work):
     write_disk_image(os.path.join(tree, "vm", "disk.img"), 640 * MIB, rng, corpus)
     # The single stream: a 1 GiB disk image.
     write_disk_image(os.path.join(work, "data", "disk.img"), 1024 * MIB, rng, corpus)
-    files, total = tree_stats(tree)
-    json.dump({"tree_files": files, "tree_bytes": total,
-               "img_bytes": os.path.getsize(os.path.join(work, "data", "disk.img"))},
-              open(os.path.join(work, "data", "manifest.json"), "w"))
-    print(f"tree: {files} files, {total / MIB:.0f} MiB")
+    data = os.path.join(work, "data")
+    manifest = {"tree": listing(data, "tree"), "img": listing(data, "disk.img")}
+    json.dump(manifest, open(os.path.join(data, "manifest.json"), "w"))
+    t = manifest["tree"]
+    print(f"tree: {len(t)} files, {sum(v[0] for v in t.values()) / MIB:.0f} MiB")
 
 
-def tree_stats(root):
-    files = total = 0
-    for dp, _, fns in os.walk(root):
-        for fn in fns:
-            st = os.lstat(os.path.join(dp, fn))
-            files += 1
-            total += st.st_size
-    return files, total
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(MIB):
+            h.update(b)
+    return h.hexdigest()
+
+
+def listing(base, top):
+    """{path relative to base: [size, sha256]} for every file under base/top (or the file
+    itself), with folders and other entries listed as [kind, None], so a misplaced, missing,
+    extra or changed file makes two listings differ."""
+    out = {}
+    root = os.path.join(base, top)
+    if os.path.isfile(root):
+        return {top: [os.path.getsize(root), sha256(root)]}
+    for dp, dns, fns in os.walk(root):
+        for n in dns + fns:
+            p = os.path.join(dp, n)
+            rel = os.path.relpath(p, base)
+            if os.path.islink(p) or not (os.path.isfile(p) or os.path.isdir(p)):
+                out[rel] = ["other", None]
+            elif os.path.isfile(p):
+                out[rel] = [os.path.getsize(p), sha256(p)]
+            else:
+                out[rel] = ["dir", None]
+    return out
 
 
 # ---------------------------------------------------------------- archives
@@ -212,7 +233,14 @@ class Volume:
         return st.f_bavail * st.f_frsize
 
 
-def wait_for_load(limit=24.0):
+# A run starts only while the 1-minute load average is at most this. The results of
+# 2026-12-13 were taken with a limit of 24 on 12 cores, and started at loads up to 23.3;
+# the default is now half the cores. CPU time is recorded beside wall time either way.
+LOAD_LIMIT = float(os.environ.get("LOAD_LIMIT", (os.cpu_count() or 2) / 2))
+
+
+def wait_for_load(limit=None):
+    limit = LOAD_LIMIT if limit is None else limit
     while os.getloadavg()[0] > limit:
         print(f"  load {os.getloadavg()[0]:.1f} > {limit}, waiting", flush=True)
         time.sleep(30)
@@ -250,9 +278,13 @@ def one_run(vol, hz, arcdir, name, tool, manifest):
 
     th = threading.Thread(target=sample)
     th.start()
+    ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     t0 = time.monotonic()
     rc = subprocess.run(cmd, shell=True, cwd=vol.mnt).returncode
     wall = time.monotonic() - t0
+    ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+    # User plus system time of the command and everything it started (a pipe's both ends).
+    cpu = (ru1.ru_utime - ru0.ru_utime) + (ru1.ru_stime - ru0.ru_stime)
     t1 = time.monotonic()
     os.sync()
     sync = time.monotonic() - t1
@@ -260,18 +292,21 @@ def one_run(vol, hz, arcdir, name, tool, manifest):
     th.join()
     lowest[0] = min(lowest[0], vol.free())
     end = vol.free()
-    out = os.path.join(vol.mnt, outp)
-    if os.path.isdir(out):
-        files, total = tree_stats(out)
-    else:
-        files, total = (1, os.path.getsize(out)) if os.path.exists(out) else (0, 0)
+    # Names, sizes and SHA-256 of every file must match the source, laid out the same way.
     if name == "disk.img.xz":
-        ok = (files, total) == (1, manifest["img_bytes"])
+        base = os.path.join(vol.mnt, outp if outp != "disk.img" else "")
+        got = listing(base, "disk.img") if os.path.exists(os.path.join(base, "disk.img")) else {}
+        want = manifest["img"]
     else:
-        ok = (files, total) == (manifest["tree_files"], manifest["tree_bytes"])
+        out = os.path.join(vol.mnt, outp)
+        got = listing(out, "tree") if os.path.isdir(os.path.join(out, "tree")) else {}
+        want = manifest["tree"]
+    ok = got == want
+    files = sum(1 for v in got.values() if isinstance(v[0], int))
+    total = sum(v[0] for v in got.values() if isinstance(v[0], int))
     archive_left = os.path.exists(os.path.join(vol.mnt, name))
     return {"archive": name, "tool": label, "rc": rc, "wall_s": round(wall, 3),
-            "sync_s": round(sync, 3), "start_free": start, "min_free": lowest[0],
+            "sync_s": round(sync, 3), "cpu_s": round(cpu, 3), "start_free": start, "min_free": lowest[0],
             "end_free": end, "peak_extra": start - lowest[0], "output_ok": ok,
             "out_files": files, "out_bytes": total, "archive_kept": archive_left,
             "expect_kept": keeps, "load1": round(load, 1)}
@@ -312,15 +347,16 @@ def report(work, path=None):
         if k not in order:
             order.append(k)
     order.sort(key=lambda k: ARCHIVES.index(k[0]) if k[0] in ARCHIVES else len(ARCHIVES))
+    has_cpu = any("cpu_s" in r for r in rows)  # recorded since the 2026-12-13 results
     cur = None
     for k in order:
         rs = [r for r in rows if (r["archive"], r["tool"]) == k]
         if k[0] != cur:
             cur = k[0]
             print(f"\n### {cur} ({rs[0]['archive_bytes'] / 1e6:,.0f} MB)\n")
-            print("| Tool | Archive | Wall time | Then `sync` | Peak extra disk | "
-                  "Peak disk with archive | Net after | Runs OK |")
-            print("|---|---|---|---|---|---|---|---|")
+            print("| Tool | Archive | Wall time | " + ("CPU time | " if has_cpu else "") +
+                  "Then `sync` | Peak extra disk | Peak disk with archive | Net after | Runs OK |")
+            print("|---" * (9 if has_cpu else 8) + "|")
         w = [r["wall_s"] for r in rs]
         s = [r["sync_s"] for r in rs]
         p = [r["peak_extra"] / 1e6 for r in rs]
@@ -331,6 +367,9 @@ def report(work, path=None):
         tool = k[1].replace("|", "\\|")
         print(f"| {tool} | {'kept' if rs[0]['expect_kept'] else 'removed'} "
               f"| {statistics.median(w):.1f} s ({min(w):.1f} to {max(w):.1f}) "
+              + (f"| {statistics.median(c):.1f} s " if has_cpu and (c := [r["cpu_s"] for r in rs
+                                                                          if "cpu_s" in r]) else
+                 "| not recorded " if has_cpu else "") +
               f"| {statistics.median(s):.1f} s "
               f"| {statistics.median(p):,.0f} MB ({min(p):,.0f} to {max(p):,.0f}) "
               f"| {a + statistics.median(p):,.0f} MB "

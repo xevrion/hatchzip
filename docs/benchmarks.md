@@ -9,14 +9,14 @@ The scripts are in [`bench/`](../bench/bench.py). They need Python 3 (standard l
 ```sh
 cargo build --release -p hatchzip
 W=/some/scratch/dir                                  # about 25 GB free while it runs
-python3 bench/bench.py gen    $W                     # 2.3 GB tree and a 1 GiB disk image, 15 s
+python3 bench/bench.py gen    $W                     # 2.3 GB tree and a 1 GiB disk image, about 12 s
 python3 bench/bench.py pack   $W                     # 7 archives, about 8 minutes
-python3 bench/bench.py run    $W target/release/hatchzip   # 3 cold runs of everything, about 45 minutes
+python3 bench/bench.py run    $W target/release/hatchzip   # 3 cold runs of everything, about an hour
 python3 bench/bench.py report $W                     # the tables below
 rm -rf $W
 ```
 
-`ONLY=tree.zip,tree.7z` limits `run` to some archives, `TOOLS="hatchzip,unzip"` to some tools, and `RUNS=5` changes the count. `TIGHT_SLACK` is explained under [Tight disk](#tight-disk). The raw results behind this page are in [`bench/results/2026-12-13-apple-m6.jsonl`](../bench/results/2026-12-13-apple-m6.jsonl); `python3 bench/bench.py report $W bench/results/2026-12-13-apple-m6.jsonl` prints the tables from them.
+`ONLY=tree.zip,tree.7z` limits `run` to some archives, `TOOLS="hatchzip,unzip"` to some tools, and `RUNS=5` changes the count. A run waits until the 1-minute load average is at most `LOAD_LIMIT`, by default half the cores (see [Machine](#machine) for the limit these results were taken with). `TIGHT_SLACK` is explained under [Tight disk](#tight-disk). The raw results behind this page are in [`bench/results/2026-12-13-apple-m6.jsonl`](../bench/results/2026-12-13-apple-m6.jsonl); `python3 bench/bench.py report $W bench/results/2026-12-13-apple-m6.jsonl` prints the tables from them.
 
 ### How a run is measured
 
@@ -24,7 +24,9 @@ rm -rf $W
 2. The image is detached and attached again, so none of the archive is in the page cache: every run starts cold. `purge` was not used, since it needs root.
 3. The command runs inside the image. A thread reads the volume's free space with `statvfs`, as `df` does, every 100 ms, and keeps the lowest value.
 4. After the command, `sync` runs and is timed separately, since the other tools return before their writes reach the disk and HatchZip flushes as it goes.
-5. The output is checked: the number of files and their total size must equal the source, and the archive must be removed or kept as the mode says.
+5. The output is checked: every file's path, size and SHA-256, and every folder, must match the source tree, so a misplaced, missing, extra or changed file fails the run; the archive must be removed or kept as the mode says. The CPU time of the command and everything it starts (user plus system) is recorded beside the wall time.
+
+The results on this page were taken before step 5's path and hash comparison and the CPU time were added: their output check compared only the number of files and the total size, and they have no CPU time.
 
 Each tool runs once per round, in turn, three rounds, so drift in the machine's load hits all of them alike.
 
@@ -47,7 +49,7 @@ Columns:
 | HatchZip | release build of commit `b72140fd` (reports 0.1.14) |
 | Other tools | UnZip 6.00 (Apple), bsdtar 3.5.3 (libarchive 3.7.4), 7-Zip 26.06, XZ Utils 5.8.4, zstd and pzstd 1.6.0, Apple gzip 487.0.1 |
 
-Other builds were running on the machine at the same time: the 1-minute load average at the start of each run was between 8.5 and 23.3, median 12.0. The disk figures repeat to within a few MB; the times vary by up to nearly 3 times between runs of the same command, so compare medians and read the ranges.
+Other builds were running on the machine at the same time. These results were taken with the script's load limit at 24, which on 12 cores never held a run back: the 1-minute load average at the start of each run was between 8.5 and 23.3, median 12.0. The limit now defaults to half the cores (`LOAD_LIMIT`), and CPU time is recorded, for later runs. The disk figures repeat to within a few MB; the times vary by up to nearly 3 times between runs of the same command, so compare medians and read the ranges.
 
 ## Test data
 
@@ -71,7 +73,7 @@ The single stream is a 1 GiB disk image made the same way, compressed with `xz -
 
 ## Results
 
-`hatchzip` is `hatchzip extract -y ARCHIVE -o out`, which removes the archive; `--keep-archive` keeps it. The other tools always keep the archive; `xz -d` removes it, but only once the output is complete. The volume had about 8.9 GB free at the start of each tree run, much more than any run needed.
+`hatchzip` is `hatchzip extract -y ARCHIVE -o out`, which removes the archive; `--keep-archive` keeps it. The other tools always keep the archive; `xz -d` removes it, but only once the output is complete. The volume had 8.9 to 9.1 GB free at the start of each tree run, much more than any run needed.
 
 ### tree.zip (1,574 MB)
 
@@ -99,12 +101,13 @@ The single stream is a 1 GiB disk image made the same way, compressed with `xz -
 
 | Tool | Archive | Wall time | Then `sync` | Peak extra disk | Peak disk with archive | Net after | Runs OK |
 |---|---|---|---|---|---|---|---|
-| hatchzip | refused | 5.7 s (5.6 to 6.6) | 0.1 s | 0 MB | 1,547 MB | 0 MB | 0/3 |
+| hatchzip | refused | 5.7 s (5.6 to 6.6) | 0.1 s | 0 MB (0 to 0) | 1,547 MB | 0 MB | 0/3 |
+| hatchzip (tight disk) | refused | 13.8 s (11.3 to 13.9) | 0.2 s | 0 MB (0 to 0) | 1,547 MB | 0 MB | 0/3 |
 | hatchzip --keep-archive | kept | 17.0 s (15.5 to 20.4) | 0.4 s | 2,359 MB (2,358 to 2,359) | 3,905 MB | 2,358 MB | 3/3 |
 | bsdtar | kept | 10.8 s (7.9 to 11.0) | 0.1 s | 2,358 MB (2,358 to 2,367) | 3,905 MB | 2,357 MB | 3/3 |
 | zstd -dc \| bsdtar | kept | 8.0 s (7.7 to 9.8) | 0.1 s | 2,358 MB (2,357 to 2,358) | 3,904 MB | 2,357 MB | 3/3 |
 
-`zstd -T0` writes the whole tar as one frame, so nothing of it can be freed before the end, and HatchZip refuses to extract it in place with "the archive's whole tar is inside one zstd frame", changing nothing. It took 5.6 to 13.9 s to find that out. `--keep-archive` extracts it.
+`zstd -T0` writes the whole tar as one frame, so nothing of it can be freed before the end, and HatchZip refuses to extract it in place with "the archive's whole tar is inside one zstd frame", changing nothing. It took 5.6 to 6.6 s to find that out in the plain runs, and 11.3 to 13.9 s in the tight-disk runs, which started at loads of 18.4 to 22.6 against 11.1 to 14.5. `--keep-archive` extracts it.
 
 ### tree-pzstd.tar.zst, independent frames (1,548 MB)
 
@@ -145,7 +148,7 @@ The single stream is a 1 GiB disk image made the same way, compressed with `xz -
 | xz -d -T0 | removed at the end | 1.3 s (1.0 to 1.7) | 0.1 s | 562 MB (433 to 671) | 850 MB | 295 MB | 3/3 |
 | xz -dk -T0 | kept | 1.5 s (1.0 to 2.0) | 0.1 s | 607 MB (492 to 809) | 895 MB | 607 MB | 3/3 |
 
-`xz -d` writes runs of zeros as holes, so its 1 GiB output takes about 600 MB of disk; HatchZip writes them out (1,080 MB). On this file `xz` needs less disk than HatchZip in place, and is about 8 times faster; `xz -T0` decodes the stream's blocks in parallel.
+`xz -d` writes runs of zeros as holes, so its 1 GiB output takes about 600 MB of disk; HatchZip writes them out (1,080 MB), filed as [#604](https://github.com/xevrion/hatchzip/issues/604). On this file `xz` needs less disk than HatchZip in place, and is about 8 times faster; `xz -T0` decodes the stream's blocks in parallel.
 
 ## Tight disk
 
@@ -153,8 +156,9 @@ HatchZip sizes each batch to the free space at that moment ([The space check](ho
 
 The tight-disk rows simulate a nearly full disk. Before the run, `hatchzip check --json` gives the space the plan needs (`needed_bytes`), and `--keep-free` is set to the free space minus that minus 16 MB, so the run can use only what the plan asked for plus 16 MB.
 
-- 7z, tar.gz, tar.xz, pzstd tar.zst and the disk image all finished within the plan. Peak disk with the archive was 2.41 to 2.44 GB for 2.31 GB of output, against 3.76 to 3.97 GB for the other tools.
-- The ZIP did not: the three runs stopped after 12,990, 13,464 and 14,128 of its 14,154 files, after 164 to 220 s, each with "N KB more is required. Progress is saved; free up space and resume the extraction" (N from 5.4 to 38.2). The plan asked for 777,855,782 bytes of extra space; the runs that finished, given 100 MB over the plan (`TIGHT_SLACK=100000000`), peaked at 805 to 834 MB, 27 to 56 MB more. The ZIP has 14,000 small files, and APFS gives each at least a 4 KiB block, which the plan does not appear to count. The tar archives hold the same files and stayed within their plans.
+- 7z, tar.gz, tar.xz, pzstd tar.zst and the disk image all finished within the plan. For the four tree archives, peak disk with the archive was 2.41 to 2.44 GB for 2.31 GB of output, against 3.76 to 3.93 GB for the other tools on the same archives.
+- The ZIP did not: the three runs stopped after 12,990, 13,464 and 14,128 of its 14,154 files, after 164 to 220 s, each with "N KB more is required. Progress is saved; free up space and resume the extraction" (N from 5.4 to 38.2). The plan asked for 777,855,782 bytes of extra space; the runs that finished, given 100 MB over the plan (`TIGHT_SLACK=100000000`), peaked at 805 to 834 MB, 27 to 56 MB more. The ZIP has 14,000 small files, and APFS gives each at least a 4 KiB block, which the plan does not appear to count, filed as [#603](https://github.com/xevrion/hatchzip/issues/603). The tar archives hold the same files and stayed within their plans.
+- The 16 MB default for `TIGHT_SLACK` is kept as it is, so that a rerun shows whether #603 is fixed: with it, the ZIP tight-disk case fails until the plan counts that space. The `hatchzip (tight disk, 100 MB slack)` rows are a separate series, run with `TIGHT_SLACK=100000000` only on the ZIP, to show what the extraction needs once it is given that room; they are in the same results file under their own label.
 - A tight disk costs time: HatchZip then frees space a few units at a time and flushes each batch, so 7z took 37 s instead of 17 s, and tar.xz 65 s instead of 33 s.
 
 ## Summary
