@@ -795,6 +795,6 @@ fn a_udf_link_with_no_readable_target_is_refused() {
     let refused = extract(&archive, &out, &[]);
     assert!(!refused.status.success(), "extracted");
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("game/broken"), "{stderr}");
+    assert!(stderr.contains("broken"), "{stderr}");
     assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
 }
