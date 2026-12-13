@@ -71,13 +71,15 @@ class NativeExtractTest {
         assertEquals(out.path, plan.outputDir)
         assertTrue("The plan says it does not fit: $plan", plan.fits)
         // In place, the bytes cut from the archive are free for the files
-        // after them, so the run needs far less than the whole output: the
-        // largest entry is under 1 MiB of about 7. The picker's descriptor is
-        // on the disk under the FUSE mount the output path goes through, and
-        // comparing their device numbers alone charged every byte.
+        // after them, so the run needs less than the whole output (about
+        // 4.2 MB of 5.7 here: half the archive's entries are compressed, so
+        // its 2.6 MB can't cover the output's difference). The picker's
+        // descriptor is on the disk under the FUSE mount the output path goes
+        // through, and comparing their device numbers alone charged every
+        // byte and then some.
         val outputBytes = files.values.sumOf { it.size.toLong() }
         if (inPlace) {
-            assertTrue("In place, the plan charges the whole output: $plan", plan.neededBytes < outputBytes / 2)
+            assertTrue("In place, the plan charges the whole output: $plan", plan.neededBytes < outputBytes)
         } else {
             assertTrue("Kept, the plan must charge the whole output: $plan", plan.neededBytes >= outputBytes)
         }
