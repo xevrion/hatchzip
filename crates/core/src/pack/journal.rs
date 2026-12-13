@@ -213,12 +213,23 @@ pub(super) fn time(secs: Option<i64>) -> Option<SystemTime> {
 
 /// Adds `record` to `out`, framed by its length and its CRC-32.
 fn frame(out: &mut Vec<u8>, record: &Record) -> Result<()> {
-    let body = serde_json::to_vec(record)?;
+    let start = out.len();
+    out.extend_from_slice(&[0; FRAME]);
+    serde_json::to_writer(&mut *out, record)?;
+    let body = &out[start + FRAME..];
     let len = u32::try_from(body.len()).context("a journal record too large")?;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
-    out.extend_from_slice(&body);
+    let crc = crc32fast::hash(body);
+    out[start..start + 4].copy_from_slice(&len.to_le_bytes());
+    out[start + 4..start + FRAME].copy_from_slice(&crc.to_le_bytes());
     Ok(())
+}
+
+/// Where the body of a record whose frame starts at `at` lies, if that can
+/// be said at all. A length so large the sum overflows is a torn frame, as
+/// one that reaches past the end of the file is.
+fn body_range(at: usize, len: usize) -> Option<std::ops::Range<usize>> {
+    let start = at.checked_add(FRAME)?;
+    Some(start..start.checked_add(len)?)
 }
 
 /// Lets the test suite have a save fail once the new journal is in place,
@@ -445,10 +456,13 @@ impl Journal {
     /// Applies the records from `at` on, up to the first that is torn.
     /// Returns where the whole records end.
     fn replay(&mut self, bytes: &[u8], mut at: usize) -> Result<usize, String> {
-        while let Some(head) = bytes.get(at..at + FRAME) {
+        while let Some(head) = at.checked_add(FRAME).and_then(|end| bytes.get(at..end)) {
             let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
             let crc = u32::from_le_bytes(head[4..].try_into().unwrap());
-            let Some(body) = bytes.get(at + FRAME..at + FRAME + len) else {
+            let Some(range) = body_range(at, len) else {
+                break;
+            };
+            let Some(body) = bytes.get(range.clone()) else {
                 break;
             };
             // A torn append can leave zeros, which a length of 0 and the
@@ -469,7 +483,7 @@ impl Journal {
                 }
                 Record::Kept(k) => self.kept.push(k),
             }
-            at += FRAME + len;
+            at = range.end;
         }
         Ok(at)
     }
@@ -852,5 +866,46 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let e = Journal::load(&path).err().unwrap();
         assert!(format!("{e:#}").contains("not a journal of a pack"));
+    }
+
+    /// A length near `u32::MAX`, as a damaged frame can hold, is a torn
+    /// record, and the sums that place a body never wrap, which on a 32-bit
+    /// system they could.
+    #[test]
+    fn a_length_that_reaches_past_any_file_is_a_torn_record() {
+        assert_eq!(body_range(usize::MAX - 4, 1), None);
+        assert_eq!(body_range(usize::MAX - FRAME - 2, 3), None);
+        assert_eq!(body_range(10, 5), Some(18..23));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        appended(&path);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&[0xab; 4 + 64]);
+        std::fs::write(&path, &bytes).unwrap();
+        let j = Journal::load(&path).unwrap();
+        assert_eq!(names(&j), ["a.txt", "docs/b.txt", "c.txt", "d.txt"]);
+        assert_eq!(j.log_end.get(), Some(bytes.len() as u64 - 72));
+    }
+
+    /// A whole record that keeps a source no entry packed describes no pack,
+    /// as the same in a snapshot does.
+    #[test]
+    fn a_kept_record_for_no_entry_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        let mut j = appended(&path);
+        j.kept.push(Kept {
+            name: "nowhere.txt".into(),
+            why: "it has another hard link".into(),
+            same: true,
+        });
+        j.append(&path, (4, 0)).unwrap();
+        let e = Journal::load(&path).err().unwrap();
+        assert!(
+            format!("{e:#}").contains("'nowhere.txt' kept but not packed"),
+            "{e:#}"
+        );
     }
 }
