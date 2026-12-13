@@ -613,6 +613,15 @@ msgstr[0] "压缩包 {0} / {1}。还有 {2} 个压缩包未开始。"
 msgid "Not started: {}."
 msgstr "未开始：{}。"
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "已完成 {0} / {1} 个压缩包。"
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "未完成：{}。对其中一个再次选择同一菜单项，即可继续或查看停止原因。"
+
 msgid "Required: {}. Available: {}."
 msgstr "所需：{}。可用：{}。"
 

@@ -99,6 +99,8 @@ export global Messages {
     public function queue-all(of: int) -> string { return @tr("All {} archives completed.", of); }
     public function queue-waiting(at: int, of: int, left: int) -> string { return @tr("Archive {} of {}. 1 more archive has not started." | "Archive {} of {}. {} more archives have not started." % left, at, of, left); }
     public function queue-rest(names: string) -> string { return @tr("Not started: {}.", names); }
+    public function queue-ended(done: int, of: int) -> string { return @tr("{} of {} archive completed." | "{} of {} archives completed." % of, done, of); }
+    public function queue-stopped(names: string) -> string { return @tr("Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped.", names); }
 
     public function replace-question(file: string, folder: string) -> string { return @tr("'{}' already exists in {}.", file, folder); }
     public function replace-instructions(removing: bool) -> string { return removing ? @tr("Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name.") : @tr("Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."); }

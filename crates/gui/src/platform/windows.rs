@@ -304,6 +304,18 @@ pub fn shown_path(path: &Path) -> String {
     }
 }
 
+/// Explorer starts a classic menu verb once per selected file, so the first
+/// process waits for the others before its window starts.
+pub const ONE_PROCESS_PER_FILE: bool = true;
+
+/// The right-click queue's lock and job files, in `%LOCALAPPDATA%\HatchZip`:
+/// this machine's own, never synced with a roaming or redirected profile,
+/// whose share's clock could make a new job look a minute old.
+pub fn queue_dir() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(local).join("HatchZip").join("queue"))
+}
+
 /// `%APPDATA%\HatchZip`, which roams with the user's profile.
 pub fn config_dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;

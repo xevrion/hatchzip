@@ -1189,8 +1189,8 @@ fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
-/// Several archives from one right-click run in turn; one that fails stops
-/// the rest and says how many never started.
+/// Several archives from one right-click run in turn; one that fails makes
+/// way for the next, and the end names it.
 fn queue_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let names = ["Northwind-1.zip", "Northwind-2.zip", "Northwind-3.zip"];
@@ -1202,9 +1202,13 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
             p
         })
         .collect();
+    // Named twice, as a selection of every volume of a split set would be:
+    // queued once.
+    let mut twice = archives.clone();
+    twice.push(archives[0].clone());
     let args = TaskArgs {
         kind: TaskKind::ExtractTo,
-        archives: archives.clone(),
+        archives: twice,
         keep_archive: false,
     };
     let (ui, start) = task_window::build(args, stay_open()).unwrap();
@@ -1258,18 +1262,21 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
     wait_until("the second to ask", move || w.unwrap().get_replace_shown());
     ui.invoke_replace_cancel();
     let w = ui.as_weak();
-    wait_until("the second to fail", move || {
-        w.unwrap().get_task().phase == Phase::Failed
+    wait_until("the third to finish", move || {
+        w.unwrap().get_task().step == "2 of 3 archives completed."
     });
+    assert_eq!(ui.get_task().phase, Phase::Done);
     assert_eq!(
-        ui.get_task().step,
-        "Archive 2 of 3. 1 more archive has not started."
+        ui.get_task().rest,
+        "Not completed: Northwind-2.zip. Choosing the same menu entry for one again resumes it or shows why it stopped."
     );
-    assert_eq!(ui.get_task().heading, "Extraction failed");
-    assert!(ui.window().is_visible(), "a failure stays on screen");
-    assert!(!archives[0].exists());
-    assert!(archives[1].exists() && archives[2].exists());
-    assert!(!dir.path().join("Northwind-3").exists());
+    assert!(
+        ui.window().is_visible(),
+        "a summary with a failure stays on screen"
+    );
+    assert!(!archives[0].exists() && !archives[2].exists());
+    assert!(archives[1].exists());
+    assert!(dir.path().join("Northwind-3/Northwind/README.txt").exists());
     assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
     shot(ui.window(), &format!("{tag}-21-task-queue-stopped"));
     ui.hide().unwrap();

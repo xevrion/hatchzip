@@ -622,6 +622,16 @@ msgstr[1] "{1} में से आर्काइव {0}। {2} और आर�
 msgid "Not started: {}."
 msgstr "शुरू नहीं हुए: {}।"
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{1} में से {0} आर्काइव पूरा हुआ।"
+msgstr[1] "{1} में से {0} आर्काइव पूरे हुए।"
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "पूरे नहीं हुए: {}। किसी एक पर वही मेनू विकल्प फिर से चुनने पर वह वहीं से जारी होता है या रुकने का कारण दिखाता है।"
+
 msgid "Required: {}. Available: {}."
 msgstr "ज़रूरी: {}। उपलब्ध: {}।"
 

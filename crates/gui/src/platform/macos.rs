@@ -146,6 +146,16 @@ pub fn shown_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// The Quick Actions hand over the whole selection at once (`"$@"`), so the
+/// queue only has to take right-clicks made while a window is running.
+pub const ONE_PROCESS_PER_FILE: bool = false;
+
+/// The right-click queue's lock and job files, next to the settings, which
+/// only this user can write.
+pub fn queue_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("queue"))
+}
+
 /// `~/Library/Application Support/HatchZip`.
 pub fn config_dir() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join("Library/Application Support/HatchZip"))

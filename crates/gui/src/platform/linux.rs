@@ -115,6 +115,16 @@ pub fn shown_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// File managers hand over the whole selection at once (`%F`), so the queue
+/// only has to take right-clicks made while a window is running.
+pub const ONE_PROCESS_PER_FILE: bool = false;
+
+/// The right-click queue's lock and job files, next to the settings, which
+/// only this user can write.
+pub fn queue_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("queue"))
+}
+
 /// `$XDG_CONFIG_HOME/hatchzip`, or `~/.config/hatchzip`.
 pub fn config_dir() -> Option<PathBuf> {
     config_dir_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir())
