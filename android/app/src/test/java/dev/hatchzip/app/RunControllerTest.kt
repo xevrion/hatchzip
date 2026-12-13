@@ -417,7 +417,8 @@ class RunControllerTest {
     @Test
     fun continueOpensAKeptRunReadOnly() {
         val documents = Opener()
-        home(Finished(listed = listOf(kept, cut)), TestGrants(), documents) { home ->
+        // The in-place run holds its grant, as it does unless a restart lost it.
+        home(Finished(listed = listOf(kept, cut)), TestGrants(cut.documentUri), documents) { home ->
             home.continueRun(kept)
             advanceUntilIdle()
             val picked = checkNotNull(home.takeOpened())
