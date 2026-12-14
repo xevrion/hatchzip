@@ -2141,6 +2141,7 @@ fn restore_asks_for_the_password_to_check_a_file_and_names_it() {
     let e = bridge.restore(&run, Some("wrong")).unwrap_err();
     assert_eq!(e.kind, ErrorKind::WrongPassword, "{}", e.message);
     assert_eq!(fs::read(&s.archive).unwrap(), before);
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
     assert_eq!(bridge.list_runs().len(), 1);
 
     let report = bridge.restore(&run, Some(PASSWORD)).unwrap();
