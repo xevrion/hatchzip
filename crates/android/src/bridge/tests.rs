@@ -2241,7 +2241,7 @@ fn a_killed_compressed_tar_is_listed_with_what_is_out() {
             ("BRIDGE_CHILD_NAME", "game.tar.gz"),
             ("HATCHZIP_STREAM_STEP", "65536"),
             ("HATCHZIP_CRASH_AT", "stream-after-journal"),
-            ("HATCHZIP_CRASH_AFTER", "3"),
+            ("HATCHZIP_CRASH_AFTER", "10"),
         ],
     );
     assert!(!child.status.success(), "the child finished");
@@ -2258,14 +2258,23 @@ fn a_killed_compressed_tar_is_listed_with_what_is_out() {
         "{card:?}"
     );
 
+    // The files whole on disk at the kill, which was right after a point was
+    // journaled: every one of them lies before the point.
+    let whole = files
+        .iter()
+        .filter(|(name, body)| fs::read(out.join(name)).is_ok_and(|b| &b == body))
+        .count() as u64;
+    assert!(whole > 50, "{whole}");
+
     let opened = bridge
         .open(open_rw(&archive), URI, "game.tar.gz", true)
         .unwrap();
     let run = bridge
         .start(opened.handle, &out, None, None, false)
         .unwrap();
+    // Continue counts them from its start, not only what it writes itself.
     let first = bridge.progress(&run);
-    assert!(first.files_done > 0, "{first:?}");
+    assert!(first.files_done >= whole, "{whole} out, {first:?}");
     assert_eq!(first.files_total, files.len() as u64);
     let end = wait(&bridge, &run);
     assert_eq!(end.state, RunState::Finished, "{:?}", end.error);

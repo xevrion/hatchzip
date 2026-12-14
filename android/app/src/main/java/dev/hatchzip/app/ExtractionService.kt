@@ -250,7 +250,9 @@ class ExtractionService : Service() {
 
         internal fun ensureChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
-            manager.deleteNotificationChannel(OLD_CHANNEL)
+            // Called on every progress post: the lookup is cheap, a delete
+            // is a write to the system's channel store.
+            if (manager.getNotificationChannel(OLD_CHANNEL) != null) manager.deleteNotificationChannel(OLD_CHANNEL)
             // Also for an existing channel: it renames it after a language change.
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_DEFAULT).apply {
