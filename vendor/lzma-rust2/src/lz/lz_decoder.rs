@@ -354,3 +354,47 @@ mod tests {
         assert!(lz.ensure_capacity().is_err());
     }
 }
+
+impl LzDecoder {
+    /// Every decoded byte has been handed out and no match is left over.
+    pub(crate) fn drained(&self) -> bool {
+        self.start == self.pos && self.pending_len == 0
+    }
+
+    /// The ring as it stands, `buf[..full]` with `pos`: the position is kept
+    /// rather than the bytes laid out afresh, since the literal and position
+    /// contexts read its low bits.
+    pub(crate) fn save(&self, out: &mut crate::lzma2_reader::snapshot::Out<'_>) {
+        out.u64(self.buf_size as u64);
+        out.u64(self.pos as u64);
+        out.u64(self.full as u64);
+        out.bytes(&self.buf[..self.full]);
+    }
+
+    /// Loads what [`Self::save`] wrote into a decoder of the same dictionary
+    /// size.
+    pub(crate) fn load(&mut self, src: &mut crate::lzma2_reader::snapshot::In<'_>) -> Option<()> {
+        let size = usize::try_from(src.u64()?).ok()?;
+        let pos = usize::try_from(src.u64()?).ok()?;
+        let full = usize::try_from(src.u64()?).ok()?;
+        // A drained ring never stands at its end: `flush` wraps `pos` to 0
+        // there. Until the ring has wrapped once, `pos` is where it is full to.
+        if size != self.buf_size || full > size || pos >= size || (full < size && pos != full) {
+            return None;
+        }
+        let bytes = src.take(full)?;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(full).ok()?;
+        buf.extend_from_slice(bytes);
+        self.buf = buf;
+        self.pos = pos;
+        self.start = pos;
+        self.full = full;
+        self.limit = pos;
+        self.pending_len = 0;
+        self.pending_dist = 0;
+        self.allocated = true;
+        self.spec_end = None;
+        Some(())
+    }
+}

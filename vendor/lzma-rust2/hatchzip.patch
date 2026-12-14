@@ -1,0 +1,389 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index d22a907a..4437cb6e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -14,7 +14,10 @@ edition = "2024"
+ rust-version = "1.85"
+ name = "lzma-rust2"
+ version = "0.26.0"
+-build = false
++# HatchZip: tells a direct dependent's build script that this copy has the
++# snapshot API (DEP_LZMA_RUST2_SNAPSHOT_API); the crates.io build does not.
++build = "build.rs"
++links = "lzma_rust2_snapshot"
+ exclude = ["/tests/data"]
+ autolib = false
+ autobins = false
+diff --git a/build.rs b/build.rs
+new file mode 100644
+index 00000000..0500d630
+--- /dev/null
++++ b/build.rs
+@@ -0,0 +1,7 @@
++// HatchZip: this copy has `Lzma2Reader::snapshot` and `restore`. A crate
++// that depends on it directly sees `DEP_LZMA_RUST2_SNAPSHOT_API=1` in its
++// own build script; the copy on crates.io has no build script, so a build
++// against it sees nothing and leaves the snapshot code out.
++fn main() {
++    println!("cargo::metadata=api=1");
++}
+diff --git a/src/decoder.rs b/src/decoder.rs
+index ca586a38..115432eb 100644
+--- a/src/decoder.rs
++++ b/src/decoder.rs
+@@ -280,3 +280,38 @@ impl LengthCoder {
+             .wrapping_add(MID_SYMBOLS as _)
+     }
+ }
++
++impl LzmaDecoder {
++    /// The LZMA2 properties byte this decoder was made from.
++    pub(crate) fn props_byte(&self) -> u8 {
++        let coder = &self.literal_decoder.coder;
++        let lc = coder.lc;
++        let lp = (coder.literal_pos_mask + 1).trailing_zeros();
++        let pb = (self.coder.pos_mask + 1).trailing_zeros();
++        ((pb * 5 + lp) * 9 + lc) as u8
++    }
++
++    pub(crate) fn save(&self, out: &mut crate::lzma2_reader::snapshot::Out<'_>) {
++        self.coder.save(out);
++        out.u32(self.literal_decoder.sub_decoders.len() as u32);
++        for sub in &self.literal_decoder.sub_decoders {
++            out.probs(&sub.coder.probs);
++        }
++        self.match_len_decoder.save(out);
++        self.rep_len_decoder.save(out);
++    }
++
++    /// Loads what [`Self::save`] wrote into a decoder made from the same
++    /// properties byte.
++    pub(crate) fn load(&mut self, src: &mut crate::lzma2_reader::snapshot::In<'_>) -> Option<()> {
++        self.coder.load(src)?;
++        if src.u32()? as usize != self.literal_decoder.sub_decoders.len() {
++            return None;
++        }
++        for sub in self.literal_decoder.sub_decoders.iter_mut() {
++            src.probs(&mut sub.coder.probs)?;
++        }
++        self.match_len_decoder.load(src)?;
++        self.rep_len_decoder.load(src)
++    }
++}
+diff --git a/src/lz/lz_decoder.rs b/src/lz/lz_decoder.rs
+index 2daf2dc1..72b7e5f3 100644
+--- a/src/lz/lz_decoder.rs
++++ b/src/lz/lz_decoder.rs
+@@ -354,3 +354,47 @@ mod tests {
+         assert!(lz.ensure_capacity().is_err());
+     }
+ }
++
++impl LzDecoder {
++    /// Every decoded byte has been handed out and no match is left over.
++    pub(crate) fn drained(&self) -> bool {
++        self.start == self.pos && self.pending_len == 0
++    }
++
++    /// The ring as it stands, `buf[..full]` with `pos`: the position is kept
++    /// rather than the bytes laid out afresh, since the literal and position
++    /// contexts read its low bits.
++    pub(crate) fn save(&self, out: &mut crate::lzma2_reader::snapshot::Out<'_>) {
++        out.u64(self.buf_size as u64);
++        out.u64(self.pos as u64);
++        out.u64(self.full as u64);
++        out.bytes(&self.buf[..self.full]);
++    }
++
++    /// Loads what [`Self::save`] wrote into a decoder of the same dictionary
++    /// size.
++    pub(crate) fn load(&mut self, src: &mut crate::lzma2_reader::snapshot::In<'_>) -> Option<()> {
++        let size = usize::try_from(src.u64()?).ok()?;
++        let pos = usize::try_from(src.u64()?).ok()?;
++        let full = usize::try_from(src.u64()?).ok()?;
++        // A drained ring never stands at its end: `flush` wraps `pos` to 0
++        // there. Until the ring has wrapped once, `pos` is where it is full to.
++        if size != self.buf_size || full > size || pos >= size || (full < size && pos != full) {
++            return None;
++        }
++        let bytes = src.take(full)?;
++        let mut buf = Vec::new();
++        buf.try_reserve_exact(full).ok()?;
++        buf.extend_from_slice(bytes);
++        self.buf = buf;
++        self.pos = pos;
++        self.start = pos;
++        self.full = full;
++        self.limit = pos;
++        self.pending_len = 0;
++        self.pending_dist = 0;
++        self.allocated = true;
++        self.spec_end = None;
++        Some(())
++    }
++}
+diff --git a/src/lzma2_reader.rs b/src/lzma2_reader.rs
+index e5082d51..0137dac7 100644
+--- a/src/lzma2_reader.rs
++++ b/src/lzma2_reader.rs
+@@ -15,6 +15,8 @@ use crate::{
+     stream::{Action, Status, StreamResult},
+ };
+ 
++pub(crate) mod snapshot;
++
+ pub const COMPRESSED_SIZE_MAX: u32 = 1 << 16;
+ 
+ /// How much one drain out of the dictionary moves at most.
+diff --git a/src/lzma2_reader/snapshot.rs b/src/lzma2_reader/snapshot.rs
+new file mode 100644
+index 00000000..2a5b0d20
+--- /dev/null
++++ b/src/lzma2_reader/snapshot.rs
+@@ -0,0 +1,230 @@
++//! Saving an LZMA2 decoder between two chunks and restoring it later.
++//!
++//! Every LZMA chunk of an LZMA2 stream starts its range coder afresh, so
++//! between two chunks the decoder's whole state is the dictionary, the LZMA
++//! state (probabilities, state machine, repeat distances) and whether the
++//! next chunk must reset the dictionary or set new properties. A reader
++//! restored from a snapshot decodes the rest of the stream exactly as the
++//! reader the snapshot was taken from would have.
++//!
++//! The format is this crate's own and may change between versions; it
++//! starts with a magic and a version and is refused when either differs.
++//! A snapshot from an untrusted place is checked as it is read: anything
++//! out of range is an error, never a panic.
++
++use alloc::vec::Vec;
++
++use super::{Lzma2Reader, decode_lzma2_props};
++use crate::{
++    BIT_MODEL_TOTAL, LengthCoder, LzmaCoder, Read, error_invalid_input,
++    state::{STATES, State},
++};
++
++const MAGIC: &[u8; 4] = b"L2SN";
++const VERSION: u8 = 1;
++
++/// Little-endian writer for the snapshot.
++pub(crate) struct Out<'a>(pub(crate) &'a mut Vec<u8>);
++
++impl Out<'_> {
++    pub(crate) fn u8(&mut self, v: u8) {
++        self.0.push(v);
++    }
++
++    pub(crate) fn u32(&mut self, v: u32) {
++        self.0.extend_from_slice(&v.to_le_bytes());
++    }
++
++    pub(crate) fn u64(&mut self, v: u64) {
++        self.0.extend_from_slice(&v.to_le_bytes());
++    }
++
++    pub(crate) fn probs(&mut self, v: &[u16]) {
++        for p in v {
++            self.0.extend_from_slice(&p.to_le_bytes());
++        }
++    }
++
++    pub(crate) fn bytes(&mut self, v: &[u8]) {
++        self.0.extend_from_slice(v);
++    }
++}
++
++/// Little-endian reader for the snapshot; `None` once anything is missing.
++pub(crate) struct In<'a>(pub(crate) &'a [u8]);
++
++impl<'a> In<'a> {
++    pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
++        if self.0.len() < n {
++            return None;
++        }
++        let (head, rest) = self.0.split_at(n);
++        self.0 = rest;
++        Some(head)
++    }
++
++    pub(crate) fn u8(&mut self) -> Option<u8> {
++        Some(self.take(1)?[0])
++    }
++
++    pub(crate) fn u32(&mut self) -> Option<u32> {
++        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
++    }
++
++    pub(crate) fn u64(&mut self) -> Option<u64> {
++        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
++    }
++
++    /// Probabilities, each below `BIT_MODEL_TOTAL`: the range decoder
++    /// subtracts a bound computed from one from its range, which a larger
++    /// value would take below zero.
++    pub(crate) fn probs(&mut self, v: &mut [u16]) -> Option<()> {
++        let raw = self.take(v.len() * 2)?;
++        for (p, b) in v.iter_mut().zip(raw.chunks_exact(2)) {
++            let x = u16::from_le_bytes([b[0], b[1]]);
++            if u32::from(x) >= BIT_MODEL_TOTAL {
++                return None;
++            }
++            *p = x;
++        }
++        Some(())
++    }
++}
++
++impl LzmaCoder {
++    pub(crate) fn save(&self, out: &mut Out<'_>) {
++        for r in self.reps {
++            out.u32(r as u32);
++        }
++        out.u8(self.state.get());
++        out.probs(self.is_match.as_flattened());
++        out.probs(&self.is_rep);
++        out.probs(&self.is_rep0);
++        out.probs(&self.is_rep1);
++        out.probs(&self.is_rep2);
++        out.probs(self.is_rep0_long.as_flattened());
++        out.probs(self.dist_slots.as_flattened());
++        out.probs(&self.dist_special);
++        out.probs(&self.dist_align);
++    }
++
++    pub(crate) fn load(&mut self, src: &mut In<'_>) -> Option<()> {
++        for r in self.reps.iter_mut() {
++            *r = src.u32()? as i32;
++        }
++        let state = src.u8()?;
++        if usize::from(state) >= STATES {
++            return None;
++        }
++        self.state = State::from_u8(state);
++        src.probs(self.is_match.as_flattened_mut())?;
++        src.probs(&mut self.is_rep)?;
++        src.probs(&mut self.is_rep0)?;
++        src.probs(&mut self.is_rep1)?;
++        src.probs(&mut self.is_rep2)?;
++        src.probs(self.is_rep0_long.as_flattened_mut())?;
++        src.probs(self.dist_slots.as_flattened_mut())?;
++        src.probs(&mut self.dist_special)?;
++        src.probs(&mut self.dist_align)
++    }
++}
++
++impl LengthCoder {
++    pub(crate) fn save(&self, out: &mut Out<'_>) {
++        out.probs(&self.choice);
++        out.probs(self.low.as_flattened());
++        out.probs(self.mid.as_flattened());
++        out.probs(&self.high);
++    }
++
++    pub(crate) fn load(&mut self, src: &mut In<'_>) -> Option<()> {
++        src.probs(&mut self.choice)?;
++        src.probs(self.low.as_flattened_mut())?;
++        src.probs(self.mid.as_flattened_mut())?;
++        src.probs(&mut self.high)
++    }
++}
++
++impl<R> Lzma2Reader<R> {
++    /// Output left in the chunk being decoded; 0 between two chunks, where
++    /// the next read starts by reading a chunk header.
++    pub fn chunk_remaining(&self) -> usize {
++        self.uncompressed_size
++    }
++}
++
++impl<R: Read> Lzma2Reader<R> {
++    /// Whether the reader stands between two chunks with every decoded byte
++    /// handed out, the only place [`Self::snapshot`] can be taken. Reading
++    /// at most [`Self::chunk_remaining`] bytes at a time stops at each such
++    /// place.
++    pub fn at_chunk_boundary(&self) -> bool {
++        self.uncompressed_size == 0 && !self.end_reached && self.lz.drained()
++    }
++
++    /// The decoder's state at a chunk boundary, from which [`Self::restore`]
++    /// goes on with the chunk header the inner reader would read next.
++    /// `None` anywhere else. Its size is the bytes the dictionary holds
++    /// (at most the dictionary size) plus 8 to 30 KiB, depending on `lc + lp`.
++    pub fn snapshot(&self) -> Option<Vec<u8>> {
++        if !self.at_chunk_boundary() {
++            return None;
++        }
++        let mut buf = Vec::new();
++        let mut out = Out(&mut buf);
++        out.bytes(MAGIC);
++        out.u8(VERSION);
++        out.u8(u8::from(self.need_dict_reset));
++        out.u8(u8::from(self.need_props));
++        match &self.lzma {
++            None => out.u8(0xFF),
++            Some(lzma) => {
++                out.u8(lzma.props_byte());
++                lzma.save(&mut out);
++            }
++        }
++        self.lz.save(&mut out);
++        Some(buf)
++    }
++
++    /// A reader that goes on from `snapshot`, reading the next chunk header
++    /// from `inner`. `dict_size` must be the one the snapshot was taken
++    /// with.
++    pub fn restore(inner: R, dict_size: u32, snapshot: &[u8]) -> crate::Result<Self> {
++        Self::restore_inner(inner, dict_size, snapshot)
++            .ok_or_else(|| error_invalid_input("damaged or foreign LZMA2 snapshot"))
++    }
++
++    fn restore_inner(inner: R, dict_size: u32, snapshot: &[u8]) -> Option<Self> {
++        let mut src = In(snapshot);
++        if src.take(4)? != MAGIC || src.u8()? != VERSION {
++            return None;
++        }
++        let mut reader = Self::new(inner, dict_size, None);
++        reader.need_dict_reset = match src.u8()? {
++            0 => false,
++            1 => true,
++            _ => return None,
++        };
++        reader.need_props = match src.u8()? {
++            0 => false,
++            1 => true,
++            _ => return None,
++        };
++        let props = src.u8()?;
++        if props != 0xFF {
++            let mut lzma = decode_lzma2_props(props).ok()?;
++            lzma.load(&mut src)?;
++            reader.lzma = Some(lzma);
++        } else if !reader.need_props {
++            // Only a reader that has seen no properties yet has no LZMA
++            // state, and it must be waiting for them.
++            return None;
++        }
++        reader.lz.load(&mut src)?;
++        if !src.0.is_empty() {
++            return None;
++        }
++        Some(reader)
++    }
++}
+diff --git a/src/state.rs b/src/state.rs
+index f85cdb24..bb18c7cc 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -80,3 +80,11 @@ impl From<u8> for State {
+         Self { state: s }
+     }
+ }
++
++impl State {
++    /// A state read back from a snapshot; the caller checks it is below
++    /// [`STATES`].
++    pub(crate) fn from_u8(state: u8) -> Self {
++        Self { state }
++    }
++}

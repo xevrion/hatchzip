@@ -14,7 +14,10 @@ edition = "2024"
 rust-version = "1.85"
 name = "lzma-rust2"
 version = "0.26.0"
-build = false
+# HatchZip: tells a direct dependent's build script that this copy has the
+# snapshot API (DEP_LZMA_RUST2_SNAPSHOT_API); the crates.io build does not.
+build = "build.rs"
+links = "lzma_rust2_snapshot"
 exclude = ["/tests/data"]
 autolib = false
 autobins = false

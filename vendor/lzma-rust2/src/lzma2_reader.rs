@@ -15,6 +15,8 @@ use crate::{
     stream::{Action, Status, StreamResult},
 };
 
+pub(crate) mod snapshot;
+
 pub const COMPRESSED_SIZE_MAX: u32 = 1 << 16;
 
 /// How much one drain out of the dictionary moves at most.

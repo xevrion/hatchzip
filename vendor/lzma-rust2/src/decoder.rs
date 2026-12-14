@@ -280,3 +280,38 @@ impl LengthCoder {
             .wrapping_add(MID_SYMBOLS as _)
     }
 }
+
+impl LzmaDecoder {
+    /// The LZMA2 properties byte this decoder was made from.
+    pub(crate) fn props_byte(&self) -> u8 {
+        let coder = &self.literal_decoder.coder;
+        let lc = coder.lc;
+        let lp = (coder.literal_pos_mask + 1).trailing_zeros();
+        let pb = (self.coder.pos_mask + 1).trailing_zeros();
+        ((pb * 5 + lp) * 9 + lc) as u8
+    }
+
+    pub(crate) fn save(&self, out: &mut crate::lzma2_reader::snapshot::Out<'_>) {
+        self.coder.save(out);
+        out.u32(self.literal_decoder.sub_decoders.len() as u32);
+        for sub in &self.literal_decoder.sub_decoders {
+            out.probs(&sub.coder.probs);
+        }
+        self.match_len_decoder.save(out);
+        self.rep_len_decoder.save(out);
+    }
+
+    /// Loads what [`Self::save`] wrote into a decoder made from the same
+    /// properties byte.
+    pub(crate) fn load(&mut self, src: &mut crate::lzma2_reader::snapshot::In<'_>) -> Option<()> {
+        self.coder.load(src)?;
+        if src.u32()? as usize != self.literal_decoder.sub_decoders.len() {
+            return None;
+        }
+        for sub in self.literal_decoder.sub_decoders.iter_mut() {
+            src.probs(&mut sub.coder.probs)?;
+        }
+        self.match_len_decoder.load(src)?;
+        self.rep_len_decoder.load(src)
+    }
+}

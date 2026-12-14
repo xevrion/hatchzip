@@ -3,7 +3,9 @@ resolver = "3"
 members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/android"]
 # The fuzz targets are their own workspace, built with nightly and cargo-fuzz.
 # So is the Android storage probe, a measuring tool that needs the NDK.
-exclude = ["fuzz", "android/probe/native"]
+# Vendored crates are dependencies, not members: nothing of the workspace
+# lints or tests them.
+exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2"]
 
 [workspace.package]
 version = "0.2.0"
@@ -50,3 +52,11 @@ strip = "none"
 
 [profile.release.build-override]
 strip = false
+
+# lzma-rust2 with a way to save an LZMA2 decoder between two chunks and
+# restore it, so a one-block .tar.xz can be freed as it extracts:
+# vendor/lzma-rust2/HATCHZIP.md. A build against crates.io's copy (cargo
+# install ignores this section) leaves that out and refuses such an archive
+# in place, as before.
+[patch.crates-io]
+lzma-rust2 = { path = "vendor/lzma-rust2" }

@@ -80,3 +80,11 @@ impl From<u8> for State {
         Self { state: s }
     }
 }
+
+impl State {
+    /// A state read back from a snapshot; the caller checks it is below
+    /// [`STATES`].
+    pub(crate) fn from_u8(state: u8) -> Self {
+        Self { state }
+    }
+}
