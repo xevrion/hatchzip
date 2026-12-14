@@ -582,7 +582,7 @@ fn check_records(reader: Reader, dir_start: u64) -> Result<Option<String>> {
             duplicate = Some(format!(
                 "'{}' appears more than once in the archive, so which copy is the file depends \
                  on the tool that reads it; HatchZip does not extract it",
-                String::from_utf8_lossy(&name)
+                crate::one_line(&*String::from_utf8_lossy(&name))
             ));
         }
         // A ZIP64 writer may saturate the disk to 0xFFFF and keep the real

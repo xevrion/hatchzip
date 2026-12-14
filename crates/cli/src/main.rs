@@ -30,7 +30,7 @@ use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, Waited, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum, Unread};
 use hatchzip_core::writers::Writers;
-use hatchzip_core::{human, shown_path};
+use hatchzip_core::{human, one_line, shown_path};
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -1217,21 +1217,6 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
         say!("{DIM}note: {why}{DIM:#}");
     }
     Ok(0)
-}
-
-/// An entry name as one line of a listing: a newline or other control
-/// character in it is shown escaped (`\n`), so it can't break the entry
-/// across lines or pass for another entry.
-fn one_line(path: &Path) -> String {
-    let mut out = String::new();
-    for c in path.to_string_lossy().chars() {
-        if c.is_control() {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {

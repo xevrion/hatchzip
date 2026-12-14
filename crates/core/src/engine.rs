@@ -60,6 +60,7 @@ use crate::archive::{
 };
 use crate::download_mark::{self, Mark};
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
+use crate::one_line;
 use crate::renames::Renames;
 use crate::writers::{self, Pool, Writers};
 use crate::{folders, fsutil, platform, replace};
@@ -403,11 +404,12 @@ impl CaseClashes {
         check_case_record(out, &self.recorded, self.recorded_beyond_ascii)?;
         if let Some((a, b)) = self.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
             bail!(
-                "'{}' and '{}' differ only in case, and with characters outside ASCII this \
+                "'{}' and '{}' {}, and with characters outside ASCII this \
                  system may treat them as one file on any volume; extraction refused. Extract \
                  this archive with another program",
-                a.display(),
-                b.display()
+                one_line(a),
+                one_line(b),
+                how_they_differ(a, b)
             );
         }
         let met_in = &self.met_in;
@@ -423,12 +425,13 @@ impl CaseClashes {
         if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
             let (a, b) = &met_in[met];
             bail!(
-                "'{}' and '{}' differ only in case, and {} is not known to keep such names \
+                "'{}' and '{}' {}, and {} is not known to keep such names \
                  apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
                  or with another program",
-                a.display(),
-                b.display(),
-                nearest.display()
+                one_line(a),
+                one_line(b),
+                how_they_differ(a, b),
+                one_line(&nearest)
             );
         }
         Ok(())
@@ -451,6 +454,21 @@ impl CaseClashes {
             self.beyond_ascii
                 .get_or_insert_with(|| (a.to_path_buf(), b.to_path_buf()));
         }
+    }
+}
+
+/// How two names one folder may take for one file differ: `é` written as
+/// one character or as `e` and an accent is no difference of case, though
+/// both spellings print the same.
+fn how_they_differ(a: &Path, b: &Path) -> &'static str {
+    use unicode_normalization::{UnicodeNormalization, is_nfc};
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    if a.nfc().eq(b.nfc()) {
+        "are one name with its accented letters encoded two ways"
+    } else if is_nfc(&a) != is_nfc(&b) {
+        "differ in case and in how their accented letters are encoded"
+    } else {
+        "differ only in case"
     }
 }
 
@@ -616,7 +634,7 @@ pub(crate) fn check_units(
             if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
                 return Err(archive::NameRefused(anyhow!(
                     "'{}' cannot be created at this location: {why}. The archive was not modified",
-                    item.path.display()
+                    one_line(&item.path)
                 ), None)
                 .into());
             }
@@ -625,7 +643,7 @@ pub(crate) fn check_units(
             return Err(archive::NameRefused(
                 anyhow!(
                     "'{}' appears more than once in the archive; extraction refused",
-                    item.path.display()
+                    one_line(&item.path)
                 ),
                 None,
             )
@@ -666,7 +684,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             "'{}' uses a name ending in {suffix}, which HatchZip gives a file while it \
              writes it, so extraction is refused. Extract this archive with another program. \
              Nothing was modified",
-            item.path.display()
+            one_line(&item.path)
         );
     }
     // HatchZip keeps an extraction's progress in files named after the
@@ -686,7 +704,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             "'{}' uses a name ending in {suffix}, which HatchZip gives the progress files of \
              an extraction, so extraction is refused. Extract this archive with another \
              program. Nothing was modified",
-            item.path.display()
+            one_line(&item.path)
         );
     }
     // Every folder the extraction creates, with the first entry inside
@@ -717,13 +735,13 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
         match folders.get(item.path.as_path()) {
             Some(None) => bail!(
                 "'{}' is both {what} and a folder in the archive; extraction refused",
-                item.path.display()
+                one_line(&item.path)
             ),
             Some(Some(inside)) => bail!(
                 "'{}' is {what}, but '{}' requires a folder at that location; extraction \
                  refused",
-                item.path.display(),
-                inside.display()
+                one_line(&item.path),
+                one_line(inside)
             ),
             None => {}
         }
@@ -733,8 +751,8 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             bail!(
                 "hard link '{}' points to '{}', which is not a file in the archive; \
                  extraction refused",
-                item.path.display(),
-                target.display()
+                one_line(&item.path),
+                one_line(target)
             );
         }
     }
@@ -1303,8 +1321,8 @@ impl Job {
                     "the archive holds '{}' as well as '{}', which is the name the second would \
                      be saved under if it were damaged, so damaged entries cannot be saved in \
                      this extraction. Nothing was modified",
-                    saved.display(),
-                    item.path.display()
+                    one_line(&saved),
+                    one_line(&item.path)
                 );
             }
             if look && fs::symlink_metadata(out.join(&saved)).is_ok() {
@@ -1312,8 +1330,8 @@ impl Job {
                     "{} already exists, and '{}' would be saved under that name if it were \
                      damaged. HatchZip does not replace a file it did not create. Move it or \
                      choose another destination. Nothing was modified",
-                    out.join(&saved).display(),
-                    item.path.display()
+                    one_line(out.join(&saved)),
+                    one_line(&item.path)
                 );
             }
         }

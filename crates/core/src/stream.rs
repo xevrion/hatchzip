@@ -41,6 +41,7 @@ use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind, tar::describe};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
+use crate::one_line;
 use crate::{folders, fsutil, platform, session};
 
 /// How the tar in the stream is compressed, from its first bytes.
@@ -655,22 +656,22 @@ impl Seen {
                         (None, None) => {}
                         (Some(_), Some(_)) => bail!(
                             "'{}' appears more than once in the archive; extraction refused",
-                            at.display()
+                            one_line(at)
                         ),
                         (Some(was), None) if at != path => bail!(
                             "'{}' is {was}, but '{}' requires a folder at that location; \
                              extraction refused",
-                            at.display(),
-                            path.display()
+                            one_line(at),
+                            one_line(path)
                         ),
                         (Some(was), None) => bail!(
                             "'{}' is both {was} and a folder in the archive; extraction refused",
-                            at.display()
+                            one_line(at)
                         ),
                         (None, Some(is)) => bail!(
                             "'{}' is {is}, but the archive has a folder at that location \
                              before it; extraction refused",
-                            at.display()
+                            one_line(at)
                         ),
                     }
                     continue;
@@ -691,27 +692,27 @@ fn check_name(path: &Path, out: &Path) -> Result<()> {
     {
         bail!(
             "'{}' cannot be created at this location: {why}; extraction stopped",
-            path.display()
+            one_line(path)
         );
     }
     if platform::path_len(&out.join(path)) > platform::MAX_PATH_LEN {
         bail!(
             "'{}' would have a full path longer than this system allows; extraction stopped",
-            path.display()
+            one_line(path)
         );
     }
     if let Some(suffix) = engine::writing_suffix(path) {
         bail!(
             "'{}' uses a name ending in {suffix}, which HatchZip gives a file while it writes \
              it; extraction stopped",
-            path.display()
+            one_line(path)
         );
     }
     if let Some(via) = link_on_the_way(out, path) {
         bail!(
             "'{}' is a link, and '{}' would be written through it; extraction stopped",
-            via.display(),
-            path.display()
+            one_line(&via),
+            one_line(path)
         );
     }
     Ok(())

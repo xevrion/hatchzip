@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use crate::archive::Kind;
 use crate::engine::{self, Job};
 use crate::journal::Replace;
+use crate::one_line;
 use crate::{fsutil, platform};
 
 /// Where replaced files wait inside the output folder until the extraction
@@ -117,8 +118,8 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
             "'{}' and '{}' differ only in case, and {} is not known to keep such names apart, so \
              they cannot be moved aside to be replaced. Nothing was modified. Extract to an empty \
              folder or move them first",
-            a.display(),
-            b.display(),
+            one_line(a),
+            one_line(b),
             platform::shown_path(out)
         );
     }

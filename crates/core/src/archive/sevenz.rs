@@ -903,7 +903,7 @@ fn item(f: &ArchiveEntry) -> Result<Item> {
     let path = safe_path(f.name()).ok_or_else(|| {
         anyhow!(
             "'{}' would be written outside the destination folder; extraction refused",
-            f.name()
+            crate::one_line(f.name())
         )
     })?;
     let mode = if f.has_windows_attributes {
