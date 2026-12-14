@@ -991,10 +991,11 @@ fn child_runs_until_it_crashes() {
         return;
     };
     let primary = std::env::var_os("BRIDGE_CHILD_KEEP").is_none();
+    let name = std::env::var("BRIDGE_CHILD_NAME").unwrap_or_else(|_| "orphan.zip".into());
     let mut bridge = Bridge::new(PathBuf::from(state));
     bridge.in_place = true;
     let opened = bridge
-        .open(open_rw(Path::new(&archive)), URI, "orphan.zip", primary)
+        .open(open_rw(Path::new(&archive)), URI, &name, primary)
         .unwrap();
     let run = bridge
         .start(opened.handle, Path::new(&out), None, None, false)
@@ -2150,4 +2151,134 @@ fn restore_asks_for_the_password_to_check_a_file_and_names_it() {
     assert_eq!(fs::read(&mine).unwrap(), b"mine");
     assert!(bridge.list_runs().is_empty());
     bridge.release(again.handle);
+}
+
+/// A `.tar.gz` of `count` files with distinct contents, and those contents.
+fn make_targz(path: &Path, count: usize) -> Vec<(String, Vec<u8>)> {
+    let tar_path = path.with_extension("plain");
+    let files = make_tar(&tar_path, count);
+    let mut gz =
+        flate2::write::GzEncoder::new(File::create(path).unwrap(), flate2::Compression::default());
+    std::io::copy(&mut File::open(&tar_path).unwrap(), &mut gz).unwrap();
+    gz.finish().unwrap().sync_all().unwrap();
+    fs::remove_file(&tar_path).unwrap();
+    files
+}
+
+/// Starts a run of `archive` and pauses it before it gets far, so its
+/// counter can be set by hand.
+fn paused_run(bridge: &Bridge, archive: &Path, name: &str, out: &Path) -> String {
+    let opened = bridge.open(open_rw(archive), URI, name, true).unwrap();
+    let run = bridge.start(opened.handle, out, None, None, false).unwrap();
+    bridge.cancel(&run);
+    let end = wait(bridge, &run);
+    assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+    run
+}
+
+/// Files are counted in the order the run writes them: a ZIP from its last
+/// entry to its first. Once the bytes of the last entry are out, that is
+/// one file out, whatever the entries before it hold.
+#[test]
+fn a_zip_counts_its_files_from_the_last_entry() {
+    let (s, files) = setup(3000);
+    let run = paused_run(&s.bridge, &s.archive, "big.zip", &s.parent.join("big"));
+    let slot = s.bridge.slot(&run).unwrap();
+    let last = files.last().unwrap().1.len() as u64;
+    let second_last = files[files.len() - 2].1.len() as u64;
+
+    slot.done.store(last - 1, Ordering::Relaxed);
+    assert_eq!(s.bridge.progress(&run).files_done, 0);
+    slot.done.store(last, Ordering::Relaxed);
+    assert_eq!(s.bridge.progress(&run).files_done, 1);
+    slot.done.store(last + second_last, Ordering::Relaxed);
+    let snap = s.bridge.progress(&run);
+    assert_eq!(snap.files_done, 2);
+    assert_eq!(snap.files_total, files.len() as u64);
+}
+
+/// A compressed tar is one unit, written front to back. Its files are
+/// counted as each is written, not all at once at the end.
+#[test]
+fn a_compressed_tar_counts_its_files_as_they_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("game.tar.gz");
+    let files = make_targz(&archive, 3000);
+    let mut bridge = Bridge::new(dir.path().join("state"));
+    bridge.in_place = true;
+    let out = dir.path().join("Download/HatchZip/game");
+    let run = paused_run(&bridge, &archive, "game.tar.gz", &out);
+    let slot = bridge.slot(&run).unwrap();
+    let first = files[0].1.len() as u64;
+    let second = files[1].1.len() as u64;
+
+    slot.done.store(first + second, Ordering::Relaxed);
+    let snap = bridge.progress(&run);
+    assert_eq!(snap.state, RunState::Paused);
+    assert_eq!(snap.files_done, 2);
+    assert_eq!(snap.files_total, files.len() as u64);
+    let half: u64 = files[..1500].iter().map(|f| f.1.len() as u64).sum();
+    slot.done.store(half, Ordering::Relaxed);
+    assert_eq!(bridge.progress(&run).files_done, 1500);
+}
+
+/// A compressed tar commits only at its end, so after a kill the journal's
+/// resume point is what says how far it got. The Unfinished card reads it
+/// there, and Continue counts the files the first run wrote.
+#[test]
+fn a_killed_compressed_tar_is_listed_with_what_is_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("game.tar.gz");
+    let files = make_targz(&archive, 3000);
+    let state = dir.path().join("state");
+    let out = dir.path().join("Download/HatchZip/game");
+    let child = run_child(
+        "bridge::tests::child_runs_until_it_crashes",
+        &[
+            ("BRIDGE_CHILD_ARCHIVE", archive.to_str().unwrap()),
+            ("BRIDGE_CHILD_STATE", state.to_str().unwrap()),
+            ("BRIDGE_CHILD_OUT", out.to_str().unwrap()),
+            ("BRIDGE_CHILD_NAME", "game.tar.gz"),
+            ("HATCHZIP_STREAM_STEP", "65536"),
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "10"),
+        ],
+    );
+    assert!(!child.status.success(), "the child finished");
+
+    let mut bridge = Bridge::new(state);
+    bridge.in_place = true;
+    let listed = bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    let card = &listed[0];
+    assert!(!card.finished);
+    assert_eq!(card.bytes_total, fs::metadata(&archive).unwrap().len());
+    assert!(
+        card.bytes_done > 0 && card.bytes_done < card.bytes_total,
+        "{card:?}"
+    );
+
+    // The files whole on disk at the kill, which was right after a point was
+    // journaled: every one of them lies before the point.
+    let whole = files
+        .iter()
+        .filter(|(name, body)| fs::read(out.join(name)).is_ok_and(|b| &b == body))
+        .count() as u64;
+    assert!(whole > 50, "{whole}");
+
+    let opened = bridge
+        .open(open_rw(&archive), URI, "game.tar.gz", true)
+        .unwrap();
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    // Continue counts them from its start, not only what it writes itself.
+    let first = bridge.progress(&run);
+    assert!(first.files_done >= whole, "{whole} out, {first:?}");
+    assert_eq!(first.files_total, files.len() as u64);
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert_eq!(end.files_done, files.len() as u64);
+    assert_extracted(&out, &files);
+    bridge.finish(&run).unwrap();
 }
