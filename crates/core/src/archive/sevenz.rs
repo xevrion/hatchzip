@@ -2022,6 +2022,40 @@ mod tests {
         }
     }
 
+    /// `bcj2_stream` reads which coder and packed stream feed BCJ2 from the
+    /// `Debug` form of sevenz-rust2's parsed block, since the fields are not
+    /// public. If a new sevenz-rust2 prints them differently, this fails
+    /// here, instead of every BCJ2 block quietly going back to being freed
+    /// whole.
+    #[test]
+    fn sevenz_rust2_still_prints_what_bcj2_stream_reads() {
+        for name in ["bcj2-resets", "bcj2-ultra", "bcj2"] {
+            let archive =
+                Archive::read(&mut io::Cursor::new(fixture(name)), &Password::empty()).unwrap();
+            let debug = format!("{:?}", archive.blocks[0]);
+            let what = format!(
+                "{name}: sevenz-rust2's Debug form of a block has changed, so bcj2_stream can no \
+                 longer read it. Update bcj2_stream for the new form (or use an accessor if the \
+                 new version has one). The block now reads: {debug}"
+            );
+            assert_eq!(
+                debug_list(&debug, "packed_streams").and_then(debug_numbers),
+                Some(vec![2, 6, 1, 0]),
+                "{what}"
+            );
+            assert_eq!(
+                debug_list(&debug, "bind_pairs"),
+                Some(
+                    "BindPair { in_index: 5, out_index: 0 }, BindPair { in_index: 4, out_index: 1 \
+                     }, BindPair { in_index: 3, out_index: 2 }"
+                ),
+                "{what}"
+            );
+            assert!(debug.contains("total_input_streams: 7,"), "{what}");
+            assert!(bcj2_stream(&archive, 0).is_ok(), "{what}");
+        }
+    }
+
     /// BCJ2 blocks as 7-Zip writes them, its Ultra chain included: the four
     /// streams are found by the coders and packed streams that feed BCJ2,
     /// MAIN lies first in the archive, and a walk from the start and from
