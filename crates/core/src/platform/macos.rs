@@ -429,7 +429,7 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     })
 }
 
-fn block_size(file: &File) -> io::Result<u64> {
+pub(super) fn block_size(file: &File) -> io::Result<u64> {
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
         return Err(io::Error::last_os_error());

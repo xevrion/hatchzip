@@ -4519,7 +4519,8 @@ impl Run<'_> {
                             // A single compressed file never goes to the writer
                             // pool. Its part file is flushed at every point.
                             let image = if archive::extracts_one_file(self.job.format_name) {
-                                part.parent().and_then(crate::sparse::Image::new)
+                                part.parent()
+                                    .and_then(|dir| crate::sparse::Image::new(dir, &file))
                             } else {
                                 None
                             };
