@@ -1,0 +1,895 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: pt_BR\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Size"
+msgstr "Tamanho"
+
+msgid "File"
+msgstr "Arquivo"
+
+msgid "Open…"
+msgstr "Abrir…"
+
+msgid "Quit"
+msgstr "Sair"
+
+msgid "Settings"
+msgstr "Configurações"
+
+msgid "Verify archive before extracting"
+msgstr "Verificar o arquivo antes de extrair"
+
+msgid "Remove the archive during extraction"
+msgstr "Remover o arquivo durante a extração"
+
+msgid "Close the progress window when extraction completes"
+msgstr "Fechar a janela de progresso ao concluir a extração"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Use the system language"
+msgstr "Usar o idioma do sistema"
+
+msgid "Help"
+msgstr "Ajuda"
+
+msgid "Check for updates"
+msgstr "Verificar atualizações"
+
+msgid "About HatchZip"
+msgstr "Sobre o HatchZip"
+
+msgid "Version {}"
+msgstr "Versão {}"
+
+msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
+msgstr "Extrai arquivos grandes no próprio lugar. O arquivo é removido progressivamente durante a extração, então só é preciso espaço para os arquivos extraídos."
+
+msgid "Licensed under MIT or Apache-2.0"
+msgstr "Licenciado sob MIT ou Apache-2.0"
+
+msgid "Drop the archive to open it"
+msgstr "Solte o arquivo para abri-lo"
+
+msgid "Drop an archive here"
+msgstr "Solte um arquivo aqui"
+
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "O HatchZip remove o arquivo à medida que o extrai, então você só precisa de espaço para os arquivos."
+
+msgid "Open archive…"
+msgstr "Abrir arquivo…"
+
+msgid "Open another archive…"
+msgstr "Abrir outro arquivo…"
+
+msgid "All entries have been extracted."
+msgstr "Todas as entradas foram extraídas."
+
+msgid "This archive is empty."
+msgstr "Este arquivo está vazio."
+
+msgid "Filter by name"
+msgstr "Filtrar por nome"
+
+msgid "No entries match the filter."
+msgstr "Nenhuma entrada corresponde ao filtro."
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Os nomes dos arquivos podem aparecer de outra forma em outra codificação. Escolha uma para abrir o arquivo com ela."
+
+msgid "File name encoding"
+msgstr "Codificação dos nomes de arquivo"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Este arquivo foi extraído parcialmente, então seus nomes mantêm a codificação com que a extração começou."
+
+msgid "Western, DOS (CP437)"
+msgstr "Ocidental, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japonês (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Chinês simplificado (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Chinês tradicional (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Coreano (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Cirílico, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Cirílico, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Os nomes dos arquivos não podem ser lidos nessa codificação, então continuam sendo mostrados como antes."
+
+msgid "Extract to"
+msgstr "Extrair em"
+
+msgid "Browse…"
+msgstr "Procurar…"
+
+msgid "Reserved space"
+msgstr "Espaço reservado"
+
+msgid "GB. Enter a number, such as 2 or 0.5."
+msgstr "GB. Digite um número, como 2 ou 0,5."
+
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "O arquivo é apagado à medida que os arquivos são extraídos. Uma extração interrompida pode ser retomada, e o arquivo muitas vezes pode ser restaurado."
+
+msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
+msgstr "O arquivo é mantido sem alterações, então é preciso espaço para todos os arquivos extraídos. Uma extração interrompida pode ser retomada."
+
+msgid "Test"
+msgstr "Testar"
+
+msgid "Restore archive"
+msgstr "Restaurar arquivo"
+
+msgid "Extract"
+msgstr "Extrair"
+
+msgid "Resume extraction"
+msgstr "Retomar extração"
+
+msgid "Finish"
+msgstr "Concluir"
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Ou arraste um arquivo para esta janela. Formatos compatíveis: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst e arquivos divididos."
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Ou arraste um arquivo para esta janela. Formatos compatíveis: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR e arquivos divididos."
+
+msgid "Opening {}…"
+msgstr "Abrindo {}…"
+
+msgid "Unable to open {}"
+msgstr "Não foi possível abrir {}"
+
+msgid "This archive is partially extracted to {}."
+msgstr "Este arquivo foi extraído parcialmente em {}."
+
+msgid " The archive is kept."
+msgstr " O arquivo é mantido."
+
+msgid "All entries have been extracted to {}. Select Finish to remove the remaining temporary files."
+msgstr "Todas as entradas foram extraídas em {}. Selecione Concluir para remover os arquivos temporários restantes."
+
+msgid "Show in the Explorer context menu"
+msgstr "Mostrar no menu de contexto do Explorador"
+
+msgid "Show in the file manager's context menu"
+msgstr "Mostrar no menu de contexto do gerenciador de arquivos"
+
+msgid "Show in the Finder context menu"
+msgstr "Mostrar no menu de contexto do Finder"
+
+msgid "Open archive"
+msgstr "Abrir arquivo"
+
+msgid "Archives"
+msgstr "Arquivos"
+
+msgid "All files"
+msgstr "Todos os arquivos"
+
+msgid "Select destination folder"
+msgstr "Selecionar pasta de destino"
+
+msgid "Context menu entries added."
+msgstr "Entradas adicionadas ao menu de contexto."
+
+msgid "Context menu entries removed."
+msgstr "Entradas removidas do menu de contexto."
+
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "Mova o HatchZip para a pasta Aplicativos, abra-o de lá e ative esta opção novamente."
+
+msgid "No entries remaining"
+msgstr "Nenhuma entrada restante"
+
+msgid "Reading archive… {}%"
+msgstr "Lendo o arquivo… {}%"
+
+msgid "{} archive"
+msgstr "arquivo {}"
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} entrada"
+msgstr[1] "{} entradas"
+
+msgid "{} in {} remaining"
+msgstr "{0} restantes em {1}"
+
+msgid "{} uncompressed"
+msgstr "{} sem compactação"
+
+msgid "Disk space"
+msgstr "Espaço em disco"
+
+msgid "Calculating…"
+msgstr "Calculando…"
+
+msgid "Back"
+msgstr "Voltar"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Close"
+msgstr "Fechar"
+
+msgid "Pausing…"
+msgstr "Pausando…"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "Resume"
+msgstr "Retomar"
+
+msgid "Check again"
+msgstr "Verificar novamente"
+
+msgid "Retry"
+msgstr "Tentar novamente"
+
+msgid "Open folder"
+msgstr "Abrir pasta"
+
+msgid "Password required"
+msgstr "Senha necessária"
+
+msgid "Password"
+msgstr "Senha"
+
+msgid "Incorrect password."
+msgstr "Senha incorreta."
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Replace or skip files"
+msgstr "Substituir ou ignorar arquivos"
+
+msgid "Keep both"
+msgstr "Manter ambos"
+
+msgid "Skip"
+msgstr "Ignorar"
+
+msgid "Replace"
+msgstr "Substituir"
+
+msgid "Enter the password for {}."
+msgstr "Digite a senha de {}."
+
+msgid "Available"
+msgstr "Disponível"
+
+msgid "Required, archive removed"
+msgstr "Necessário (arquivo removido)"
+
+msgid "Required, archive kept"
+msgstr "Necessário (arquivo mantido)"
+
+msgid "Reserved"
+msgstr "Reservado"
+
+msgid "Available after extraction"
+msgstr "Disponível após a extração"
+
+msgid "Not enough"
+msgstr "Insuficiente"
+
+msgid "Restore complete"
+msgstr "Restauração concluída"
+
+msgid "Restore failed"
+msgstr "Falha na restauração"
+
+msgid "Restoring {}"
+msgstr "Restaurando {}"
+
+msgid "Test complete"
+msgstr "Teste concluído"
+
+msgid "Test failed"
+msgstr "Falha no teste"
+
+msgid "Testing {}"
+msgstr "Testando {}"
+
+msgid "Extraction complete"
+msgstr "Extração concluída"
+
+msgid "Extraction paused"
+msgstr "Extração pausada"
+
+msgid "Extraction failed"
+msgstr "Falha na extração"
+
+msgid "Insufficient disk space"
+msgstr "Espaço em disco insuficiente"
+
+msgid "Extracting {}"
+msgstr "Extraindo {}"
+
+msgid "Checking disk space…"
+msgstr "Verificando o espaço em disco…"
+
+msgid "Converting it back to a standard archive. Extracted files are kept."
+msgstr "Convertendo de volta para um arquivo padrão. Os arquivos extraídos são mantidos."
+
+msgid "Verifying every entry. No files are written."
+msgstr "Verificando todas as entradas. Nenhum arquivo é gravado."
+
+msgid "Pausing after the current batch…"
+msgstr "Pausando após o lote atual…"
+
+msgid "Verifying archive before extracting…"
+msgstr "Verificando o arquivo antes de extrair…"
+
+msgid "Progress is saved. The extraction can be resumed now or later."
+msgstr "O progresso foi salvo. A extração pode ser retomada agora ou depois."
+
+msgid "All entries were extracted. The archive was kept."
+msgstr "Todas as entradas foram extraídas. O arquivo foi mantido."
+
+msgid "All entries were extracted. The archive was removed."
+msgstr "Todas as entradas foram extraídas. O arquivo foi removido."
+
+msgid "Test passed: 1 entry verified."
+msgid_plural "Test passed: {} entries verified."
+msgstr[0] "Teste aprovado: 1 entrada verificada."
+msgstr[1] "Teste aprovado: {} entradas verificadas."
+
+msgid "'{}' already exists in {}."
+msgstr "'{}' já existe em {}."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "Substituir apaga o arquivo existente ao concluir a extração. Ignorar o mantém, e a cópia do arquivo não é mantida. Manter ambos mantém o existente e adiciona a cópia do arquivo com um número depois do nome."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "Substituir apaga o arquivo existente ao concluir a extração. Ignorar o mantém. Manter ambos mantém o existente e adiciona a cópia do arquivo com um número depois do nome."
+
+msgid "Do the same for the next file"
+msgid_plural "Do the same for the next {} files"
+msgstr[0] "Fazer o mesmo com o próximo arquivo"
+msgstr[1] "Fazer o mesmo com os próximos {} arquivos"
+
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "Arquivos apareceram no destino depois que o HatchZip o verificou. Nada foi modificado. Tente novamente."
+
+msgid "Destination: {}"
+msgstr "Destino: {}"
+
+msgid "{} of {}"
+msgstr "{0} de {1}"
+
+msgid "Archive remaining: {}"
+msgstr "Restante do arquivo: {}"
+
+msgid "Waiting for disk"
+msgstr "Aguardando o disco"
+
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Aguardando espaço livre: libere mais {} para continuar. O progresso foi salvo."
+
+msgid "{}/s, {} remaining"
+msgstr "{}/s, restam {}"
+
+msgid "less than 5 seconds"
+msgstr "menos de 5 segundos"
+
+msgid "{} second"
+msgid_plural "{} seconds"
+msgstr[0] "{} segundo"
+msgstr[1] "{} segundos"
+
+msgid "{} minute"
+msgid_plural "{} minutes"
+msgstr[0] "{} minuto"
+msgstr[1] "{} minutos"
+
+msgid "{} hour"
+msgid_plural "{} hours"
+msgstr[0] "{} hora"
+msgstr[1] "{} horas"
+
+msgid "the 1 entry"
+msgid_plural "the {} entries"
+msgstr[0] "a única entrada"
+msgstr[1] "as {} entradas"
+
+msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
+msgstr "O progresso da extração foi descartado. O arquivo não foi modificado. Os arquivos extraídos permanecem em {}."
+
+msgid "Archive restored. It contains {} not yet extracted. Extracted files remain in {}."
+msgstr "Arquivo restaurado. Ele contém {} ainda não extraídos. Os arquivos extraídos permanecem em {}."
+
+msgid "1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
+msgstr[0] "1 arquivo substituído permanece em {1}, porque o arquivo extraído no seu caminho não está mais no arquivo."
+msgstr[1] "{} arquivos substituídos permanecem em {}, porque os arquivos extraídos nos seus caminhos não estão mais no arquivo."
+
+msgid "link"
+msgstr "link"
+
+msgid "Progress is saved; the extraction can be resumed."
+msgstr "O progresso foi salvo; a extração pode ser retomada."
+
+msgid "Folder"
+msgstr "Pasta"
+
+msgid "Link"
+msgstr "Link"
+
+msgid "{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive."
+msgstr "{}. Desative \"Remover o arquivo durante a extração\" para extraí-lo e manter o arquivo."
+
+msgid "Sufficient disk space"
+msgstr "Espaço em disco suficiente"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "Espaço em disco insuficiente. Faltam {}."
+
+msgid "Removing the archive during extraction requires only {}."
+msgstr "Remover o arquivo durante a extração exige apenas {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Também há espaço suficiente para manter o arquivo."
+
+msgid "Most of the required space is one solid block, which can only be released after it is fully extracted."
+msgstr "A maior parte do espaço necessário é um bloco sólido, que só pode ser liberado depois de totalmente extraído."
+
+msgid "The destination is on another drive, so removing the archive does not free space there."
+msgstr "O destino está em outro drive, então remover o arquivo não libera espaço ali."
+
+msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
+msgstr "Este drive não consegue liberar espaço dentro de um arquivo, então o arquivo compactado permanece inteiro até a conclusão da extração."
+
+msgid "Extract with {} reserved"
+msgstr "Extrair com {} reservados"
+
+msgid "Extract without a reserve"
+msgstr "Extrair sem reserva"
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run with {} reserved, with {} left once it finishes."
+msgstr "A reserva é o único obstáculo: são necessários {} e há {} disponíveis, então pode ser executado com {} reservados, com {} restantes ao terminar."
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run without one, with {} left once it finishes."
+msgstr "A reserva é o único obstáculo: são necessários {} e há {} disponíveis, então pode ser executado sem reserva, com {} restantes ao terminar."
+
+msgid "Available: {}. Required: {}, plus {} reserved."
+msgstr "Disponível: {}. Necessário: {}, mais {} reservados."
+
+msgid "Settings…"
+msgstr "Configurações…"
+
+msgid "General"
+msgstr "Geral"
+
+msgid "Extraction"
+msgstr "Extração"
+
+msgid "Integration"
+msgstr "Integração"
+
+msgid "Advanced"
+msgstr "Avançado"
+
+msgid "Appearance"
+msgstr "Aparência"
+
+msgid "Follows the light or dark setting of the operating system."
+msgstr "Segue a configuração de modo claro ou escuro do sistema operacional."
+
+msgid "System"
+msgstr "Sistema"
+
+msgid "Light"
+msgstr "Claro"
+
+msgid "Dark"
+msgstr "Escuro"
+
+msgid "After extracting"
+msgstr "Após extrair"
+
+msgid "The destination folder opens in the file manager when an extraction completes."
+msgstr "A pasta de destino é aberta no gerenciador de arquivos ao concluir a extração."
+
+msgid "The result is shown in the window and nothing else is opened."
+msgstr "O resultado é mostrado na janela e nada mais é aberto."
+
+msgid "Do nothing"
+msgstr "Não fazer nada"
+
+msgid "Open the folder"
+msgstr "Abrir a pasta"
+
+msgid "Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open."
+msgstr "Aplica-se à janela que o menu de contexto abre. Um teste, uma pausa ou uma falha a mantém aberta."
+
+msgid "Every entry is read and checked before anything is extracted or removed, which takes longer."
+msgstr "Cada entrada é lida e verificada antes de extrair ou remover qualquer coisa, o que leva mais tempo."
+
+msgid "Free space left untouched on the destination drive, so the system and other programs keep room to work."
+msgstr "Espaço livre deixado intacto no drive de destino, para que o sistema e outros programas tenham folga para trabalhar."
+
+msgid "Default destination"
+msgstr "Destino padrão"
+
+msgid "Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive."
+msgstr "Cada arquivo é extraído em uma pasta com o seu nome, dentro da pasta escolhida. \"Extract here\" no menu de contexto continua extraindo ao lado do arquivo."
+
+msgid "Each archive is extracted into a folder named after it, next to the archive."
+msgstr "Cada arquivo é extraído em uma pasta com o seu nome, ao lado do arquivo."
+
+msgid "Next to the archive"
+msgstr "Ao lado do arquivo"
+
+msgid "Always in a folder"
+msgstr "Sempre em uma pasta"
+
+msgid "No folder chosen"
+msgstr "Nenhuma pasta escolhida"
+
+msgid "When a file already exists"
+msgstr "Se um arquivo já existir"
+
+msgid "Existing files are replaced. The old copies are kept until the extraction completes, then deleted."
+msgstr "Os arquivos existentes são substituídos. As cópias antigas são mantidas até a conclusão da extração e depois apagadas."
+
+msgid "Existing files are kept, and the archive's copies of them are not."
+msgstr "Os arquivos existentes são mantidos, e as cópias do arquivo não."
+
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Os arquivos existentes são mantidos, e as cópias do arquivo são adicionadas ao lado deles com um número depois do nome."
+
+msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
+msgstr "Cada arquivo que já está no destino é mostrado, com a opção de substituí-lo, ignorá-lo ou manter ambos."
+
+msgid "Ask"
+msgstr "Perguntar"
+
+msgid "Adds HatchZip's extract and test entries to the right-click menu of archives."
+msgstr "Adiciona as entradas de extrair e testar do HatchZip ao menu de contexto dos arquivos."
+
+msgid "Settings file"
+msgstr "Arquivo de configurações"
+
+msgid "Settings are saved here as soon as they change."
+msgstr "As configurações são salvas aqui assim que mudam."
+
+msgid "Show in Explorer"
+msgstr "Mostrar no Explorador"
+
+msgid "Show in Finder"
+msgstr "Mostrar no Finder"
+
+msgid "Show in the file manager"
+msgstr "Mostrar no gerenciador de arquivos"
+
+msgid "Every setting returns to its default, including the language and the appearance."
+msgstr "Todas as configurações voltam ao padrão, incluindo o idioma e a aparência."
+
+msgid "Reset all settings…"
+msgstr "Redefinir todas as configurações…"
+
+msgid "Reset all settings?"
+msgstr "Redefinir todas as configurações?"
+
+msgid "The language, the appearance and every extraction setting return to their defaults. The right-click menu is not changed."
+msgstr "O idioma, a aparência e todas as configurações de extração voltam ao padrão. O menu de contexto não é alterado."
+
+msgid "Reset"
+msgstr "Redefinir"
+
+msgid "Select the default destination folder"
+msgstr "Selecionar a pasta de destino padrão"
+
+msgid "Archive {} of {}"
+msgstr "Arquivo {0} de {1}"
+
+msgid "All {} archives completed."
+msgstr "Todos os {} arquivos foram concluídos."
+
+msgid "Archive {} of {}. 1 more archive has not started."
+msgid_plural "Archive {} of {}. {} more archives have not started."
+msgstr[0] "Arquivo {0} de {1}. Falta 1 arquivo para começar."
+msgstr[1] "Arquivo {0} de {1}. Faltam {2} arquivos para começar."
+
+msgid "Not started: {}."
+msgstr "Não iniciados: {}."
+
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{0} de {1} arquivo concluído."
+msgstr[1] "{0} de {1} arquivos concluídos."
+
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "Não foi possível entregar {} à janela do HatchZip que já está aberta, então ele pode não ser adicionado lá. Se não for, escolha a mesma opção do menu novamente quando essa janela terminar."
+
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Não concluído: {}. Escolher de novo a mesma opção do menu para um deles o retoma ou mostra por que parou."
+
+msgid "Required: {}. Available: {}."
+msgstr "Necessário: {}. Disponível: {}."
+
+msgid "Test cancelled. The archive was not modified."
+msgstr "Teste cancelado. O arquivo não foi modificado."
+
+msgid "Extraction cancelled. The archive was not modified."
+msgstr "Extração cancelada. O arquivo não foi modificado."
+
+msgid "{} {}"
+msgstr "{} {}"
+
+msgid "{} {}."
+msgstr "{} {}."
+
+msgid "Extract selected…"
+msgstr "Extrair seleção…"
+
+msgid "{} item selected. Extracting the selection keeps the archive unchanged."
+msgid_plural "{} items selected. Extracting the selection keeps the archive unchanged."
+msgstr[0] "{} item selecionado. Ao extrair a seleção, o arquivo é mantido sem alterações."
+msgstr[1] "{} itens selecionados. Ao extrair a seleção, o arquivo é mantido sem alterações."
+
+msgid "The selected entries were extracted. The archive was kept."
+msgstr "As entradas selecionadas foram extraídas. O arquivo foi mantido."
+
+msgid "Extract all"
+msgstr "Extrair tudo"
+
+msgid "Extract {} archive inside"
+msgid_plural "Extract {} archives inside"
+msgstr[0] "Extrair o arquivo que ele contém"
+msgstr[1] "Extrair os {} arquivos que ele contém"
+
+msgid "Extract and remove {} archive inside"
+msgid_plural "Extract and remove {} archives inside"
+msgstr[0] "Extrair e remover o arquivo que ele contém"
+msgstr[1] "Extrair e remover os {} arquivos que ele contém"
+
+msgid "Only the files this run wrote were checked for archives."
+msgstr "Apenas os arquivos gravados nesta execução foram verificados quanto a arquivos compactados."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "Até {} podem ser arrastados de uma vez. Use Extrair seleção… para mais."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "A cópia temporária vai para o drive de {}. Extrair seleção… grava diretamente no destino, sem ela."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "A pasta de destino padrão {} não está disponível. Conecte o drive dela ou escolha outra pasta."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "A pasta de destino padrão {} não está disponível. Conecte o drive dela ou escolha outra pasta em Configurações."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "As entradas arrastadas para fora do arquivo ainda estão sendo extraídas. Tente novamente quando terminarem."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions."
+msgstr "O macOS as adiciona desativadas. Ative-as uma vez: clique com o botão direito em um arquivo no Finder, escolha Ações Rápidas, depois Personalizar…, e marque as ações do HatchZip."
+
+msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
+msgstr "Para vê-las, marque-as uma vez em Ações Rápidas, Personalizar… no Finder."
+
+#: ui/messages.slint
+msgid "Select part {}"
+msgstr "Selecionar o volume {}"
+
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "O volume {} ainda está faltando. Reabra o arquivo para tentar de novo."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "O arquivo {0} não é o volume {1}. Reabra o arquivo e selecione esse volume."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "O arquivo não é lido por inteiro sem o volume {}. Se ele tiver esse volume, reabra o arquivo e selecione-o."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "Extração concluída, exceto pelas entradas danificadas."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "1 entrada está danificada no arquivo e não foi extraída inteira."
+msgstr[1] "{} entradas estão danificadas no arquivo e não foram extraídas inteiras."
+
+msgid "This list is saved in {}."
+msgstr "Esta lista é salva em {}."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "Uma entrada do arquivo está danificada: seus dados não podem ser decodificados. O HatchZip pode seguir adiante além das entradas danificadas. O que pode ser decodificado de cada uma é salvo como um arquivo com .damaged acrescentado ao nome, e as demais entradas são extraídas normalmente. O arquivo é mantido, então nada é perdido."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "Uma entrada do arquivo está danificada: seus dados não podem ser decodificados. O HatchZip pode seguir adiante além das entradas danificadas. O que pode ser decodificado de cada uma é salvo como um arquivo com .damaged acrescentado ao nome, e as demais entradas são extraídas normalmente. Depois, os dados delas são removidos do arquivo junto com os demais, para que nenhum outro programa possa tentar lê-los de novo. Em um bloco sólido, os arquivos que vêm depois de dados que não podem ser decodificados são perdidos sem nada salvo."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: nada pôde ser decodificado, então nada foi salvo."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: perdido sem nada salvo, porque vem depois de uma entrada danificada do mesmo bloco sólido."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: {} salvo como {}, mas seus dados não conferem com a soma de verificação, então parte deles está errada."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{}: {} de {} salvos como {}, até onde os dados deixaram de ser decodificados."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: {} salvo como {}, mas os dados não foram decodificados sem erros até o fim."
+
+msgid "Remove their data and continue"
+msgstr "Remover os dados delas e continuar"
+
+msgid "Continue past damaged entries"
+msgstr "Continuar sem as entradas danificadas"
+
+msgid "Pack a folder…"
+msgstr "Compactar uma pasta…"
+
+msgid "Required, files kept"
+msgstr "Necessário (arquivos mantidos)"
+
+msgid "Required, files removed"
+msgstr "Necessário (arquivos removidos)"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "Remover os arquivos à medida que são compactados exige apenas {}."
+
+msgid "Save as"
+msgstr "Salvar como"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "Remover os arquivos da pasta à medida que são compactados"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "Cada arquivo só é removido depois de estar no arquivo, gravado no disco e comparado com o original. Os arquivos não vão para a lixeira: o ZIP passa a ser a única cópia."
+
+msgid "The folder is left exactly as it is."
+msgstr "A pasta fica exatamente como está."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "A compactação desta pasta em {} foi interrompida. Os arquivos já compactados estão no arquivo e não estão mais na pasta."
+
+msgid "Packing complete"
+msgstr "Compactação concluída"
+
+msgid "Packing paused"
+msgstr "Compactação pausada"
+
+msgid "Packing failed"
+msgstr "Falha na compactação"
+
+msgid "Packing stopped"
+msgstr "Compactação interrompida"
+
+msgid "Putting the files back"
+msgstr "Devolvendo os arquivos"
+
+msgid "Packing {}"
+msgstr "Compactando {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "O progresso foi salvo: os arquivos compactados até agora estão no arquivo. A compactação pode ser continuada agora ou depois."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "Nada foi mantido, e a pasta não foi alterada."
+
+msgid "{} was created. The folder was not changed."
+msgstr "{} foi criado. A pasta não foi alterada."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{} foi criado. Os arquivos foram removidos da pasta."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "Os arquivos foram devolvidos a {}. O arquivo foi removido."
+
+msgid "Pack and remove files…"
+msgstr "Compactar e remover arquivos…"
+
+msgid "Pack"
+msgstr "Compactar"
+
+msgid "Put the files back"
+msgstr "Devolver os arquivos"
+
+msgid "Continue packing"
+msgstr "Continuar a compactação"
+
+msgid "This is not a backup"
+msgstr "Isto não é um backup"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "Cada arquivo é removido de {} permanentemente ao ser compactado, sem ir para a lixeira. {} passa a ser a única cópia."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "A compactação pode ser pausada e retomada depois, e os arquivos podem ser devolvidos a partir do arquivo."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "Para continuar, digite o nome da pasta: {}"
+
+msgid "Folder name"
+msgstr "Nome da pasta"
+
+msgid "Remove and pack"
+msgstr "Remover e compactar"
+
+msgid "Select a folder to pack"
+msgstr "Selecionar a pasta a compactar"
+
+msgid "Save the archive as"
+msgstr "Salvar o arquivo como"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{} em {} arquivo"
+msgstr[1] "{} em {} arquivos"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} arquivo ainda está na pasta."
+msgstr[1] "{} arquivos ainda estão na pasta."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} arquivo foi alterado depois de compactado, então a cópia do arquivo foi colocada ao lado dele com um nome numerado."
+msgstr[1] "{} arquivos foram alterados depois de compactados, então as cópias do arquivo foram colocadas ao lado deles com nomes numerados."
+
+msgid "Finish putting the files back"
+msgstr "Concluir a devolução dos arquivos"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "A devolução dos arquivos de {} para esta pasta foi interrompida. Os arquivos já devolvidos estão de novo na pasta."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "A pasta mudou depois que seu plano foi mostrado, então nada foi compactado. Revise o plano novamente antes de compactar."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Essa compactação não existe mais, então nada foi devolvido."
+
+msgid "HatchZip saved you {}."
+msgstr "O HatchZip economizou {} para você."
+
+msgid "Support HatchZip"
+msgstr "Apoie o HatchZip"
+
+msgid "Hide"
+msgstr "Ocultar"
+
+msgid "Ask for support after a large extraction"
+msgstr "Pedir apoio após uma extração grande"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "Uma linha abaixo do resultado depois de uma extração que libera 5 GB ou mais, no máximo uma vez a cada 30 dias. Só abre a página de apoio quando clicada."
+
+msgid "Open from archive…"
+msgstr "Abrir do arquivo compactado…"
+
+msgid "Preparing a temporary copy…"
+msgstr "Preparando uma cópia temporária…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "Não foi possível abrir uma cópia temporária. O arquivo não foi alterado."
