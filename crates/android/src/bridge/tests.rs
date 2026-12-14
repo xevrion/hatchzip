@@ -1685,8 +1685,9 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
         assert_eq!(end.parts_emptied.len(), 1, "{end:?}");
         assert_eq!(end.parts_emptied[0].uri, part_uri("game.zip"));
         bridge.release(opened.handle);
-        run
+        (run, end)
     };
+    let (run, paused) = run;
     // The app deleted the emptied part, then was killed.
     fs::remove_file(folder.join("game.zip")).unwrap();
 
@@ -1697,9 +1698,12 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].tree_uri.as_deref(), Some(TREE));
     assert_eq!(listed[0].part_names, names);
-    assert_eq!(listed[0].bytes_total, total_len);
+    // Paused cleanly: the card shows what the run had out, in output
+    // bytes, and the archive bytes it freed on their own.
+    assert_eq!(listed[0].bytes_total, paused.bytes_total);
+    assert_eq!(listed[0].bytes_done, paused.bytes_done);
     assert!(
-        listed[0].bytes_done > 0 && listed[0].bytes_done <= total_len,
+        listed[0].bytes_freed > 0 && listed[0].bytes_freed <= total_len,
         "{:?}",
         listed[0]
     );
