@@ -232,7 +232,7 @@ fn sniff(head: &[u8]) -> Result<Packing> {
         [0x1F, 0x8B, ..] => Packing::Gzip,
         [b'B', b'Z', b'h', ..] => Packing::Bzip2,
         [0xFD, b'7', b'z', b'X', b'Z', 0x00] => Packing::Xz,
-        [0x28, 0xB5, 0x2F, 0xFD, ..] => Packing::Zstd,
+        [0x28, 0xB5, 0x2F, 0xFD, ..] | [0x50..=0x5F, 0x2A, 0x4D, 0x18, ..] => Packing::Zstd,
         _ => Packing::Tar,
     })
 }
@@ -1213,6 +1213,14 @@ mod tests {
             sniff(&[0x28, 0xB5, 0x2F, 0xFD, 0, 0]).unwrap(),
             Packing::Zstd
         );
+        assert_eq!(
+            sniff(&[0x50, 0x2A, 0x4D, 0x18, 4, 0]).unwrap(),
+            Packing::Zstd
+        );
+        assert_eq!(
+            sniff(&[0x5F, 0x2A, 0x4D, 0x18, 0, 0]).unwrap(),
+            Packing::Zstd
+        );
         assert_eq!(sniff(b"hello.").unwrap(), Packing::Tar);
         for refused in [
             &b"PK\x03\x04\x14\x00"[..],
@@ -1628,5 +1636,18 @@ mod tests {
                 .to_string();
             assert!(err.contains("appears more than once"), "{err}");
         }
+    }
+
+    #[test]
+    fn extracts_a_zstd_stream_starting_with_a_skippable_frame() {
+        let tar = [file("hello.txt"), vec![0; 1024]].concat();
+        let mut framed = vec![0x50, 0x2A, 0x4D, 0x18, 4, 0, 0, 0, b'p', b'z', b's', b't'];
+        framed.extend_from_slice(&zstd::stream::encode_all(io::Cursor::new(&tar), 0).unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let done = extract(io::Cursor::new(framed), &out, 0).unwrap();
+        assert_eq!(done.files, 1);
+        assert_eq!(fs::read(out.join("hello.txt")).unwrap(), b"hello");
     }
 }
