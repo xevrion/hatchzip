@@ -20,6 +20,11 @@ import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.engine.SpacePlan
 import dev.hatchzip.app.engine.UnfinishedRun
 import dev.hatchzip.app.ui.AboutScreen
+import dev.hatchzip.app.ui.Accent
+import dev.hatchzip.app.ui.Appearance
+import dev.hatchzip.app.ui.AppearanceScreen
+import dev.hatchzip.app.ui.ProScreen
+import dev.hatchzip.app.ui.ThemeMode
 import dev.hatchzip.app.ui.CheckScreen
 import dev.hatchzip.app.ui.CheckState
 import dev.hatchzip.app.ui.HatchZipTheme
@@ -90,12 +95,26 @@ internal object Shots {
 
     @Composable
     fun about() = AboutScreen("0.2.0", onLicenseTexts = {}, onBack = {})
+
+    /** The Play build's About, with the Pro row. */
+    @Composable
+    fun aboutPlay() = AboutScreen("0.2.0", onLicenseTexts = {}, onBack = {}, pro = ProState(owned = false, sells = true, price = "₹149.00"))
+
+    @Composable
+    fun pro(state: ProState) = ProScreen(state, onBuy = {}, onRestore = {}, onBack = {})
+
+    val proForSale = ProState(owned = false, sells = true, price = "₹149.00")
+
+    @Composable
+    fun appearance(locked: Boolean, appearance: Appearance = Appearance(ThemeMode.Dark, Accent.Violet)) =
+        AppearanceScreen(appearance, locked = locked, wallpaper = true, onChange = {}, onPro = {}, onBack = {})
 }
 
 /**
  * The screens rendered headless by Paparazzi, from fixed states, with
- * HatchZip's own colours. `gradle recordPaparazziDebug` writes the images to
- * src/test/snapshots; `verifyPaparazziDebug` compares against them.
+ * HatchZip's own colours. `gradle recordPaparazziPlayDebug` writes the images
+ * to src/test/snapshots; `verifyPaparazziPlayDebug` and
+ * `verifyPaparazziFreeDebug` compare both builds against them.
  */
 class ScreenshotTest {
     @get:Rule
@@ -142,6 +161,46 @@ class ScreenshotTest {
 
     @Test
     fun about() = shot { Shots.about() }
+
+    @Test
+    fun aboutPlay() = shot { Shots.aboutPlay() }
+
+    @Test
+    fun proForSale() = shot { Shots.pro(Shots.proForSale) }
+
+    @Test
+    fun proOwned() = shot { Shots.pro(ProState(owned = true, sells = true, price = "₹149.00")) }
+
+    @Test
+    fun proPending() = shot { Shots.pro(Shots.proForSale.copy(pending = true)) }
+
+    @Test
+    fun proUnavailable() = shot { Shots.pro(ProState(owned = false, sells = true, problem = ProProblem.Unavailable)) }
+
+    @Test
+    fun proLargeText() = shot {
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+            Shots.pro(Shots.proForSale)
+        }
+    }
+
+    @Test
+    fun appearanceLocked() = shot { Shots.appearance(locked = true) }
+
+    /** The chosen theme applied: dark with the violet accent, on a light phone. */
+    @Test
+    fun appearanceVioletDark() = paparazzi.snapshot {
+        CompositionLocalProvider(LocalInspectionMode provides true) {
+            HatchZipTheme(dynamic = false, appearance = Appearance(ThemeMode.Dark, Accent.Violet)) { Shots.appearance(locked = false) }
+        }
+    }
+
+    @Test
+    fun proSlate() = paparazzi.snapshot {
+        CompositionLocalProvider(LocalInspectionMode provides true) {
+            HatchZipTheme(dynamic = false, appearance = Appearance(ThemeMode.Light, Accent.Slate)) { Shots.pro(Shots.proForSale) }
+        }
+    }
 
     @Test
     fun checkLargeText() = shot {
@@ -200,4 +259,7 @@ class DarkScreenshotTest {
 
     @Test
     fun progressFinished() = shot { Shots.progress(RunState.Finished, 4_200 * MB, 1_804, 4_200 * MB) }
+
+    @Test
+    fun proForSale() = shot { Shots.pro(Shots.proForSale) }
 }

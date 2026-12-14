@@ -81,6 +81,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.hatchzip.app.ProState
 import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.Progress
@@ -92,7 +93,7 @@ import java.util.Locale
 
 /** A scrolling column of screen content, centred and no wider than [MaxContent]. */
 @Composable
-private fun Body(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+internal fun Body(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
     Box(
         Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopCenter,
@@ -864,7 +865,14 @@ const val REPO_URL = "https://github.com/xevrion/hatchzip"
 const val HATCH_AUTHOR = "Xnick417x"
 
 @Composable
-fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit) {
+fun AboutScreen(
+    version: String,
+    onLicenseTexts: () -> Unit,
+    onBack: () -> Unit,
+    pro: ProState = ProState(owned = true, sells = false),
+    onAppearance: () -> Unit = {},
+    onPro: () -> Unit = {},
+) {
     val uri = LocalUriHandler.current
     val colors = MaterialTheme.colorScheme
     Page(stringResource(R.string.about_title), onBack = onBack) { padding ->
@@ -875,6 +883,13 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
                 Column {
                     Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall, modifier = Heading)
                     Text(stringResource(R.string.about_version, version), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+            }
+            Section {
+                NavRow(R.drawable.ic_palette, stringResource(R.string.appearance_title), stringResource(R.string.appearance_summary), onAppearance)
+                if (pro.sells) {
+                    val line = if (pro.owned) R.string.pro_summary_owned else R.string.pro_summary
+                    NavRow(R.drawable.ic_bolt, stringResource(R.string.pro_title), stringResource(line), onPro)
                 }
             }
             Section {
@@ -897,10 +912,28 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
                 Text(stringResource(R.string.about_rust), style = MaterialTheme.typography.titleSmall, color = colors.primary, modifier = Heading)
                 RUST_CRATES.forEach { NoticeRow(it) }
                 Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall, color = colors.primary, modifier = Heading)
-                JAVA_LIBRARIES.forEach { NoticeRow(it) }
+                (JAVA_LIBRARIES + STORE_LIBRARIES).forEach { NoticeRow(it) }
                 BigButton(stringResource(R.string.about_license_texts), onLicenseTexts, icon = R.drawable.ic_description, emphasis = Emphasis.Outlined)
+                // Play asks for the policy inside the app too. A browser opens
+                // it; the app itself still has no internet permission.
+                val context = LocalContext.current
+                BigButton(
+                    stringResource(R.string.about_privacy),
+                    { openPrivacyPolicy(context) },
+                    icon = R.drawable.ic_lock,
+                    emphasis = Emphasis.Outlined,
+                )
             }
         }
+    }
+}
+
+const val PRIVACY_URL = "https://hatchzip.dev/privacy.html"
+
+/** An ACTION_VIEW on the policy page; a phone with no browser does nothing. */
+private fun openPrivacyPolicy(context: android.content.Context) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(PRIVACY_URL)).addCategory(Intent.CATEGORY_BROWSABLE))
     }
 }
 

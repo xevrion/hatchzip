@@ -138,6 +138,11 @@ To re-check with the real build once M2 has a Gradle project: run
 
 Route 1 keeps the promise as written; it is the one to try first.
 
+Route 1 is what the `play` build does (2026-12-14):
+`android/app/src/play/AndroidManifest.xml` removes both permissions, and
+[data-safety.md](data-safety.md#milestone-2-what-changes) has the merged
+permission list and what the library's logging does without them.
+
 ### Paragraphs to add to the policy for M2
 
 Add after **Network**:
@@ -145,7 +150,8 @@ Add after **Network**:
 > **Purchases.** HatchZip Pro is a one-time purchase through Google Play.
 > Google Play handles the payment and keeps the record of your purchase,
 > under Google's privacy policy. The app asks the Play Store app on your
-> phone whether Pro was bought and stores nothing about the purchase itself.
+> phone whether Pro was bought and keeps only a note on the phone that it was,
+> so Pro works offline.
 > HatchZip never sees your payment details. The GitHub and F-Droid builds
 > contain no billing code.
 

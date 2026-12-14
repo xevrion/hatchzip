@@ -74,6 +74,7 @@
     <string name="about_rust">Rust paketleri</string>
     <string name="about_android_libs">Android ve Kotlin kütüphaneleri</string>
     <string name="about_license_texts">Lisans metinleri</string>
+    <string name="about_privacy">Gizlilik politikası</string>
 
     <string name="split_folder_title">%1$s, bir arşivin parçalarından biri</string>
     <string name="split_folder_text">Tüm parçalarının bulunduğu klasörü seçin. HatchZip hepsini bu klasör üzerinden açar, yerinde çıkarır ve her parçayı boşaldığı anda siler. Klasör erişimi çıkarma bittiğinde geri verilir.</string>
@@ -104,4 +105,37 @@
         <item quantity="one">%d dosya</item>
         <item quantity="other">%d dosya</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">Görünüm</string>
+    <string name="appearance_summary">Açık veya koyu, ve bir vurgu rengi</string>
+    <string name="appearance_theme">Tema</string>
+    <string name="appearance_system">Sistemi izle</string>
+    <string name="appearance_light">Açık</string>
+    <string name="appearance_dark">Koyu</string>
+    <string name="appearance_accent">Vurgu rengi</string>
+    <string name="accent_wallpaper">Duvar kâğıdından</string>
+    <string name="accent_blue">Mavi</string>
+    <string name="accent_violet">Mor</string>
+    <string name="accent_slate">Arduvaz</string>
+    <string name="appearance_locked">Tema seçmek HatchZip Pro\'nun bir parçasıdır. O zamana kadar HatchZip sistemi izler.</string>
+    <string name="appearance_see_pro">HatchZip Pro\'yu gör</string>
+    <string name="pro_summary">Ek özellikler getiren tek seferlik bir satın alma</string>
+    <string name="pro_summary_owned">Satın alındı. HatchZip\'i desteklediğiniz için teşekkürler.</string>
+    <string name="pro_intro">Tek seferlik bir satın alma, abonelik yok. Çıkarma ücretsiz ve sınırsız kalır.</string>
+    <string name="pro_unlocks">Pro\'nun getirdikleri</string>
+    <string name="pro_feature_themes">Temalar: sistemden bağımsız açık veya koyu, ve bir vurgu rengi.</string>
+    <string name="pro_feature_batch">Birden çok arşivi tek seferde çıkarma.</string>
+    <string name="pro_feature_pack">Arşiv oluşturma.</string>
+    <string name="pro_feature_open_with">Diğer uygulamalardan Birlikte aç ile arşiv açma.</string>
+    <string name="pro_feature_share">Diğer uygulamalardan paylaşılan arşivleri alma.</string>
+    <string name="pro_buy">Satın al</string>
+    <string name="pro_buy_price">%1$s karşılığında satın al</string>
+    <string name="pro_restore">Satın almayı geri yükle</string>
+    <string name="pro_owned">HatchZip Pro\'ya sahipsiniz. HatchZip\'i desteklediğiniz için teşekkürler.</string>
+    <string name="pro_pending">Ödemeniz beklemede. Google Play onayladığında Pro açılır.</string>
+    <string name="pro_unavailable">Google Play bu telefonda Pro satamıyor. Play Store uygulamasının yüklü ve oturumun açık olduğundan emin olun.</string>
+    <string name="pro_failed">Google Play yanıt vermedi. Play Store uygulamasının yüklü ve oturumun açık olduğundan emin olup yeniden deneyin.</string>
+    <string name="pro_nothing_to_restore">Play\'de oturum açılmış Google hesabında HatchZip Pro satın alımı bulunamadı.</string>
+    <string name="pro_no_network">Ödemeyi Google Play alır. HatchZip\'in hâlâ internet izni yok.</string>
 </resources>

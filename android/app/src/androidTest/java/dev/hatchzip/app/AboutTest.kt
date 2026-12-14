@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.hatchzip.app.ui.HATCH_AUTHOR
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +36,9 @@ class AboutTest {
         compose.onNodeWithText("zstd").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("androidx.compose.ui").performScrollTo().assertIsDisplayed()
 
+        // Play asks for the privacy policy inside the app.
+        compose.onNodeWithText(text(R.string.about_privacy)).performScrollTo().assertIsDisplayed()
+        assertEquals("https://hatchzip.dev/privacy.html", dev.hatchzip.app.ui.PRIVACY_URL)
         compose.onNodeWithText(text(R.string.about_license_texts)).performScrollTo().performClick()
         // The texts load off the main thread; a spinner shows until then.
         compose.waitUntil(timeoutMillis = 10_000) {

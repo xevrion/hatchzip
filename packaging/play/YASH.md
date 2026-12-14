@@ -12,14 +12,8 @@ created 2026-12-14, no secrets yet).
 
 Not done for you, and not yours either (a session can do each):
 
-- The app has no link to the privacy policy inside it. Google asks for one
-  "on your store listing and within your app" (RELEASE.md, App content).
-  About screen, `ACTION_VIEW` on https://hatchzip.dev/privacy.html.
 - The tag build is off: `# push: {tags: ['v*']}` in
   `.github/workflows/android-release.yml` ([signing.md](signing.md#4-turn-on-the-tag-build)).
-- That workflow fails on `main` today: its list of the bridge's native
-  methods lacks `restoreWith` (added by #626). #655 is the one-line fix (its
-  android release run passed); it must be on `main` before tagging.
 
 ## The rule you are racing (re-read 2026-12-14)
 
@@ -197,3 +191,36 @@ Promote the tested release to **Production**, all countries, staged rollout
 a session: Play link into the README, `site/android.html`, `llms.txt`,
 sitemap, IndexNow, and the app signing fingerprints from **App integrity**
 into the README.
+
+## 10. HatchZip Pro (milestone 2, after the app is live)
+
+The app side is in the `play` build (see [docs/android.md](../../docs/android.md),
+"Two builds"). What Pro unlocks is `Pro.unlocks` in
+`android/app/src/main/java/dev/hatchzip/app/Pro.kt`: themes today.
+
+1. **Monetize**, **Payments profile**: set one up if the console asks; it is
+   needed before the first in-app product.
+2. Upload an AAB with Play Billing (any `play` build from this point) to
+   **Internal testing**. Play offers in-app products only once a build with
+   the `com.android.vending.BILLING` permission is uploaded.
+3. **Monetize**, **Products**, **In-app products** (one-time products),
+   **Create product**:
+   - Product ID: `pro`, exactly (it can't be changed later, and the app asks
+     for that id).
+   - Name: `HatchZip Pro`.
+   - Description: `Themes and the extras to come. One-time purchase, no subscription.`
+   - Price: ₹149 for India, then US$2.99 for the US; check the prices Play
+     fills in for the other countries.
+   - Activate it.
+4. **Setup**, **License testing**: add the testers' Google accounts, license
+   response `RESPOND_NORMALLY`.
+5. On a phone signed in as a tester, install from the internal track and try:
+   buy with "Test card, always approves" (Pro unlocks); Restore purchase on a
+   second phone; a slow test card approved and declined (the Pro screen says
+   pending, then unlocks or not); a refund from **Order management** (Pro
+   goes on the next start).
+6. **App content**: content rating, answer Yes to digital purchases.
+   Data safety stays "No data collected"; why is in
+   [data-safety.md](data-safety.md#milestone-2-what-changes).
+7. Decide whether Open with and Share stay free (they are today); see
+   [listing.md](listing.md).
