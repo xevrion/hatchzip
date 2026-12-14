@@ -1,10 +1,11 @@
 name: android
 
 # Builds the Android app (android/app): its unit tests, the Paparazzi
-# screenshots of its screens, the debug APK (there is no release build until
-# the engine bridge lands, see build.gradle.kts), and a check that the merged manifest asks for no permission outside the
-# allowlist. Then runs the app on emulators: its instrumented tests and
-# hatchzip-android-ctl. docs/android.md is the design.
+# screenshots of its screens, the debug APKs of both builds (`play`, with
+# Play Billing for HatchZip Pro, and `free`, the GitHub and F-Droid build),
+# and a check that each merged manifest asks for no permission outside the
+# allowlist. Then runs the Play build on emulators: its instrumented tests
+# and hatchzip-android-ctl. docs/android.md is the design.
 #
 # A pull request runs it when it changes the app or the bridge. One that
 # changes only the core gets the bridge built and linted by ci.yml's `fmt,
@@ -98,27 +99,31 @@ jobs:
           done
           exit 1
       - name: Unit tests and screenshots
-        # Compares against src/test/snapshots. After a deliberate UI change,
-        # run recordPaparazziDebug and commit the new images.
-        run: gradle --no-daemon --stacktrace verifyPaparazziDebug
+        # Both builds' unit tests (src/testPlay and src/testFree hold each
+        # one's own), compared against src/test/snapshots. After a deliberate
+        # UI change, run recordPaparazziPlayDebug and commit the new images.
+        run: gradle --no-daemon --stacktrace verifyPaparazziPlayDebug verifyPaparazziFreeDebug
       - name: Build the APKs
-        run: gradle --no-daemon --stacktrace assembleDebug assembleDebugAndroidTest
+        run: gradle --no-daemon --stacktrace assemblePlayDebug assembleFreeDebug assemblePlayDebugAndroidTest
       - name: Collect the APKs
         run: |
           mkdir -p build/out
-          cp build/outputs/apk/debug/*-debug.apk build/out/hatchzip-debug.apk
+          cp build/outputs/apk/play/debug/*-play-debug.apk build/out/hatchzip-debug.apk
+          cp build/outputs/apk/free/debug/*-free-debug.apk build/out/hatchzip-free-debug.apk
           (cd build/out && sha256sum ./*.apk >SHA256SUMS)
           # Kept apart from build/out: the test APK is not the app, and the
-          # permission check below is about the app.
+          # permission check below is about the app. The emulators run the
+          # Play build, the one most people get.
           mkdir -p build/test-apks
           cp build/out/hatchzip-debug.apk build/test-apks/
-          cp build/outputs/apk/androidTest/debug/*-debug-androidTest.apk build/test-apks/hatchzip-debug-androidTest.apk
+          cp build/outputs/apk/androidTest/play/debug/*-play-debug-androidTest.apk build/test-apks/hatchzip-debug-androidTest.apk
           (cd build/test-apks && sha256sum ./*.apk >SHA256SUMS)
       - name: Permissions in the merged manifest
         run: |
           ls "$ANDROID_HOME/build-tools"
           aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)
-          bash ci/check-permissions.sh "$aapt2" build/out/*.apk
+          bash ci/check-permissions.sh --play "$aapt2" build/out/hatchzip-debug.apk
+          bash ci/check-permissions.sh "$aapt2" build/out/hatchzip-free-debug.apk
       - name: APK and library sizes
         run: |
           {

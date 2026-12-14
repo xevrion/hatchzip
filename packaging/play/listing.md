@@ -79,11 +79,15 @@ Before each later upload, check the same lines against that build.
 
 ## Milestone 2: what changes when Pro is added
 
-Pro (a one-time purchase, about ₹149 / $2.99, decided 2026-12-11) unlocks
-batch extraction, Open with and the share sheet, and themes. Open with and
-Share are in the free build since #405, and this listing says so; moving
-them behind Pro later would take a feature away from people who have it, so
-decide that before M2. When it ships:
+Pro (a one-time purchase, about ₹149 / $2.99, decided 2026-12-11) was
+planned to unlock batch extraction, Open with and the share sheet, and
+themes. What it unlocks in the app is the list in
+`android/app/src/main/java/dev/hatchzip/app/Pro.kt` (`Pro.unlocks`): on
+2026-12-14 that is themes only, and batch extraction is not built yet. Open
+with and Share are in the free build since #405, and this listing says so;
+moving them behind Pro later would take a feature away from people who have
+it, so decide that before M2. The listing text below must match `Pro.unlocks`
+when it ships:
 
 - Remove the matching lines from "What this version does not do yet", and add:
 
@@ -93,9 +97,8 @@ decide that before M2. When it ships:
 
 - Once they exist, say in the last paragraph that the GitHub and F-Droid
   builds are free.
-  Decide before M2 whether those builds include the Pro extras unlocked (as
-  the Microsoft Store listing does: "nothing is held back from the free
-  build") or leave them out. The sentence must match what they really do.
+  Decided 2026-12-11: those builds have everything Pro unlocks, with no
+  billing code (the `free` Gradle flavor). The sentence must match.
 - The internet line changes if the billing library's `INTERNET` permission
   stays in the manifest. See [privacy-policy.md](privacy-policy.md#milestone-2-play-billing):
   the line must stay true word for word, or be rewritten.

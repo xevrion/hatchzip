@@ -104,4 +104,37 @@
         <item quantity="one">%d फ़ाइल</item>
         <item quantity="other">%d फ़ाइलें</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">रूप-रंग</string>
+    <string name="appearance_summary">हल्का या गहरा, और एक मुख्य रंग</string>
+    <string name="appearance_theme">थीम</string>
+    <string name="appearance_system">सिस्टम के अनुसार</string>
+    <string name="appearance_light">हल्का</string>
+    <string name="appearance_dark">गहरा</string>
+    <string name="appearance_accent">मुख्य रंग</string>
+    <string name="accent_wallpaper">आपके वॉलपेपर से</string>
+    <string name="accent_blue">नीला</string>
+    <string name="accent_violet">बैंगनी</string>
+    <string name="accent_slate">स्लेटी</string>
+    <string name="appearance_locked">थीम चुनना HatchZip Pro का हिस्सा है। तब तक HatchZip सिस्टम के अनुसार चलता है।</string>
+    <string name="appearance_see_pro">HatchZip Pro देखें</string>
+    <string name="pro_summary">एक बार की खरीद, जो अतिरिक्त सुविधाएँ जोड़ती है</string>
+    <string name="pro_summary_owned">खरीदा गया। HatchZip का साथ देने के लिए धन्यवाद।</string>
+    <string name="pro_intro">एक बार की खरीद, कोई सदस्यता नहीं। निकालना मुफ़्त रहता है, बिना किसी सीमा के।</string>
+    <string name="pro_unlocks">Pro क्या जोड़ता है</string>
+    <string name="pro_feature_themes">थीम: सिस्टम कुछ भी हो, हल्का या गहरा, और एक मुख्य रंग।</string>
+    <string name="pro_feature_batch">एक साथ कई आर्काइव निकालना।</string>
+    <string name="pro_feature_pack">आर्काइव बनाना।</string>
+    <string name="pro_feature_open_with">दूसरे ऐप्स से \"इसके साथ खोलें\" द्वारा आर्काइव खोलना।</string>
+    <string name="pro_feature_share">दूसरे ऐप्स से शेयर किए गए आर्काइव लेना।</string>
+    <string name="pro_buy">खरीदें</string>
+    <string name="pro_buy_price">%1$s में खरीदें</string>
+    <string name="pro_restore">खरीद पुनर्स्थापित करें</string>
+    <string name="pro_owned">आपके पास HatchZip Pro है। HatchZip का साथ देने के लिए धन्यवाद।</string>
+    <string name="pro_pending">आपका भुगतान लंबित है। Google Play की पुष्टि के बाद Pro खुल जाएगा।</string>
+    <string name="pro_unavailable">Google Play इस फ़ोन पर Pro नहीं बेच सकता। देखें कि Play Store ऐप इंस्टॉल है और उसमें साइन इन किया गया है।</string>
+    <string name="pro_failed">Google Play ने जवाब नहीं दिया। देखें कि Play Store ऐप इंस्टॉल है और उसमें साइन इन किया गया है, फिर दोबारा कोशिश करें।</string>
+    <string name="pro_nothing_to_restore">Play में साइन इन किए गए Google खाते पर HatchZip Pro की कोई खरीद नहीं मिली।</string>
+    <string name="pro_no_network">भुगतान Google Play लेता है। HatchZip के पास अब भी इंटरनेट की अनुमति नहीं है।</string>
 </resources>

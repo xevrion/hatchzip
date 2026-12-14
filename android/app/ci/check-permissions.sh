@@ -9,10 +9,21 @@
 # signature-level permission androidx.core declares for the app's own
 # receivers, which no other app can hold.
 #
-# Usage: check-permissions.sh <aapt2> <apk>...
+# --play is for the Play build: it must also ask for
+# com.android.vending.BILLING (Play Billing, for HatchZip Pro), which the
+# free build must not. Play Billing's datatransport dependency declares
+# INTERNET and ACCESS_NETWORK_STATE; src/play/AndroidManifest.xml removes
+# them, and this check is what proves it.
+#
+# Usage: check-permissions.sh [--play] <aapt2> <apk>...
 set -euo pipefail
 
-aapt2=${1:?usage: check-permissions.sh <aapt2> <apk>...}
+play=false
+if [ "${1:-}" = --play ]; then
+    play=true
+    shift
+fi
+aapt2=${1:?usage: check-permissions.sh [--play] <aapt2> <apk>...}
 shift
 [ $# -gt 0 ] || { echo "No APK given" >&2; exit 2; }
 
@@ -24,9 +35,14 @@ android.permission.WAKE_LOCK
 android.permission.RECEIVE_BOOT_COMPLETED
 dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 "
+billing=com.android.vending.BILLING
+if $play; then
+    allowed="$allowed$billing
+"
+fi
 # Named apart so the message says what the design rules out, whatever the
 # allowlist above becomes.
-never="android.permission.INTERNET android.permission.MANAGE_EXTERNAL_STORAGE"
+never="android.permission.INTERNET android.permission.ACCESS_NETWORK_STATE android.permission.MANAGE_EXTERNAL_STORAGE"
 
 status=0
 for apk in "$@"; do
@@ -38,6 +54,11 @@ for apk in "$@"; do
     # output changed and the parse above sees nothing, which must not pass.
     if ! grep -qxF android.permission.FOREGROUND_SERVICE <<<"$requested"; then
         echo "FAIL: found no FOREGROUND_SERVICE in $apk; the aapt2 output was not understood." >&2
+        status=1
+    fi
+    # A free APK checked as Play, or the other way round, fails here.
+    if $play && ! grep -qxF "$billing" <<<"$requested"; then
+        echo "FAIL: $apk was checked as the Play build but has no $billing; is it the free build?" >&2
         status=1
     fi
     while IFS= read -r permission; do

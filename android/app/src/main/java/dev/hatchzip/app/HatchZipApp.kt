@@ -3,6 +3,7 @@ package dev.hatchzip.app
 import android.app.Application
 import android.media.MediaScannerConnection
 import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.ui.AppearanceStore
 import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,11 @@ class HatchZipApp : Application() {
     val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) }
 
     val outputs: OutputFolder by lazy { OutputFolder(outputParent()) { File(it).exists() } }
+
+    /** HatchZip Pro: Play Billing in the play build, always owned in the free one (createProStore per flavor). */
+    val pro: ProStore by lazy { createProStore(this) }
+
+    val appearance: AppearanceStore by lazy { AppearanceStore(this) }
 
     /** Lives as long as the process, like the run it watches. */
     private val processScope: CoroutineScope = MainScope()

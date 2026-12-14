@@ -420,4 +420,14 @@ What the CI build task (A5) needs:
   India and $2.99 in the US, and check the per-country prices Play derives.
 - [ ] Redo Data safety and the content rating ([data-safety.md](data-safety.md#milestone-2-what-changes)),
   and the privacy policy ([privacy-policy.md](privacy-policy.md#milestone-2-play-billing)).
-- [ ] Test the purchase with license testers before release.
+- [ ] Test the purchase with license testers before release: buy, cancel,
+  a slow test card (pending, then approved and declined), Restore purchase on
+  a second phone, and a refund from Play Console (Pro goes on the next start).
+- [x] The app side (2026-12-14): `play` and `free` builds, Play Billing in
+  `play` only, the Pro screen and themes as the first thing Pro unlocks
+  (`android/app/src/main/java/dev/hatchzip/app/Pro.kt` lists what it unlocks).
+- [x] `INTERNET` and `ACCESS_NETWORK_STATE` removed from the Play build and
+  checked in CI ([data-safety.md](data-safety.md#milestone-2-what-changes)).
+- [ ] **Yash**: Open with and the share sheet are free today. Putting them
+  behind Pro is one line in `Pro.unlocks`; decide before release.
+- [ ] Batch extraction is not built yet; it joins `Pro.unlocks` when it is.

@@ -311,6 +311,27 @@ A new workflow, `android.yml`, on pull requests touching `android/app`, `crates/
 
 Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZIP_ANDROID_RULES` forcing Android's name rules in debug builds.
 
+### Two builds: `play` and `free`
+
+`android/app/build.gradle.kts` has two product flavors of the same app:
+
+- `play`, the build on Google Play. It sells HatchZip Pro, a one-time
+  purchase (product id `pro`), through the Play Billing Library, which only
+  this flavor depends on (`src/play`). The library's `datatransport`
+  dependency declares `INTERNET` and `ACCESS_NETWORK_STATE`;
+  `src/play/AndroidManifest.xml` removes both, so this build has no network
+  permission either. It asks for `com.android.vending.BILLING`, which
+  `ci/check-permissions.sh --play` allows for it alone.
+- `free`, the GitHub and F-Droid build. No billing library, and everything
+  Pro unlocks is on from the start (`src/free`).
+
+What Pro unlocks is one list, `Pro.unlocks` in
+`src/main/java/dev/hatchzip/app/Pro.kt`; every gate calls `Pro.allows`.
+Ownership is cached on the phone and checked with Play on each start
+(`ProBilling` in `src/play`), so Pro works offline and a refund takes it away
+on the next start. `crates/core` knows nothing of either. The AAB is built
+from `play`; the GitHub release APK from `free`.
+
 ### Signing and distribution
 
 - Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.

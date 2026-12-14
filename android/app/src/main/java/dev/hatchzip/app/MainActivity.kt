@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -50,7 +51,11 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.compose.LocalActivity
 import dev.hatchzip.app.ui.AboutScreen
+import dev.hatchzip.app.ui.AppearanceScreen
+import dev.hatchzip.app.ui.ProScreen
+import dev.hatchzip.app.ui.wallpaperColors
 import dev.hatchzip.app.ui.CheckScreen
 import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HatchZipTheme
@@ -78,7 +83,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as HatchZipApp
         setContent {
-            HatchZipTheme {
+            val pro by app.pro.state.collectAsStateWithLifecycle()
+            val appearance by app.appearance.state.collectAsStateWithLifecycle()
+            HatchZipTheme(appearance = appearance.shown(pro.owned)) {
                 App(app, packageManager.getPackageInfo(packageName, 0).versionName ?: "", shared.value) { shared.value = null }
             }
         }
@@ -129,6 +136,10 @@ private sealed interface Screen {
     data object About : Screen
 
     data object LicenseTexts : Screen
+
+    data object Appearance : Screen
+
+    data object Pro : Screen
 
     data class Check(val picked: PickedArchive) : Screen
 
@@ -332,7 +343,41 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onMessageShown = homeVm::messageShown,
             )
         }
-        Screen.About -> AboutScreen(version, onLicenseTexts = { nav.push(Screen.LicenseTexts) }, onBack = nav::pop)
+        Screen.About -> {
+            val pro by app.pro.state.collectAsStateWithLifecycle()
+            AboutScreen(
+                version,
+                onLicenseTexts = { nav.push(Screen.LicenseTexts) },
+                onBack = nav::pop,
+                pro = pro,
+                onAppearance = { nav.push(Screen.Appearance) },
+                onPro = { nav.push(Screen.Pro) },
+            )
+        }
+        Screen.Appearance -> {
+            val pro by app.pro.state.collectAsStateWithLifecycle()
+            val appearance by app.appearance.state.collectAsStateWithLifecycle()
+            AppearanceScreen(
+                appearance = appearance,
+                locked = !Pro.allows(ProFeature.Themes, pro.owned),
+                wallpaper = wallpaperColors(),
+                onChange = app.appearance::set,
+                onPro = { nav.push(Screen.Pro) },
+                onBack = nav::pop,
+            )
+        }
+        Screen.Pro -> {
+            val pro by app.pro.state.collectAsStateWithLifecycle()
+            val activity = LocalActivity.current
+            // An error stays on the screen while it is open, not after.
+            DisposableEffect(Unit) { onDispose(app.pro::problemShown) }
+            ProScreen(
+                state = pro,
+                onBuy = { activity?.let(app.pro::buy) },
+                onRestore = app.pro::restore,
+                onBack = nav::pop,
+            )
+        }
         Screen.LicenseTexts -> LicenseTextsScreen(onBack = nav::pop)
         is Screen.Check -> {
             val vm: CheckViewModel = viewModel(entry) {

@@ -110,4 +110,37 @@
         <item quantity="many">%d файлов</item>
         <item quantity="other">%d файла</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">Оформление</string>
+    <string name="appearance_summary">Светлая или тёмная тема и акцентный цвет</string>
+    <string name="appearance_theme">Тема</string>
+    <string name="appearance_system">Как в системе</string>
+    <string name="appearance_light">Светлая</string>
+    <string name="appearance_dark">Тёмная</string>
+    <string name="appearance_accent">Акцентный цвет</string>
+    <string name="accent_wallpaper">Из обоев</string>
+    <string name="accent_blue">Синий</string>
+    <string name="accent_violet">Фиолетовый</string>
+    <string name="accent_slate">Графитовый</string>
+    <string name="appearance_locked">Выбор темы входит в HatchZip Pro. До покупки HatchZip следует системной теме.</string>
+    <string name="appearance_see_pro">Подробнее о HatchZip Pro</string>
+    <string name="pro_summary">Разовая покупка с дополнительными возможностями</string>
+    <string name="pro_summary_owned">Куплено. Спасибо за поддержку HatchZip.</string>
+    <string name="pro_intro">Разовая покупка, без подписки. Распаковка остаётся бесплатной и без ограничений.</string>
+    <string name="pro_unlocks">Что добавляет Pro</string>
+    <string name="pro_feature_themes">Темы: светлая или тёмная независимо от системы и акцентный цвет.</string>
+    <string name="pro_feature_batch">Распаковка нескольких архивов за один раз.</string>
+    <string name="pro_feature_pack">Создание архивов.</string>
+    <string name="pro_feature_open_with">Открытие архивов из других приложений через «Открыть с помощью».</string>
+    <string name="pro_feature_share">Приём архивов, которыми поделились из других приложений.</string>
+    <string name="pro_buy">Купить</string>
+    <string name="pro_buy_price">Купить за %1$s</string>
+    <string name="pro_restore">Восстановить покупку</string>
+    <string name="pro_owned">У вас есть HatchZip Pro. Спасибо за поддержку HatchZip.</string>
+    <string name="pro_pending">Платёж ожидает подтверждения. Pro откроется, когда Google Play его подтвердит.</string>
+    <string name="pro_unavailable">Google Play не может продать Pro на этом телефоне. Проверьте, что Play Маркет установлен и вы вошли в аккаунт.</string>
+    <string name="pro_failed">Google Play не ответил. Проверьте, что Play Маркет установлен и вы вошли в аккаунт, и повторите попытку.</string>
+    <string name="pro_nothing_to_restore">В аккаунте Google, с которым выполнен вход в Play, покупка HatchZip Pro не найдена.</string>
+    <string name="pro_no_network">Оплату принимает Google Play. У HatchZip по-прежнему нет разрешения на доступ к интернету.</string>
 </resources>
