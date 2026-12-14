@@ -50,7 +50,7 @@ HatchZip opens archives downloaded from anywhere and writes their contents to di
 | Archive parsing and decompression | The `zip`, `sevenz-rust2` and `tar` crates, zlib-rs and UnRAR process untrusted input. |
 | Output paths | Entry names decide where files are written. |
 | Symlinks and permissions | Entries can carry symlinks and Unix mode bits. |
-| Journal and saved tail | Plain files next to the archive, so they can arrive with a download. A resume uses them only for an extraction started on this computer, which records its output folder in the user's profile, or when the output folder is named again. It acts only on the archive's own volumes and the output folder. |
+| Journal and saved tail | Plain files next to the archive, so they can arrive with a download. A resume uses them only when the user's profile records that archive and output folder; an output folder named again must also match the journal's. It acts only on the archive's own volumes and the output folder. |
 | Files HatchZip creates | Each extracted file is first written as `<name>.hatchzip-part`, and the journal and saved tail through `<name>.tmp`. These are created only where nothing exists, never through a link. |
 | Network | None. No telemetry, accounts or update checks. |
 
