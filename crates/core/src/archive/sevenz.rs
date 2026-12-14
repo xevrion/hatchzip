@@ -798,7 +798,7 @@ fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped
         let id = c.encoder_method_id();
         id == Method::ID_LZMA2 || filter(id)
     };
-    let (index, filter) = match coders.as_slice() {
+    let (at, filter) = match coders.as_slice() {
         [coder] if coder.encoder_method_id() == Method::ID_LZMA2 => (0, None),
         _ if has(Method::ID_LZMA) => return Err(Unmapped::Lzma),
         _ if has(Method::ID_LZMA2) && coders.iter().all(lzma2_or_filter) => {
@@ -819,7 +819,7 @@ fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped
         }
         _ => return Err(Unmapped::OtherMethod),
     };
-    let coder = &coders[index];
+    let coder = &coders[at];
     // A dictionary size the format does not define: no decoder takes it.
     coder
         .properties()
@@ -840,8 +840,8 @@ fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped
     Ok(Lzma2Stream {
         start,
         len,
-        output: folder.get_unpack_size_at_index(index),
-        coder: index,
+        output: folder.get_unpack_size_at_index(at),
+        coder: at,
         filter,
     })
 }
