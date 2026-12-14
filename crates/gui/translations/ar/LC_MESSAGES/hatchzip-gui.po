@@ -825,6 +825,9 @@ msgstr[5] "يوجد {} عنصر تالف في الأرشيف ولم يُستخر
 msgid "This list is saved in {}."
 msgstr "هذه القائمة محفوظة في {}."
 
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "البيانات التالفة موجودة في الجزء {}، الذي لم يُحذف."
+
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "يوجد عنصر تالف في الأرشيف: تعذّر فك ترميز بياناته. يستطيع HatchZip تجاوز العناصر التالفة. يُحفظ ما أمكن فك ترميزه من كل منها في ملف يُضاف إلى اسمه .damaged، وتُستخرج العناصر الأخرى كالمعتاد. يُحتفظ بالأرشيف، لذا لا يضيع شيء."
 
