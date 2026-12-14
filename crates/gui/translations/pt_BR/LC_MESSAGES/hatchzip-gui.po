@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: pt_BR\n"
-"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
 msgid "Name"
 msgstr "Nome"
@@ -359,7 +359,7 @@ msgstr "Todas as entradas foram extraídas. O arquivo foi removido."
 
 msgid "Test passed: 1 entry verified."
 msgid_plural "Test passed: {} entries verified."
-msgstr[0] "Teste aprovado: 1 entrada verificada."
+msgstr[0] "Teste aprovado: {} entrada verificada."
 msgstr[1] "Teste aprovado: {} entradas verificadas."
 
 msgid "'{}' already exists in {}."
@@ -611,8 +611,10 @@ msgstr "Selecionar a pasta de destino padrão"
 msgid "Archive {} of {}"
 msgstr "Arquivo {0} de {1}"
 
-msgid "All {} archives completed."
-msgstr "Todos os {} arquivos foram concluídos."
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "1 arquivo concluído."
+msgstr[1] "Todos os {} arquivos foram concluídos."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
@@ -893,3 +895,42 @@ msgstr "Preparando uma cópia temporária…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Não foi possível abrir uma cópia temporária. O arquivo não foi alterado."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "1 arquivo substituído permanece em {1}, porque o arquivo no seu caminho foi deixado como estava."
+msgstr[1] "{} arquivos substituídos permanecem em {}, porque os arquivos nos seus caminhos foram deixados como estavam."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "1 arquivo substituído permanece em {1}, porque o arquivo no seu caminho foi deixado como estava ou não está mais no arquivo."
+msgstr[1] "{} arquivos substituídos permanecem em {}, porque os arquivos nos seus caminhos foram deixados como estavam ou não estão mais no arquivo."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "1 arquivo que mudou depois da execução foi deixado como estava: {1}."
+msgstr[1] "{} arquivos que mudaram depois da execução foram deixados como estavam: {}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "1 arquivo não pôde ser conferido com o arquivo compactado, então foi deixado como estava: {1}."
+msgstr[1] "{} arquivos não puderam ser conferidos com o arquivo compactado, então foram deixados como estavam: {}."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Este arquivo é um único arquivo de {0} dividido em {1} volume. Os volumes só podem ser removidos quando esse arquivo inteiro tiver saído, então ele precisa de espaço para tudo. Libere mais {2} ou extraia em outro drive."
+msgstr[1] "Este arquivo é um único arquivo de {0} dividido em {1} volumes. Os volumes só podem ser removidos quando esse arquivo inteiro tiver saído, então ele precisa de espaço para tudo. Libere mais {2} ou extraia em outro drive."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Um arquivo de {0} neste arquivo está dividido em {1} volume. Os volumes só podem ser removidos quando esse arquivo inteiro tiver saído, então ele precisa de espaço para tudo. Libere mais {2} ou extraia em outro drive."
+msgstr[1] "Um arquivo de {0} neste arquivo está dividido em {1} volumes. Os volumes só podem ser removidos quando esse arquivo inteiro tiver saído, então ele precisa de espaço para tudo. Libere mais {2} ou extraia em outro drive."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Este arquivo é um único arquivo de {0}. O espaço dele no arquivo só é liberado quando tudo tiver saído, então ele precisa de espaço para tudo. Libere mais {1} ou extraia em outro drive."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Um arquivo deste arquivo ocupa {0}. O espaço dele no arquivo só é liberado quando tudo tiver saído, então ele precisa de espaço para tudo. Libere mais {1} ou extraia em outro drive."
+
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "O progresso da extração foi descartado. O arquivo não foi modificado, porque ainda não se tinha extraído nada dele."
