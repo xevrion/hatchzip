@@ -150,6 +150,8 @@ sealed interface ErrorDetail {
     /** Damaged, or not an archive at all. */
     data object Damaged : ErrorDetail
     data object RefusedName : ErrorDetail
+    /** Two names differ only in case and this phone can't keep both. */
+    data object CaseClash : ErrorDetail
     data object Unsupported : ErrorDetail
     /** Restore refused: every entry is already out, and Continue finishes the run. */
     data object AllExtracted : ErrorDetail

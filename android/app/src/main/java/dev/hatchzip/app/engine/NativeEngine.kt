@@ -212,6 +212,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
         "damaged" -> ErrorDetail.Damaged
         "refusedName" -> ErrorDetail.RefusedName
+        "caseClash" -> ErrorDetail.CaseClash
         "unsupported" -> ErrorDetail.Unsupported
         "allExtracted" -> ErrorDetail.AllExtracted
         else -> null
