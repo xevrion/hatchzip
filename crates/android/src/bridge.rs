@@ -663,7 +663,7 @@ impl Slot {
             done: AtomicU64::new(journal.total_size),
             total: AtomicU64::new(journal.total_size),
             archive_len: AtomicU64::new(0),
-            original_len: journal.parts.first().map_or(0, |p| p.1),
+            original_len: journal_original_len(journal),
             keep: journal.keep,
             written: Vec::new(),
             files_total: 0,
@@ -1152,7 +1152,7 @@ impl Bridge {
                     });
                 }
                 let (journal, _) = Journal::load(&paths).ok()?;
-                let total = journal.parts.first().map_or(0, |p| p.1);
+                let total = journal_original_len(&journal);
                 Some(Unfinished {
                     run: key,
                     display_name: record.name,
@@ -1583,6 +1583,13 @@ fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::
             *lock(&slot.end) = end;
         })?;
     Ok(())
+}
+
+fn journal_original_len(journal: &Journal) -> u64 {
+    journal
+        .parts
+        .iter()
+        .fold(0u64, |acc, p| acc.saturating_add(p.1))
 }
 
 #[cfg(test)]
