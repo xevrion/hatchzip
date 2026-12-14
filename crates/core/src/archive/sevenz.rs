@@ -983,12 +983,16 @@ impl Format for SevenZ {
 
     /// A block of AES with only Copy and filters under it (`7z -mx0 -p`)
     /// decodes with any password; only the CRC at a file's end tells.
+    /// Brotli counts as one of those: it has no check of its own, and some
+    /// random input decodes for megabytes before it fails, so a sample of a
+    /// wrongly decrypted Brotli stream proves too little.
     fn sample_proves(&self, unit: &Unit) -> bool {
         use sevenz_rust2::EncoderMethod as Method;
         let only_decrypted = |id: &[u8]| {
             id == AES
                 || [
                     Method::ID_COPY,
+                    Method::ID_BROTLI,
                     Method::ID_DELTA,
                     Method::ID_BCJ_X86,
                     Method::ID_BCJ_PPC,

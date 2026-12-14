@@ -1692,7 +1692,10 @@ impl Job {
             // the archive is partly gone.
             PasswordCheck::WholeUnit => (u64::MAX, false),
         };
-        self.format.settle_password(unit, enough);
+        // As far as the check itself decodes: a ZIP password that passes in
+        // two encodings is settled by decoding, and on the paths that read
+        // to a file's end that is the whole file.
+        self.format.settle_password(unit, left);
         let mut worker = self.format.worker(1)?;
         let mut sink = ProbeSink {
             left,
@@ -1724,10 +1727,12 @@ impl Job {
             return None;
         }
         let unit = self.smallest_encrypted()?;
+        // What the check decodes: with --only, the entries picked.
+        let probed = self.decodable(unit);
         match self.format.password_check() {
-            PasswordCheck::WholeUnit => Some((unit.items.first()?.path.as_path(), unit.size())),
+            PasswordCheck::WholeUnit => Some((probed.items.first()?.path.as_path(), probed.size())),
             PasswordCheck::Sample if !self.format.sample_proves(unit) => {
-                let file = unit.items.iter().find(|i| i.size > 0)?;
+                let file = probed.items.iter().find(|i| i.size > 0)?;
                 Some((file.path.as_path(), file.size))
             }
             _ => None,
