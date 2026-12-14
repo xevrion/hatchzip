@@ -71,10 +71,10 @@ index ca586a38..115432eb 100644
 +    }
 +}
 diff --git a/src/lz/lz_decoder.rs b/src/lz/lz_decoder.rs
-index 2daf2dc1..72b7e5f3 100644
+index 2daf2dc1..0c68bffa 100644
 --- a/src/lz/lz_decoder.rs
 +++ b/src/lz/lz_decoder.rs
-@@ -354,3 +354,47 @@ mod tests {
+@@ -354,3 +354,52 @@ mod tests {
          assert!(lz.ensure_capacity().is_err());
      }
  }
@@ -87,10 +87,15 @@ index 2daf2dc1..72b7e5f3 100644
 +
 +    /// The ring as it stands, `buf[..full]` with `pos`: the position is kept
 +    /// rather than the bytes laid out afresh, since the literal and position
-+    /// contexts read its low bits.
++    /// contexts read its low bits. A ring standing at its very end, which
++    /// only a preset dictionary of the full size leaves before the first
++    /// read, is saved at 0: the next `flush` would wrap it there, `buf_size`
++    /// is a multiple of 16 so the low bits agree, and `get_byte` reads the
++    /// same bytes from either.
 +    pub(crate) fn save(&self, out: &mut crate::lzma2_reader::snapshot::Out<'_>) {
 +        out.u64(self.buf_size as u64);
-+        out.u64(self.pos as u64);
++        let pos = if self.pos == self.buf_size { 0 } else { self.pos };
++        out.u64(pos as u64);
 +        out.u64(self.full as u64);
 +        out.bytes(&self.buf[..self.full]);
 +    }
@@ -101,8 +106,8 @@ index 2daf2dc1..72b7e5f3 100644
 +        let size = usize::try_from(src.u64()?).ok()?;
 +        let pos = usize::try_from(src.u64()?).ok()?;
 +        let full = usize::try_from(src.u64()?).ok()?;
-+        // A drained ring never stands at its end: `flush` wraps `pos` to 0
-+        // there. Until the ring has wrapped once, `pos` is where it is full to.
++        // A ring is never saved at its end (see `save`). Until it has
++        // wrapped once, `pos` is where it is full to.
 +        if size != self.buf_size || full > size || pos >= size || (full < size && pos != full) {
 +            return None;
 +        }
@@ -123,7 +128,7 @@ index 2daf2dc1..72b7e5f3 100644
 +    }
 +}
 diff --git a/src/lzma2_reader.rs b/src/lzma2_reader.rs
-index e5082d51..0137dac7 100644
+index e5082d51..769eecc8 100644
 --- a/src/lzma2_reader.rs
 +++ b/src/lzma2_reader.rs
 @@ -15,6 +15,8 @@ use crate::{
@@ -135,18 +140,53 @@ index e5082d51..0137dac7 100644
  pub const COMPRESSED_SIZE_MAX: u32 = 1 << 16;
  
  /// How much one drain out of the dictionary moves at most.
+@@ -46,6 +48,9 @@ pub struct Lzma2Reader<R> {
+     need_dict_reset: bool,
+     need_props: bool,
+     end_reached: bool,
++    /// HatchZip: a read failed, so the state may be half way through a
++    /// chunk header and no snapshot can be taken any more.
++    failed: bool,
+ }
+ 
+ /// Calculates the memory usage in KiB required for LZMA2 decompression.
+@@ -144,6 +149,7 @@ impl<R: Read> Lzma2Reader<R> {
+             need_dict_reset: !has_preset,
+             need_props: true,
+             end_reached: false,
++            failed: false,
+         }
+     }
+ 
+@@ -220,6 +226,14 @@ impl<R: Read> Lzma2Reader<R> {
+ 
+ impl<R: Read> Read for Lzma2Reader<R> {
+     fn read(&mut self, buf: &mut [u8]) -> crate::Result<usize> {
++        let read = self.read_chunks(buf);
++        self.failed |= read.is_err();
++        read
++    }
++}
++
++impl<R: Read> Lzma2Reader<R> {
++    fn read_chunks(&mut self, buf: &mut [u8]) -> crate::Result<usize> {
+         if buf.is_empty() {
+             return Ok(0);
+         }
 diff --git a/src/lzma2_reader/snapshot.rs b/src/lzma2_reader/snapshot.rs
 new file mode 100644
-index 00000000..2a5b0d20
+index 00000000..618d44e2
 --- /dev/null
 +++ b/src/lzma2_reader/snapshot.rs
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,236 @@
 +//! Saving an LZMA2 decoder between two chunks and restoring it later.
 +//!
 +//! Every LZMA chunk of an LZMA2 stream starts its range coder afresh, so
 +//! between two chunks the decoder's whole state is the dictionary, the LZMA
 +//! state (probabilities, state machine, repeat distances) and whether the
-+//! next chunk must reset the dictionary or set new properties. A reader
++//! next chunk must reset the dictionary or set new properties, plus the one
++//! byte of the chunk buffer a damaged chunk can still read (see
++//! `RangeDecoder::tail_byte`). A reader
 +//! restored from a snapshot decodes the rest of the stream exactly as the
 +//! reader the snapshot was taken from would have.
 +//!
@@ -300,15 +340,17 @@ index 00000000..2a5b0d20
 +    /// Whether the reader stands between two chunks with every decoded byte
 +    /// handed out, the only place [`Self::snapshot`] can be taken. Reading
 +    /// at most [`Self::chunk_remaining`] bytes at a time stops at each such
-+    /// place.
++    /// place. Never after a read failed: a chunk header read half way leaves
++    /// the reader at no boundary at all.
 +    pub fn at_chunk_boundary(&self) -> bool {
-+        self.uncompressed_size == 0 && !self.end_reached && self.lz.drained()
++        self.uncompressed_size == 0 && !self.end_reached && !self.failed && self.lz.drained()
 +    }
 +
 +    /// The decoder's state at a chunk boundary, from which [`Self::restore`]
 +    /// goes on with the chunk header the inner reader would read next.
 +    /// `None` anywhere else. Its size is the bytes the dictionary holds
-+    /// (at most the dictionary size) plus 8 to 30 KiB, depending on `lc + lp`.
++    /// (at most the dictionary size) plus about 5 to 28 KiB, depending on
++    /// `lc + lp`.
 +    pub fn snapshot(&self) -> Option<Vec<u8>> {
 +        if !self.at_chunk_boundary() {
 +            return None;
@@ -319,6 +361,7 @@ index 00000000..2a5b0d20
 +        out.u8(VERSION);
 +        out.u8(u8::from(self.need_dict_reset));
 +        out.u8(u8::from(self.need_props));
++        out.u8(self.rc.tail_byte());
 +        match &self.lzma {
 +            None => out.u8(0xFF),
 +            Some(lzma) => {
@@ -354,6 +397,7 @@ index 00000000..2a5b0d20
 +            1 => true,
 +            _ => return None,
 +        };
++        reader.rc.set_tail_byte(src.u8()?);
 +        let props = src.u8()?;
 +        if props != 0xFF {
 +            let mut lzma = decode_lzma2_props(props).ok()?;
@@ -369,6 +413,31 @@ index 00000000..2a5b0d20
 +            return None;
 +        }
 +        Some(reader)
++    }
++}
+diff --git a/src/range_dec.rs b/src/range_dec.rs
+index 2623eaf6..20a57324 100644
+--- a/src/range_dec.rs
++++ b/src/range_dec.rs
+@@ -713,3 +713,20 @@ impl RangeReader for RangeDecoderBuffer {
+         self.buf.as_slice()
+     }
+ }
++
++impl RangeDecoder<RangeDecoderBuffer> {
++    /// HatchZip: the last byte of the chunk buffer. A chunk's payload is
++    /// read into the buffer's end, and a read past the payload's end is
++    /// clamped to this byte, so after a chunk with an empty payload it is
++    /// still the previous chunk's. A snapshot carries it, so a restored
++    /// reader decodes even such a chunk exactly as the original would.
++    pub(crate) fn tail_byte(&self) -> u8 {
++        self.inner.buf.last().copied().unwrap_or(0)
++    }
++
++    pub(crate) fn set_tail_byte(&mut self, byte: u8) {
++        if let Some(last) = self.inner.buf.last_mut() {
++            *last = byte;
++        }
 +    }
 +}
 diff --git a/src/state.rs b/src/state.rs

@@ -8,6 +8,20 @@ pub(crate) mod iso;
 pub mod lzma2;
 #[cfg(all(test, lzma_snapshot))]
 mod lzma2_snapshot_tests;
+
+/// The workspace builds the patched lzma-rust2 (vendor/lzma-rust2), so the
+/// snapshot code and its tests are compiled in. Without this, a build script
+/// that stopped seeing the patched copy would quietly drop the tests above
+/// and leave one-block .tar.xz refused in place.
+#[cfg(test)]
+#[test]
+fn the_workspace_builds_the_patched_lzma_rust2() {
+    // Through `black_box`, since the value is fixed when the test is built.
+    assert!(
+        std::hint::black_box(cfg!(lzma_snapshot)),
+        "cfg(lzma_snapshot) is off: crates/core/build.rs did not see the patched lzma-rust2"
+    );
+}
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;

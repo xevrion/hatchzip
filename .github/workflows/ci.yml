@@ -114,7 +114,7 @@ jobs:
             has '^(crates/core/|fuzz/|vendor/)' && fuzz=true
             has '^(crates/core/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' && core=true
             has '^(crates/(core|cli|shell)/|vendor/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
-            has '^(crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
+            has '^(vendor/.*|crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
             has '^site/' && site=true
             has '^\.github/workflows/' && all
             labels=$(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name')

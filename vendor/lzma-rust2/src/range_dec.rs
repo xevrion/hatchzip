@@ -713,3 +713,20 @@ impl RangeReader for RangeDecoderBuffer {
         self.buf.as_slice()
     }
 }
+
+impl RangeDecoder<RangeDecoderBuffer> {
+    /// HatchZip: the last byte of the chunk buffer. A chunk's payload is
+    /// read into the buffer's end, and a read past the payload's end is
+    /// clamped to this byte, so after a chunk with an empty payload it is
+    /// still the previous chunk's. A snapshot carries it, so a restored
+    /// reader decodes even such a chunk exactly as the original would.
+    pub(crate) fn tail_byte(&self) -> u8 {
+        self.inner.buf.last().copied().unwrap_or(0)
+    }
+
+    pub(crate) fn set_tail_byte(&mut self, byte: u8) {
+        if let Some(last) = self.inner.buf.last_mut() {
+            *last = byte;
+        }
+    }
+}

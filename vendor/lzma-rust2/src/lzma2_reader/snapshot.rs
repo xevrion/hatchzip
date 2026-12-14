@@ -3,7 +3,9 @@
 //! Every LZMA chunk of an LZMA2 stream starts its range coder afresh, so
 //! between two chunks the decoder's whole state is the dictionary, the LZMA
 //! state (probabilities, state machine, repeat distances) and whether the
-//! next chunk must reset the dictionary or set new properties. A reader
+//! next chunk must reset the dictionary or set new properties, plus the one
+//! byte of the chunk buffer a damaged chunk can still read (see
+//! `RangeDecoder::tail_byte`). A reader
 //! restored from a snapshot decodes the rest of the stream exactly as the
 //! reader the snapshot was taken from would have.
 //!
@@ -157,15 +159,17 @@ impl<R: Read> Lzma2Reader<R> {
     /// Whether the reader stands between two chunks with every decoded byte
     /// handed out, the only place [`Self::snapshot`] can be taken. Reading
     /// at most [`Self::chunk_remaining`] bytes at a time stops at each such
-    /// place.
+    /// place. Never after a read failed: a chunk header read half way leaves
+    /// the reader at no boundary at all.
     pub fn at_chunk_boundary(&self) -> bool {
-        self.uncompressed_size == 0 && !self.end_reached && self.lz.drained()
+        self.uncompressed_size == 0 && !self.end_reached && !self.failed && self.lz.drained()
     }
 
     /// The decoder's state at a chunk boundary, from which [`Self::restore`]
     /// goes on with the chunk header the inner reader would read next.
     /// `None` anywhere else. Its size is the bytes the dictionary holds
-    /// (at most the dictionary size) plus 8 to 30 KiB, depending on `lc + lp`.
+    /// (at most the dictionary size) plus about 5 to 28 KiB, depending on
+    /// `lc + lp`.
     pub fn snapshot(&self) -> Option<Vec<u8>> {
         if !self.at_chunk_boundary() {
             return None;
@@ -176,6 +180,7 @@ impl<R: Read> Lzma2Reader<R> {
         out.u8(VERSION);
         out.u8(u8::from(self.need_dict_reset));
         out.u8(u8::from(self.need_props));
+        out.u8(self.rc.tail_byte());
         match &self.lzma {
             None => out.u8(0xFF),
             Some(lzma) => {
@@ -211,6 +216,7 @@ impl<R: Read> Lzma2Reader<R> {
             1 => true,
             _ => return None,
         };
+        reader.rc.set_tail_byte(src.u8()?);
         let props = src.u8()?;
         if props != 0xFF {
             let mut lzma = decode_lzma2_props(props).ok()?;

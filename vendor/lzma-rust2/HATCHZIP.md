@@ -22,8 +22,19 @@ block or zstd frame") has the design and the measurements.
   the two flags `need_dict_reset` and `need_props`. `restore` checks
   everything it reads (sizes, the state, every probability below 2048, which
   the range decoder relies on) and returns an error, never panics.
+- `src/lzma2_reader.rs`: a `failed` flag, set when a read returns an error,
+  so `at_chunk_boundary` is false once a chunk header was read only in part.
+  `read` itself moved unchanged into `read_chunks`, which `read` wraps.
+- `src/range_dec.rs`: `tail_byte` and `set_tail_byte`. A chunk's payload
+  is read into the end of a reused 64 KiB buffer, and a read past the payload
+  is clamped to the buffer's last byte, which after a chunk with an empty
+  payload is the previous chunk's. The snapshot carries that byte, so a
+  restored reader decodes even such a damaged chunk as the original would.
 - `src/decoder.rs`, `src/lz/lz_decoder.rs`, `src/state.rs`: saving and
-  loading the private fields of `LzmaDecoder`, `LzDecoder` and `State`.
+  loading the private fields of `LzmaDecoder`, `LzDecoder` and `State`. A
+  ring standing at its very end (only a full-size preset dictionary leaves
+  one, before the first read) is saved at position 0, where the next flush
+  would put it.
 - `Cargo.toml` and `build.rs`: `links = "lzma_rust2_snapshot"` and a build
   script that sets the metadata `api=1`. `crates/core/build.rs` turns
   `cfg(lzma_snapshot)` on only when it sees it, so a build against the
@@ -31,14 +42,19 @@ block or zstd frame") has the design and the measurements.
   refuses a one-block `.tar.xz` in place as before. CI builds the core that
   way too (`check` in `.github/workflows/ci.yml`).
 
-Nothing in the decoding path changes: a reader that is never saved or
-restored runs the same code as the published crate.
+Nothing in the decoding path changes beyond setting `failed`: a reader
+that is never saved or restored decodes exactly as the published crate.
 
 The tests are in `crates/core/src/archive/lzma2_snapshot_tests.rs`, since
 this folder is not a member of the workspace: they restore at every chunk
 boundary of streams with several presets, dictionary sizes and `lc`/`lp`/`pb`
-settings, across a dictionary reset, and refuse damaged snapshots. The
-`lzma2_restore` fuzz target feeds restore damaged snapshots and streams.
+settings, before the first chunk, across a dictionary reset and with a
+full-size preset dictionary, take none after a failed read, and refuse
+damaged snapshots; `archive::the_workspace_builds_the_patched_lzma_rust2`
+fails if the build script stops seeing this copy. The `lzma2_restore` fuzz
+target feeds restore damaged snapshots and streams, and at the first chunk
+boundary it reaches requires a reader restored there to decode exactly as
+the one that went on.
 
 ## Updating
 

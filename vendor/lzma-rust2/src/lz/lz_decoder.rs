@@ -363,10 +363,15 @@ impl LzDecoder {
 
     /// The ring as it stands, `buf[..full]` with `pos`: the position is kept
     /// rather than the bytes laid out afresh, since the literal and position
-    /// contexts read its low bits.
+    /// contexts read its low bits. A ring standing at its very end, which
+    /// only a preset dictionary of the full size leaves before the first
+    /// read, is saved at 0: the next `flush` would wrap it there, `buf_size`
+    /// is a multiple of 16 so the low bits agree, and `get_byte` reads the
+    /// same bytes from either.
     pub(crate) fn save(&self, out: &mut crate::lzma2_reader::snapshot::Out<'_>) {
         out.u64(self.buf_size as u64);
-        out.u64(self.pos as u64);
+        let pos = if self.pos == self.buf_size { 0 } else { self.pos };
+        out.u64(pos as u64);
         out.u64(self.full as u64);
         out.bytes(&self.buf[..self.full]);
     }
@@ -377,8 +382,8 @@ impl LzDecoder {
         let size = usize::try_from(src.u64()?).ok()?;
         let pos = usize::try_from(src.u64()?).ok()?;
         let full = usize::try_from(src.u64()?).ok()?;
-        // A drained ring never stands at its end: `flush` wraps `pos` to 0
-        // there. Until the ring has wrapped once, `pos` is where it is full to.
+        // A ring is never saved at its end (see `save`). Until it has
+        // wrapped once, `pos` is where it is full to.
         if size != self.buf_size || full > size || pos >= size || (full < size && pos != full) {
             return None;
         }

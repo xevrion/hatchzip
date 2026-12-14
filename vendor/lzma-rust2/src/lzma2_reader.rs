@@ -48,6 +48,9 @@ pub struct Lzma2Reader<R> {
     need_dict_reset: bool,
     need_props: bool,
     end_reached: bool,
+    /// HatchZip: a read failed, so the state may be half way through a
+    /// chunk header and no snapshot can be taken any more.
+    failed: bool,
 }
 
 /// Calculates the memory usage in KiB required for LZMA2 decompression.
@@ -146,6 +149,7 @@ impl<R: Read> Lzma2Reader<R> {
             need_dict_reset: !has_preset,
             need_props: true,
             end_reached: false,
+            failed: false,
         }
     }
 
@@ -222,6 +226,14 @@ impl<R: Read> Lzma2Reader<R> {
 
 impl<R: Read> Read for Lzma2Reader<R> {
     fn read(&mut self, buf: &mut [u8]) -> crate::Result<usize> {
+        let read = self.read_chunks(buf);
+        self.failed |= read.is_err();
+        read
+    }
+}
+
+impl<R: Read> Lzma2Reader<R> {
+    fn read_chunks(&mut self, buf: &mut [u8]) -> crate::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
