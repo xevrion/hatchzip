@@ -2328,3 +2328,191 @@ fn a_pending_link_at_a_damaged_name_refuses_the_flag_on_resume() {
         assert!(!damaged_file(&out, "a.txt").exists());
     }
 }
+
+/// Where an entry's unit begins in the ZIP: its local header.
+fn header_of(zip: &[u8], name: &str) -> usize {
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    archive.by_name(name).unwrap().header_start() as usize
+}
+
+/// `bytes` cut at `cuts` into a `.001` set next to `base`.
+fn split_at(bytes: &[u8], base: &Path, cuts: &[usize]) -> Vec<PathBuf> {
+    let mut bounds = vec![0];
+    bounds.extend_from_slice(cuts);
+    bounds.push(bytes.len());
+    bounds
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| {
+            let mut name = base.as_os_str().to_owned();
+            name.push(format!(".{:03}", i + 1));
+            let p = PathBuf::from(name);
+            fs::write(&p, &bytes[w[0]..w[1]]).unwrap();
+            p
+        })
+        .collect()
+}
+
+/// The damaged ZIP as a `.zip.001` set cut so that the deflated entry is
+/// all of part 2 and the stored one all of part 3.
+fn damaged_parts_case() -> (Case, Vec<PathBuf>) {
+    let case = damaged_zip();
+    let bytes = fs::read(&case.archive).unwrap();
+    fs::remove_file(&case.archive).unwrap();
+    let cuts = [
+        header_of(&bytes, DEFLATED),
+        header_of(&bytes, STORED),
+        header_of(&bytes, "game/empty.txt"),
+    ];
+    let parts = split_at(&bytes, &case.archive, &cuts);
+    (case, parts)
+}
+
+/// `test` names the part each damaged entry lies in, and says which ones to
+/// get again, with every part as it was.
+#[test]
+fn test_names_the_damaged_parts() {
+    let (case, parts) = damaged_parts_case();
+    let before = snapshot(&parts[0]);
+    let run = hatchzip(&["test", parts[0].to_str().unwrap()], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(4), "{said}");
+    assert!(
+        said.contains("the damaged data is in part 2 of 4, game.zip.002"),
+        "{said}"
+    );
+    assert!(
+        said.contains("the damaged data is in part 3 of 4, game.zip.003"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Damaged parts: game.zip.002, game.zip.003."),
+        "{said}"
+    );
+    assert!(said.contains("Download those parts again"), "{said}");
+    assert_eq!(snapshot(&parts[0]), before);
+    drop(case);
+}
+
+/// An entry whose data reaches across two parts names both, and says that
+/// which of them holds the damage cannot be told.
+#[test]
+fn damage_across_parts_names_them_all() {
+    let case = damaged_zip();
+    let bytes = fs::read(&case.archive).unwrap();
+    fs::remove_file(&case.archive).unwrap();
+    let (start, len) = data_of(&bytes, STORED);
+    let cuts = [
+        header_of(&bytes, DEFLATED),
+        header_of(&bytes, STORED),
+        start + len / 4,
+        header_of(&bytes, "game/empty.txt"),
+    ];
+    let parts = split_at(&bytes, &case.archive, &cuts);
+    let run = extract_with(&parts[0], &case.out, &["--verify-first"], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(4), "{said}");
+    assert!(
+        said.contains(
+            "the damaged data is in parts 3 to 4 of 5, game.zip.003 to game.zip.004, which it \
+             reaches across; which of them holds the damage cannot be told"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("Damaged parts: game.zip.002, one of game.zip.003 to game.zip.004."),
+        "{said}"
+    );
+    assert!(said.contains("Download those parts again"), "{said}");
+    assert!(said.contains("get each of them"), "{said}");
+    for p in &parts {
+        assert!(p.exists(), "{}", p.display());
+    }
+}
+
+/// A run that stops at damage names the part, which is still there with
+/// every part before it; the parts after it were extracted and removed.
+#[test]
+fn a_run_stopped_at_damage_names_the_part_and_keeps_it() {
+    let (case, parts) = damaged_parts_case();
+    let run = extract(&parts[0], &case.out, &[("HATCHZIP_BATCH_ENTRIES", "1")]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("The damaged data is in part 3 of 4, game.zip.003, which was not removed."),
+        "{said}"
+    );
+    // On a line of its own, not in front of the error.
+    assert!(
+        said.contains(&format!("error: extracting '{STORED}'")),
+        "{said}"
+    );
+    assert!(
+        said.contains("since a resume goes on only with the parts"),
+        "{said}"
+    );
+    for p in &parts[..3] {
+        assert!(p.exists(), "{} was removed", p.display());
+    }
+    assert!(!parts[3].exists(), "the part after the damage is extracted");
+}
+
+/// Going past the damage, the list says which part each entry's data was
+/// in, and so does `check --json` while the run is under way.
+#[test]
+fn the_list_of_damaged_entries_names_their_parts() {
+    let (case, parts) = damaged_parts_case();
+    // Batches go from the last entry down, one entry each: this many
+    // commits take the run just past the stored entry.
+    let past_stored = case.files.keys().rev().position(|n| n == STORED).unwrap() + 1;
+    let crashed = skip(
+        &parts[0],
+        &case.out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", &(past_stored - 1).to_string()),
+        ],
+    );
+    assert!(!crashed.status.success(), "{}", text(&crashed));
+    let json = hatchzip(&["check", parts[0].to_str().unwrap(), "--json"], &[]);
+    let doc: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let damaged = &doc["archives"][0]["damaged_entries"];
+    assert_eq!(damaged.as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(damaged[0]["path"], STORED);
+    assert_eq!(damaged[0]["parts"], json!(["game.zip.003"]), "{doc}");
+
+    let run = skip(&parts[0], &case.out, &[]);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{}", text(&run));
+    let list = fs::read_to_string(case.out.join(LIST)).unwrap();
+    assert!(list.contains("its data was in game.zip.003"), "{list}");
+    assert!(list.contains("its data was in game.zip.002"), "{list}");
+}
+
+/// In a `.7z.001` set the part is that of the damaged file's block, cut so
+/// that the block is all of part 2.
+#[test]
+fn a_7z_set_names_the_part_of_the_damaged_block() {
+    let tmp = scratch();
+    let files = sample_files();
+    let archive = sevenz_of(tmp.path(), "game.7z", &files, false);
+    let blocks = sevenz_blocks(&archive);
+    let (start, len) = *blocks.iter().max_by_key(|(_, len)| *len).unwrap();
+    let mut bytes = fs::read(&archive).unwrap();
+    bytes[start + len / 2] ^= 0x55;
+    fs::remove_file(&archive).unwrap();
+    // The block after it begins where it ends, or the header does.
+    let parts = split_at(&bytes, &archive, &[start, start + len]);
+    let before = snapshot(&parts[0]);
+    let run = hatchzip(&["test", parts[0].to_str().unwrap()], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(4), "{said}");
+    assert!(said.contains(BIG), "{said}");
+    assert!(
+        said.contains("the damaged data is in part 2 of 3, game.7z.002"),
+        "{said}"
+    );
+    assert!(said.contains("Damaged parts: game.7z.002."), "{said}");
+    assert!(said.contains("Download that part again"), "{said}");
+    assert_eq!(snapshot(&parts[0]), before);
+}

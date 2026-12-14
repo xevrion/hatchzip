@@ -22,7 +22,8 @@ use cli::{
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
-    BlockRestarts, Damaged, Kind, MissingVolume, PasswordNeeded, Restarts, WrongPassword,
+    BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, PasswordNeeded,
+    Restarts, WrongPassword,
 };
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
@@ -1380,6 +1381,7 @@ fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
     }
     if let Err(e) = verify(&job, false) {
         eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+        parts_to_get_again(&e);
         return Ok(EXIT_DAMAGED);
     }
     say!(
@@ -3142,6 +3144,7 @@ fn extract(
                 && let Err(e) = verify(&job, opts.skip_damaged)
             {
                 eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+                parts_to_get_again(&e);
                 return Ok(Ended::Stopped {
                     code: EXIT_DAMAGED,
                     saved: false,
@@ -3290,7 +3293,12 @@ fn extract(
             })
         }
         Err(e) => {
-            eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+            // Where the damage is gets a line of its own, after the error.
+            let (message, parts) = engine::damage_message(&e);
+            eprintln!("{ERROR}error:{ERROR:#} {message}");
+            if let Some(parts) = &parts {
+                damaged_part_kept(parts, keep);
+            }
             if engine::is_damage(&e) && can_skip {
                 // With part of the entry extracted and its archive data
                 // released, there is a resume point, and no way back.
@@ -3353,6 +3361,79 @@ fn verify(job: &Job, skip_damaged: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// After a check that touched nothing found damage in a split set: the
+/// parts to download again, which is all it takes where the damage is
+/// pinned to them.
+fn parts_to_get_again(e: &anyhow::Error) {
+    let Some(found) = e.chain().find_map(|c| c.downcast_ref::<DamageFound>()) else {
+        return;
+    };
+    if found.parts.is_empty() {
+        return;
+    }
+    let named: Vec<String> = found
+        .parts
+        .iter()
+        .map(|p| match p.names.as_slice() {
+            [one] => one.clone(),
+            [first, .., last] => format!("one of {first} to {last}"),
+            [] => String::new(),
+        })
+        .collect();
+    eprintln!("Damaged parts: {}.", named.join(", "));
+    let files: usize = found.parts.iter().map(|p| p.names.len()).sum();
+    let span = if found.parts.iter().all(DamagedParts::pinned) {
+        ""
+    } else {
+        " Where the damaged data reaches across several parts, get each of them."
+    };
+    let (what, it, copy) = match files {
+        1 => ("that part", "it", "copy"),
+        _ => ("those parts", "them", "copies"),
+    };
+    eprintln!(
+        "Download {what} again, put {it} in place of the damaged {copy}, and run this again; the \
+         other parts can stay.{span} Nothing was modified."
+    );
+}
+
+/// After an extraction stopped at damage in a split set: where the damage
+/// is. A part that holds data not yet extracted is never removed, but a
+/// resume only goes on with the parts the extraction began with, so a new
+/// copy can't be put in its place once the archive is being cut.
+fn damaged_part_kept(parts: &DamagedParts, keep: bool) {
+    let (where_, it) = match parts.pinned() {
+        true => (
+            format!(
+                "The damaged data is in part {} of {}, {}, which was not removed.",
+                parts.first, parts.of, parts.names[0]
+            ),
+            "it",
+        ),
+        false => (
+            format!(
+                "The damaged data is in parts {} to {} of {}, {} to {}, and which of them holds \
+                 it cannot be told. None of them was removed.",
+                parts.first,
+                parts.last(),
+                parts.of,
+                parts.names[0],
+                parts.names[parts.names.len() - 1]
+            ),
+            "them",
+        ),
+    };
+    let swap = match keep {
+        true => String::new(),
+        false => format!(
+            " A new copy of {it} can't be put in place to continue this extraction, since a \
+             resume goes on only with the parts it began with. `hatchzip test` or \
+             --verify-first finds damage like this before anything is removed."
+        ),
+    };
+    eprintln!("{where_}{swap}");
 }
 
 /// What to do about an extraction that stopped at an entry whose data did

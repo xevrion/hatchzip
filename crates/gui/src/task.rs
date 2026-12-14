@@ -91,6 +91,9 @@ pub struct Task {
     /// run refused instead of replacing one nobody chose for. The window has
     /// its own translated sentence.
     pub appeared: bool,
+    /// The part of a split set that holds the damaged data the run stopped
+    /// at, where it lies in one part.
+    pub damaged_part: Option<String>,
     /// The reserve the no-space state offers to go on with, when lowering it
     /// would fit. The window shows it in the button.
     pub lower_reserve: Option<u64>,
@@ -191,6 +194,7 @@ impl Task {
             damaged_list: None,
             cancelled: false,
             appeared: false,
+            damaged_part: None,
             lower_reserve: None,
             queue: Queue::Single,
             freed: 0,
@@ -323,6 +327,7 @@ impl Task {
                 // A retry starts over: the refusal belongs to the run that
                 // stopped, not to this one or its result.
                 self.appeared = false;
+                self.damaged_part = None;
                 v.fraction = 0.0;
                 v.amounts = "".into();
                 v.rate = "".into();
@@ -495,6 +500,7 @@ impl Task {
             Update::Failed(f) => {
                 self.cancelled = f.cancelled;
                 self.appeared = f.appeared;
+                self.damaged_part = f.damaged_part.clone();
                 v.damaged_offer = f.damaged;
                 self.resumable_failure = f.resumable.then(|| f.message.clone());
                 v.phase = Phase::Failed;
@@ -715,6 +721,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            damaged_part: None,
         }));
         assert!(!t.view.can_give_back);
         assert!(t.view.can_retry);
@@ -991,6 +998,7 @@ mod tests {
             cancelled: false,
             appeared: true,
             damaged: false,
+            damaged_part: None,
         }));
         assert!(t.appeared);
         assert!(t.view.can_retry);
@@ -1027,6 +1035,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            damaged_part: None,
         }));
         assert_eq!(t.view.phase, Phase::Failed);
         assert_eq!(t.view.heading, "Extraction failed");
@@ -1043,6 +1052,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            damaged_part: None,
         }));
         assert!(!t.view.can_retry);
         assert_eq!(t.view.message, "The archive is damaged");
