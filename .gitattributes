@@ -12,3 +12,7 @@
 # Generated. Collapsed in pull request diffs and excluded from language stats.
 Cargo.lock linguist-generated=true -diff
 *.zst binary
+
+# Vendored crates, kept byte for byte as published so the patch on top is
+# all that differs. No line-ending normalisation.
+vendor/lzma-rust2/** -text
