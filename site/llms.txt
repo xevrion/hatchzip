@@ -17,7 +17,8 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - Cargo: `cargo binstall hatchzip` downloads the release build (with RAR); `cargo install hatchzip` builds from source (without RAR; `--features rar` adds it and needs a C++ compiler). Every other install method includes RAR
 - pip: `pipx install hatchzip` or `uv tool install hatchzip` installs the CLI from PyPI, with RAR, on Linux (x64 and Arm), macOS and Windows (x64)
 - Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.14` pins the release
-- winget (`Xevrion.HatchZip`) is in review and the AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
+- winget: `winget install Xevrion.HatchZip` (the app and the CLI, through the same setup as the download)
+- The AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
 
 ## Formats
 

@@ -170,12 +170,12 @@ gh attestation verify HatchZip-x64-setup.exe --repo xevrion/hatchzip
 
 ### Package managers
 
-Homebrew, Scoop and Chocolatey are live. winget is in review, and the AUR packages are coming soon; until they are listed as live here, a package under those names does not come from this project.
+Homebrew, Scoop, Chocolatey and winget are live. The AUR packages are coming soon; until they are listed as live here, a package under those names does not come from this project.
 
 | System | Command | Installs |
 |---|---|---|
 | Arch Linux (AUR) | Not published yet. Until then, use the AppImage or the install script | App and CLI |
-| Windows (winget) | In review; until it is accepted, use the setup | App and CLI, same as the setup |
+| Windows (winget) | `winget install Xevrion.HatchZip` | App and CLI, same as the setup |
 | Linux and macOS (Nix) | `nix run github:xevrion/hatchzip` (add `#hatchzip-rar` for RAR) | CLI |
 | Linux, macOS and Windows (pip) | `pipx install hatchzip` | CLI, with RAR |
 | Windows (Chocolatey) | `choco install hatchzip` | App and CLI, same as the setup |
@@ -192,7 +192,7 @@ The setup, the MSI, the portable zip, the deb and the rpm update by downloading 
 Package manager installs update through the manager:
 
 ```sh
-winget upgrade Xevrion.HatchZip          # once winget accepts the package
+winget upgrade Xevrion.HatchZip
 choco upgrade hatchzip
 scoop update hatchzip
 pipx upgrade hatchzip

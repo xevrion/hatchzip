@@ -167,6 +167,8 @@
 <pre><code>curl -fsSL https://raw.githubusercontent.com/xevrion/hatchzip/main/install.sh | sh</code></pre>
 <p>Windows, in PowerShell:</p>
 <pre><code>irm https://raw.githubusercontent.com/xevrion/hatchzip/main/install.ps1 | iex</code></pre>
+<p>Or with winget, which installs the app and the command line tool through the same setup as the download:</p>
+<pre><code>winget install Xevrion.HatchZip</code></pre>
 <p>Or, with Rust installed: <code>cargo binstall hatchzip</code> downloads the release build, and <code>cargo install hatchzip</code> builds it from source. The command line tool is also on PyPI (<code>pipx install hatchzip</code>, with RAR support, on Linux, macOS and Windows x64) and in a Nix flake (<code>nix run github:xevrion/hatchzip</code>).</p>
 <p>Then run <code>hatchzip check game.zip</code> to see whether it fits, and <code>hatchzip extract game.zip</code> to extract it. <code>hz</code> works as a short name, and <code>man hatchzip</code> has the full manual.</p>
 <p><a href="https://github.com/xevrion/hatchzip/releases">All releases</a></p>
