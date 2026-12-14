@@ -404,11 +404,12 @@ impl CaseClashes {
         check_case_record(out, &self.recorded, self.recorded_beyond_ascii)?;
         if let Some((a, b)) = self.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
             bail!(
-                "'{}' and '{}' differ only in case, and with characters outside ASCII this \
+                "'{}' and '{}' {}, and with characters outside ASCII this \
                  system may treat them as one file on any volume; extraction refused. Extract \
                  this archive with another program",
                 one_line(a),
-                one_line(b)
+                one_line(b),
+                how_they_differ(a, b)
             );
         }
         let met_in = &self.met_in;
@@ -424,11 +425,12 @@ impl CaseClashes {
         if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
             let (a, b) = &met_in[met];
             bail!(
-                "'{}' and '{}' differ only in case, and {} is not known to keep such names \
+                "'{}' and '{}' {}, and {} is not known to keep such names \
                  apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
                  or with another program",
                 one_line(a),
                 one_line(b),
+                how_they_differ(a, b),
                 one_line(&nearest)
             );
         }
@@ -452,6 +454,21 @@ impl CaseClashes {
             self.beyond_ascii
                 .get_or_insert_with(|| (a.to_path_buf(), b.to_path_buf()));
         }
+    }
+}
+
+/// How two names one folder may take for one file differ: `é` written as
+/// one character or as `e` and an accent is no difference of case, though
+/// both spellings print the same.
+fn how_they_differ(a: &Path, b: &Path) -> &'static str {
+    use unicode_normalization::{UnicodeNormalization, is_nfc};
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    if a.nfc().eq(b.nfc()) {
+        "are one name with its accented letters encoded two ways"
+    } else if is_nfc(&a) != is_nfc(&b) {
+        "differ in case and in how their accented letters are encoded"
+    } else {
+        "differ only in case"
     }
 }
 

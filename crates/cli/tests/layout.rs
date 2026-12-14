@@ -391,10 +391,20 @@ fn names_outside_ascii_are_refused_where_the_system_normalizes_names() {
 /// can't overwrite the other once the archive is gone.
 #[test]
 fn names_a_filesystem_folds_together_are_refused_there() {
-    for (a, b) in [
-        ("stra\u{df}e.txt", "STRASSE.txt"),
-        ("s.txt", "\u{17f}.txt"),
-        ("caf\u{e9}.txt", "cafe\u{301}.txt"),
+    for (a, b, says) in [
+        ("stra\u{df}e.txt", "STRASSE.txt", "differ only in case"),
+        ("s.txt", "\u{17f}.txt", "differ only in case"),
+        // Not a difference of case, though the two print the same.
+        (
+            "caf\u{e9}.txt",
+            "cafe\u{301}.txt",
+            "are one name with its accented letters encoded two ways",
+        ),
+        (
+            "CAF\u{c9}.txt",
+            "cafe\u{301}.txt",
+            "differ in case and in how their accented letters are encoded",
+        ),
     ] {
         let mut files = Files::new();
         files.insert(a.into(), b"first file\n".to_vec());
@@ -408,6 +418,8 @@ fn names_a_filesystem_folds_together_are_refused_there() {
             &[("HATCHZIP_NORMALIZE_NAMES", "1")],
         );
         assert_eq!(run.status.code(), Some(1), "{a} {b}: {run:?}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(says), "{a} {b}: {stderr}");
         assert_unchanged(&before);
     }
 }
