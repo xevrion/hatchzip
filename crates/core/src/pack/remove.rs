@@ -102,7 +102,7 @@ fn present(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => Err(e).with_context(|| format!("reading {}", platform::shown_path(path))),
     }
 }
 
@@ -391,8 +391,8 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                     "{} is already being packed into {}. Run that command again to finish it, \
                      or `hatchzip pack --restore {}` to put the files back. Nothing was modified",
                     platform::shown_path(&source),
-                    other.display(),
-                    other.display()
+                    platform::shown_path(&other),
+                    platform::shown_path(&other)
                 );
             }
             // A run that stopped right after it began leaves an empty file
@@ -789,10 +789,13 @@ fn lock(file: &File, work: &Path) -> Result<()> {
     match file.try_lock() {
         Ok(()) => Ok(()),
         Err(fs::TryLockError::WouldBlock) => {
-            bail!("another HatchZip run is packing into {}", work.display())
+            bail!(
+                "another HatchZip run is packing into {}",
+                platform::shown_path(work)
+            )
         }
         Err(fs::TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("locking {}", work.display()))
+            Err(e).with_context(|| format!("locking {}", platform::shown_path(work)))
         }
     }
 }
@@ -1010,7 +1013,10 @@ fn touch(moment: &str, source: &Path, current: Option<&str>) {
         _ => Ok(()),
     };
     if let Err(e) = done {
-        eprintln!("hatchzip: touching {} failed: {e}", path.display());
+        eprintln!(
+            "hatchzip: touching {} failed: {e}",
+            platform::shown_path(&path)
+        );
     }
 }
 
@@ -1555,7 +1561,7 @@ impl Run<'_> {
                 }
                 self.writer
                     .add_link(&meta, target)
-                    .with_context(|| format!("adding {}", e.path.display()))?;
+                    .with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
                 Ok(Ok(*listed))
             }
             Kind::File(_) => {
@@ -1582,7 +1588,8 @@ impl Run<'_> {
                         self.writer.rewind(mark)?;
                         return Ok(Err(format!("it could not be read: {err}")));
                     }
-                    return Err(err).with_context(|| format!("adding {}", e.path.display()));
+                    return Err(err)
+                        .with_context(|| format!("adding {}", platform::shown_path(&e.path)));
                 }
                 // Still the same file, under the same name, as when it was
                 // opened: nothing wrote to it and nothing took its place.
@@ -1948,7 +1955,7 @@ fn refuse_if_held(work: &Path) -> Result<()> {
     match platform::open_existing_no_follow(work) {
         Ok(file) => lock(&file, work).map_err(|e| e.context("Nothing was modified")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("opening {}", work.display())),
+        Err(e) => Err(e).with_context(|| format!("opening {}", platform::shown_path(work))),
     }
 }
 
@@ -2312,7 +2319,12 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
     places.source = match into {
         Some(into) => in_real_folder(into)
             .filter(|f| f.is_dir())
-            .with_context(|| format!("{} is not a folder. Nothing was modified", into.display()))?,
+            .with_context(|| {
+                format!(
+                    "{} is not a folder. Nothing was modified",
+                    platform::shown_path(into)
+                )
+            })?,
         None => journal.source.clone(),
     };
     let packed = journal.entries.len() as u64;
@@ -2387,7 +2399,7 @@ pub fn restore(
             let folder = in_real_folder(into).with_context(|| {
                 format!(
                     "the folder {} is in does not exist. Nothing was modified",
-                    into.display()
+                    platform::shown_path(into)
                 )
             })?;
             // The person named both, so both are theirs to name: a drive
