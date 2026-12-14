@@ -106,6 +106,9 @@ pub struct Task {
     pub space_missing: u64,
     /// The window chose to show the support line under the result.
     pub thanks: bool,
+    /// The run read the whole archive before extracting, so the bar goes
+    /// through twice and each pass is named (issue #154).
+    pub checked_first: bool,
     name: String,
     is_test: bool,
     restoring: bool,
@@ -200,6 +203,7 @@ impl Task {
             freed: 0,
             space_missing: 0,
             thanks: false,
+            checked_first: false,
             name: name.to_string(),
             is_test,
             restoring: false,
@@ -366,12 +370,16 @@ impl Task {
             Update::Verifying => {
                 v.phase = Phase::Verifying;
                 if !self.is_test {
-                    v.message = "Verifying archive before extracting…".into();
+                    self.checked_first = true;
+                    v.message = "Step 1 of 2: checking the archive. Nothing is changed yet.".into();
                 }
                 self.rate.clear();
             }
             Update::Working { output, keep } => {
                 v.phase = Phase::Working;
+                if self.checked_first {
+                    v.message = "Step 2 of 2: extracting. The archive passed the check.".into();
+                }
                 self.keep = keep;
                 self.rate.clear();
                 self.set_output(&output);
@@ -1071,6 +1079,27 @@ mod tests {
         assert!(!t.request_pause());
         t.apply(Update::Tested(1));
         assert_eq!(t.view.message, "Test passed: 1 entry verified.");
+    }
+
+    /// Issue #154: with the check first, the bar fills twice, so each pass
+    /// says which it is.
+    #[test]
+    fn a_run_that_checks_first_names_both_passes() {
+        let mut t = Task::extract("game.zip", None, false);
+        t.apply(Update::Verifying);
+        assert!(t.view.message.starts_with("Step 1 of 2"));
+        t.apply(Update::Working {
+            output: "out".into(),
+            keep: false,
+        });
+        assert!(t.view.message.starts_with("Step 2 of 2"));
+
+        let mut plain = Task::extract("game.zip", None, false);
+        plain.apply(Update::Working {
+            output: "out".into(),
+            keep: false,
+        });
+        assert_eq!(plain.view.message, "");
     }
 
     #[test]
