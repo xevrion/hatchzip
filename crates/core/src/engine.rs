@@ -4029,7 +4029,19 @@ impl Run<'_> {
                 .collect();
             all.into_iter().collect()
         });
-        sync_written(out, folders.iter().map(PathBuf::as_path))?;
+        // Where the journal's own full flush, after its new contents are
+        // written and before its rename, drains the drive for the output
+        // as well, the batch's would only come right before it: everything
+        // above was staged, and the read back between looks at what the
+        // system holds, which no flush changes. What the journal is about
+        // to claim is still on the medium before the claim is. See
+        // "Flushing a batch on macOS" in docs/how-it-works.md.
+        let journal_dir = self.paths.journal.parent().unwrap_or(Path::new("."));
+        if platform::full_flush_covers(journal_dir, out) {
+            fsutil::stage_dir(out, out)?;
+        } else {
+            sync_written(out, folders.iter().map(PathBuf::as_path))?;
+        }
         crash_point("after-extract");
 
         // Other programs on the computer, antivirus software above all, can
@@ -4158,6 +4170,7 @@ impl Run<'_> {
             .storage
             .set_len(new_len)
             .context("shrinking the archive")?;
+        fsutil::log_step("cut", Path::new(&new_len.to_string()));
         (self.progress.on_commit)(new_len);
         Ok(true)
     }
@@ -6010,6 +6023,7 @@ impl Written {
             restorable: checking.restorable,
         };
         on_disk.check()?;
+        crate::fsutil::log_step("read-back", &at);
         let mut file = match platform::read_back_open(&at) {
             Ok(file) => file,
             Err(e) if self.unreadable && e.kind() == io::ErrorKind::PermissionDenied => {
@@ -6567,6 +6581,7 @@ fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
 /// all of them when the table can't be read, are compared by `stat`.
 fn sync_written<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Result<()> {
     platform::sync_batch(out).context("flushing extracted files to disk")?;
+    fsutil::log_step("full-flush", out);
     if platform::SYNC_EACH_FILE {
         return Ok(());
     }

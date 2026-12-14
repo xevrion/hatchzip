@@ -354,6 +354,16 @@ pub fn stage_dir(dir: &Path, out: &Path) -> io::Result<()> {
     stage(&File::open(dir)?, out)
 }
 
+/// Whether a full flush (`File::sync_all`) of a file in the folder `dir`
+/// also does what [`sync_batch`] does for `out`: `dir` is on the same
+/// volume, one of [`flushes_together`], so that `F_FULLFSYNC` drains what
+/// was staged for `out` too. False when it can't be told.
+pub fn full_flush_covers(dir: &Path, out: &Path) -> bool {
+    File::open(dir)
+        .and_then(|d| staged_with(&d, out))
+        .unwrap_or(false)
+}
+
 /// Not needed here: each file and folder is flushed on its own, whatever
 /// file system it is on.
 pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {

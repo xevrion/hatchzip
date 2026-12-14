@@ -294,6 +294,11 @@ pub fn parallel_writers(_out: &Path) -> Option<usize> {
     None
 }
 
+/// Never: no flush of another file stands in for [`sync_batch`]'s.
+pub fn full_flush_covers(_dir: &Path, _out: &Path) -> bool {
+    false
+}
+
 #[cfg(target_os = "linux")]
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     let f = File::open(output)?;

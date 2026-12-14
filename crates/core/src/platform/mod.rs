@@ -605,10 +605,13 @@ pub fn flush_files(files: &[PathBuf], out: &Path) -> Result<(), (usize, std::io:
             let Some(path) = files.get(i) else {
                 return;
             };
-            if let Err(e) = flush_open(path).and_then(|f| stage_file(&f, out)) {
-                let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
-                if failed.as_ref().is_none_or(|(first, _)| i < *first) {
-                    *failed = Some((i, e));
+            match flush_open(path).and_then(|f| stage_file(&f, out)) {
+                Ok(()) => crate::fsutil::log_step("fsync", path),
+                Err(e) => {
+                    let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+                    if failed.as_ref().is_none_or(|(first, _)| i < *first) {
+                        *failed = Some((i, e));
+                    }
                 }
             }
         }
