@@ -2361,13 +2361,18 @@ impl Job {
 }
 
 fn threads_per_unit(units: usize) -> u32 {
+    (cores() / units.max(1)).max(1) as u32
+}
+
+/// The cores units are shared out over: a run given `threads` per unit
+/// decodes at most `cores() / threads` units at once.
+pub(crate) fn cores() -> usize {
     // The test suite sets the core count of the machines CI runs on, where
     // a block's decoder threads report a failure differently.
-    let cores = test_knob("HATCHZIP_CORES").map_or_else(
+    test_knob("HATCHZIP_CORES").map_or_else(
         || std::thread::available_parallelism().map_or(1, |n| n.get()),
         |n| n as usize,
-    );
-    (cores / units.max(1)).max(1) as u32
+    )
 }
 
 /// Added to a file's name while it is written.
