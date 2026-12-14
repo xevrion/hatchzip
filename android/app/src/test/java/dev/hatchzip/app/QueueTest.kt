@@ -526,7 +526,6 @@ class QueueControllerTest {
         assertTrue(engine.listRuns().isEmpty())
         assertTrue(grants.held.isEmpty())
     }
-    }
 
     /**
      * Pause pressed on the main thread while the engine starts the next run,
