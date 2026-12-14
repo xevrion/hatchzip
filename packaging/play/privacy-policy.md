@@ -57,10 +57,14 @@ https://github.com/xevrion/hatchzip.
 
 ---
 
-Fill in before publishing: the date, and the support address (the same one as
-the store listing's contact email).
+Published on 2026-12-14 as `site/privacy.html`, with the date and
+`hello@hatchzip.dev` (the listing's contact email) filled in, "however it was
+installed" in place of "from Google Play, GitHub or F-Droid" (neither the
+GitHub APK nor F-Droid exists yet), and a last section saying the page loads
+no scripts while the rest of the website counts visits. Change both files
+together.
 
-Two claims to check against the test build before publishing:
+Two claims, checked on the release build of 2026-12-14 ([data-safety.md](data-safety.md) has the `aapt2` output):
 
 - "no storage permission": the merged manifest has no `READ_EXTERNAL_STORAGE`,
   `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_*` or `MANAGE_EXTERNAL_STORAGE`.

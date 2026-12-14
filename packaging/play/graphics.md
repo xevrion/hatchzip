@@ -10,9 +10,9 @@ both read on 2026-12-11.
 
 | Asset | Required | Have | Status |
 |---|---|---|---|
-| App icon, 512 x 512 | Yes | `assets/icon/png/hatchzip-512.png` | Needs a full-square variant |
+| App icon, 512 x 512 | Yes | [graphics/icon-512.png](graphics/icon-512.png) by [make-icon.sh](make-icon.sh) | Made 2026-12-14; check in the console preview |
 | Feature graphic, 1024 x 500 | Yes | `feature-graphic.png` from `feature-graphic.svg` | Made; check in the console preview |
-| Phone screenshots, 2 to 8 | Yes | `screenshots.sh`, run by the play screenshots workflow | Captured as an artifact, not committed |
+| Phone screenshots, 2 to 8 | Yes | [graphics/phone/](graphics/phone/), from the release build (real engine) | Made 2026-12-14; see [Phone screenshots](#phone-screenshots) |
 | Tablet / Chromebook screenshots | No | None | Skip for milestone 1 |
 | Launcher icon inside the app (adaptive) | For the app, not the listing | `android/app/src/main/res/mipmap-anydpi-v26/` | Made |
 
@@ -37,9 +37,10 @@ lid's ends sit in the top corners. Play rounds the corners with a radius of
 bottom corners of the box, and the transparent parts would show Play's
 background.
 
-To make: `packaging/play/icon-512.png`, a full square with an opaque
-background and the existing drawing inset so nothing falls in the rounded
-corners. Proposed, to decide on sight:
+Made: [graphics/icon-512.png](graphics/icon-512.png), 512 x 512, 32-bit PNG
+(RGBA, fully opaque), 2 KB, rendered by [make-icon.sh](make-icon.sh). A
+full square with an opaque background and the launcher icon's drawing inset
+so nothing falls in the rounded corners:
 
 - Background `#fafafa`, the background of `site/img/og.png`, so the yellow
   lid and the dark box both stand out. (`#1a1a1a` would hide the box;
@@ -90,38 +91,35 @@ Google's rules:
 - To be eligible for featuring (recommended): at least four screenshots of at
   least 1080 px; portrait minimum 1080 x 1920.
 
-Plan: **four portrait screenshots, 1080 x 1920, PNG**, from the test build on
-an emulator set to a 1080 x 1920 screen (a phone's own 20:9 screen would not
-be 9:16):
+Made: **four portrait screenshots, 1080 x 1920, 24-bit PNG without alpha**,
+in [graphics/phone/](graphics/phone/), taken on 2026-12-14 from the release
+build (real engine, not FakeEngine) built from `main` 848f1761 plus the
+`restoreWith` check fix (android release run 49264473377, the
+throwaway-signed APK), on the `hz36` Android 16 emulator, headless:
 
-1. **Start**: "Pick an archive", with a paused run listed under Continue and
-   Restore.
-2. **Check**: a fitting archive, the space plan and "Fits".
-3. **Progress**: progress bar, file count and bytes freed.
-4. **Done**: the finished run with "Open folder".
+1. `01-home.png`: the Home screen with "Pick an archive".
+2. `02-check.png`: `02-many-files.zip` (12 MB, 1,500 files) picked through
+   the system picker: "Fits", HatchZip needs 1.5 MB, another app would need
+   14 MB.
+3. `03-progress.png`: the same run at 17%, 258 of 1500 files.
+4. `04-finished.png`: 1500 files, "The archive was removed".
+
+The 1,500 extracted files were compared with the generator's SHA-256 list
+(`~/Downloads/hatchzip-android-test/archives/SHA256SUMS-contents.txt`): all
+identical.
+
+How they were taken: screen set with `wm size 1080x1920` and `wm density
+420`, status bar in demo mode (10:00, no notification icons), `adb exec-out
+screencap -p`, then `magick <in> -background white -alpha remove -alpha off
+-strip PNG24:<out>` and `oxipng -o 4 --nc` (`--nc` keeps them 24-bit). The
+test archive is a copy; extracting it on the emulator deletes it.
+
+[screenshots.sh](screenshots.sh) and the **play screenshots** workflow take
+the same screens from the debug build, whose numbers come from FakeEngine;
+use those only when a screen changes and no release build is at hand.
 
 Optional fifth: the Check screen for an archive that does not fit ("Needs X
 more"), which shows the point of the app. Not captured yet.
-
-How it is done: [screenshots.sh](screenshots.sh), which the **play
-screenshots** workflow (`.github/workflows/play-screenshots.yml`) runs on an
-Android 16 emulator, on demand (workflow_dispatch) only.
-
-- It sets the screen to 1080 x 1920 at 420 dpi and puts the status bar in
-  demo mode (10:00, full battery, no notification icons).
-- It stages `photos-2024.zip` (1,200 MiB of zeros) in
-  `Download/hatchzip-verify` and runs the instrumented `WalkTest` on it,
-  which picks it through the real system picker and takes the Start, Check
-  and finished screens. The script catches the Progress screen itself, a few
-  seconds into the run.
-- The debug build runs FakeEngine, so the Progress numbers are the fake's,
-  not a measurement. The Start screen shows no paused run.
-- It removes the alpha channel and checks each file is 1080 x 1920. The
-  workflow uploads them as the `play-screenshots` artifact, named
-  `phoneScreenshots/01-start-en-light.png` and so on, with the feature
-  graphic. They are not committed.
-- Captions or frames around the screenshots: none. Plain screens, like the
-  Microsoft Store set.
 
 ## Tablet and Chromebook
 
