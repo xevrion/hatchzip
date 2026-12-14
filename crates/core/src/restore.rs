@@ -481,6 +481,7 @@ fn restore_loaded(
     // person chose to keep it: then that file is moved beside it.
     let (set_aside, beside) = put_back(&mut journal, paths, None, &left)?;
     remove_empty_folders(&folders, &journal);
+    engine::crash_point("restore-folders-removed");
     let damaged_list = engine::leave_damaged_list(&journal, &out);
 
     remove(&paths.journal)?;

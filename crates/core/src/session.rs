@@ -346,6 +346,16 @@ pub(crate) fn check_output_still_there(journal: &Journal) -> Result<()> {
         && fs::symlink_metadata(&journal.output)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
+        // A restore removes the output folder it made once nothing is left
+        // in it, and a crash before it deletes the journal leaves just this.
+        if journal.restoring.is_some() {
+            bail!(
+                "{} is missing, and a restore of this archive was interrupted. Run `hatchzip \
+                 restore` to complete it. If the folder was moved or renamed, put it back \
+                 first. Nothing was modified",
+                journal.output.display()
+            );
+        }
         bail!(
             "{} is missing, and it holds the entries already extracted. If it was moved or \
              renamed, put it back to resume. Nothing was modified",

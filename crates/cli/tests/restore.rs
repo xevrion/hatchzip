@@ -1363,3 +1363,50 @@ fn restore_with_nothing_extracted_still_names_a_changed_file() {
         assert_side_files_gone(&archive);
     }
 }
+
+/// A restore removes the output folder it made once nothing is left in it,
+/// here because the person deleted the files already extracted. Stopped
+/// before it deletes the journal, the folder is gone and the journal says a
+/// restore was under way: `extract` points to `restore`, which completes.
+#[test]
+fn an_interrupted_restore_that_removed_the_output_points_extract_to_restore() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("one.txt".into(), noise(20_000, 1));
+    files.insert("two.txt".into(), noise(20_000, 2));
+    files.insert("three.txt".into(), noise(20_000, 3));
+    let archive = tar_of(tmp.path(), "game.tar", &files);
+    let out = tmp.path().join("out");
+    crash_extract(&archive, &out, "after-journal", 0);
+    for entry in fs::read_dir(&out).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+
+    let stopped = restore(
+        &archive,
+        &[("HATCHZIP_CRASH_AT", "restore-folders-removed")],
+    );
+    assert!(!stopped.status.success(), "the restore should have crashed");
+    assert!(!out.exists(), "the restore left the output folder");
+    assert!(side_files(&archive)[0].exists());
+
+    let before = fs::read(&archive).unwrap();
+    let run = extract(&archive, &out, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Run `hatchzip restore` to complete it"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "extract made the output folder again");
+    assert_eq!(fs::read(&archive).unwrap(), before);
+
+    assert_ok(&restore(&archive, &[]));
+    assert_side_files_gone(&archive);
+    let listing = read_tar(fs::read(&archive).unwrap());
+    // The entries still in the archive, whole, and only those.
+    assert_eq!(listing.files.len(), 2, "{:?}", listing.names);
+    for (name, data) in &listing.files {
+        assert_eq!(&files[name], data, "{name}");
+    }
+}
