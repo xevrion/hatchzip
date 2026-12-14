@@ -1264,11 +1264,11 @@ impl Feed for XzFeed {
         self.stage.is_none() && self.taking.is_none() && !self.ended
     }
 
-    fn keep_state(&mut self, keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>) -> Result<()> {
+    fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         let check = self.running.value();
         match &mut self.inner {
             Some(inner) => inner.keep_state(keep, check, self.left),
-            None => Ok(()),
+            None => Ok(true),
         }
     }
 
@@ -1416,6 +1416,9 @@ impl Walker {
                             || from_byte >= end
                             || point.out == 0
                             || point.out >= b.uncomp_len
+                            // The one block starts the stream, so what it
+                            // gave before the point is where the tar is.
+                            || s.tar_pos != point.out
                             || point.dict > inside::MAX_DICT
                             || (b.validated
                                 && (b.data_off + b.comp_len != end
@@ -1466,7 +1469,7 @@ impl SolidWalker for Walker {
         self.point_byte()
     }
 
-    fn keep_state(&mut self, keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>) -> Result<()> {
+    fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.inner.keep_state(keep)
     }
 }

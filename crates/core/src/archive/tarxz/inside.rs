@@ -24,7 +24,9 @@ use super::{Block, Check, Filter, dict_for};
 
 /// The largest dictionary a point inside a block is taken with. The state
 /// is about this large, kept twice on the disk (the file in force and the
-/// one being written) and twice in memory for a moment while it is checked.
+/// one being written), and in memory up to four times for a moment while
+/// it is checked (the running decoder's, what was read back, the second
+/// decoder's, and what that one saves back to).
 pub(super) const MAX_DICT: u32 = 64 << 20;
 
 /// The LZMA state besides the dictionary is under 30 KiB; this covers it
@@ -99,7 +101,7 @@ mod real {
 
     use super::super::Bytes;
     use super::NEXT;
-    use crate::archive::Kept;
+    use crate::archive::Keep;
     use crate::archive::storage::Storage;
     use crate::archive::targz::Inside;
 
@@ -122,6 +124,9 @@ mod real {
         /// The point [`Self::keep_state`] prepared, and the archive byte it
         /// is at.
         kept: Option<(u64, Inside)>,
+        /// A saved state failed its check once: no point is taken inside
+        /// the block any more, and the run goes on freeing nothing.
+        failed: bool,
     }
 
     fn source(storage: &Arc<Storage>, from: u64, end: u64) -> Result<Bytes> {
@@ -148,6 +153,7 @@ mod real {
                 ahead_at: 0,
                 expect: None,
                 kept: None,
+                failed: false,
             })
         }
 
@@ -180,6 +186,7 @@ mod real {
                 ahead_at: 0,
                 expect: Some((inside.next_len, Sha256::new(), inside.next_sha256.clone())),
                 kept: None,
+                failed: false,
             })
         }
 
@@ -236,46 +243,39 @@ mod real {
         /// `keep` read back: it is the same bytes, it restores, it saves to
         /// the same bytes again, and the decoder it restores to gives the
         /// same next `NEXT` bytes (at most `left`, the block's output still
-        /// to come) as this one. Those bytes are kept to hand out next.
-        /// `check` is the block's running check over the output so far.
-        pub fn keep_state(
-            &mut self,
-            keep: &mut dyn FnMut(&[u8]) -> Result<Kept>,
-            check: u64,
-            left: u64,
-        ) -> Result<()> {
+        /// to come) as this one, which are handed out next. `check` is the
+        /// block's running check over the output so far. Whether the point
+        /// may be journaled: not without `keep`, and never again once a
+        /// check has failed, as the run then goes on without freeing more
+        /// rather than trust a state that did not decode as it should.
+        pub fn keep_state(&mut self, keep: Keep<'_>, check: u64, left: u64) -> Result<bool> {
             self.kept = None;
+            let Some(keep) = keep else {
+                return Ok(false);
+            };
+            if self.failed {
+                return Ok(false);
+            }
             let at = self.at();
             let state = self
                 .reader
                 .snapshot()
                 .ok_or_else(|| anyhow!("no decoder state can be saved here"))?;
+            let (len, sha256) = (state.len() as u64, Sha256::digest(&state).to_vec());
             let kept = keep(&state)?;
-            let doubt = |what: &str| {
-                anyhow!(
-                    "the decoder state saved for a resume point {what}, so it cannot be \
-                     trusted; nothing more of the archive was freed"
-                )
-            };
-            if kept.read_back != state {
-                return Err(doubt("read back differently from the disk"));
-            }
-            let mut restored = Lzma2Reader::restore(
-                source(&self.storage, at, self.end)?,
-                self.dict,
-                &kept.read_back,
-            )
-            .map_err(|_| doubt("does not load"))?;
-            if restored.snapshot().as_deref() != Some(&state[..]) {
-                return Err(doubt("does not save back to the same bytes"));
-            }
+            let same = kept.read_back == state;
+            drop(state);
             let next = NEXT.min(left) as usize;
             let mut mine = vec![0u8; next];
             std::io::Read::read_exact(&mut self.reader, &mut mine)
                 .context("decoding the archive's block")?;
-            let mut theirs = vec![0u8; next];
-            if std::io::Read::read_exact(&mut restored, &mut theirs).is_err() || theirs != mine {
-                return Err(doubt("does not decode as the running decoder does"));
+            let trusted = same && self.decodes_the_same(at, &kept.read_back, &mine);
+            let next_sha256 = Sha256::digest(&mine).to_vec();
+            self.ahead = mine;
+            self.ahead_at = 0;
+            if !trusted {
+                self.failed = true;
+                return Ok(false);
             }
             self.kept = Some((
                 at,
@@ -284,16 +284,30 @@ mod real {
                     check,
                     dict: self.dict,
                     slot: kept.slot,
-                    len: state.len() as u64,
-                    sha256: Sha256::digest(&state).to_vec(),
+                    len,
+                    sha256,
                     next_len: next as u64,
-                    next_sha256: Sha256::digest(&mine).to_vec(),
+                    next_sha256,
                     state: None,
                 },
             ));
-            self.ahead = mine;
-            self.ahead_at = 0;
-            Ok(())
+            Ok(true)
+        }
+
+        /// Whether a decoder restored from `state` at archive byte `at`
+        /// saves back to `state` and decodes `next` first.
+        fn decodes_the_same(&self, at: u64, state: &[u8], next: &[u8]) -> bool {
+            let Ok(source) = source(&self.storage, at, self.end) else {
+                return false;
+            };
+            let Ok(mut restored) = Lzma2Reader::restore(source, self.dict, state) else {
+                return false;
+            };
+            if restored.snapshot().as_deref() != Some(state) {
+                return false;
+            }
+            let mut theirs = vec![0u8; next.len()];
+            std::io::Read::read_exact(&mut restored, &mut theirs).is_ok() && theirs == next
         }
 
         /// The point [`Self::keep_state`] prepared: the archive byte it is
@@ -312,7 +326,7 @@ mod stub {
 
     use anyhow::Result;
 
-    use crate::archive::Kept;
+    use crate::archive::Keep;
     use crate::archive::storage::Storage;
     use crate::archive::targz::Inside;
 
@@ -343,12 +357,7 @@ mod stub {
             match *self {}
         }
 
-        pub fn keep_state(
-            &mut self,
-            _: &mut dyn FnMut(&[u8]) -> Result<Kept>,
-            _: u64,
-            _: u64,
-        ) -> Result<()> {
+        pub fn keep_state(&mut self, _: Keep<'_>, _: u64, _: u64) -> Result<bool> {
             match *self {}
         }
 

@@ -772,6 +772,85 @@ fn a_missing_or_changed_snapshot_file_stops_the_resume_unchanged() {
     assert_no_side_files(&archive);
 }
 
+/// Kept whole, a one-block archive frees nothing, so no point is taken
+/// inside its block and no state file is written: a crash starts the block
+/// over from the archive, which is all there.
+#[test]
+fn a_kept_single_block_tar_xz_writes_no_state_and_starts_over_after_a_crash() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_block(tmp.path(), &files);
+    let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let a = archive.to_str().unwrap();
+    let o = out.to_str().unwrap();
+    let args = ["extract", a, "-o", o, "--keep-archive", "--yes"];
+    // Crashing mid-file, at a step only a point inside the block reaches,
+    // must not happen: there are none.
+    let run = hatchzip(
+        &args,
+        &stream_env(&[("HATCHZIP_CRASH_AT", "stream-after-state")]),
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert_eq!(fs::read(&archive).unwrap(), original);
+    assert_no_side_files(&archive);
+}
+
+/// A snapshot that reads back differently from what was written is never
+/// journaled: no more points are taken inside the block, and the run goes
+/// on to the end, freeing nothing more.
+#[test]
+fn a_snapshot_that_fails_its_check_is_never_trusted_and_the_run_goes_on() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_block(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    // A crash after a punch would show a point was taken; none is.
+    let run = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_SPOIL_STATE", "1"),
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+        ]),
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+}
+
+/// A link planted where a snapshot file goes is replaced by the file, never
+/// written through.
+#[cfg(unix)]
+#[test]
+fn a_link_at_a_snapshot_file_name_is_not_written_through() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_block(tmp.path(), &files);
+    let victim = tmp.path().join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    for state in state_files(&archive) {
+        std::os::unix::fs::symlink(&victim, &state).unwrap();
+    }
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+    assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert_no_side_files(&archive);
+}
+
 /// One block whose state is not saved (here, checked with SHA-256, whose
 /// running state is not carried) is still refused in place, and extracts
 /// when kept.

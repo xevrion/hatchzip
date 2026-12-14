@@ -275,8 +275,8 @@ pub(super) trait Feed {
     /// the scan, which only measures.
     fn point_byte(&self) -> Option<u64>;
     /// See [`super::SolidWalker::keep_state`].
-    fn keep_state(&mut self, _keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>) -> Result<()> {
-        Ok(())
+    fn keep_state(&mut self, _keep: super::Keep<'_>) -> Result<bool> {
+        Ok(true)
     }
 }
 
@@ -502,10 +502,7 @@ impl<F: Feed> TarStream<F> {
     }
 
     /// See [`super::SolidWalker::keep_state`].
-    pub(super) fn keep_state(
-        &mut self,
-        keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>,
-    ) -> Result<()> {
+    pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.feed.keep_state(keep)
     }
 }

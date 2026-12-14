@@ -93,17 +93,24 @@ pub trait SolidWalker {
     /// measuring only.
     fn point_byte(&self) -> Option<u64>;
     /// Called at a `Point` event before [`Self::point`], when the engine
-    /// is about to journal it. A walk whose point needs a decoder state
-    /// saved (inside an xz block) hands the state to `keep`, which writes
-    /// and flushes it to the snapshot file the journal does not name yet
-    /// and returns which file and what it read back from it. The walk then
-    /// checks that a decoder restored from what was read back decodes on as
-    /// its own does, and the point it returns names that file. Every other
-    /// walk saves nothing.
-    fn keep_state(&mut self, _keep: &mut dyn FnMut(&[u8]) -> Result<Kept>) -> Result<()> {
-        Ok(())
+    /// would journal it; says whether it may. A walk whose point needs a
+    /// decoder state saved (inside an xz block) hands the state to `keep`,
+    /// which writes and flushes it to the snapshot file the journal does
+    /// not name yet and returns which file and what it read back from it.
+    /// The walk then checks that a decoder restored from what was read back
+    /// decodes on as its own does, and the point it returns names that
+    /// file. Such a point is not taken when `keep` is `None` (nothing is
+    /// freed, so a crash can start over from what the archive still holds)
+    /// or when the check fails. Every other point needs nothing saved and
+    /// may always be taken.
+    fn keep_state(&mut self, _keep: Keep<'_>) -> Result<bool> {
+        Ok(true)
     }
 }
+
+/// What writes a decoder state for [`SolidWalker::keep_state`], if a state
+/// may be kept at all.
+pub type Keep<'a> = Option<&'a mut dyn FnMut(&[u8]) -> Result<Kept>>;
 
 /// What [`SolidWalker::keep_state`]'s `keep` wrote: the snapshot file (0 or
 /// 1, an index into `journal::Paths::state`) and its bytes as read back

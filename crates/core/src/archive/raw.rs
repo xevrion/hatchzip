@@ -290,10 +290,7 @@ impl<F: Feed> RawStream<F> {
         self.feed.point_byte()
     }
 
-    pub(super) fn keep_state(
-        &mut self,
-        keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>,
-    ) -> Result<()> {
+    pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.feed.keep_state(keep)
     }
 }
@@ -334,10 +331,7 @@ impl<F: Feed> Body<F> {
     }
 
     /// See [`super::SolidWalker::keep_state`].
-    pub(super) fn keep_state(
-        &mut self,
-        keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>,
-    ) -> Result<()> {
+    pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         match self {
             Body::Tar(t) => t.keep_state(keep),
             Body::Raw(r) => r.keep_state(keep),

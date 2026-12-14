@@ -2550,11 +2550,13 @@ pub(crate) const PIPE_PART_SUFFIX: &str = ".hatchzip-pipe";
 /// and to a split ZIP's `.zip` for its stub; see [`crate::journal::Paths`].
 /// `.hatchzip-pack` is kept for the journal of a pack that removes its
 /// sources, so no archive can bring one along before that exists.
-pub(crate) const PROGRESS_SUFFIXES: [&str; 4] = [
+pub(crate) const PROGRESS_SUFFIXES: [&str; 6] = [
     ".hatchzip",
     ".hatchzip-tail",
     ".hatchzip-folders",
     ".hatchzip-pack",
+    ".hatchzip-state-0",
+    ".hatchzip-state-1",
 ];
 
 pub(crate) fn part_path(dest: &Path) -> PathBuf {
@@ -4922,8 +4924,20 @@ impl Run<'_> {
                         .and_then(|r| r.stream.as_deref())
                         .and_then(|s| s.inside.as_ref())
                         .map(|p| p.slot);
+                    // Only while the archive is freed: a run that frees
+                    // nothing restarts from what the archive still holds,
+                    // with no state file the space plan did not count. Nor
+                    // with volumes picked by hand, whose journal version
+                    // records where they are and has no room for the
+                    // point's.
                     let paths = &self.paths;
-                    walk.keep_state(&mut |state| keep_state(paths, in_force, state))?;
+                    let mut write = |state: &[u8]| keep_state(paths, in_force, state);
+                    let keep: archive::Keep<'_> = (punching.is_some()
+                        && !self.journal.selected_volumes())
+                    .then_some(&mut write);
+                    if !walk.keep_state(keep)? {
+                        continue;
+                    }
                     let mut point = walk.point()?;
                     point.unit = unit;
                     let new_slot = point
@@ -6095,23 +6109,18 @@ impl Written {
 
 /// Writes a decoder state to the snapshot file the journal does not name
 /// (`in_force` is the one it does), flushes it, and reads it back for the
-/// walk to check: see `SolidWalker::keep_state`. The folder is flushed too
-/// when the file is new, so the name survives a power cut as well as the
-/// bytes.
+/// walk to check: see `SolidWalker::keep_state`.
 fn keep_state(paths: &Paths, in_force: Option<u8>, state: &[u8]) -> Result<archive::Kept> {
     let slot = match in_force {
         Some(0) => 1,
         _ => 0,
     };
     let path = &paths.state[usize::from(slot)];
-    let new = fs::symlink_metadata(path).is_err();
-    let write = || -> io::Result<()> {
-        let mut f = File::create(path)?;
-        f.write_all(state)?;
-        f.sync_all()
-    };
-    write().map_err(|e| {
-        let e = anyhow::Error::new(e).context(format!(
+    // Written beside and renamed over, as the journal is: whatever is at the
+    // name, a link planted there included, is replaced, never written
+    // through, and the file and its name are flushed.
+    fsutil::write_atomic(path, state).map_err(|e| {
+        let e = e.context(format!(
             "saving the decoder state for a resume point to {}",
             path.display()
         ));
@@ -6124,11 +6133,17 @@ fn keep_state(paths: &Paths, in_force: Option<u8>, state: &[u8]) -> Result<archi
             e
         }
     })?;
-    if new {
-        fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
-    }
     crash_point("stream-after-state");
-    let read_back = fs::read(path).with_context(|| format!("reading back {}", path.display()))?;
+    let mut read_back =
+        fs::read(path).with_context(|| format!("reading back {}", path.display()))?;
+    // Tests: a disk that gives back other bytes than it was given, which
+    // the check must catch.
+    if cfg!(debug_assertions)
+        && std::env::var_os("HATCHZIP_SPOIL_STATE").is_some()
+        && let Some(b) = read_back.last_mut()
+    {
+        *b ^= 1;
+    }
     Ok(archive::Kept { slot, read_back })
 }
 
