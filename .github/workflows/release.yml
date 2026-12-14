@@ -682,6 +682,37 @@ jobs:
             dist/HatchZip-*.AppImage*
           if-no-files-found: error
 
+  # A CycloneDX SBOM for the command-line tool and one for the desktop app:
+  # every crate, with the `rar` feature as in the builds above. `--target all`
+  # lists the dependencies of every platform in one file, so a dependency
+  # only one platform uses is listed for all of them. Read from Cargo.lock,
+  # nothing is compiled. The publish job attests them along with the other
+  # files.
+  sbom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      # cargo-cyclonedx writes a file next to every Cargo.toml in the
+      # workspace; only the two that ship are kept.
+      - run: |
+          cargo cyclonedx --manifest-path crates/cli/Cargo.toml --features rar \
+            --target all --format json --spec-version 1.5 --override-filename sbom
+          mkdir dist
+          cp crates/cli/sbom.json dist/hatchzip-cli.cdx.json
+          cp crates/gui/sbom.json dist/hatchzip-gui.cdx.json
+          jq -e '.components | length > 100' dist/*.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/*.cdx.json
+          if-no-files-found: error
+
   # `pip install hatchzip`: the CLI as a wheel per platform, built by maturin
   # from pyproject.toml with the `rar` feature, plus an sdist. Built on every
   # run, so a dry run checks them too; published to PyPI by the `pypi` job
@@ -789,7 +820,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [linux, linux-arm, windows, macos, linux-packages]
+    needs: [linux, linux-arm, windows, macos, linux-packages, sbom]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -808,7 +839,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          pattern: '{linux-*,windows-*,macos,linux-packages*}'
+          pattern: '{linux-*,windows-*,macos,linux-packages*,sbom}'
           merge-multiple: true
       - id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
