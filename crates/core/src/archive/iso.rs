@@ -86,7 +86,7 @@ pub(super) struct Found {
     pub(super) mtime: Option<SystemTime>,
     /// A link's target, or a small file's data kept in its UDF entry.
     pub(super) target: Option<Vec<u8>>,
-    /// The UDF record naming it, which restore marks deleted.
+    /// The UDF record naming it, which restore takes out of its folder.
     pub(super) fid: Option<super::udf::Fid>,
 }
 
@@ -273,6 +273,8 @@ struct Scan {
     /// a partition table, data past the volume or an associated file.
     unlisted: Option<&'static str>,
     udf: bool,
+    /// The UDF tree's folders, for restore.
+    udf_folders: super::udf::Folders,
 }
 
 fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
@@ -375,12 +377,13 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut folders = Vec::new();
     let mut budget = MOST_DIRECTORY_BYTES;
     let mut found = Vec::new();
+    let mut udf_folders = Vec::new();
     let mut names_from = None;
     let mut associated = false;
     // UDF gives the names where the image has it: on a Windows image the
     // ISO 9660 side holds only a note saying so.
     if udf {
-        found = super::udf::scan(reader, len, &mut metadata_end, &mut budget)?;
+        (found, udf_folders) = super::udf::scan(reader, len, &mut metadata_end, &mut budget)?;
     } else if let Some(primary) = &primary {
         // Rock Ridge shows in the root's own "." record.
         let root_entries = read_dir(reader, &primary.root, len, &mut budget)?;
@@ -451,6 +454,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         descriptors,
         unlisted,
         udf,
+        udf_folders,
     })
 }
 
@@ -950,8 +954,8 @@ fn first_data(f: &Found) -> Option<u64> {
 }
 
 /// The patches that make the image at `keep` bytes whole again: every
-/// folder sector rewritten without the records of files whose data lies at
-/// or past `keep`, and each descriptor's volume size cut to `keep`. Folders
+/// folder rewritten without the records of files whose data lies at or
+/// past `keep`, and each descriptor's volume size cut to `keep`. Folders
 /// and files without data went with the lowest unit, so they stay listed
 /// while anything is left. A UDF image also gets its closing anchor back,
 /// appended past `keep`, since UDF readers look for one in the last sector.
@@ -1006,23 +1010,24 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
             }
         }
     }
-    let mut resealed = std::collections::BTreeSet::new();
+    let mut out = HashSet::new();
     for f in &scan.found {
         let start = match first_data(f) {
             Some(at) if has_data(f) => Some(at),
             _ => first_start,
         };
-        if let Some(fid) = &f.fid
+        if let Some(fid) = f.fid
             && start.is_some_and(|s| s >= keep)
         {
-            patches.extend(fid.deleted());
-            resealed.extend(fid.entry);
+            out.insert(fid);
         }
     }
-    for at in resealed {
-        let fixed = super::udf::reseal(&mut reader, len, at, &patches)?;
-        patches.extend(fixed);
-    }
+    patches.extend(super::udf::without(
+        &mut reader,
+        len,
+        &scan.udf_folders,
+        &out,
+    )?);
     let mut append = Vec::new();
     if scan.udf {
         append = super::udf::closing_anchor(&mut reader, len, keep / SECTOR)?;

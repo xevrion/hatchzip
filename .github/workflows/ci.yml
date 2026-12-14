@@ -210,13 +210,16 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
-      # The disc image tests check a restored UDF image with `7z t`. The
-      # macOS runner's `7z` is p7zip 17.05, which predates 7-Zip 23.01 and
-      # ignores the deleted mark restore puts on files already extracted,
-      # so the official 7-Zip goes first on the path as `7z`.
+      # The disc image tests check restored images with `7z t` and `7z x`.
+      # The macOS runner's `7z` is p7zip 17.05, which predates 7-Zip 23.01
+      # and lists UDF records marked deleted, so the tests run both: the
+      # official 7-Zip first on the path as `7z`, p7zip as HATCHZIP_P7ZIP.
       - if: runner.os == 'macOS'
         name: 7-Zip 26.06 as 7z
         run: |
+          if p7zip=$(command -v 7z); then
+            echo "HATCHZIP_P7ZIP=$p7zip" >>"$GITHUB_ENV"
+          fi
           curl -fsSL -o "$RUNNER_TEMP/7z.tar.xz" \
             https://github.com/ip7z/7zip/releases/download/26.06/7z2606-mac.tar.xz
           echo "b6f17920b4240940461dac8ef4009891881ac44d2a5ead625ede2ec8472185dd  $RUNNER_TEMP/7z.tar.xz" | shasum -a 256 -c -
