@@ -914,8 +914,26 @@ fun AboutScreen(
                 Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall, color = colors.primary, modifier = Heading)
                 (JAVA_LIBRARIES + STORE_LIBRARIES).forEach { NoticeRow(it) }
                 BigButton(stringResource(R.string.about_license_texts), onLicenseTexts, icon = R.drawable.ic_description, emphasis = Emphasis.Outlined)
+                // Play asks for the policy inside the app too. A browser opens
+                // it; the app itself still has no internet permission.
+                val context = LocalContext.current
+                BigButton(
+                    stringResource(R.string.about_privacy),
+                    { openPrivacyPolicy(context) },
+                    icon = R.drawable.ic_lock,
+                    emphasis = Emphasis.Outlined,
+                )
             }
         }
+    }
+}
+
+const val PRIVACY_URL = "https://hatchzip.dev/privacy.html"
+
+/** An ACTION_VIEW on the policy page; a phone with no browser does nothing. */
+private fun openPrivacyPolicy(context: android.content.Context) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(PRIVACY_URL)).addCategory(Intent.CATEGORY_BROWSABLE))
     }
 }
 

@@ -90,8 +90,9 @@ The policy must be "hosted on an active, publicly accessible URL" and
 "displayed on a standard, non-editable webpage (not a PDF or downloadable
 file)". Text: [privacy-policy.md](privacy-policy.md), to publish at
 `https://hatchzip.dev/privacy.html`. "Within your app" means the About screen
-needs a link to it too; that is app work for milestone 1 (open the URL with
-`ACTION_VIEW`, which needs no permission in the app).
+needs a link to it too: the "Privacy policy" button at the bottom of About
+opens the URL with `ACTION_VIEW`, which needs no permission in the app
+(added 2026-12-14, #659).
 
 Answer: **App content**, **Privacy policy**, **Start declaration**, URL
 `https://hatchzip.dev/privacy.html`.
