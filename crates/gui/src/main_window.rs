@@ -2734,6 +2734,7 @@ impl App {
             .borrow()
             .as_ref()
             .map_or_else(|| self.name.borrow().clone(), |t| t.name().to_string());
+        let password = self.runner.password();
         self.runner.clear_queue();
         // Restore writes to the archive, so our read handle goes first, as
         // for an extraction.
@@ -2741,7 +2742,7 @@ impl App {
         self.runner.start_after(
             move |_| drop(job.lock().map(|mut j| j.take())),
             Task::restore(&name),
-            Request::Restore { archive },
+            Request::Restore { archive, password },
         );
     }
 

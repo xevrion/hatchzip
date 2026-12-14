@@ -281,9 +281,10 @@ pub fn read_back_open(path: &Path) -> io::Result<File> {
 }
 
 /// Opens a finished file by its name to flush it. No other program can
-/// keep it from being opened here.
+/// keep it from being opened here. For reading only: `fsync` needs no
+/// more, and a file the archive gives no write permission refuses more.
 pub fn flush_open(path: &Path) -> io::Result<File> {
-    open_existing_no_follow(path)
+    open_read_no_follow(path)
 }
 
 /// One read of a file opened by [`read_back_open`].
@@ -386,6 +387,12 @@ pub fn unlock_folder(path: &Path) -> io::Result<()> {
 pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.blocks() * 512)
 }
+
+/// The largest allocation unit the space plan believes from `statvfs`. Some
+/// file systems report a record or transfer size there instead, such as
+/// ZFS's 128 KiB to 16 MiB records or CephFS's 4 MiB objects, and a small
+/// file takes far less. exFAT's 128 KiB clusters on large drives are real.
+pub const MAX_ALLOCATION_UNIT: u64 = 1 << 20;
 
 /// The unit the file system holding `dir` allocates file data in: a file of
 /// one byte takes this much. `statvfs` reports it as `f_frsize`; some file

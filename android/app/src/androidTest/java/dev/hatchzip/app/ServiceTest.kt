@@ -9,7 +9,9 @@ import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.Until
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -43,6 +45,17 @@ class ServiceTest {
         startRun(NAME)
         assertTrue("The service is not in the foreground", serviceForeground())
         assertTrue("No notification for the run", notificationShown())
+        // #117: on a LOW channel OxygenOS files the notification in its
+        // silent section, collapsed, with Pause hidden. Shown, but quiet.
+        val manager = Device.app.getSystemService(NotificationManager::class.java)
+        val posted = manager.activeNotifications.first { it.id == ExtractionService.NOTIFICATION_ID }
+        val channel = manager.getNotificationChannel(posted.notification.channelId)
+        result["channel"] = channel.id
+        result["channel_importance"] = channel.importance
+        assertEquals("The run's channel is not shown with the others", NotificationManager.IMPORTANCE_DEFAULT, channel.importance)
+        assertNull("The run's channel makes a sound", channel.sound)
+        assertFalse("The run's channel vibrates", channel.shouldVibrate())
+        assertNull("The old LOW channel is still there", manager.getNotificationChannel("run"))
         // FakeEngine saves its records once a second; give it a few.
         Thread.sleep(3_000)
         Device.screenshot("service-1-running")
@@ -190,8 +203,7 @@ class ServiceTest {
             ui.wait(Until.hasObject(ours), 3_000)
         }
         Device.screenshot("service-shade-open")
-        // A low-importance notification can sit collapsed, its actions
-        // hidden: expand it, by its button or a swipe down on it. The shade
+        // The notification can sit collapsed, its actions hidden: expand it, by its button or a swipe down on it. The shade
         // redraws with each progress update, so every click finds afresh.
         if (!ui.wait(Until.hasObject(pause), 3_000)) {
             Device.click(By.copy(shade).res("android:id/expand_button"), 3_000)

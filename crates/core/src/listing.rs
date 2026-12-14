@@ -224,6 +224,7 @@ impl Listing {
                     .iter()
                     .any(|u| u.items.len() > 1 && u.size() > free),
             archive_kept_whole: false,
+            file_bound: None,
         })
     }
 }
@@ -235,11 +236,27 @@ fn fits_with_margin(free: u64, needed: u64, keep_free: u64) -> bool {
     free >= needed.saturating_add(keep_free)
 }
 
+/// An entry name as one line of text: a newline or other control character
+/// in it is shown escaped (`\n`), so it can't break a message or a listing
+/// across lines or pass for another entry.
+pub fn one_line(name: impl AsRef<std::ffi::OsStr>) -> String {
+    let mut out = String::new();
+    for c in name.as_ref().to_string_lossy().chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The entry as the engine extracts it, or `None` for a folder entry that
 /// names the output folder itself, such as the `./` at the top of many
 /// tarballs.
 fn item(entry: Entry) -> Result<Option<Item>> {
     let Entry { name, size, kind } = entry;
+    let shown = one_line(&name);
     let kind = match kind {
         EntryKind::File => Kind::File,
         EntryKind::Dir => Kind::Dir,
@@ -247,15 +264,15 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         EntryKind::HardLink(target) => {
             let Some(target) = safe_path(&target) else {
                 bail!(
-                    "hard link '{name}' points outside the destination folder; extraction refused"
+                    "hard link '{shown}' points outside the destination folder; extraction refused"
                 );
             };
             Kind::HardLink(target)
         }
-        EntryKind::Sparse => bail!("'{name}' is a sparse file, which is not supported"),
+        EntryKind::Sparse => bail!("'{shown}' is a sparse file, which is not supported"),
         EntryKind::Other(what) => {
             bail!(
-                "'{name}' is {}, which HatchZip cannot create",
+                "'{shown}' is {}, which HatchZip cannot create",
                 other_kind(&what)
             )
         }
@@ -265,7 +282,7 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         if kind == Kind::Dir && itself {
             return Ok(None);
         }
-        bail!("'{name}' would be written outside the destination folder; extraction refused");
+        bail!("'{shown}' would be written outside the destination folder; extraction refused");
     };
     Ok(Some(Item {
         path,

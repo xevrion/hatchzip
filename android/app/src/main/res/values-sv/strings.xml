@@ -9,6 +9,7 @@
     <string name="run_out">%1$s av %2$s uppackat (%3$s)</string>
     <string name="action_continue">Fortsätt</string>
     <string name="action_restore">Återställ</string>
+    <string name="restore_password_title">Återställ %1$s</string>
     <string name="run_continue">Fortsätt %1$s</string>
     <string name="run_restore">Återställ %1$s</string>
     <string name="check_title">Kontroll</string>
@@ -25,6 +26,11 @@
     </plurals>
     <string name="check_renamed_name">%1$s till %2$s</string>
     <string name="check_solid_block">Ett stort block i det här arkivet kan frigöras först när hela blocket har packats upp.</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">En fil på %1$s i arkivet är uppdelad på %2$d volym. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare %3$s eller välj en mapp på en annan lagring.</item>
+        <item quantity="other">En fil på %1$s i arkivet är uppdelad på %2$d volymer. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare %3$s eller välj en mapp på en annan lagring.</item>
+    </plurals>
+    <string name="check_file_bound">En fil i arkivet är på %1$s, och dess utrymme i arkivet frigörs först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare %2$s eller välj en mapp på en annan lagring.</string>
     <string name="check_kept_whole">Det här arkivet förblir helt till slutet.</string>
     <string name="check_kept_shared">Appen som delade det här arkivet låter inte HatchZip behålla åtkomsten, så en stoppad uppackning skulle inte kunna fortsätta. Arkivet behålls.</string>
     <string name="check_choose_folder">Välj en annan mapp</string>
@@ -73,6 +79,7 @@
     <string name="about_rust">Rust-crates</string>
     <string name="about_android_libs">Android- och Kotlin-bibliotek</string>
     <string name="about_license_texts">Licenstexter</string>
+    <string name="about_privacy">Integritetspolicy</string>
 
     <string name="split_folder_title">%1$s är en volym av ett arkiv</string>
     <string name="split_folder_text">Välj mappen som innehåller alla dess volymer. HatchZip öppnar dem genom den mappen, packar upp dem på plats och tar bort varje volym när den är tömd. Åtkomsten till mappen lämnas tillbaka när uppackningen är klar.</string>
@@ -103,4 +110,37 @@
         <item quantity="one">%d fil</item>
         <item quantity="other">%d filer</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">Utseende</string>
+    <string name="appearance_summary">Ljust eller mörkt, och en accentfärg</string>
+    <string name="appearance_theme">Tema</string>
+    <string name="appearance_system">Följ systemet</string>
+    <string name="appearance_light">Ljust</string>
+    <string name="appearance_dark">Mörkt</string>
+    <string name="appearance_accent">Accentfärg</string>
+    <string name="accent_wallpaper">Från bakgrundsbilden</string>
+    <string name="accent_blue">Blå</string>
+    <string name="accent_violet">Violett</string>
+    <string name="accent_slate">Skiffer</string>
+    <string name="appearance_locked">Att välja tema ingår i HatchZip Pro. Tills dess följer HatchZip systemet.</string>
+    <string name="appearance_see_pro">Visa HatchZip Pro</string>
+    <string name="pro_summary">Ett engångsköp som lägger till extra funktioner</string>
+    <string name="pro_summary_owned">Köpt. Tack för att du stöder HatchZip.</string>
+    <string name="pro_intro">Ett engångsköp, ingen prenumeration. Att extrahera är fortfarande gratis, utan gränser.</string>
+    <string name="pro_unlocks">Det här lägger Pro till</string>
+    <string name="pro_feature_themes">Teman: ljust eller mörkt oavsett systemet, och en accentfärg.</string>
+    <string name="pro_feature_batch">Extrahera flera arkiv på en gång.</string>
+    <string name="pro_feature_pack">Skapa arkiv.</string>
+    <string name="pro_feature_open_with">Öppna arkiv från andra appar med Öppna med.</string>
+    <string name="pro_feature_share">Ta emot arkiv som delas från andra appar.</string>
+    <string name="pro_buy">Köp</string>
+    <string name="pro_buy_price">Köp för %1$s</string>
+    <string name="pro_restore">Återställ köp</string>
+    <string name="pro_owned">Du har HatchZip Pro. Tack för att du stöder HatchZip.</string>
+    <string name="pro_pending">Din betalning väntar. Pro låses upp när Google Play bekräftar den.</string>
+    <string name="pro_unavailable">Google Play kan inte sälja Pro på den här telefonen. Kontrollera att Play Butik är installerad och att du är inloggad.</string>
+    <string name="pro_failed">Google Play svarade inte. Kontrollera att Play Butik är installerad och att du är inloggad, och försök sedan igen.</string>
+    <string name="pro_nothing_to_restore">Inget köp av HatchZip Pro hittades på Google-kontot som är inloggat i Play.</string>
+    <string name="pro_no_network">Google Play tar betalt. HatchZip har fortfarande ingen internetbehörighet.</string>
 </resources>

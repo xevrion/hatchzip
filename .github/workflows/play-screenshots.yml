@@ -61,10 +61,10 @@ jobs:
       - name: Build the APKs
         working-directory: android/app
         run: |
-          gradle --no-daemon --stacktrace assembleDebug assembleDebugAndroidTest
+          gradle --no-daemon --stacktrace assemblePlayDebug assemblePlayDebugAndroidTest
           mkdir -p build/test-apks
-          cp build/outputs/apk/debug/*-debug.apk build/test-apks/hatchzip-debug.apk
-          cp build/outputs/apk/androidTest/debug/*-debug-androidTest.apk build/test-apks/hatchzip-debug-androidTest.apk
+          cp build/outputs/apk/play/debug/*-play-debug.apk build/test-apks/hatchzip-debug.apk
+          cp build/outputs/apk/androidTest/play/debug/*-play-debug-androidTest.apk build/test-apks/hatchzip-debug-androidTest.apk
       - name: ImageMagick
         run: |
           command -v magick convert || {

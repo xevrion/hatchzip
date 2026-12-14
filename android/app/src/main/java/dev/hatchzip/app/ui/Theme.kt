@@ -21,16 +21,28 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Material 3, with the wallpaper's colours where Android offers them (12 and later), else HatchZip's own. */
+/**
+ * Material 3, with the wallpaper's colours where Android offers them (12 and
+ * later), else HatchZip's own; [appearance] can pick light or dark and an
+ * accent instead. [dynamic] false never uses the wallpaper (screenshots).
+ */
 @Composable
-fun HatchZipTheme(dynamic: Boolean = true, content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun HatchZipTheme(dynamic: Boolean = true, appearance: Appearance = Appearance.Default, content: @Composable () -> Unit) {
+    val dark = when (appearance.mode) {
+        ThemeMode.System -> isSystemInDarkTheme()
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
     val context = LocalContext.current
-    val colors = when {
-        dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> BrandDark
-        else -> BrandLight
+    val colors = when (appearance.accent) {
+        Accent.Wallpaper, Accent.Blue -> when {
+            appearance.accent == Accent.Wallpaper && dynamic && wallpaperColors() ->
+                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            dark -> BrandDark
+            else -> BrandLight
+        }
+        Accent.Violet -> if (dark) VioletDark else VioletLight
+        Accent.Slate -> if (dark) SlateDark else SlateLight
     }
     // "Remove animations" in Android's settings sets the scale to 0; the
     // illustration then opens on its resting frame.
@@ -44,6 +56,9 @@ fun HatchZipTheme(dynamic: Boolean = true, content: @Composable () -> Unit) {
         MaterialTheme(colorScheme = colors, typography = HatchZipType, shapes = HatchZipShapes, content = content)
     }
 }
+
+/** Whether Android offers the wallpaper's colours: 12 and later. */
+fun wallpaperColors(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 /** True when nothing should loop: animations are off, or a screenshot is being taken. */
 val LocalStill = staticCompositionLocalOf { false }

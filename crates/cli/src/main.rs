@@ -30,7 +30,7 @@ use hatchzip_core::pack;
 use hatchzip_core::session::{self, State, Waited, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum, Unread};
 use hatchzip_core::writers::Writers;
-use hatchzip_core::{human, shown_path};
+use hatchzip_core::{human, one_line, shown_path};
 
 const ERROR: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
@@ -688,8 +688,31 @@ fn report_short(
                  less space.{DIM:#}"
             );
         }
+        if let Some(file) = plan.file_bound {
+            println!("{}", file_bound_reason(file, &short));
+        }
     }
     Ok((plan.fits, more))
+}
+
+/// Why one file holds the space, and what to do, in one line.
+fn file_bound_reason(file: session::FileBound, short: &str) -> String {
+    let size = human(file.size);
+    let what = match (file.whole, file.parts) {
+        (true, 1) => format!("This archive is one {size} file"),
+        (false, 1) => format!("One file in this archive is {size}"),
+        (true, n) => format!("This archive is one {size} file split across {n} parts"),
+        (false, n) => format!("One {size} file in this archive is split across {n} parts"),
+    };
+    let held = if file.parts > 1 {
+        "Parts can only be removed once that whole file is out"
+    } else {
+        "Its space in the archive is only released once all of it is out"
+    };
+    format!(
+        "{what}. {held}, so it needs room for all of it. Free {short} more, or extract it to \
+         another drive."
+    )
 }
 
 fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {
@@ -1219,21 +1242,6 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     Ok(0)
 }
 
-/// An entry name as one line of a listing: a newline or other control
-/// character in it is shown escaped (`\n`), so it can't break the entry
-/// across lines or pass for another entry.
-fn one_line(path: &Path) -> String {
-    let mut out = String::new();
-    for c in path.to_string_lossy().chars() {
-        if c.is_control() {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
     let mut results = Vec::with_capacity(archives.len());
     let mut first_code = 0;
@@ -1574,14 +1582,23 @@ fn pack_folder(
         )
     };
     say!(
-        "{GOOD}Packed{GOOD:#} {}, {} and {} into {} ({}{ratio}). The folder was not changed.",
-        count(plan.files, "file", "files"),
-        count(plan.folders, "folder", "folders"),
-        count(plan.links, "link", "links"),
+        "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The folder was not changed.",
+        packed_counts(plan.files, plan.folders, plan.links),
         shown_path(&plan.archive),
         human(size),
     );
     Ok(0)
+}
+
+/// What a pack put in the archive, worded the same with and without
+/// --remove-sources.
+fn packed_counts(files: u64, folders: u64, links: u64) -> String {
+    format!(
+        "{}, {} and {}",
+        count(files, "file", "files"),
+        count(folders, "folder", "folders"),
+        count(links, "link", "links"),
+    )
 }
 
 /// Links stored whose targets the archive does not hold.
@@ -1799,7 +1816,7 @@ fn pack_remove(
     };
     say!(
         "{GOOD}Packed{GOOD:#} {} into {} ({}). Free space went from {} to {}.",
-        count(report.packed, "file or link", "files and links"),
+        packed_counts(report.files, report.folders, report.links),
         shown_path(&report.archive),
         human(report.size),
         human(report.free_before),
@@ -2049,11 +2066,17 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     let name = r.archive.file_name().unwrap_or_default().to_string_lossy();
     if flagged && given.is_some() {
         eprintln!(
-            "warning: the password was not used. {name} has no encrypted file names, and restore \
-             only needs the password of a RAR archive whose file names are encrypted."
+            "warning: the password was not used. Restore only needs one for a RAR archive whose \
+             file names are encrypted, or to check files it would remove that an encrypted entry \
+             of {name} was extracted to, and there were none."
         );
     }
-    if r.kept {
+    if r.nothing_extracted {
+        say!(
+            "{GOOD}Extraction progress discarded.{GOOD:#} {name} was not modified, since nothing \
+             had been extracted from it yet."
+        );
+    } else if r.kept {
         say!("{GOOD}Extraction progress discarded.{GOOD:#} {name} was kept and was not modified.");
     } else {
         say!(
@@ -2063,22 +2086,63 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
             entries(r.entries)
         );
     }
-    say!("Extracted files remain in {}.", shown_path(&r.output));
+    if !r.nothing_extracted {
+        say!("Extracted files remain in {}.", shown_path(&r.output));
+    }
     report_beside(&r.beside, &r.output);
+    if !r.changed.is_empty() {
+        let files = match r.changed.len() {
+            1 => "1 file that changed after the run was left as it is".to_string(),
+            n => format!("{n} files changed after the run were left as they are"),
+        };
+        say!("{files}:");
+        for rel in &r.changed {
+            say!("  {}", shown_path(&r.output.join(rel)));
+        }
+    }
+    if !r.unchecked.is_empty() {
+        let files = match r.unchecked.len() {
+            1 => "1 file could not be checked against the archive, so it was left as it is"
+                .to_string(),
+            n => format!(
+                "{n} files could not be checked against the archive, so they were left as they are"
+            ),
+        };
+        // With a password given, the only reason left is damage.
+        let why = match password.is_some() {
+            true => "the entry could not be read, as when it is damaged",
+            false => "an encrypted entry needs its password, or the entry is damaged",
+        };
+        say!("{files} ({why}):");
+        for rel in &r.unchecked {
+            say!("  {}", shown_path(&r.output.join(rel)));
+        }
+    }
     if r.set_aside > 0 {
-        let (files, them) = if r.set_aside == 1 {
-            (
-                "1 replaced file remains",
-                "the file extracted at its path is",
-            )
-        } else {
-            (
-                &*format!("{} replaced files remain", r.set_aside),
-                "the files extracted at their paths are",
-            )
+        let one = r.set_aside == 1;
+        let files = match one {
+            true => "1 replaced file remains".to_string(),
+            false => format!("{} replaced files remain", r.set_aside),
+        };
+        let listed = !r.changed.is_empty() || !r.unchecked.is_empty();
+        let them = match (r.kept, listed, one) {
+            (true, _, true) => "the file at its path is listed above",
+            (true, _, false) => "the files at their paths are listed above",
+            (false, false, true) => "the file extracted at its path is no longer in the archive",
+            (false, false, false) => {
+                "the files extracted at their paths are no longer in the archive"
+            }
+            (false, true, true) => {
+                "the file at its path is listed above, or was extracted and is no longer in the \
+                 archive"
+            }
+            (false, true, false) => {
+                "the file at each one's path is listed above, or was extracted and is no longer \
+                 in the archive"
+            }
         };
         say!(
-            "{files} in {}, since {them} no longer in the archive.",
+            "{files} in {}, since {them}.",
             shown_path(&hatchzip_core::replace::folder(&r.output))
         );
     }

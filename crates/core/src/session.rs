@@ -1,7 +1,7 @@
 //! Opening an archive for extraction and working out whether it fits. Shared
 //! by the command line and the GUI, so the two never disagree.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use crate::archive::storage::{self, Reads, Storage};
 use crate::engine::Job;
 use crate::fsutil;
 use crate::journal::{HeldIdentity, Journal, Paths, Plan};
+use crate::one_line;
 
 /// Names the folder where extraction and pack records are kept, for a
 /// system with no such folder of its own: Android has none until the app
@@ -334,6 +335,36 @@ pub(crate) fn check_recorded_case(journal: &Journal) -> Result<()> {
     )
 }
 
+/// Once a run has committed anything, its output folder holds entries the
+/// archive no longer has. If the folder is gone from its path it was moved,
+/// renamed or deleted, and making a new one there would split the
+/// extraction between two folders without a word.
+pub(crate) fn check_output_still_there(journal: &Journal) -> Result<()> {
+    let original: u64 = journal.parts.iter().map(|p| p.1).sum();
+    let started = journal.done || journal.resume.is_some() || journal.committed_len < original;
+    if started
+        && fs::symlink_metadata(&journal.output)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        // A restore removes the output folder it made once nothing is left
+        // in it, and a crash before it deletes the journal leaves just this.
+        if journal.restoring.is_some() {
+            bail!(
+                "{} is missing, and a restore of this archive was interrupted. Run `hatchzip \
+                 restore` to complete it. If the folder was moved or renamed, put it back \
+                 first. Nothing was modified",
+                journal.output.display()
+            );
+        }
+        bail!(
+            "{} is missing, and it holds the entries already extracted. If it was moved or \
+             renamed, put it back to resume. Nothing was modified",
+            journal.output.display()
+        );
+    }
+    Ok(())
+}
+
 /// Whether names that differ only in case can both exist in `dir`, as far as
 /// HatchZip knows.
 pub fn case_sensitive(dir: &Path) -> bool {
@@ -555,7 +586,7 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
             bail!(
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
                  destination. Nothing was modified",
-                item.path.display(),
+                one_line(&item.path),
                 crate::platform::shown_path(&dest)
             );
         }
@@ -603,6 +634,7 @@ fn open_held_progress(
     }
     if writable {
         check_recorded_case(&journal)?;
+        check_output_still_there(&journal)?;
     }
     if journal.restoring.is_some() {
         if !writable {
@@ -860,6 +892,7 @@ fn open_any(
         }
         if writable {
             check_recorded_case(&journal)?;
+            check_output_still_there(&journal)?;
         }
         if journal.restoring.is_some() {
             if !writable {
@@ -1354,8 +1387,8 @@ pub(crate) fn no_links_on_the_way(units: &[Unit], out: &Path) -> Result<()> {
             if fs::symlink_metadata(out.join(parent)).is_ok_and(|m| m.is_symlink()) {
                 bail!(
                     "{} is a link, and '{}' would be extracted through it. Nothing was modified",
-                    out.join(parent).display(),
-                    item.path.display()
+                    one_line(out.join(parent)),
+                    one_line(&item.path)
                 );
             }
         }
@@ -1371,7 +1404,7 @@ pub(crate) fn check_path_lengths(units: &[Unit], out: &Path) -> Result<()> {
             bail!(
                 "'{}' cannot be created in {}: the full path would be longer than this system \
                  allows. The archive was not modified. Extract to a folder with a shorter path",
-                item.path.display(),
+                one_line(&item.path),
                 out.display()
             );
         }
@@ -1554,8 +1587,8 @@ fn check_collisions(job: &Job, out: &Path) -> Result<()> {
                 "{} already exists. HatchZip may write '{}' under that name while extracting and \
                  does not replace a file it did not create. Move it or choose another destination. \
                  Nothing was modified",
-                part.display(),
-                item.path.display()
+                one_line(&part),
+                one_line(&item.path)
             );
         }
         if let Ok(meta) = fs::symlink_metadata(&dest) {
@@ -1645,7 +1678,7 @@ fn check_own_files(job: &Job, out: &Path) -> Result<()> {
             bail!(
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
                  destination. Nothing was modified",
-                item.path.display(),
+                one_line(&item.path),
                 crate::platform::shown_path(&dest)
             );
         }
@@ -1830,6 +1863,22 @@ pub struct SpacePlan {
     /// stays whole until the extraction completes: `needed` is room for
     /// every extracted file next to it.
     pub archive_kept_whole: bool,
+    /// The shortfall comes from one file that gives none of its archive
+    /// space back until all of it is out, such as a RAR file running across
+    /// every volume. Only when the plan does not fit and nothing else
+    /// explains it.
+    pub file_bound: Option<FileBound>,
+}
+
+/// One file that has to be extracted whole before any of the archive space
+/// it occupies is released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileBound {
+    pub size: u64,
+    /// The parts of a split archive it runs across, 1 when unsplit.
+    pub parts: usize,
+    /// It is everything the archive holds.
+    pub whole: bool,
 }
 
 impl SpacePlan {
@@ -2043,6 +2092,24 @@ pub fn plan(
     // Saturating: a reserve of u64::MAX, which a library caller could
     // still pass, means nothing fits rather than everything.
     let fits = free >= needed.saturating_add(keep_free);
+    let solid_block_bound = !fits
+        && !keep_archive
+        && !job.is_stream()
+        // A block that frees its space while it is extracted is not
+        // what holds the space.
+        && job.units.iter().enumerate().any(|(i, u)| {
+            u.items.len() > 1 && u.size() > free && job.streams_solid(i, reclaims).is_none()
+        });
+    // Only on the disk the archive frees space on: elsewhere nothing is
+    // given back, whatever the file.
+    let file_bound = (!fits
+        && !keep_archive
+        && reclaims
+        && !selected_volumes
+        && !job.is_stream()
+        && !solid_block_bound)
+        .then(|| job.file_bound(free, reclaims))
+        .flatten();
     Ok(SpacePlan {
         free,
         needed,
@@ -2054,15 +2121,9 @@ pub fn plan(
         in_place_needs,
         either: !resuming && !must_keep_selected,
         reclaims,
-        solid_block_bound: !fits
-            && !keep_archive
-            && !job.is_stream()
-            // A block that frees its space while it is extracted is not
-            // what holds the space.
-            && job.units.iter().enumerate().any(|(i, u)| {
-                u.items.len() > 1 && u.size() > free && job.streams_solid(i, reclaims).is_none()
-            }),
+        solid_block_bound,
         archive_kept_whole: !keep_archive && job.kept_whole(reclaims),
+        file_bound,
     })
 }
 
@@ -2163,8 +2224,8 @@ pub(crate) fn reconcile(
             "{} is a folder, and the archive's file '{}' goes back at that path. A folder is \
              never moved or written over, so nothing more was put back. Move or rename that \
              folder, then run the same command again",
-            out.join(&item.path).display(),
-            item.path.display()
+            one_line(out.join(&item.path)),
+            one_line(&item.path)
         );
     }
     let mut found = crate::replace::found(job, &out);
@@ -2358,6 +2419,9 @@ fn begin_with(
             both: only_found(&c.both),
         });
     let folders = crate::folders::of(&job.units, &output);
+    // Looked at before anything is created, and saved with the first
+    // journal, so a restore later knows which folders are the run's.
+    let made = crate::folders::made(&job.units, &output);
     let plan = Plan {
         format: job.format_name,
         tail_start: job.tail_start,
@@ -2373,6 +2437,7 @@ fn begin_with(
         names: job.name_encoding(),
         leave_archive,
         renamed: job.renamed.pairs(),
+        made,
     };
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.
@@ -2475,18 +2540,68 @@ pub fn find_checksum_file(storage: &Storage) -> Option<crate::sha256::ChecksumFi
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
 pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, false)
+    clear_output(job, out, false, None).map(drop)
 }
 
-/// Discards a kept run's uncommitted output, including its open file. The
-/// untouched archive holds that file; normal resume must preserve it.
-pub(crate) fn clear_discarded(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, true)
+/// For a restore, what [`clear_uncommitted`] deletes, or for a kept run
+/// also its open file (`discard`), with one difference: a file at an
+/// entry's own path goes only while it holds the entry's bytes, or what a
+/// power cut leaves of them ([`Job::compare_written`]). The run stopped,
+/// so the person may have put a file of their own there since, and
+/// nothing but its bytes tells it from the run's. Restore puts
+/// the entry back into the archive either way, so a file left loses
+/// nothing and one removed is in the archive. Part files and `.damaged`
+/// files carry the run's own suffix and go as before. Returns the files
+/// left, relative to `out`. Entries are decoded from `compare`, which is
+/// `job` or, for a kept archive, the archive with every entry, which can
+/// decode a half streamed one from its start.
+pub(crate) fn clear_for_restore(
+    job: &Job,
+    compare: &Job,
+    out: &Path,
+    discard: bool,
+) -> Result<Left> {
+    clear_output(job, out, discard, Some(compare))
 }
 
-fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
+/// The files at entries' own paths that [`clear_for_restore`] compares
+/// before it removes them, relative to `out`.
+pub(crate) fn named_uncommitted(job: &Job, out: &Path, discard: bool) -> Vec<PathBuf> {
+    let found = match discard {
+        true => job.discarded_output(out),
+        false => job.uncommitted(out),
+    };
+    let entries = file_entries(job);
+    found
+        .iter()
+        .filter_map(|(p, _)| p.strip_prefix(out).ok())
+        .filter(|rel| entries.contains(rel))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+fn file_entries(job: &Job) -> HashSet<&Path> {
+    job.units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == crate::archive::Kind::File)
+        .map(|i| i.path.as_path())
+        .collect()
+}
+
+/// Files a restore left where they are, relative to the output folder.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// They differ from what the extraction wrote there.
+    pub changed: Vec<PathBuf>,
+    /// They could not be compared with their entries: an encrypted one
+    /// with no password given, or a damaged one.
+    pub unchecked: Vec<PathBuf>,
+}
+
+fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> Result<Left> {
     check_no_links_on_the_way(job, out)?;
-    let found = if discard {
+    let mut found = if discard {
         job.discarded_output(out)
     } else {
         job.uncommitted(out)
@@ -2510,10 +2625,66 @@ fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
             }
         }
     }
+    let mut named = Vec::new();
+    if compare.is_some() {
+        let entries = file_entries(job);
+        found.retain(|(p, _)| match p.strip_prefix(out) {
+            Ok(rel) if entries.contains(rel) => {
+                named.push(rel.to_path_buf());
+                false
+            }
+            _ => true,
+        });
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
-    Ok(())
+    let mut left = Left::default();
+    let Some(compare) = compare else {
+        return Ok(left);
+    };
+    let (same, unchecked) = same_as_entries(compare, out, &named, true);
+    for rel in named {
+        match same.get(&rel) {
+            Some(id) if removed_if_same(out, &rel, id) => {}
+            _ if unchecked.contains(&rel) => left.unchecked.push(rel),
+            _ => left.changed.push(rel),
+        }
+    }
+    Ok(left)
+}
+
+/// Compares the files at `rels` with their entries: [`Job::compare_written`]
+/// with `zeroed`, otherwise [`Job::compare_existing`]. A unit that can't be
+/// decoded, such as a damaged one or an encrypted one without its
+/// password, puts its files in the second list instead, as not checked.
+/// A file not found the same is never removed or written over, so an error
+/// here costs nothing but a file left where it is.
+pub(crate) fn same_as_entries(
+    job: &Job,
+    out: &Path,
+    rels: &[PathBuf],
+    zeroed: bool,
+) -> (HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>) {
+    let compare = |rels: &HashSet<PathBuf>| match zeroed {
+        true => job.compare_written(out, rels),
+        false => job.compare_existing(out, rels),
+    };
+    if rels.is_empty() {
+        return (HashMap::new(), Vec::new());
+    }
+    if let Ok(same) = compare(&rels.iter().cloned().collect()) {
+        return (same, Vec::new());
+    }
+    let mut same = HashMap::new();
+    let mut unchecked = Vec::new();
+    for rel in rels {
+        match compare(&HashSet::from([rel.clone()])) {
+            Ok(one) => same.extend(one),
+            Err(_) => unchecked.push(rel.clone()),
+        }
+    }
+    (same, unchecked)
 }
 
 /// Refuses to delete `path` unless every name from `out` down to it is

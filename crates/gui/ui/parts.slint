@@ -45,6 +45,12 @@ export struct PlanView {
     note-solid: bool,
     note-other-drive: bool,
     note-kept-whole: bool,
+    // The size of the one file that holds the space until all of it is
+    // out, such as "104.9 GB", or empty. The parts of the archive it runs
+    // across, and whether it is all the archive holds.
+    note-file: string,
+    note-file-parts: int,
+    note-file-whole: bool,
     meter: float,
 }
 
@@ -196,6 +202,20 @@ export component SpaceNotes inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
+    if root.plan.note-file != "": Text {
+        horizontal-alignment: Theme.text-lead;
+        text: root.plan.note-file-parts > 1
+            ? (root.plan.note-file-whole
+                ? @tr("This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive." | "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive." % root.plan.note-file-parts, root.plan.note-file, root.plan.note-file-parts, root.plan.short)
+                : @tr("One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive." | "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive." % root.plan.note-file-parts, root.plan.note-file, root.plan.note-file-parts, root.plan.short))
+            : (root.plan.note-file-whole
+                ? @tr("This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive.", root.plan.note-file, root.plan.short)
+                : @tr("One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive.", root.plan.note-file, root.plan.short));
+        wrap: word-wrap;
+        height: self.preferred-height;
+        color: Theme.muted;
+        font-size: Theme.small-size;
+    }
 }
 
 // Show why extraction is blocked before the numbers can push the verdict
@@ -278,7 +298,7 @@ export component SpacePanel inherits VerticalLayout {
             opacity: root.stale ? 0.5 : 1;
         }
         // Advice about the archive no longer applies once the run is over.
-        if !root.stale && (root.plan.note-in-place != "" || root.plan.note-keep || root.plan.note-solid || root.plan.note-other-drive || root.plan.note-kept-whole): SpaceNotes {
+        if !root.stale && (root.plan.note-in-place != "" || root.plan.note-keep || root.plan.note-solid || root.plan.note-other-drive || root.plan.note-kept-whole || root.plan.note-file != ""): SpaceNotes {
             plan: root.plan;
         }
     }

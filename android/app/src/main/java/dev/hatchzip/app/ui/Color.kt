@@ -83,3 +83,41 @@ val BrandDark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF2A2D35),
     surfaceContainerHighest = Color(0xFF363944),
 )
+
+// The Pro accents: the brand schemes with another primary. Not green (it
+// means recovered storage) and not amber (the archive).
+val VioletLight = BrandLight.copy(
+    primary = Color(0xFF6A3FC4),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFEADDFF),
+    onPrimaryContainer = Color(0xFF23005C),
+    inversePrimary = Color(0xFFD2BCFF),
+    surfaceTint = Color(0xFF6A3FC4),
+)
+
+val VioletDark = BrandDark.copy(
+    primary = Color(0xFFD2BCFF),
+    onPrimary = Color(0xFF3B1785),
+    primaryContainer = Color(0xFF52299F),
+    onPrimaryContainer = Color(0xFFEADDFF),
+    inversePrimary = Color(0xFF6A3FC4),
+    surfaceTint = Color(0xFFD2BCFF),
+)
+
+val SlateLight = BrandLight.copy(
+    primary = Color(0xFF3E4A5C),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD9E2F2),
+    onPrimaryContainer = Color(0xFF111C2B),
+    inversePrimary = Color(0xFFBAC7DB),
+    surfaceTint = Color(0xFF3E4A5C),
+)
+
+val SlateDark = BrandDark.copy(
+    primary = Color(0xFFBAC7DB),
+    onPrimary = Color(0xFF243141),
+    primaryContainer = Color(0xFF3A4759),
+    onPrimaryContainer = Color(0xFFD9E2F2),
+    inversePrimary = Color(0xFF3E4A5C),
+    surfaceTint = Color(0xFFBAC7DB),
+)

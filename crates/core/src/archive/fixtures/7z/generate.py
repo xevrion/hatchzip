@@ -121,3 +121,8 @@ make("solid-lzma2.7z", SOLID, "-m0=lzma2:d=4k:c=4k", "-mmt=2", "-ms=on")
 make("solid-copy.7z", SOLID, "-m0=copy", "-ms=100f1g")
 make("solid-deflate.7z", SOLID, "-m0=deflate", "-ms=on")
 make("one-file.7z", ALONE, "-m0=lzma2:d=64k", "-mmt=1")
+# 256 MiB of zeros, more than a block may hold in memory while it is decoded
+# on several threads (crates/core/tests/sevenz_memory.rs).
+ZEROS = {"game/zeros.bin": bytes(256 << 20)}
+make("zeros-one-piece.7z", ZEROS, "-m0=lzma2:d=1m", "-mmt=1")
+make("zeros-blocks.7z", ZEROS, "-m0=lzma2:d=1m:c=4m", "-mmt=4")

@@ -678,3 +678,56 @@ fn a_split_set_resumes_through_another_spelling_of_its_path() {
     assert!(split_zip_parts(&first).is_empty(), "segments left");
     assert!(!real.join("game.zip.hatchzip").exists(), "stub left");
 }
+
+/// The output folder renamed between a crash and the resume holds the
+/// entries already extracted, which the archive no longer has. Making a new
+/// folder at the old path would split the extraction in two without a word.
+#[test]
+fn a_resume_into_a_moved_output_folder_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let archive = half_extracted(tmp.path());
+    let out = tmp.path().join("game");
+    let moved = tmp.path().join("game-renamed");
+    fs::rename(&out, &moved).unwrap();
+    let journal = fs::read(&side_files(&archive)[0]).unwrap();
+    let before = fs::read(&archive).unwrap();
+
+    assert_refused(
+        &extract_here(&archive, &[]),
+        "If it was moved or renamed, put it back",
+    );
+    assert!(!out.exists(), "the output folder was made again");
+    assert_eq!(fs::read(&archive).unwrap(), before);
+    assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), journal);
+
+    // Put back, the run goes on as if nothing happened.
+    fs::rename(&moved, &out).unwrap();
+    assert_ok(&extract_here(&archive, &[]));
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert_consumed(&archive);
+}
+
+/// A run stopped before its first commit has nothing in the output folder
+/// that the archive does not still hold, so a folder that is gone is just
+/// made again.
+#[test]
+fn a_resume_with_nothing_committed_makes_the_folder_again() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "after-extract"),
+    ];
+    assert!(!extract_here(&archive, &env).status.success());
+    assert!(side_files(&archive)[0].exists());
+    let out = tmp.path().join("game");
+    fs::remove_dir_all(&out).unwrap();
+
+    assert_ok(&extract_here(&archive, &[]));
+    for (name, data) in files() {
+        assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{name}");
+    }
+    assert_consumed(&archive);
+}

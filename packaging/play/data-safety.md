@@ -14,8 +14,28 @@ manifest has no `INTERNET` permission (the planned `android.yml` fails the
 build if it ever appears). Check the merged manifest of the release build
 before answering: `aapt2 dump permissions` on the APK, or the
 `processReleaseMainManifest` output. If anything beyond
-`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS` and
-`WAKE_LOCK` shows up, these answers are wrong and must be redone.
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`,
+`WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` (the notification after a restart,
+`BootReceiver.kt`) and the app's own
+`dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` shows up, these
+answers are wrong and must be redone.
+
+`aapt2 dump permissions` on the release APK built from `main` (848f1761 plus
+the `restoreWith` check fix, android release run 49264473377), 2026-12-14:
+
+```
+package: dev.hatchzip.app
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_DATA_SYNC'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+permission: dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+```
+
+The AAB's manifest (`bundletool dump manifest`) lists the same six. No
+`INTERNET`, `ACCESS_NETWORK_STATE` or storage permission.
 
 ## Data safety
 
@@ -70,8 +90,9 @@ The policy must be "hosted on an active, publicly accessible URL" and
 "displayed on a standard, non-editable webpage (not a PDF or downloadable
 file)". Text: [privacy-policy.md](privacy-policy.md), to publish at
 `https://hatchzip.dev/privacy.html`. "Within your app" means the About screen
-needs a link to it too; that is app work for milestone 1 (open the URL with
-`ACTION_VIEW`, which needs no permission in the app).
+needs a link to it too: the "Privacy policy" button at the bottom of About
+opens the URL with `ACTION_VIEW`, which needs no permission in the app
+(added 2026-12-14, #659).
 
 Answer: **App content**, **Privacy policy**, **Start declaration**, URL
 `https://hatchzip.dev/privacy.html`.
@@ -175,9 +196,14 @@ Draft answers:
    The extraction stops part way. Because the archive is shrunk as files come out, a stopped run leaves a half-extracted archive until the user opens the app and continues or restores it. Long extractions (several GB) take minutes, so the user would have to keep the app open with the screen on the whole time.
    ```
 
-3. Video: a short screen recording of the test build (unlisted YouTube link):
-   pick an archive, tap Extract, turn the screen off and on, the
-   notification shows progress, Pause, Continue. Google's rule for the local
+3. Video: [graphics/fgs-demo.mp4](graphics/fgs-demo.mp4), 46 s, 540 x 960,
+   1.9 MB, recorded with `adb shell screenrecord` on an Android 16 emulator
+   from the release build (real engine) on 2026-12-14: the Check screen,
+   the tap on Extract, the progress screen, the notification shade with the
+   run's progress notification, and the run finishing. Upload it to YouTube
+   as unlisted and paste the link. It does not show Pause (the 12 MB test
+   archive finishes in about 10 seconds); record a longer run on a phone if
+   review asks for it. Google's rule for the local
    processing cases: "The video must show direct user initiated action, not
    automatic background tasks."
 4. Use case: **Local processing: import or export** if the console's wording
@@ -201,25 +227,75 @@ submitting, so decide it with the test build, not at review time.
 
 ## Milestone 2: what changes
 
-Adding the Play Billing Library for Pro changes the answers above. See
-[privacy-policy.md](privacy-policy.md#milestone-2-play-billing) for what the
-library adds to the manifest (checked from the library's own files on
-2026-12-11). In short, billing 9.2.1 depends on
-`com.google.android.datatransport:transport-backend-cct`, whose manifest
-declares `android.permission.INTERNET`, so the merged manifest gains
-`INTERNET` unless it is removed. Before M2 ships:
+HatchZip Pro adds the Play Billing Library (9.2.1) to the `play` build only
+(`android/app/build.gradle.kts`; the `free` build for GitHub and F-Droid has
+no billing code). Checked on the built APKs on 2026-12-14.
 
-- [ ] Decide whether the app keeps `INTERNET` or removes it with
-  `tools:node="remove"`, and test a real purchase both ways on a phone.
-- [ ] If `INTERNET` stays, find out what the billing library and its
-  `datatransport` dependency send, and answer the Data safety form for it.
-  Google's [Data disclosure page](https://developers.google.com/android/guides/play-data-disclosure)
-  covers only base, basement, OSS licenses and tasks, and says for the rest
-  "refer to their respective documentation sites"; no billing entry was
-  found on 2026-12-11. Google's own statement on that page: "as the app
-  developer, you are solely responsible for deciding how to respond to Google
-  Play's Data safety section form".
+**Permissions.** Billing's own manifest asks for `com.android.vending.BILLING`
+only. Its `datatransport` dependencies (`transport-backend-cct`,
+`transport-runtime` 3.1.8) declare `INTERNET` and `ACCESS_NETWORK_STATE`;
+`android/app/src/play/AndroidManifest.xml` removes both with
+`tools:node="remove"`. `aapt2 dump permissions` on the Play release APK:
+
+```
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_DATA_SYNC'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+uses-permission: name='com.android.vending.BILLING'
+uses-permission: name='dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+```
+
+The free APK has the same list without `com.android.vending.BILLING`.
+`ci/check-permissions.sh --play` fails the build if `INTERNET` or
+`ACCESS_NETWORK_STATE` comes back, or if the Play build loses `BILLING`.
+
+**What runs without them.** Billing binds to the Play Store app
+(`com.android.vending.billing.InAppBillingService.BIND`) over Binder; the
+purchase sheet, payment and purchase records are the Play Store's, which has
+its own network access. The library's only use of `datatransport`, read from
+`billing-9.2.1.aar` (class `BillingLogger`), is its own usage logging: proto
+events under the log source `PLAY_BILLING_LIBRARY` sent through the CCT
+backend. Without the permissions those events go nowhere:
+
+- `transport-runtime` schedules its upload job with a network constraint,
+  which Android 14 and later refuse from an app without
+  `ACCESS_NETWORK_STATE`. Its `DefaultScheduler` catches the exception and
+  logs a warning; seen on the API 36 emulator:
+  `W TransportRuntime: Error scheduling event ConnectivityService: Neither user 10221 nor current process has android.permission.ACCESS_NETWORK_STATE.`
+- Without `INTERNET` an upload could not connect anyway.
+
+Nothing crashed in that run, and the app's own unit and instrumented tests
+pass on the Play build. **Not yet verified: a real purchase on a phone with
+the Play Store and a licence tester account.** The emulator image
+(`google_apis`) has no working Play Store; billing answered
+`SERVICE_DISCONNECTED` there and the Pro screen said so.
+
+**Data safety answers with Pro.** Google's guidance on the form
+([answer 10787469](https://support.google.com/googleplay/android-developer/answer/10787469),
+read 2026-12-14), on payment services:
+
+> If your app uses a payment service such as PayPal, Google Pay, Google
+> Play's billing system, or similar services to complete payment
+> transactions, you don't need to declare collection of the data that the
+> payment service collects in connection with its processing of financial
+> transactions, such as a credit card number, if the following conditions
+> are met: Your app never accesses this information; and The payment service
+> collects this information directly from the user, and collection is
+> governed by that service's terms.
+
+> You should also consider whether your app collects other financial
+> information, like purchase history [...]
+
+- Payment details: Google Play collects them; the app never sees them.
+  Nothing to declare under that rule.
+- Purchase history: Google Play keeps the purchase record. The app asks the
+  Play Store app whether `pro` was bought (`queryPurchasesAsync`) and keeps
+  one flag on the phone (`owned`, in app-private preferences, never backed
+  up: `allowBackup="false"`) so Pro works offline. Nothing leaves the phone
+  from the app, so by Google's definition ("transmitting data from your app
+  off a user's device") HatchZip collects nothing. The answer stays **No**.
+- [ ] **Yash**: confirm that reading before submitting; the form's
+  "Purchase history" type is the one to leave unticked.
 - [ ] Content rating: answer Yes to digital purchases and resubmit.
-- [ ] Purchase history: Play keeps the purchase, not HatchZip. The app checks
-  ownership with `queryPurchasesAsync` and stores nothing of its own on a
-  server (there is no server).

@@ -855,6 +855,44 @@ fn links_and_modes_come_from_the_index_where_it_is_there() {
     assert_eq!(fs::read(out.join("link")).unwrap(), b"sub/t.txt");
 }
 
+/// On Windows the target is written as text. A failed flush must leave
+/// neither that text at the final name nor an unfinished part.
+#[test]
+fn a_salvaged_text_link_is_flushed_before_it_takes_its_name() {
+    let tmp = TempDir::new().unwrap();
+    let (full, _) = unix_zip("sub/t.txt");
+    let archive = write(tmp.path(), "links.zip", &full);
+    let out = tmp.path().join("out");
+    let o = hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--salvage",
+        ],
+        &[("HATCHZIP_FAIL_LINK_COPY_FLUSH", "1")],
+    );
+    assert_eq!(fs::read(&archive).unwrap(), full);
+    let link = out.join("link");
+    if fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink()) {
+        // A real symbolic link holds no text to flush.
+        assert_ok(&o);
+        return;
+    }
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert!(
+        text(&o).contains("simulated link copy flush failure"),
+        "{}",
+        text(&o)
+    );
+    assert!(!link.exists());
+    assert!(!out.join("link.hatchzip-part").exists());
+    assert_eq!(fs::read(out.join("sub/t.txt")).unwrap(), b"the target");
+}
+
 #[test]
 fn a_link_extraction_would_refuse_is_listed_not_written() {
     let tmp = TempDir::new().unwrap();

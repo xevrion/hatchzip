@@ -160,6 +160,7 @@ class ExtractionService : Service() {
             .setSmallIcon(R.drawable.ic_stat_hatchzip)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(openApp())
         // Without this, Android 12 and later may hold the notification back for 10 seconds.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -194,8 +195,15 @@ class ExtractionService : Service() {
     companion object {
         const val TAG = "HatchZipService"
         private const val ACTION_PAUSE = "dev.hatchzip.app.PAUSE"
-        private const val CHANNEL = "run"
-        private const val NOTIFICATION_ID = 1
+        /**
+         * At IMPORTANCE_DEFAULT, made silent by the channel, not LOW: OxygenOS
+         * files LOW channels in a silent section at the bottom of the shade,
+         * collapsed, which hid Pause. A channel's importance can't be raised
+         * once it exists, so this is a new id and the old one is deleted.
+         */
+        internal const val CHANNEL = "progress"
+        private const val OLD_CHANNEL = "run"
+        internal const val NOTIFICATION_ID = 1
         private const val END_NOTIFICATION_ID = 2
         private const val WAKE_LOCK_MILLIS = 7L * 60 * 60 * 1000
 
@@ -240,10 +248,21 @@ class ExtractionService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-        private fun ensureChannel(context: Context) {
+        internal fun ensureChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
+            // Called on every progress post: the lookup is cheap, a delete
+            // is a write to the system's channel store.
+            if (manager.getNotificationChannel(OLD_CHANNEL) != null) manager.deleteNotificationChannel(OLD_CHANNEL)
             // Also for an existing channel: it renames it after a language change.
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    // Shown in the shade with its actions, but never a sound,
+                    // a buzz or a heads-up: DEFAULT doesn't peek, only HIGH does.
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                },
+            )
         }
     }
 }

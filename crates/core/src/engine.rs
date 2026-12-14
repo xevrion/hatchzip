@@ -60,7 +60,9 @@ use crate::archive::{
 };
 use crate::download_mark::{self, Mark};
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
+use crate::one_line;
 use crate::renames::Renames;
+use crate::session::FileBound;
 use crate::writers::{self, Pool, Writers};
 use crate::{folders, fsutil, platform, replace};
 
@@ -403,11 +405,12 @@ impl CaseClashes {
         check_case_record(out, &self.recorded, self.recorded_beyond_ascii)?;
         if let Some((a, b)) = self.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
             bail!(
-                "'{}' and '{}' differ only in case, and with characters outside ASCII this \
+                "'{}' and '{}' {}, and with characters outside ASCII this \
                  system may treat them as one file on any volume; extraction refused. Extract \
                  this archive with another program",
-                a.display(),
-                b.display()
+                one_line(a),
+                one_line(b),
+                how_they_differ(a, b)
             );
         }
         let met_in = &self.met_in;
@@ -423,12 +426,13 @@ impl CaseClashes {
         if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
             let (a, b) = &met_in[met];
             bail!(
-                "'{}' and '{}' differ only in case, and {} is not known to keep such names \
+                "'{}' and '{}' {}, and {} is not known to keep such names \
                  apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
                  or with another program",
-                a.display(),
-                b.display(),
-                nearest.display()
+                one_line(a),
+                one_line(b),
+                how_they_differ(a, b),
+                one_line(&nearest)
             );
         }
         Ok(())
@@ -451,6 +455,21 @@ impl CaseClashes {
             self.beyond_ascii
                 .get_or_insert_with(|| (a.to_path_buf(), b.to_path_buf()));
         }
+    }
+}
+
+/// How two names one folder may take for one file differ: `é` written as
+/// one character or as `e` and an accent is no difference of case, though
+/// both spellings print the same.
+fn how_they_differ(a: &Path, b: &Path) -> &'static str {
+    use unicode_normalization::{UnicodeNormalization, is_nfc};
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    if a.nfc().eq(b.nfc()) {
+        "are one name with its accented letters encoded two ways"
+    } else if is_nfc(&a) != is_nfc(&b) {
+        "differ in case and in how their accented letters are encoded"
+    } else {
+        "differ only in case"
     }
 }
 
@@ -616,7 +635,7 @@ pub(crate) fn check_units(
             if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
                 return Err(archive::NameRefused(anyhow!(
                     "'{}' cannot be created at this location: {why}. The archive was not modified",
-                    item.path.display()
+                    one_line(&item.path)
                 ), None)
                 .into());
             }
@@ -625,7 +644,7 @@ pub(crate) fn check_units(
             return Err(archive::NameRefused(
                 anyhow!(
                     "'{}' appears more than once in the archive; extraction refused",
-                    item.path.display()
+                    one_line(&item.path)
                 ),
                 None,
             )
@@ -666,7 +685,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             "'{}' uses a name ending in {suffix}, which HatchZip gives a file while it \
              writes it, so extraction is refused. Extract this archive with another program. \
              Nothing was modified",
-            item.path.display()
+            one_line(&item.path)
         );
     }
     // HatchZip keeps an extraction's progress in files named after the
@@ -686,7 +705,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             "'{}' uses a name ending in {suffix}, which HatchZip gives the progress files of \
              an extraction, so extraction is refused. Extract this archive with another \
              program. Nothing was modified",
-            item.path.display()
+            one_line(&item.path)
         );
     }
     // Every folder the extraction creates, with the first entry inside
@@ -717,13 +736,13 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
         match folders.get(item.path.as_path()) {
             Some(None) => bail!(
                 "'{}' is both {what} and a folder in the archive; extraction refused",
-                item.path.display()
+                one_line(&item.path)
             ),
             Some(Some(inside)) => bail!(
                 "'{}' is {what}, but '{}' requires a folder at that location; extraction \
                  refused",
-                item.path.display(),
-                inside.display()
+                one_line(&item.path),
+                one_line(inside)
             ),
             None => {}
         }
@@ -733,8 +752,8 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             bail!(
                 "hard link '{}' points to '{}', which is not a file in the archive; \
                  extraction refused",
-                item.path.display(),
-                target.display()
+                one_line(&item.path),
+                one_line(target)
             );
         }
     }
@@ -1008,6 +1027,32 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
+        Self::reopen_journaled(journal, tail, writable, password, reads, false)
+    }
+
+    /// A kept archive was never cut, so it still holds the units its
+    /// extraction committed. Opens it read only with those as well, for a
+    /// restore to compare a file the run committed with its entry before
+    /// it writes over that file.
+    pub(crate) fn reopen_kept_whole(
+        journal: &Journal,
+        tail: Arc<Tail>,
+        password: Option<&str>,
+    ) -> Result<Self> {
+        if !journal.keep {
+            bail!("only a kept archive still holds the entries its extraction committed");
+        }
+        Self::reopen_journaled(journal, tail, false, password, Default::default(), true)
+    }
+
+    fn reopen_journaled(
+        journal: &Journal,
+        tail: Arc<Tail>,
+        writable: bool,
+        password: Option<&str>,
+        reads: Arc<Reads>,
+        whole: bool,
+    ) -> Result<Self> {
         if journal.selected_volumes() && journal.keep {
             let samples = journal.kept_volume_samples()?;
             for (i, (path, expected_len)) in journal.active_parts().iter().enumerate() {
@@ -1075,7 +1120,8 @@ impl Job {
                 storage.primary().display()
             );
         }
-        let point = journal.resume.as_ref();
+        // A whole kept archive is read from its start, past any point.
+        let point = journal.resume.as_ref().filter(|_| !whole);
         // Names are read as the run that began recorded, whatever detection
         // would say now: the paths of the entries left, and of files a batch
         // wrote but never committed, must be the ones it used. A journal
@@ -1094,7 +1140,12 @@ impl Job {
             )?
         };
         let renamed = Renames::recorded(&journal.renamed)?;
-        let mut job = Self::build_named(storage, opened, journal.committed_len, Some(renamed))?;
+        let top = if whole {
+            u64::MAX
+        } else {
+            journal.committed_len
+        };
+        let mut job = Self::build_named(storage, opened, top, Some(renamed))?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -1112,7 +1163,7 @@ impl Job {
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
-        if let Some(r) = &journal.resume {
+        if let Some(r) = journal.resume.as_ref().filter(|_| !whole) {
             // Only the highest uncommitted unit is ever streamed, so a point
             // for any other one means the journal and archive disagree.
             if job.units.first().map(|u| u.start) != Some(r.unit) {
@@ -1271,8 +1322,8 @@ impl Job {
                     "the archive holds '{}' as well as '{}', which is the name the second would \
                      be saved under if it were damaged, so damaged entries cannot be saved in \
                      this extraction. Nothing was modified",
-                    saved.display(),
-                    item.path.display()
+                    one_line(&saved),
+                    one_line(&item.path)
                 );
             }
             if look && fs::symlink_metadata(out.join(&saved)).is_ok() {
@@ -1280,8 +1331,8 @@ impl Job {
                     "{} already exists, and '{}' would be saved under that name if it were \
                      damaged. HatchZip does not replace a file it did not create. Move it or \
                      choose another destination. Nothing was modified",
-                    out.join(&saved).display(),
-                    item.path.display()
+                    one_line(out.join(&saved)),
+                    one_line(&item.path)
                 );
             }
         }
@@ -1340,9 +1391,9 @@ impl Job {
         } else {
             paths.len()
         };
-        let flushed = platform::flush_files(&paths[..half]).and_then(|()| {
+        let flushed = platform::flush_files(&paths[..half], out).and_then(|()| {
             crash_point("mid-flush");
-            platform::flush_files(&paths[half..]).map_err(|(i, e)| (half + i, e))
+            platform::flush_files(&paths[half..], out).map_err(|(i, e)| (half + i, e))
         });
         if let Err((i, e)) = flushed {
             let u = &unflushed[i];
@@ -1842,6 +1893,44 @@ impl Job {
         self.stream_of(i)
     }
 
+    /// The largest single file, when it alone needs more than `free` and
+    /// gives none of its archive space back until all of it is out: a RAR
+    /// file running across volumes, or a compressed file no format can
+    /// resume from the middle. Its size, how many parts of the archive it
+    /// runs across, and whether it is all the archive holds.
+    pub(crate) fn file_bound(&self, free: u64, reclaims: bool) -> Option<FileBound> {
+        let (i, unit) = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| matches!(u.items.as_slice(), [item] if item.kind == Kind::File))
+            .max_by_key(|(_, u)| u.size())?;
+        let size = unit.size();
+        if size <= free
+            || self.streams_solid(i, reclaims).is_some()
+            || self.streams(i, reclaims).is_some()
+        {
+            return None;
+        }
+        let (start, end) = (unit.start, self.unit_end(i));
+        let parts = self
+            .storage
+            .parts()
+            .iter()
+            .filter(|p| p.start < end && p.start.saturating_add(p.len) > start)
+            .count()
+            .max(1);
+        let total = self
+            .units
+            .iter()
+            .fold(0u64, |sum, u| sum.saturating_add(u.size()));
+        Some(FileBound {
+            size,
+            parts,
+            whole: size == total,
+        })
+    }
+
     /// Replays the extraction one unit at a time and returns `(peak, end)`:
     /// the most free space it ever consumes beyond what is free now, and how
     /// much it consumes once finished. `fresh` means the tail hasn't been
@@ -2121,10 +2210,33 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        self.compare_with(out, rels, false)
+    }
+
+    /// [`Self::compare_existing`] that also counts as the same a file whose
+    /// every byte is either the entry's or zero, up to a length no longer
+    /// than the entry's: what a power cut leaves of a file written and not
+    /// yet flushed. Restore removes such a file as its run's own, and loses
+    /// nothing the archive does not hold.
+    pub(crate) fn compare_written(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+    ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        self.compare_with(out, rels, true)
+    }
+
+    fn compare_with(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+        zeroed: bool,
+    ) -> Result<HashMap<PathBuf, platform::Identity>> {
         let mut sink = CompareSink {
             out,
             renamed: &self.renamed,
             rels,
+            zeroed,
             same: HashMap::new(),
             ours: vec![0; BUF_SIZE],
             theirs: vec![0; BUF_SIZE],
@@ -2288,13 +2400,18 @@ impl Job {
 }
 
 fn threads_per_unit(units: usize) -> u32 {
+    (cores() / units.max(1)).max(1) as u32
+}
+
+/// The cores units are shared out over: a run given `threads` per unit
+/// decodes at most `cores() / threads` units at once.
+pub(crate) fn cores() -> usize {
     // The test suite sets the core count of the machines CI runs on, where
     // a block's decoder threads report a failure differently.
-    let cores = test_knob("HATCHZIP_CORES").map_or_else(
+    test_knob("HATCHZIP_CORES").map_or_else(
         || std::thread::available_parallelism().map_or(1, |n| n.get()),
         |n| n as usize,
-    );
-    (cores / units.max(1)).max(1) as u32
+    )
 }
 
 /// Added to a file's name while it is written.
@@ -3075,19 +3192,15 @@ impl OpenFile {
             self.file.set_modified(t)?;
         }
         platform::apply_mode(&self.file, self.item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+        let defer = platform::defers_flush(self.item.mode);
+        if platform::SYNC_EACH_FILE && !defer {
             platform::stage_file(&self.file, out)?;
         }
         drop(self.file);
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
-        place(
-            &self.part,
-            &self.dest,
-            job.shared,
-            flush && !platform::DEFER_FILE_SYNC,
-        )?;
-        if platform::DEFER_FILE_SYNC {
+        place(&self.part, &self.dest, job.shared, flush && !defer)?;
+        if defer {
             job.defer_flush(&self.item, &self.dest);
         }
         Ok(())
@@ -6819,12 +6932,13 @@ impl DiskSink<'_> {
         }
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
-        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        let defer = platform::defers_flush(item.mode);
+        let flush = self.flush_names && !defer;
         if let Err(e) = place(&part, &dest, self.shared, flush) {
             let _ = fs::remove_file(&part);
             return Err(e);
         }
-        if platform::DEFER_FILE_SYNC {
+        if defer {
             job.defer_flush(item, &dest);
         }
         self.wrote(item, &tally);
@@ -6845,7 +6959,7 @@ impl DiskSink<'_> {
         part: &Path,
     ) -> Result<()> {
         let job = self.watch.job;
-        let flush = self.flush_names && !platform::DEFER_FILE_SYNC;
+        let flush = self.flush_names && !platform::defers_flush(item.mode);
         let mut file = pool.start(item, dest, part, self.out, self.shared, flush, false)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         let sent = self.pump(item, data, &mut tally, &mut |bytes| {
@@ -6948,7 +7062,7 @@ impl DiskSink<'_> {
             dst.set_modified(t)?;
         }
         platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+        if platform::SYNC_EACH_FILE && !platform::defers_flush(item.mode) {
             // Durable once the commit has run `platform::sync_batch`.
             platform::stage_file(&dst, self.out)?;
         }
@@ -7044,6 +7158,8 @@ struct CompareSink<'a> {
     out: &'a Path,
     renamed: &'a Renames,
     rels: &'a HashSet<PathBuf>,
+    /// See [`Job::compare_written`].
+    zeroed: bool,
     same: HashMap<PathBuf, platform::Identity>,
     ours: Vec<u8>,
     theirs: Vec<u8>,
@@ -7054,18 +7170,33 @@ impl CompareSink<'_> {
     /// it with `file` on the way.
     fn file(&mut self, data: &mut dyn Read, mut file: Option<File>) -> Result<bool> {
         let mut equal = file.is_some();
+        // The file ended before the entry, which only `zeroed` allows.
+        let mut ended = false;
         loop {
             let n = read_full(data, &mut self.ours)?;
             if n == 0 {
                 break;
             }
-            if equal && let Some(f) = file.as_mut() {
-                equal = read_full(f, &mut self.theirs[..n]).is_ok_and(|m| m == n)
-                    && self.theirs[..n] == self.ours[..n];
+            if equal
+                && !ended
+                && let Some(f) = file.as_mut()
+            {
+                let (ours, theirs) = (&self.ours[..n], &mut self.theirs[..n]);
+                equal = match read_full(f, theirs) {
+                    Ok(m) if m == n && theirs[..] == ours[..] => true,
+                    Ok(m) if self.zeroed => {
+                        ended = m < n;
+                        theirs[..m].iter().zip(ours).all(|(t, o)| t == o || *t == 0)
+                    }
+                    _ => false,
+                };
             }
         }
         // The file must end where the entry does.
-        if equal && let Some(f) = file.as_mut() {
+        if equal
+            && !ended
+            && let Some(f) = file.as_mut()
+        {
             equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
         }
         Ok(equal)
@@ -7415,13 +7546,19 @@ fn remove_before_flush(out: &Path) {
 /// Lets the test suite kill the process at the two moments that matter for
 /// crash safety: after a batch is on disk, and after it is journaled.
 pub(crate) fn crash_point(name: &str) {
-    if !cfg!(debug_assertions) || std::env::var("HATCHZIP_CRASH_AT").map_or(true, |v| v != name) {
-        return;
-    }
-    static PASSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if PASSED.fetch_add(1, Ordering::Relaxed) >= test_knob("HATCHZIP_CRASH_AFTER").unwrap_or(0) {
+    if crash_due(name) {
         std::process::abort();
     }
+}
+
+/// Whether [`crash_point`] would stop the run at `name`, for a point that
+/// has something to do before it stops.
+pub(crate) fn crash_due(name: &str) -> bool {
+    if !cfg!(debug_assertions) || std::env::var("HATCHZIP_CRASH_AT").map_or(true, |v| v != name) {
+        return false;
+    }
+    static PASSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    PASSED.fetch_add(1, Ordering::Relaxed) >= test_knob("HATCHZIP_CRASH_AFTER").unwrap_or(0)
 }
 
 pub fn human(bytes: u64) -> String {

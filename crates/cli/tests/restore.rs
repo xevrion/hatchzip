@@ -1073,3 +1073,340 @@ fn a_zip_with_bytes_after_its_end_record_restores() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// A file put at the path of an entry the run had not committed yet, once
+/// the run stopped, is the person's: restore leaves it as it is and names
+/// it, and the entry goes back into the archive. The run's own file at the
+/// path of another such entry still goes.
+#[test]
+fn restore_leaves_a_file_changed_where_an_uncommitted_entry_was() {
+    for keep in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let files = Files::from([
+            ("a.txt".to_string(), b"the archive's a\n".to_vec()),
+            ("b.txt".to_string(), b"the archive's b\n".to_vec()),
+            ("c.txt".to_string(), b"the archive's c\n".to_vec()),
+        ]);
+        let archive = zip_of(tmp.path(), "game.zip", &files);
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        // c.txt is committed, b.txt is extracted and not.
+        let crashed = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(!crashed.status.success(), "keep {keep}");
+        assert_eq!(fs::read(out.join("b.txt")).unwrap(), files["b.txt"]);
+        fs::write(out.join("b.txt"), b"mine, written after the run\n").unwrap();
+
+        let run = restore(&archive, &[]);
+        assert_ok(&run);
+        let said = String::from_utf8_lossy(&run.stdout).replace('\\', "/");
+        assert_eq!(
+            fs::read(out.join("b.txt")).unwrap(),
+            b"mine, written after the run\n",
+            "keep {keep}"
+        );
+        assert!(said.contains("left as it is"), "keep {keep}: {said}");
+        assert!(said.contains("b.txt"), "keep {keep}: {said}");
+        let listing = read_zip(fs::read(&archive).unwrap());
+        assert_eq!(
+            listing.files.get("b.txt"),
+            Some(&files["b.txt"]),
+            "keep {keep}"
+        );
+        assert_side_files_gone(&archive);
+    }
+}
+
+/// Every folder under `dir` that holds nothing.
+fn empty_folders(dir: &Path) -> Vec<PathBuf> {
+    let mut empty = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let mut any = false;
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            any = true;
+            if fs::symlink_metadata(&p).unwrap().is_dir() {
+                stack.push(p);
+            }
+        }
+        if !any {
+            empty.push(d);
+        }
+    }
+    empty
+}
+
+/// A run stopped before its first commit extracted nothing. Restore says
+/// so, leaves the archive as it was, and takes away the folders the run
+/// made, the default output folder with them.
+#[test]
+fn restore_before_the_first_commit_leaves_no_folders() {
+    for keep in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let files = sample_files();
+        let archive = build_zip(tmp.path(), &files, false);
+        let original = fs::read(&archive).unwrap();
+        let a = archive.to_str().unwrap();
+        let mut args = vec!["extract", a, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        let run = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+            ],
+        );
+        assert!(aborted(&run), "the extraction should have crashed");
+        let out = tmp.path().join("game");
+        assert!(out.exists(), "the run should have made {}", out.display());
+
+        let run = hatchzip(&["restore", a], &[]);
+        assert_ok(&run);
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(said.contains("nothing had been extracted"), "{said}");
+        assert!(!said.contains("Extracted files remain"), "{said}");
+        assert!(!out.exists(), "{} should be removed", out.display());
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert_side_files_gone(&archive);
+    }
+}
+
+/// After a partial run, the folders of entries that went back into the
+/// archive are not left behind empty; the ones holding extracted files
+/// stay.
+#[test]
+fn restore_removes_the_empty_folders_of_entries_put_back() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = build_zip(tmp.path(), &files, false);
+    let out = tmp.path().join("out");
+
+    // Units go last first: past the 42 after `game/data`, the crash comes
+    // with `game/data/small.pak` written and not committed, the only file
+    // of its folder so far.
+    crash_extract(&archive, &out, "after-extract", 42);
+    let run = restore(&archive, &[]);
+    assert_ok(&run);
+    assert!(String::from_utf8_lossy(&run.stdout).contains("Extracted files remain"));
+    let listing = read_zip(fs::read(&archive).unwrap());
+    assert_split_between(&out, &listing, &files);
+    assert_eq!(empty_folders(&out), Vec::<PathBuf>::new());
+}
+
+/// Crashes a run on `archive` into `out` with its first batch written and
+/// not committed, then restores it.
+fn crash_first_batch_then_restore(archive: &Path, out: Option<&Path>) -> Output {
+    let a = archive.to_str().unwrap();
+    let mut args = vec!["extract", a, "--keep-free", "0", "--yes"];
+    if let Some(out) = out {
+        args.extend(["-o", out.to_str().unwrap()]);
+    }
+    let run = hatchzip(
+        &args,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+        ],
+    );
+    assert!(aborted(&run), "the extraction should have crashed");
+    let mut args = vec!["restore", a];
+    if let Some(out) = out {
+        args.extend(["-o", out.to_str().unwrap()]);
+    }
+    let run = hatchzip(&args, &[]);
+    assert_ok(&run);
+    run
+}
+
+/// Empty folders that were there before the run are the person's: an
+/// application's empty `mods` folder, a mount point. Restore leaves them,
+/// at an entry's path or not, with their permissions, and removes only the
+/// folders the run made.
+#[test]
+fn restore_keeps_empty_folders_that_were_there_before() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = build_zip(tmp.path(), &files, false);
+    let out = tmp.path().join("out");
+    // `game/many` holds entries, `game/saves` is a folder entry itself, and
+    // `keep` has nothing to do with the archive.
+    let theirs = [
+        out.join("game/many"),
+        out.join("game/saves"),
+        out.join("keep"),
+    ];
+    for dir in &theirs {
+        fs::create_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&theirs[0], fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let run = crash_first_batch_then_restore(&archive, Some(&out));
+    assert!(String::from_utf8_lossy(&run.stdout).contains("nothing had been extracted"));
+    let mut left = empty_folders(&out);
+    left.sort();
+    assert_eq!(left, theirs.to_vec());
+    assert!(!out.join("game/data").exists(), "the run made game/data");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&theirs[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+/// An empty folder named after the archive that was there before the run
+/// is the person's too, though the run took it for its output.
+#[test]
+fn restore_keeps_an_empty_default_output_that_was_there_before() {
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &sample_files(), false);
+    let out = tmp.path().join("game");
+    fs::create_dir(&out).unwrap();
+
+    crash_first_batch_then_restore(&archive, None);
+    assert_eq!(empty_folders(&out), vec![out.clone()]);
+}
+
+/// Where names ignore case, `GAME/MANY` already there is the folder the
+/// entries under `game/many` went in. It is not the run's: restore refuses
+/// to delete what it can't tell is its own there, and removes no folder.
+#[test]
+fn restore_keeps_a_folder_there_before_under_another_case() {
+    let tmp = TempDir::new().unwrap();
+    let probe = tmp.path().join("probe");
+    fs::write(&probe, b"").unwrap();
+    if !tmp.path().join("PROBE").exists() {
+        return;
+    }
+    let archive = build_zip(tmp.path(), &sample_files(), false);
+    let out = tmp.path().join("out");
+    fs::create_dir_all(out.join("GAME/MANY")).unwrap();
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let run = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+        ],
+    );
+    assert!(aborted(&run), "the extraction should have crashed");
+
+    let run = hatchzip(&["restore", a, "-o", o], &[]);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("spelled differently"));
+    let names: Vec<String> = fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["GAME"]);
+    assert!(out.join("GAME/MANY").is_dir());
+}
+
+/// Nothing committed, and the person's file at the path of the entry the
+/// run had written: restore says nothing had been extracted, still names
+/// the file it left as it is, and keeps the folder that holds it.
+#[test]
+fn restore_with_nothing_extracted_still_names_a_changed_file() {
+    for keep in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let files = Files::from([
+            ("a.txt".to_string(), b"the archive's a\n".to_vec()),
+            ("sub/c.txt".to_string(), b"the archive's c\n".to_vec()),
+        ]);
+        let archive = zip_of(tmp.path(), "game.zip", &files);
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        // sub/c.txt is extracted and not committed.
+        let crashed = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+            ],
+        );
+        assert!(aborted(&crashed), "keep {keep}");
+        let mine = out.join("sub/c.txt");
+        assert_eq!(fs::read(&mine).unwrap(), files["sub/c.txt"]);
+        fs::write(&mine, b"mine, written after the run\n").unwrap();
+
+        let run = restore(&archive, &[]);
+        assert_ok(&run);
+        let said = String::from_utf8_lossy(&run.stdout).replace('\\', "/");
+        assert!(
+            said.contains("nothing had been extracted"),
+            "keep {keep}: {said}"
+        );
+        assert!(said.contains("left as it is"), "keep {keep}: {said}");
+        assert!(said.contains("sub/c.txt"), "keep {keep}: {said}");
+        assert_eq!(fs::read(&mine).unwrap(), b"mine, written after the run\n");
+        assert_side_files_gone(&archive);
+    }
+}
+
+/// A restore removes the output folder it made once nothing is left in it,
+/// here because the person deleted the files already extracted. Stopped
+/// before it deletes the journal, the folder is gone and the journal says a
+/// restore was under way: `extract` points to `restore`, which completes.
+#[test]
+fn an_interrupted_restore_that_removed_the_output_points_extract_to_restore() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("one.txt".into(), noise(20_000, 1));
+    files.insert("two.txt".into(), noise(20_000, 2));
+    files.insert("three.txt".into(), noise(20_000, 3));
+    let archive = tar_of(tmp.path(), "game.tar", &files);
+    let out = tmp.path().join("out");
+    crash_extract(&archive, &out, "after-journal", 0);
+    for entry in fs::read_dir(&out).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+
+    let stopped = restore(
+        &archive,
+        &[("HATCHZIP_CRASH_AT", "restore-folders-removed")],
+    );
+    assert!(!stopped.status.success(), "the restore should have crashed");
+    assert!(!out.exists(), "the restore left the output folder");
+    assert!(side_files(&archive)[0].exists());
+
+    let before = fs::read(&archive).unwrap();
+    let run = extract(&archive, &out, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Run `hatchzip restore` to complete it"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "extract made the output folder again");
+    assert_eq!(fs::read(&archive).unwrap(), before);
+
+    assert_ok(&restore(&archive, &[]));
+    assert_side_files_gone(&archive);
+    let listing = read_tar(fs::read(&archive).unwrap());
+    // The entries still in the archive, whole, and only those.
+    assert_eq!(listing.files.len(), 2, "{:?}", listing.names);
+    for (name, data) in &listing.files {
+        assert_eq!(&files[name], data, "{name}");
+    }
+}

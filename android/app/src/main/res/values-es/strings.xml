@@ -9,6 +9,7 @@
     <string name="run_out">%1$s de %2$s extraídos (%3$s)</string>
     <string name="action_continue">Continuar</string>
     <string name="action_restore">Restaurar</string>
+    <string name="restore_password_title">Restaurar %1$s</string>
     <string name="run_continue">Continuar %1$s</string>
     <string name="run_restore">Restaurar %1$s</string>
     <string name="check_title">Comprobar</string>
@@ -26,6 +27,12 @@
     </plurals>
     <string name="check_renamed_name">%1$s pasa a %2$s</string>
     <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">Un fichero de %1$s de este archivo está repartido en %2$d volumen. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera %3$s más o elige una carpeta en otro almacenamiento.</item>
+        <item quantity="many">Un fichero de %1$s de este archivo está repartido en %2$d volúmenes. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera %3$s más o elige una carpeta en otro almacenamiento.</item>
+        <item quantity="other">Un fichero de %1$s de este archivo está repartido en %2$d volúmenes. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera %3$s más o elige una carpeta en otro almacenamiento.</item>
+    </plurals>
+    <string name="check_file_bound">Un fichero de este archivo ocupa %1$s, y su espacio en el archivo solo se libera cuando ha salido entero, así que necesita espacio para todo él. Libera %2$s más o elige una carpeta en otro almacenamiento.</string>
     <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
     <string name="check_kept_shared">La app que compartió este archivo no permite a HatchZip conservar el acceso, así que una extracción detenida no podría continuar. El archivo se conserva.</string>
     <string name="check_choose_folder">Elegir otra carpeta</string>
@@ -75,6 +82,7 @@
     <string name="about_rust">Crates de Rust</string>
     <string name="about_android_libs">Bibliotecas de Android y Kotlin</string>
     <string name="about_license_texts">Textos de las licencias</string>
+    <string name="about_privacy">Política de privacidad</string>
 
     <string name="split_folder_title">%1$s es un volumen de un archivo</string>
     <string name="split_folder_text">Elige la carpeta que contiene todos sus volúmenes. HatchZip los abre todos a través de esa carpeta, los extrae en su sitio y borra cada volumen en cuanto queda vacío. El acceso a la carpeta se devuelve cuando termina la extracción.</string>
@@ -106,4 +114,37 @@
         <item quantity="many">%d ficheros</item>
         <item quantity="other">%d ficheros</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">Apariencia</string>
+    <string name="appearance_summary">Claro u oscuro, y un color de acento</string>
+    <string name="appearance_theme">Tema</string>
+    <string name="appearance_system">Seguir al sistema</string>
+    <string name="appearance_light">Claro</string>
+    <string name="appearance_dark">Oscuro</string>
+    <string name="appearance_accent">Color de acento</string>
+    <string name="accent_wallpaper">Del fondo de pantalla</string>
+    <string name="accent_blue">Azul</string>
+    <string name="accent_violet">Violeta</string>
+    <string name="accent_slate">Pizarra</string>
+    <string name="appearance_locked">Elegir un tema forma parte de HatchZip Pro. Hasta entonces, HatchZip sigue al sistema.</string>
+    <string name="appearance_see_pro">Ver HatchZip Pro</string>
+    <string name="pro_summary">Una compra única que añade extras</string>
+    <string name="pro_summary_owned">Comprado. Gracias por apoyar HatchZip.</string>
+    <string name="pro_intro">Una compra única, sin suscripción. Extraer sigue siendo gratis y sin límites.</string>
+    <string name="pro_unlocks">Lo que añade Pro</string>
+    <string name="pro_feature_themes">Temas: claro u oscuro sin importar el sistema, y un color de acento.</string>
+    <string name="pro_feature_batch">Extraer varios archivos de una vez.</string>
+    <string name="pro_feature_pack">Crear archivos.</string>
+    <string name="pro_feature_open_with">Abrir archivos desde otras apps con Abrir con.</string>
+    <string name="pro_feature_share">Recibir archivos compartidos desde otras apps.</string>
+    <string name="pro_buy">Comprar</string>
+    <string name="pro_buy_price">Comprar por %1$s</string>
+    <string name="pro_restore">Restaurar compra</string>
+    <string name="pro_owned">Tienes HatchZip Pro. Gracias por apoyar HatchZip.</string>
+    <string name="pro_pending">Tu pago está pendiente. Pro se desbloquea cuando Google Play lo confirme.</string>
+    <string name="pro_unavailable">Google Play no puede vender Pro en este teléfono. Comprueba que la app Play Store está instalada y con la sesión iniciada.</string>
+    <string name="pro_failed">Google Play no ha respondido. Comprueba que la app Play Store está instalada y con la sesión iniciada, y vuelve a intentarlo.</string>
+    <string name="pro_nothing_to_restore">No se ha encontrado ninguna compra de HatchZip Pro en la cuenta de Google con la sesión iniciada en Play.</string>
+    <string name="pro_no_network">Google Play gestiona el pago. HatchZip sigue sin tener permiso de internet.</string>
 </resources>
