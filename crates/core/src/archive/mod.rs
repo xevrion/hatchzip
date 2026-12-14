@@ -6,6 +6,8 @@ mod ar;
 pub(crate) mod bound_volume;
 pub(crate) mod iso;
 pub mod lzma2;
+#[cfg(all(test, lzma_snapshot))]
+mod lzma2_snapshot_tests;
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
