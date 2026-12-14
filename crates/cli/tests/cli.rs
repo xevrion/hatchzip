@@ -1030,10 +1030,12 @@ fn check_json_reports_restart_points_of_large_7z_blocks() {
             "LZMA",
             block(null.clone(), null.clone(), "lzma".into()),
         ),
+        // A filter in front of LZMA2 is searched like LZMA2 alone; this
+        // one was written on one thread, in one piece.
         (
             "filter.7z",
             "BCJ_X86 LZMA2",
-            block(null.clone(), null.clone(), "filter".into()),
+            block(0.into(), null.clone(), "no_dictionary_resets".into()),
         ),
         (
             "bcj2.7z",
@@ -1203,10 +1205,10 @@ fn check_notes_restart_points_without_promising_anything() {
     assert!(without.contains("has no restart points"), "{without}");
     assert!(without.contains(whole), "{without}");
 
-    let filtered = check("filter.7z", &[], &[SMALL_BLOCKS]);
+    let unsearched = check("bcj2.7z", &[], &[SMALL_BLOCKS]);
     assert!(
-        filtered.contains("was not searched for restart points"),
-        "{filtered}"
+        unsearched.contains("was not searched for restart points"),
+        "{unsearched}"
     );
 
     // Nothing is said about a small block, a kept archive, or under --quiet.
@@ -1314,13 +1316,10 @@ fn check_reports_a_search_that_stopped_early_as_partial() {
     assert_eq!(cut["solid_blocks"][0]["restart_points_complete"], false);
 
     // A block that is not searched says why, whatever the time left.
-    let archive = sevenz_fixture(tmp.path(), "filter.7z");
-    let filter = check_json(&archive, &[], &reads("0"));
-    assert_eq!(
-        filter["solid_blocks"][0]["no_restart_points_reason"],
-        "filter"
-    );
-    assert!(filter["solid_blocks"][0]["restart_points_complete"].is_null());
+    let archive = sevenz_fixture(tmp.path(), "lzma.7z");
+    let lzma = check_json(&archive, &[], &reads("0"));
+    assert_eq!(lzma["solid_blocks"][0]["no_restart_points_reason"], "lzma");
+    assert!(lzma["solid_blocks"][0]["restart_points_complete"].is_null());
 }
 
 /// With the clock that ships and no knob: a block this small is searched

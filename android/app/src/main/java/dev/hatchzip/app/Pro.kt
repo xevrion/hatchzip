@@ -8,7 +8,7 @@ enum class ProFeature {
     /** Light or dark regardless of the system, and an accent colour (Appearance). */
     Themes,
 
-    /** Extracting several archives in one go. Not built yet. */
+    /** Extracting several archives in one go, as a queue (QueueController). Continuing one never needs Pro. */
     Batch,
 
     /** Making archives on Android. Not built yet. */
@@ -32,11 +32,11 @@ object Pro {
 
     /**
      * Locked until Pro is bought, in the order the Pro screen lists them.
-     * Batch and Pack join once they exist. Open with and Share stay free
+     * Pack joins once it exists. Open with and Share stay free
      * for now (an open question for Yash); adding them here is all it
      * takes to put them behind Pro.
      */
-    val unlocks: List<ProFeature> = listOf(ProFeature.Themes)
+    val unlocks: List<ProFeature> = listOf(ProFeature.Batch, ProFeature.Themes)
 
     fun allows(feature: ProFeature, owned: Boolean): Boolean = owned || feature !in unlocks
 }
