@@ -1,3 +1,18 @@
+// Modified for HatchZip: an archive volume can be read from a descriptor
+// the caller already holds, which Android's document storage requires (see
+// vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR license asks for this
+// paragraph in the source comments of modified UnRAR source:
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 #ifndef _UNRAR_DLL_
 #define _UNRAR_DLL_
 
@@ -169,8 +184,18 @@ enum UNRARCALLBACK_MESSAGES {
   // with UCM_LARGEDICT.
   UCM_EXTRACTFILE = 100, // File extraction started,   P1=filename (wchar_t*), P2=file size
   UCM_EXTRACTFILE_OK,    // File extraction succeeded, P1=filename (wchar_t*), P2=0
-  UCM_EXTRACTFILE_ERR    // File extraction failed,    P1=filename (wchar_t*), P2=error code
+  UCM_EXTRACTFILE_ERR,   // File extraction failed,    P1=filename (wchar_t*), P2=error code
+  // HatchZip: a volume named RAR_HELD_PREFIX followed by its file name is
+  // asked for here, P1=the whole name (wchar_t*), P2=int* to receive an open
+  // descriptor UnRAR then owns, or -1 for a volume that is not there. Return
+  // 1 if the name was answered; anything else opens the name as a path.
+  UCM_OPENHELDW = 200
 };
+
+// HatchZip: names starting with this are volumes the caller holds open and
+// hands over through UCM_OPENHELDW. No path a caller passes starts with it.
+#define RAR_HELD_PREFIX L"\x01held\x01/"
+
 
 typedef int (PASCAL *CHANGEVOLPROC)(char *ArcName,int Mode);
 typedef int (PASCAL *PROCESSDATAPROC)(unsigned char *Addr,int Size);

@@ -2025,6 +2025,7 @@ name = "hatchzip-android"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "flate2",
  "hatchzip-core",
  "jni",
@@ -5404,8 +5405,6 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 [[package]]
 name = "unrar-ng-sys"
 version = "0.7.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72678d22d4d6aa9f0b905f5d6d5cd3e462c55631b526297d06fb1663532daa76"
 dependencies = [
  "cc",
  "libc",

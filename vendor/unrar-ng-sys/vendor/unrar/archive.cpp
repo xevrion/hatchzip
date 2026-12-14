@@ -1,3 +1,18 @@
+// Modified for HatchZip: an archive volume can be read from a descriptor
+// the caller already holds, which Android's document storage requires (see
+// vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR license asks for this
+// paragraph in the source comments of modified UnRAR source:
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 #include "rar.hpp"
 
 #include "arccmt.cpp"
@@ -309,6 +324,18 @@ bool Archive::Open(const std::wstring &Name,uint Mode)
   // Important if we reuse Archive object and it has virtual QOpen
   // file position not matching real. For example, for 'l -v volname'.
   QOpen.Unload();
+
+#if defined(RARDLL) && defined(_UNIX)
+  // HatchZip: a volume the caller holds open, by the name UnRAR gave it
+  // (the first volume) or worked out for it (a later one). A caller that
+  // does not answer gets the name opened as a path, as before.
+  if (Name.rfind(RAR_HELD_PREFIX,0)==0 && Cmd->Callback!=NULL)
+  {
+    int Fd=-1;
+    if (Cmd->Callback(UCM_OPENHELDW,Cmd->UserData,(LPARAM)Name.c_str(),(LPARAM)&Fd)==1)
+      return OpenHeld(Name,Fd);
+  }
+#endif
 
   return File::Open(Name,Mode);
 }

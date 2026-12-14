@@ -1,3 +1,18 @@
+// Modified for HatchZip: an archive volume can be read from a descriptor
+// the caller already holds, which Android's document storage requires (see
+// vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR license asks for this
+// paragraph in the source comments of modified UnRAR source:
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 #include "rar.hpp"
 
 File::File()
@@ -158,6 +173,45 @@ bool File::Open(const std::wstring &Name,uint Mode)
   }
   return Success;
 }
+
+
+#ifdef _UNIX
+// HatchZip: the descriptor may be a copy of one the caller reads through
+// too, so its position is shared. The caller only ever reads at offsets,
+// leaving the position to UnRAR, which starts at the beginning as after
+// open().
+bool File::OpenHeld(const std::wstring &Name,int Fd)
+{
+  ErrorType=FILE_SUCCESS;
+  if (Fd<0)
+  {
+    ErrorType=FILE_NOTFOUND;
+    return false;
+  }
+  if (lseek(Fd,0,SEEK_SET)==-1)
+  {
+    close(Fd);
+    return false;
+  }
+#ifdef FILE_USE_OPEN
+  FileHandle hNewFile=Fd;
+#else
+  FileHandle hNewFile=fdopen(Fd,READBINARY);
+  if (hNewFile==FILE_BAD_HANDLE)
+  {
+    close(Fd);
+    return false;
+  }
+#endif
+  NewFile=false;
+  HandleType=FILE_HANDLENORMAL;
+  SkipClose=false;
+  hFile=hNewFile;
+  FileName=Name;
+  TruncatedAfterReadError=false;
+  return true;
+}
+#endif
 
 
 #if !defined(SFX_MODULE)

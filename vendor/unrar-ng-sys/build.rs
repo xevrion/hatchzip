@@ -15,6 +15,12 @@ fn main() {
         if cfg!(target_env = "gnu") {
             println!("cargo:rustc-link-lib=pthread");
         }
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // HatchZip: bionic has pthreads in libc and no libpthread, and the
+        // NDK's clang links no C++ library for a Rust cdylib, so the static
+        // libc++ goes in with UnRAR.
+        println!("cargo:rustc-link-lib=c++_static");
+        println!("cargo:rustc-link-lib=c++abi");
     } else {
         println!("cargo:rustc-link-lib=pthread");
     }

@@ -33,7 +33,9 @@ autotests = false
 autobenches = false
 description = "FFI bindings to unrar (with minimal abstractions). Actively maintained fork of unrar_sys."
 readme = false
-license = "MIT OR Apache-2.0"
+# HatchZip: the bindings are MIT or Apache-2.0, the UnRAR source they build
+# is under the UnRAR license (vendor/unrar/license.txt).
+license = "(MIT OR Apache-2.0) AND LicenseRef-UnRAR"
 repository = "https://github.com/ttys3/unrar.rs"
 
 [features]

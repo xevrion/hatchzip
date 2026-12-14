@@ -124,6 +124,15 @@ pub const UCM_EXTRACTFILE: c_uint = 100; // File extraction started
 pub const UCM_EXTRACTFILE_OK: c_uint = 101; // File extraction succeeded
 pub const UCM_EXTRACTFILE_ERR: c_uint = 102; // File extraction failed
 
+// HatchZip: a volume named RAR_HELD_PREFIX followed by its file name is asked
+// for with this message on Unix: P1 is the whole name (wchar_t*), P2 an int*
+// that receives a descriptor UnRAR then owns, or -1 for a volume that is not
+// there. Return 1 if the name was answered; anything else opens the name as a
+// path. See vendor/unrar-ng-sys/HATCHZIP.md in the HatchZip repository.
+pub const UCM_OPENHELDW: c_uint = 200;
+/// Matches dll.hpp's `RAR_HELD_PREFIX`.
+pub const RAR_HELD_PREFIX: &str = "\u{1}held\u{1}/";
+
 // Compile-time guard: explicit reservation must not be silently re-numbered.
 // `assert!` with a custom message is stable in const context since Rust 1.65;
 // MSRV 1.94 fully covers it.

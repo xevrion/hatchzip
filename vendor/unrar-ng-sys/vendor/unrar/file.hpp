@@ -1,3 +1,18 @@
+// Modified for HatchZip: an archive volume can be read from a descriptor
+// the caller already holds, which Android's document storage requires (see
+// vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR license asks for this
+// paragraph in the source comments of modified UnRAR source:
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 #ifndef _RAR_FILE_
 #define _RAR_FILE_
 
@@ -93,6 +108,11 @@ class File
     // Several functions below are 'virtual', because they are redefined
     // by Archive for QOpen and by MultiFile for split files in WinRAR.
     virtual bool Open(const std::wstring &Name,uint Mode=FMF_READ);
+#ifdef _UNIX
+    // HatchZip: takes over a descriptor opened for reading as if Open had
+    // opened Name.
+    bool OpenHeld(const std::wstring &Name,int Fd);
+#endif
     void TOpen(const std::wstring &Name);
     bool WOpen(const std::wstring &Name);
     bool Create(const std::wstring &Name,uint Mode=FMF_UPDATE|FMF_SHAREREAD);
