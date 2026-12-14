@@ -17,6 +17,7 @@
     <string name="error_missing_part">%1$s is missing. Put every part of the archive in one folder and try again.</string>
     <string name="error_damaged">This file is damaged, or it is not an archive.</string>
     <string name="error_refused_name">A name in this archive can\'t be used here.</string>
+    <string name="error_case_clash">Two names in this archive differ only in case, and Android can\'t keep them apart. Rename one of them and try again, or extract with another app.</string>
     <string name="error_unsupported">This archive uses something HatchZip can\'t extract.</string>
     <string name="error_all_extracted">Everything is already extracted. Tap Continue to finish.</string>
     <string name="open_failed">The archive could not be opened.</string>

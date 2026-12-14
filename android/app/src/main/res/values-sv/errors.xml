@@ -12,6 +12,7 @@
     <string name="error_missing_part">%1$s saknas. Lägg alla arkivets volymer i en mapp och försök igen.</string>
     <string name="error_damaged">Den här filen är skadad, eller så är den inget arkiv.</string>
     <string name="error_refused_name">Ett namn i det här arkivet kan inte användas här.</string>
+    <string name="error_case_clash">Två namn i det här arkivet skiljer sig bara i versaler och gemener, och Android kan inte hålla dem åtskilda. Byt namn på ett av dem och försök igen, eller packa upp arkivet med ett annat program.</string>
     <string name="error_unsupported">Det här arkivet använder något som HatchZip inte kan packa upp.</string>
     <string name="error_all_extracted">Allt är redan uppackat. Tryck på Fortsätt för att slutföra.</string>
     <string name="open_failed">Arkivet kunde inte öppnas.</string>

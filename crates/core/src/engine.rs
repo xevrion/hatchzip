@@ -351,6 +351,31 @@ pub fn selection_path(given: &Path) -> Result<PathBuf> {
 /// real tree has a handful.
 const MAX_CASE_FOLDERS: usize = 1000;
 
+/// Names of an archive differ only in case, and the output folder is not
+/// known to keep such names apart, so the extraction is refused before
+/// anything is changed. Front ends look for it to say what to do in their
+/// own language: rename one of the names, or extract elsewhere.
+#[derive(Debug)]
+pub struct CaseClash {
+    message: String,
+}
+
+impl CaseClash {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for CaseClash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CaseClash {}
+
 /// The entries of a fresh archive whose paths differ only in case.
 #[derive(Default)]
 pub(crate) struct CaseClashes {
@@ -404,28 +429,30 @@ impl CaseClashes {
     pub(crate) fn check(&self, out: &Path) -> Result<()> {
         check_case_record(out, &self.recorded, self.recorded_beyond_ascii)?;
         if let Some((a, b)) = self.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
-            bail!(
+            return Err(CaseClash::new(format!(
                 "'{}' and '{}' {}, and with characters outside ASCII this \
                  system may treat them as one file on any volume; extraction refused. Extract \
                  this archive with another program",
                 one_line(a),
                 one_line(b),
                 how_they_differ(a, b)
-            );
+            ))
+            .into());
         }
         let met_in = &self.met_in;
         if met_in.len() > MAX_CASE_FOLDERS {
-            bail!(
+            return Err(CaseClash::new(format!(
                 "this archive has names that differ only in case in {} folders, more than \
                  HatchZip can keep track of; extraction refused. Extract this archive with \
                  another program",
                 met_in.len()
-            );
+            ))
+            .into());
         }
         let folders = met_in.keys().map(PathBuf::as_path);
         if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
             let (a, b) = &met_in[met];
-            bail!(
+            return Err(CaseClash::new(format!(
                 "'{}' and '{}' {}, and {} is not known to keep such names \
                  apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
                  or with another program",
@@ -433,7 +460,8 @@ impl CaseClashes {
                 one_line(b),
                 how_they_differ(a, b),
                 one_line(&nearest)
-            );
+            ))
+            .into());
         }
         Ok(())
     }
@@ -8021,6 +8049,21 @@ mod tests {
     fn names_beyond_ascii_are_noted_on_every_system() {
         assert!(clashes(&["K.txt", "\u{212a}.txt"]).beyond_ascii.is_some());
         assert!(clashes(&["Makefile", "makefile"]).beyond_ascii.is_none());
+    }
+
+    /// A refusal for names that differ only in case is its own error, so a
+    /// front end can say what to do in its language instead of reading the
+    /// English. On a disk that keeps such names apart nothing is refused.
+    #[test]
+    fn a_case_only_refusal_is_a_typed_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let got = clashes(&["Makefile", "makefile"]).check(tmp.path());
+        if keeps_case_apart(tmp.path()) {
+            assert!(got.is_ok(), "{got:?}");
+        } else {
+            let e = got.unwrap_err();
+            assert!(e.downcast_ref::<CaseClash>().is_some(), "{e:#}");
+        }
     }
 
     /// The folder asked is the one that exists nearest to where the names

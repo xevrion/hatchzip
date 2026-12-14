@@ -12,6 +12,7 @@
     <string name="error_missing_part">%1$s नहीं मिला। आर्काइव के सभी वॉल्यूम एक फ़ोल्डर में रखें और फिर से कोशिश करें।</string>
     <string name="error_damaged">यह फ़ाइल खराब है, या यह आर्काइव नहीं है।</string>
     <string name="error_refused_name">इस आर्काइव का एक नाम यहाँ इस्तेमाल नहीं किया जा सकता।</string>
+    <string name="error_case_clash">इस आर्काइव में दो नाम केवल अक्षरों के बड़े-छोटे होने में अलग हैं, और Android उन्हें अलग नहीं रख सकता। उनमें से एक का नाम बदलकर फिर से कोशिश करें, या आर्काइव को किसी दूसरे ऐप से एक्सट्रैक्ट करें।</string>
     <string name="error_unsupported">यह आर्काइव ऐसी चीज़ इस्तेमाल करता है जिसे HatchZip एक्सट्रैक्ट नहीं कर सकता।</string>
     <string name="error_all_extracted">सब कुछ पहले ही एक्सट्रैक्ट हो चुका है। पूरा करने के लिए जारी रखें पर टैप करें।</string>
     <string name="open_failed">आर्काइव खोला नहीं जा सका।</string>

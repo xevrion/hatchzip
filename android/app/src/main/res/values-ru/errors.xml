@@ -12,6 +12,7 @@
     <string name="error_missing_part">Нет %1$s. Положите все тома архива в одну папку и повторите попытку.</string>
     <string name="error_damaged">Этот файл повреждён или не является архивом.</string>
     <string name="error_refused_name">Одно из имён в этом архиве нельзя использовать здесь.</string>
+    <string name="error_case_clash">Два имени в этом архиве различаются только регистром, а Android не может их разделить. Переименуйте одно из них и повторите попытку или распакуйте архив другой программой.</string>
     <string name="error_unsupported">Этот архив использует то, что HatchZip не может извлечь.</string>
     <string name="error_all_extracted">Всё уже извлечено. Нажмите «Продолжить», чтобы завершить.</string>
     <string name="open_failed">Не удалось открыть архив.</string>

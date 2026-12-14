@@ -303,6 +303,10 @@ fn typed_core_errors_carry_a_detail_code() {
     );
     let e = anyhow::Error::new(NameRefused(anyhow::anyhow!("a:b"), None));
     assert_eq!(BridgeError::from_core(&e).detail, Some(Detail::RefusedName));
+    let e = anyhow::Error::new(hatchzip_core::engine::CaseClash::new(
+        "'Readme.txt' and 'README.txt' differ only in case",
+    ));
+    assert_eq!(BridgeError::from_core(&e).detail, Some(Detail::CaseClash));
     assert_eq!(
         BridgeError::from_core(&anyhow::anyhow!("other")).detail,
         None

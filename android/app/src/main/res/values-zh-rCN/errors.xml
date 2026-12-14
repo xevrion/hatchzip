@@ -12,6 +12,7 @@
     <string name="error_missing_part">缺少 %1$s。请将压缩包的所有分卷放在同一个文件夹中，然后重试。</string>
     <string name="error_damaged">此文件已损坏，或者不是压缩包。</string>
     <string name="error_refused_name">此压缩包中的某个名称无法在此处使用。</string>
+    <string name="error_case_clash">此压缩包中有两个名称仅大小写不同，Android 无法将它们分开保存。请重命名其中一个后重试，或使用其他应用解压此压缩包。</string>
     <string name="error_unsupported">此压缩包使用了 HatchZip 无法解压的内容。</string>
     <string name="error_all_extracted">所有内容都已解压。点按“继续”即可完成。</string>
     <string name="open_failed">无法打开压缩包。</string>

@@ -12,6 +12,7 @@
     <string name="error_missing_part">%1$s eksik. Arşivin tüm parçalarını bir klasöre koyup yeniden deneyin.</string>
     <string name="error_damaged">Bu dosya hasarlı veya bir arşiv değil.</string>
     <string name="error_refused_name">Bu arşivdeki bir ad burada kullanılamıyor.</string>
+    <string name="error_case_clash">Bu arşivdeki iki ad yalnızca büyük-küçük harfte farklı ve Android bunları ayrı tutamıyor. Birinin adını değiştirip yeniden deneyin ya da arşivi başka bir uygulamayla çıkarın.</string>
     <string name="error_unsupported">Bu arşiv, HatchZip\'in çıkaramadığı bir şey kullanıyor.</string>
     <string name="error_all_extracted">Her şey zaten çıkarıldı. Bitirmek için Devam et\'e dokunun.</string>
     <string name="open_failed">Arşiv açılamadı.</string>

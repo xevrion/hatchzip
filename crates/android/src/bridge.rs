@@ -79,6 +79,8 @@ pub enum Detail {
     /// as a ZIP and fails as a damaged one.
     Damaged,
     RefusedName,
+    /// Two names differ only in case and the output can't keep both.
+    CaseClash,
     Unsupported,
     /// Restore was refused because every entry is already out: only
     /// finishing the run, which Continue does, is left.
@@ -111,6 +113,9 @@ impl Detail {
         }
         if find::<archive::NameRefused>(e).is_some() {
             return Some(Self::RefusedName);
+        }
+        if find::<hatchzip_core::engine::CaseClash>(e).is_some() {
+            return Some(Self::CaseClash);
         }
         if find::<archive::Unsupported>(e).is_some() {
             return Some(Self::Unsupported);
