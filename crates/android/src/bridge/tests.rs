@@ -184,12 +184,12 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     assert!(!elsewhere.exists(), "the run moved to another folder");
 
     // Restored with the archive open: the core checks it is the same file.
-    s.bridge.restore(&run).unwrap();
+    s.bridge.restore(&run, None).unwrap();
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     assert_eq!(fs::read(&s.archive).unwrap(), original);
     assert_eq!(
-        s.bridge.restore(&run).unwrap_err().kind,
+        s.bridge.restore(&run, None).unwrap_err().kind,
         ErrorKind::Internal
     );
 }
@@ -365,6 +365,18 @@ fn answers_in_the_shape_the_app_reads() {
     assert_eq!(
         serde_json::to_value(Restored::Forgotten).unwrap(),
         "Forgotten"
+    );
+    let report = crate::jni_api::answer(Ok(RestoreReport {
+        how: Restored::Rebuilt,
+        changed: 1,
+        unchecked: 7,
+        changed_names: vec!["a/b.txt".into()],
+        unchecked_names: vec!["c.bin".into(), "d.bin".into()],
+    }));
+    // NativeEngineTest.readsWhatARestoreLeft reads this very answer.
+    assert_eq!(
+        report,
+        r#"{"ok":{"changed":1,"changedNames":["a/b.txt"],"how":"Rebuilt","unchecked":7,"uncheckedNames":["c.bin","d.bin"]}}"#
     );
 }
 
@@ -621,7 +633,7 @@ fn restoring_an_in_place_run_gives_back_what_is_left() {
         .bridge
         .open(open_rw(&s.archive), URI, "restored.zip", true)
         .unwrap();
-    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Rebuilt);
+    assert_eq!(s.bridge.restore(&run, None).unwrap().how, Restored::Rebuilt);
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(again.handle);
@@ -701,7 +713,10 @@ fn a_kept_run_whose_document_changed_is_forgotten() {
         .bridge
         .open(open_rw(&s.archive), URI, "changed.zip", false)
         .unwrap();
-    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Forgotten);
+    assert_eq!(
+        s.bridge.restore(&run, None).unwrap().how,
+        Restored::Forgotten
+    );
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(again.handle);
@@ -715,7 +730,10 @@ fn a_kept_run_without_its_document_is_forgotten() {
     let out = s.parent.join("gone");
     let (opened, run) = start_and_pause(&s, "gone.zip", &out, false);
     s.bridge.release(opened.handle);
-    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Forgotten);
+    assert_eq!(
+        s.bridge.restore(&run, None).unwrap().how,
+        Restored::Forgotten
+    );
     assert!(s.bridge.list_runs().is_empty());
     assert_eq!(fs::read(&s.archive).unwrap(), original);
 }
@@ -729,7 +747,7 @@ fn an_in_place_run_without_its_document_is_forgotten_only_when_asked() {
     s.bridge.release(opened.handle);
     // Restore never drops it: the archive may only be out of reach (a
     // grant lost, the file moved), and moving it back would save it.
-    let refused = s.bridge.restore(&run).unwrap_err();
+    let refused = s.bridge.restore(&run, None).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
     assert_eq!(s.bridge.list_runs().len(), 1);
     // The app asks the person, who says it is gone.
@@ -1104,7 +1122,7 @@ fn restoring_a_run_past_its_last_commit_says_continue() {
         .bridge
         .open(open_rw(&s.archive), URI, "orphan.zip", true)
         .unwrap();
-    let refused = s.bridge.restore(&run_key(URI)).unwrap_err();
+    let refused = s.bridge.restore(&run_key(URI), None).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{refused:?}");
     assert_eq!(refused.detail, Some(Detail::AllExtracted), "{refused:?}");
     assert_eq!(s.bridge.list_runs().len(), 1);
@@ -1158,7 +1176,7 @@ fn an_in_place_run_whose_document_changed_is_not_forgotten() {
         .bridge
         .open(open_rw(&s.archive), URI, "changed.zip", true)
         .unwrap();
-    let refused = s.bridge.restore(&run).unwrap_err();
+    let refused = s.bridge.restore(&run, None).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
     assert_eq!(s.bridge.list_runs().len(), 1);
     s.bridge.release(again.handle);
@@ -2031,7 +2049,7 @@ fn a_cut_tar_opened_through_another_uri_after_a_restart_is_refused_and_restores(
     let again = bridge
         .open(open_rw(&archive), URI, "picked.tar", true)
         .unwrap();
-    assert_eq!(bridge.restore(&run).unwrap(), Restored::Rebuilt);
+    assert_eq!(bridge.restore(&run, None).unwrap().how, Restored::Rebuilt);
     bridge.release(again.handle);
     let rest = dir.path().join("rest");
     let opened = bridge
@@ -2077,4 +2095,59 @@ fn a_copy_is_not_taken_for_the_paused_runs_archive() {
         .open(open_rw(&s.archive), OTHER_ROOT, "picked.zip", true)
         .unwrap();
     assert_refused_as_another_run(&bridge.plan(same.handle, &copied, None, false).unwrap_err());
+}
+
+/// Restoring an encrypted run asks for the password when a file it would
+/// remove is at the path of an encrypted entry still in the archive, and
+/// refuses a wrong one, before anything changes. With the right one, a file
+/// the person put there stays as it is and is named in the answer.
+#[test]
+fn restore_asks_for_the_password_to_check_a_file_and_names_it() {
+    const PASSWORD: &str = "correct horse battery";
+    let (s, _) = setup(0);
+    let files = make_encrypted_zip(&s.archive, 3000, PASSWORD);
+    let out = s.parent.join("secret");
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "secret.zip", true)
+        .unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, Some(PASSWORD), None, false)
+        .unwrap();
+    s.bridge.cancel(&run);
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+    s.bridge.release(opened.handle);
+
+    // The first entry is extracted last, so it is still in the archive.
+    let (first, _) = &files[0];
+    let mine = out.join(first);
+    assert!(!mine.exists());
+    fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    fs::write(&mine, b"mine").unwrap();
+
+    // As after the app was killed: nothing holds the password any more.
+    let bridge = Bridge {
+        in_place: true,
+        ..Bridge::new(s.bridge.state_dir.clone())
+    };
+    let again = bridge
+        .open(open_rw(&s.archive), URI, "secret.zip", true)
+        .unwrap();
+    let before = fs::read(&s.archive).unwrap();
+    let e = bridge.restore(&run, None).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::PasswordNeeded, "{}", e.message);
+    let e = bridge.restore(&run, Some("wrong")).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::WrongPassword, "{}", e.message);
+    assert_eq!(fs::read(&s.archive).unwrap(), before);
+    assert_eq!(bridge.list_runs().len(), 1);
+
+    let report = bridge.restore(&run, Some(PASSWORD)).unwrap();
+    assert_eq!(report.how, Restored::Rebuilt);
+    assert_eq!((report.changed, report.unchecked), (1, 0));
+    assert_eq!(report.changed_names, std::slice::from_ref(first));
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
+    assert!(bridge.list_runs().is_empty());
+    bridge.release(again.handle);
 }

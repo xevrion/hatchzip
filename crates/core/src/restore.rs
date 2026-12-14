@@ -14,8 +14,11 @@
 //! 2. Build the new index in memory. Anything restore refuses, it refuses
 //!    here, before writing anything.
 //! 3. Delete output files of batches that were never committed, as a resume
-//!    does: those entries are still in the archive. Make the links the
-//!    journal holds for entries already cut off.
+//!    does: those entries are still in the archive. A file at an entry's own
+//!    path goes only while it holds the entry's bytes; anything else was
+//!    put there after the run stopped and stays (see
+//!    [`session::clear_for_restore`]). Make the links the journal holds for
+//!    entries already cut off.
 //! 4. Save the journal with `restoring` set to the bytes step 5 overwrites.
 //!    From here on, any HatchZip run that finds the journal first cuts the
 //!    archive back to `committed_len` and puts those bytes back.
@@ -81,6 +84,18 @@ pub struct Restored {
     /// ([`engine::DAMAGED_LIST`]), since the journal that recorded them is
     /// gone. `None` if there are none, or if it could not be written.
     pub damaged_list: Option<std::path::PathBuf>,
+    /// Files at the paths of entries that restore would have removed, or
+    /// put a replaced file back over, left as they are because they are not
+    /// what the extraction wrote there: they changed after it stopped, or
+    /// could not be compared with their entries. Relative to `output`.
+    /// Whatever they replaced stays in the replaced files folder, counted
+    /// in `set_aside`.
+    pub changed: Vec<PathBuf>,
+    /// Files restore would have removed, or put a replaced file back over,
+    /// that it could not compare with their entries, so it left them as
+    /// they are: an encrypted entry's, where the front end took no
+    /// password, or a damaged one's. Relative to `output`.
+    pub unchecked: Vec<PathBuf>,
 }
 
 /// What restore is given for a RAR with encrypted file names, which can
@@ -169,6 +184,29 @@ impl std::error::Error for AllExtracted {}
 /// [`session::open_held`]). An extraction that kept the archive only loses
 /// its progress; the caller deletes nothing either way.
 pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Restored> {
+    restore_held_named(file, name, paths, Password::NotTaken)
+}
+
+/// [`restore_held`] for a front end that takes a password, as
+/// [`restore_with_password`]: restore asks for one with
+/// [`archive::PasswordNeeded`] when it needs it to check a file an
+/// encrypted entry was extracted to, and refuses a wrong one, before
+/// anything is touched.
+pub fn restore_held_with_password(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    password: Option<&str>,
+) -> Result<Restored> {
+    restore_held_named(file, name, paths, Password::Given(password))
+}
+
+fn restore_held_named(
+    file: &fs::File,
+    name: &Path,
+    paths: &Paths,
+    password: Password,
+) -> Result<Restored> {
     if !paths.exists() {
         bail!(
             "{} is not partially extracted; there is nothing to restore",
@@ -187,7 +225,7 @@ pub fn restore_held(file: &fs::File, name: &Path, paths: &Paths) -> Result<Resto
         );
     }
     let (journal, tail) = session::load_held(file, Vec::new(), name, paths, Some(run))?;
-    restore_loaded(journal, tail, paths, name.to_path_buf(), Password::NotTaken)
+    restore_loaded(journal, tail, paths, name.to_path_buf(), password)
 }
 
 /// Whether [`restore`] could give back the archive of this extraction, for a
@@ -257,6 +295,9 @@ fn restore_loaded(
     recover(&mut journal, paths)?;
     let given = password_for(&journal, password);
     let job = open_left(&journal, tail.clone(), password, &primary, "restored")?;
+    // Asked for, and proven, before anything is written.
+    let named = session::named_uncommitted(&job, &journal.output, false);
+    let decrypting = with_password(&journal, tail.clone(), password, &job, &named)?;
     if job.units.is_empty() {
         if !journal.links.is_empty() {
             return Err(AllExtracted(
@@ -342,7 +383,9 @@ fn restore_loaded(
         );
     }
 
-    session::clear_uncommitted(&job, &out)?;
+    let not_ours =
+        session::clear_for_restore(&job, decrypting.as_ref().unwrap_or(&job), &out, false)?;
+    drop(decrypting);
     let make: Vec<Link> = make.into_iter().cloned().collect();
     engine::make_links(&make, &out).map_err(|e| {
         anyhow::anyhow!(
@@ -429,7 +472,7 @@ fn restore_loaded(
     // Files extracted in place are the only copy of their entries now, so
     // a replaced file whose path one of them holds stays aside, unless the
     // person chose to keep it: then that file is moved beside it.
-    let (set_aside, beside) = put_back(&mut journal, paths, false, &left)?;
+    let (set_aside, beside) = put_back(&mut journal, paths, None, &left)?;
     let damaged_list = engine::leave_damaged_list(&journal, &out);
 
     remove(&paths.journal)?;
@@ -456,6 +499,8 @@ fn restore_loaded(
         beside,
         damaged: journal.damaged,
         damaged_list,
+        changed: not_ours.changed,
+        unchecked: not_ours.unchecked,
     })
 }
 
@@ -463,7 +508,8 @@ fn restore_loaded(
 /// nothing to rebuild: uncommitted output, including the open streamed file,
 /// is deleted, and the progress files go. Committed files stay, except
 /// where they replaced a file: the archive still holds them, so the
-/// replaced file goes back.
+/// replaced file goes back over one that still holds its entry's bytes.
+/// One changed since stays, with the replaced file left aside.
 fn discard(
     journal: &mut Journal,
     tail: Arc<Tail>,
@@ -481,19 +527,63 @@ fn discard(
         beside: Vec::new(),
         damaged: journal.damaged.clone(),
         damaged_list: None,
+        changed: Vec::new(),
+        unchecked: Vec::new(),
     };
     // Moved away by the person: nothing says which files are half written,
     // and nothing else is left to do.
     let present = journal.archive_present();
+    let mut ours = Vec::new();
     if present {
-        let job = open_left(journal, tail, password, &primary, "discarded")?;
-        session::clear_discarded(&job, &journal.output)?;
+        let out = journal.output.clone();
+        let job = open_left(journal, tail.clone(), password, &primary, "discarded")?;
+        // The archive was never cut, so every entry, a half streamed one
+        // included, is compared from its start.
+        let given = password_for(journal, password);
+        // Should it not open, nothing committed is compared, so no replaced
+        // file goes back over one, and discarding the progress goes on.
+        let mut whole = Job::reopen_kept_whole(journal, tail.clone(), given).ok();
+        let named = session::named_uncommitted(&job, &out, true);
+        let (replaced, occupied) = match (&whole, &journal.replace) {
+            (_, None) => (Vec::new(), Vec::new()),
+            (Some(w), Some(_)) => (replaced_at_committed(&out, w, &named), Vec::new()),
+            (None, Some(_)) => {
+                let mut taken = replace::occupied(&out)?;
+                taken.retain(|rel| !named.contains(rel));
+                (Vec::new(), taken)
+            }
+        };
+        if let Some(w) = whole.take() {
+            let all: Vec<PathBuf> = named.iter().chain(&replaced).cloned().collect();
+            // Asked for, and proven, before anything is removed.
+            whole = Some(with_password(journal, tail, password, &w, &all)?.unwrap_or(w));
+        }
+        let compare = whole.as_ref().unwrap_or(&job);
+        let left = session::clear_for_restore(&job, compare, &out, true)?;
         restored.format = job.format_name;
         restored.entries = job.item_count();
+        // Committed files are flushed, so a power cut left nothing short of
+        // them: only the entry's very bytes may be written over.
+        let (same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        restored.changed = left.changed;
+        restored.unchecked = left.unchecked;
+        restored.unchecked.extend(occupied);
+        for rel in replaced {
+            if unchecked.contains(&rel) {
+                restored.unchecked.push(rel);
+            } else if !same.contains_key(&rel) {
+                restored.changed.push(rel);
+            }
+        }
+        restored.changed.sort();
+        restored.unchecked.sort();
+        ours = same.into_values().collect();
     }
     // Without the archive, an extracted file may be the last copy, and
     // nothing is left to extract.
-    (restored.set_aside, restored.beside) = put_back(journal, paths, present, &HashSet::new())?;
+    let over = |to: &Path| crate::platform::path_identity(to).is_ok_and(|id| ours.contains(&id));
+    let over: Option<&dyn Fn(&Path) -> bool> = present.then_some(&over);
+    (restored.set_aside, restored.beside) = put_back(journal, paths, over, &HashSet::new())?;
     restored.damaged_list = engine::leave_damaged_list(journal, &journal.output);
     paths.remove()?;
     Ok(restored)
@@ -510,7 +600,7 @@ pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
     if paths.exists() {
         let (mut journal, _) = Journal::load(paths)?;
         (discarded.set_aside, discarded.beside) =
-            put_back(&mut journal, paths, false, &HashSet::new())?;
+            put_back(&mut journal, paths, None, &HashSet::new())?;
         discarded.damaged_list = engine::leave_damaged_list(&journal, &journal.output);
     }
     paths.remove()?;
@@ -523,14 +613,16 @@ pub(crate) fn discard_held(paths: &Paths) -> Result<session::Discarded> {
 /// deletes a file at the path of an entry left to do as its own: a restore
 /// carries on putting files back, and an extraction moves them aside again.
 ///
-/// Unless `over`, what was extracted stays, and a file the person chose to
+/// With `over`, a file goes back over what is at its path where `over`
+/// says that is the archive's copy (see [`replace::put_back`]). Without,
+/// what was extracted stays, and a file the person chose to
 /// keep goes back under its own name with that copy moved beside it (see
 /// [`replace::put_back_chosen`]), to no name of an entry in `left`, which
 /// holds them by [`fold`]. Returns how many stay, and where each copy went.
 fn put_back(
     journal: &mut Journal,
     paths: &Paths,
-    over: bool,
+    over: Option<&dyn Fn(&Path) -> bool>,
     left: &HashSet<String>,
 ) -> Result<(usize, Vec<replace::Beside>)> {
     let Some(r) = journal.replace.as_mut() else {
@@ -540,10 +632,62 @@ fn put_back(
     let r = r.clone();
     journal.save(paths)?;
     let beside = match over {
-        true => Vec::new(),
-        false => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
+        Some(_) => Vec::new(),
+        None => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
     };
     Ok((replace::put_back(&journal.output, over)?, beside))
+}
+
+/// For a kept archive whose extraction replaced files: the files it
+/// committed at the paths of files it set aside, which restore compares
+/// with their entries before it puts a replaced file back over one. `job`
+/// is the archive with every entry ([`Job::reopen_kept_whole`]); `named`
+/// are uncommitted files, compared on their own.
+fn replaced_at_committed(out: &Path, job: &Job, named: &[PathBuf]) -> Vec<PathBuf> {
+    let aside = replace::folder(out);
+    job.units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::File && !named.contains(&i.path))
+        .filter(|i| fs::symlink_metadata(aside.join(&i.path)).is_ok())
+        .filter(|i| fs::symlink_metadata(out.join(&i.path)).is_ok_and(|m| m.is_file()))
+        .map(|i| i.path.clone())
+        .collect()
+}
+
+/// The archive opened again with the password, to compare files at `rels`
+/// with their entries, where some of those are encrypted. Restore itself
+/// only needs a RAR's password, for its names, but comparing needs any
+/// format's to decrypt the data. A front end that takes a password and
+/// gave none is asked for it ([`archive::PasswordNeeded`]), and a wrong one
+/// is refused ([`archive::WrongPassword`]), before anything is touched. One
+/// that takes none compares without it, and those files are left as they
+/// are, unchecked. `None` when `job` itself does.
+fn with_password(
+    journal: &Journal,
+    tail: Arc<Tail>,
+    password: Password,
+    job: &Job,
+    rels: &[PathBuf],
+) -> Result<Option<Job>> {
+    let encrypted = job
+        .units
+        .iter()
+        .filter(|u| u.encrypted)
+        .flat_map(|u| &u.items)
+        .any(|i| rels.contains(&i.path));
+    let p = match password {
+        _ if !encrypted => return Ok(None),
+        Password::NotTaken => return Ok(None),
+        Password::Given(None) => return Err(archive::PasswordNeeded.into()),
+        Password::Given(Some(p)) => p,
+    };
+    let job = match journal.keep {
+        true => Job::reopen_kept_whole(journal, tail, Some(p))?,
+        false => Job::resume(journal, tail, false, Some(p), Default::default())?,
+    };
+    job.check_password()?;
+    Ok(Some(job))
 }
 
 /// `rel` as [`put_back`] compares it with the entries left, which a volume

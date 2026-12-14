@@ -436,6 +436,30 @@ msgstr[0] "{0} заменённый файл остался в {1}, так ка�
 msgstr[1] "{0} заменённых файла остались в {1}, так как файлы, извлечённые по их путям, больше не находятся в архиве."
 msgstr[2] "{0} заменённых файлов остались в {1}, так как файлы, извлечённые по их путям, больше не находятся в архиве."
 
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "{0} заменённый файл остался в {1}, так как файл по этому пути оставлен как есть."
+msgstr[1] "{0} заменённых файла остались в {1}, так как файлы по их путям оставлены как есть."
+msgstr[2] "{0} заменённых файлов остались в {1}, так как файлы по их путям оставлены как есть."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "{0} заменённый файл остался в {1}, так как файл по этому пути оставлен как есть или больше не находится в архиве."
+msgstr[1] "{0} заменённых файла остались в {1}, так как файлы по их путям оставлены как есть или больше не находятся в архиве."
+msgstr[2] "{0} заменённых файлов остались в {1}, так как файлы по их путям оставлены как есть или больше не находятся в архиве."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "{0} файл, изменённый после извлечения, оставлен как есть: {1}."
+msgstr[1] "{0} файла, изменённых после извлечения, оставлены как есть: {1}."
+msgstr[2] "{0} файлов, изменённых после извлечения, оставлены как есть: {1}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "{0} файл не удалось сверить с архивом, поэтому он оставлен как есть: {1}."
+msgstr[1] "{0} файла не удалось сверить с архивом, поэтому они оставлены как есть: {1}."
+msgstr[2] "{0} файлов не удалось сверить с архивом, поэтому они оставлены как есть: {1}."
+
 msgid "link"
 msgstr "ссылка"
 

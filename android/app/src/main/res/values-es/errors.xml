@@ -21,6 +21,7 @@
     <string name="open_read_only">Esta aplicación no puede cambiar ese fichero. Copia primero el archivo a este teléfono.</string>
     <string name="home_restored">%1$s vuelve a ser un archivo normal</string>
     <string name="home_only_progress_dropped">Solo se ha descartado el progreso de %1$s; la carpeta extraída se queda en %2$s</string>
+    <string name="home_restored_left">%1$s vuelve a ser un archivo normal. Ficheros que se dejaron como estaban: %2$d cambiaron después de la extracción, %3$d no se pudieron comprobar con el archivo.\n%4$s</string>
     <string name="home_progress_dropped">Se ha descartado el progreso de %1$s; la carpeta extraída se queda en %2$s</string>
     <string name="home_unreadable_dropped">HatchZip ya no puede leer %1$s, así que se ha descartado su progreso; la carpeta extraída se queda en %2$s</string>
     <string name="home_unreachable_kept">HatchZip no puede acceder a %1$s. Si está en una tarjeta SD o una unidad USB, vuelve a conectarla e inténtalo de nuevo. La extracción se conserva.</string>

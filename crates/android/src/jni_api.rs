@@ -287,7 +287,27 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_restore<'caller>(
 ) -> JString<'caller> {
     reply(env, |env| {
         let run = run.try_to_string(env)?;
-        Ok(answer(with_bridge(|b| b.restore(&run))))
+        Ok(answer(with_bridge(|b| {
+            b.restore(&run, None).map(|r| r.how)
+        })))
+    })
+}
+
+/// `restore` with the archive's password ("" for none), answering how it
+/// ended with the files it left as they are.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_hatchzip_app_engine_Native_restoreWith<'caller>(
+    env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    run: JString<'caller>,
+    password: JString<'caller>,
+) -> JString<'caller> {
+    reply(env, |env| {
+        let run = run.try_to_string(env)?;
+        let password = password_of(env, &password)?;
+        Ok(answer(with_bridge(|b| {
+            b.restore(&run, password.as_deref())
+        })))
     })
 }
 

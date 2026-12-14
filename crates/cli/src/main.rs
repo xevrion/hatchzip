@@ -2049,8 +2049,9 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     let name = r.archive.file_name().unwrap_or_default().to_string_lossy();
     if flagged && given.is_some() {
         eprintln!(
-            "warning: the password was not used. {name} has no encrypted file names, and restore \
-             only needs the password of a RAR archive whose file names are encrypted."
+            "warning: the password was not used. Restore only needs one for a RAR archive whose \
+             file names are encrypted, or to check files it would remove that an encrypted entry \
+             of {name} was extracted to, and there were none."
         );
     }
     if r.kept {
@@ -2065,20 +2066,59 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     }
     say!("Extracted files remain in {}.", shown_path(&r.output));
     report_beside(&r.beside, &r.output);
+    if !r.changed.is_empty() {
+        let files = match r.changed.len() {
+            1 => "1 file that changed after the run was left as it is".to_string(),
+            n => format!("{n} files changed after the run were left as they are"),
+        };
+        say!("{files}:");
+        for rel in &r.changed {
+            say!("  {}", shown_path(&r.output.join(rel)));
+        }
+    }
+    if !r.unchecked.is_empty() {
+        let files = match r.unchecked.len() {
+            1 => "1 file could not be checked against the archive, so it was left as it is"
+                .to_string(),
+            n => format!(
+                "{n} files could not be checked against the archive, so they were left as they are"
+            ),
+        };
+        // With a password given, the only reason left is damage.
+        let why = match password.is_some() {
+            true => "the entry could not be read, as when it is damaged",
+            false => "an encrypted entry needs its password, or the entry is damaged",
+        };
+        say!("{files} ({why}):");
+        for rel in &r.unchecked {
+            say!("  {}", shown_path(&r.output.join(rel)));
+        }
+    }
     if r.set_aside > 0 {
-        let (files, them) = if r.set_aside == 1 {
-            (
-                "1 replaced file remains",
-                "the file extracted at its path is",
-            )
-        } else {
-            (
-                &*format!("{} replaced files remain", r.set_aside),
-                "the files extracted at their paths are",
-            )
+        let one = r.set_aside == 1;
+        let files = match one {
+            true => "1 replaced file remains".to_string(),
+            false => format!("{} replaced files remain", r.set_aside),
+        };
+        let listed = !r.changed.is_empty() || !r.unchecked.is_empty();
+        let them = match (r.kept, listed, one) {
+            (true, _, true) => "the file at its path is listed above",
+            (true, _, false) => "the files at their paths are listed above",
+            (false, false, true) => "the file extracted at its path is no longer in the archive",
+            (false, false, false) => {
+                "the files extracted at their paths are no longer in the archive"
+            }
+            (false, true, true) => {
+                "the file at its path is listed above, or was extracted and is no longer in the \
+                 archive"
+            }
+            (false, true, false) => {
+                "the file at each one's path is listed above, or was extracted and is no longer \
+                 in the archive"
+            }
         };
         say!(
-            "{files} in {}, since {them} no longer in the archive.",
+            "{files} in {}, since {them}.",
             shown_path(&hatchzip_core::replace::folder(&r.output))
         );
     }

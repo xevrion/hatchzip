@@ -1,7 +1,7 @@
 //! Opening an archive for extraction and working out whether it fits. Shared
 //! by the command line and the GUI, so the two never disagree.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2475,18 +2475,68 @@ pub fn find_checksum_file(storage: &Storage) -> Option<crate::sha256::ChecksumFi
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
 pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, false)
+    clear_output(job, out, false, None).map(drop)
 }
 
-/// Discards a kept run's uncommitted output, including its open file. The
-/// untouched archive holds that file; normal resume must preserve it.
-pub(crate) fn clear_discarded(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, true)
+/// For a restore, what [`clear_uncommitted`] deletes, or for a kept run
+/// also its open file (`discard`), with one difference: a file at an
+/// entry's own path goes only while it holds the entry's bytes, or what a
+/// power cut leaves of them ([`Job::compare_written`]). The run stopped,
+/// so the person may have put a file of their own there since, and
+/// nothing but its bytes tells it from the run's. Restore puts
+/// the entry back into the archive either way, so a file left loses
+/// nothing and one removed is in the archive. Part files and `.damaged`
+/// files carry the run's own suffix and go as before. Returns the files
+/// left, relative to `out`. Entries are decoded from `compare`, which is
+/// `job` or, for a kept archive, the archive with every entry, which can
+/// decode a half streamed one from its start.
+pub(crate) fn clear_for_restore(
+    job: &Job,
+    compare: &Job,
+    out: &Path,
+    discard: bool,
+) -> Result<Left> {
+    clear_output(job, out, discard, Some(compare))
 }
 
-fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
+/// The files at entries' own paths that [`clear_for_restore`] compares
+/// before it removes them, relative to `out`.
+pub(crate) fn named_uncommitted(job: &Job, out: &Path, discard: bool) -> Vec<PathBuf> {
+    let found = match discard {
+        true => job.discarded_output(out),
+        false => job.uncommitted(out),
+    };
+    let entries = file_entries(job);
+    found
+        .iter()
+        .filter_map(|(p, _)| p.strip_prefix(out).ok())
+        .filter(|rel| entries.contains(rel))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+fn file_entries(job: &Job) -> HashSet<&Path> {
+    job.units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == crate::archive::Kind::File)
+        .map(|i| i.path.as_path())
+        .collect()
+}
+
+/// Files a restore left where they are, relative to the output folder.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// They differ from what the extraction wrote there.
+    pub changed: Vec<PathBuf>,
+    /// They could not be compared with their entries: an encrypted one
+    /// with no password given, or a damaged one.
+    pub unchecked: Vec<PathBuf>,
+}
+
+fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> Result<Left> {
     check_no_links_on_the_way(job, out)?;
-    let found = if discard {
+    let mut found = if discard {
         job.discarded_output(out)
     } else {
         job.uncommitted(out)
@@ -2510,10 +2560,66 @@ fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
             }
         }
     }
+    let mut named = Vec::new();
+    if compare.is_some() {
+        let entries = file_entries(job);
+        found.retain(|(p, _)| match p.strip_prefix(out) {
+            Ok(rel) if entries.contains(rel) => {
+                named.push(rel.to_path_buf());
+                false
+            }
+            _ => true,
+        });
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
-    Ok(())
+    let mut left = Left::default();
+    let Some(compare) = compare else {
+        return Ok(left);
+    };
+    let (same, unchecked) = same_as_entries(compare, out, &named, true);
+    for rel in named {
+        match same.get(&rel) {
+            Some(id) if removed_if_same(out, &rel, id) => {}
+            _ if unchecked.contains(&rel) => left.unchecked.push(rel),
+            _ => left.changed.push(rel),
+        }
+    }
+    Ok(left)
+}
+
+/// Compares the files at `rels` with their entries: [`Job::compare_written`]
+/// with `zeroed`, otherwise [`Job::compare_existing`]. A unit that can't be
+/// decoded, such as a damaged one or an encrypted one without its
+/// password, puts its files in the second list instead, as not checked.
+/// A file not found the same is never removed or written over, so an error
+/// here costs nothing but a file left where it is.
+pub(crate) fn same_as_entries(
+    job: &Job,
+    out: &Path,
+    rels: &[PathBuf],
+    zeroed: bool,
+) -> (HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>) {
+    let compare = |rels: &HashSet<PathBuf>| match zeroed {
+        true => job.compare_written(out, rels),
+        false => job.compare_existing(out, rels),
+    };
+    if rels.is_empty() {
+        return (HashMap::new(), Vec::new());
+    }
+    if let Ok(same) = compare(&rels.iter().cloned().collect()) {
+        return (same, Vec::new());
+    }
+    let mut same = HashMap::new();
+    let mut unchecked = Vec::new();
+    for rel in rels {
+        match compare(&HashSet::from([rel.clone()])) {
+            Ok(one) => same.extend(one),
+            Err(_) => unchecked.push(rel.clone()),
+        }
+    }
+    (same, unchecked)
 }
 
 /// Refuses to delete `path` unless every name from `out` down to it is

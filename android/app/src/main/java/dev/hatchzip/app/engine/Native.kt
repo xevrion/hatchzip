@@ -32,6 +32,9 @@ internal object Native {
 
     @JvmStatic external fun restore(run: String): String
 
+    /** [restore] with the archive's password ("" for none), answering the files it left too. */
+    @JvmStatic external fun restoreWith(run: String, password: String): String
+
     @JvmStatic external fun forget(run: String): String
 
     @JvmStatic external fun release(handle: Long): String

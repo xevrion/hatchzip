@@ -201,7 +201,8 @@ impl Runner {
         // Stopping one archive for good stops the rest too; nothing more
         // starts behind the person's back.
         self.clear_queue();
-        self.start(Task::restore(&name), Request::Restore { archive });
+        let password = self.password();
+        self.start(Task::restore(&name), Request::Restore { archive, password });
     }
 
     /// Shows the task again as it stands, such as after the language

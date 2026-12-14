@@ -428,6 +428,26 @@ msgid_plural "{} replaced files remain in {}, since the files extracted at their
 msgstr[0] "1 çıkarılan dosya {1} dizininde duruyor, çünkü çıkarılan dosya artık arşiv dizininde değil"
 msgstr[1] "{} çıkarılan dosya {} dizininde duruyor, çünkü çıkarılan dosyalar artık arşiv dizininde değil"
 
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "1 değiştirilen dosya {1} dizininde duruyor, çünkü yolundaki dosya olduğu gibi bırakıldı."
+msgstr[1] "{} değiştirilen dosya {} dizininde duruyor, çünkü yollarındaki dosyalar olduğu gibi bırakıldı."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "1 değiştirilen dosya {1} dizininde duruyor, çünkü yolundaki dosya olduğu gibi bırakıldı ya da artık arşivde değil."
+msgstr[1] "{} değiştirilen dosya {} dizininde duruyor, çünkü yollarındaki dosyalar olduğu gibi bırakıldı ya da artık arşivde değil."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "Çıkarma işleminden sonra değişen 1 dosya olduğu gibi bırakıldı: {1}."
+msgstr[1] "Çıkarma işleminden sonra değişen {} dosya olduğu gibi bırakıldı: {}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "1 dosya arşivle karşılaştırılamadığı için olduğu gibi bırakıldı: {1}."
+msgstr[1] "{} dosya arşivle karşılaştırılamadığı için olduğu gibi bırakıldı: {}."
+
 msgid "link"
 msgstr "link"
 
