@@ -37,16 +37,24 @@ class OutputFolder(private val parent: String, private val exists: (String) -> B
         // The same suffixes as session::default_output, longest first where one ends another.
         private val SUFFIXES = listOf(
             ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst",
-            ".zip", ".7z", ".tar",
+            ".zip", ".7z", ".rar", ".tar",
         )
+
+        private val RAR_PART = Regex("""\.part\d+\.rar$""", RegexOption.IGNORE_CASE)
 
         /** Characters shared storage refuses in a name (unix::android_name_problem), and the separator. */
         private val REFUSED = setOf(':', '?', '*', '"', '|', '\\', '/')
 
         /** The folder name for an archive: its name without the archive suffix, made safe for shared storage. */
         fun folderName(displayName: String): String {
+            // `game.part1.rar` is a volume of `game`, as the core names it.
+            val part = RAR_PART.find(displayName)?.takeIf { it.range.first > 0 }
             val suffix = SUFFIXES.firstOrNull { displayName.endsWith(it, ignoreCase = true) && displayName.length > it.length }
-            val stem = if (suffix == null) displayName else displayName.dropLast(suffix.length)
+            val stem = when {
+                part != null -> displayName.substring(0, part.range.first)
+                suffix == null -> displayName
+                else -> displayName.dropLast(suffix.length)
+            }
             val safe = stem.map { if (it in REFUSED || it.code < 0x20) '_' else it }.joinToString("").trimEnd('.', ' ').trim()
             return safe.ifEmpty { "archive" }
         }

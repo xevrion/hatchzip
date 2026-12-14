@@ -112,9 +112,9 @@ jobs:
             has '^crates/android/' && bridge=true
             has '^deny\.toml$' && deny=true
             has '^(crates/core/|fuzz/)' && fuzz=true
-            has '^(crates/core/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' && core=true
-            has '^(crates/(core|cli|shell)/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
-            has '^(crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
+            has '^(crates/core/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' && core=true
+            has '^(crates/(core|cli|shell)/|vendor/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
+            has '^(vendor/.*|crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
             has '^site/' && site=true
             has '^\.github/workflows/' && all
             labels=$(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name')
@@ -273,10 +273,10 @@ jobs:
           arguments: ${{ matrix.arguments }}
           command-arguments: --hide-inclusion-graph
 
-  # The core for the three Android ABIs an app ships, linted only: nothing
-  # runs on Android yet. Without RAR, since UnRAR opens archives by name and
-  # an app gets the archive as a descriptor. zstd's C source needs the NDK's
-  # compiler. The runner has several NDKs and its ANDROID_NDK_HOME is not the
+  # The core for the three Android ABIs an app ships, linted only: android.yml
+  # builds and runs the app. Without RAR and with it, whose UnRAR reads the
+  # archive through the descriptor the app holds (vendor/unrar-ng-sys). zstd's
+  # C source and UnRAR's C++ need the NDK's compilers. The runner has several NDKs and its ANDROID_NDK_HOME is not the
   # newest, so the newest is taken and must be r28 or later.
   android:
     name: clippy (${{ matrix.target }})
@@ -317,11 +317,15 @@ jobs:
           [ -x "$cc" ] || { echo "No NDK compiler at $cc" >&2; exit 1; }
           var=$(echo "$TARGET" | tr - _)
           echo "CC_$var=$cc" >> "$GITHUB_ENV"
+          echo "CXX_$var=$cc++" >> "$GITHUB_ENV"
           echo "AR_$var=$bin/llvm-ar" >> "$GITHUB_ENV"
       - run: rustup target add "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
       - run: cargo clippy -p hatchzip-core --all-targets --locked --target "$TARGET" -- -D warnings
+        env:
+          TARGET: ${{ matrix.target }}
+      - run: cargo clippy -p hatchzip-core --all-targets --locked --target "$TARGET" --features rar -- -D warnings
         env:
           TARGET: ${{ matrix.target }}
 

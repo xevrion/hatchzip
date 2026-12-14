@@ -1599,3 +1599,6 @@ fn journal_original_len(journal: &Journal) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "rar"))]
+mod rar_tests;

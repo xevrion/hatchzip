@@ -173,16 +173,23 @@ fun Engine.openPicked(picked: PickedArchive): EngineResult<OpenedArchive> = when
 
 /**
  * Whether the picked document's name says it is one volume of a split set
- * (`game.7z.001`, `game.zip.002`, `game.z01`), whose volumes are opened
- * through one grant on their folder. Only by name, as the engine finds the
- * volumes. A `.zip` is opened as a whole archive, so the split ZIP it ends
- * is picked by one of its `.z01`, `.z02` volumes. RAR volumes are not
- * extracted.
+ * (`game.7z.001`, `game.zip.002`, `game.z01`, `game.part1.rar`, `game.r00`),
+ * whose volumes are opened through one grant on their folder. Only by name,
+ * as the engine finds the volumes. A `.zip` is opened as a whole archive, so
+ * the split ZIP it ends is picked by one of its `.z01`, `.z02` volumes; a
+ * plain `.rar` likewise, so a set named `.rar`, `.r00`, ... is picked by its
+ * `.r00` or a later volume.
  */
 fun isSplitSetPart(displayName: String): Boolean =
-    NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName)
+    NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName) ||
+        RAR_PART.matches(displayName) || isOldRarVolume(displayName)
+
+/** `game.r00` to `game.y99`, the volumes after `game.rar` in RAR's old naming. */
+fun isOldRarVolume(displayName: String): Boolean = OLD_RAR_VOLUME.matches(displayName)
 
 private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
+private val RAR_PART = Regex("""[^/]*[^./][^/]*\.part\d+\.rar""", RegexOption.IGNORE_CASE)
+private val OLD_RAR_VOLUME = Regex("""[^/]*[^./][^/]*\.[r-yR-Y]\d\d""")
 // `.z01` to `.z99`, then `.z100` with no padding, as the core reads them.
 private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
 

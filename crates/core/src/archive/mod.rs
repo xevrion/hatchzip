@@ -759,11 +759,12 @@ pub fn open(
     if storage.selected_volumes() && parts_in_one_folder_only(&name) {
         return Err(parts_in_one_folder(storage.primary(), &name));
     }
-    // UnRAR opens archives only by name, which an archive handed over open
-    // may not have, or may now be another file's.
-    if name == RAR && storage.is_held() {
+    // UnRAR opens an archive handed over open through its descriptors
+    // (vendor/unrar-ng-sys/HATCHZIP.md), which only the Unix build takes.
+    if name == RAR && storage.is_held() && !platform::RAR_HELD {
         bail!(
-            "{} is a RAR archive, which HatchZip can only open by its path. Nothing was modified",
+            "{} is a RAR archive, which HatchZip can only open by its path here. Nothing was \
+             modified",
             storage.primary().display()
         );
     }

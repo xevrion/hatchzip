@@ -24,7 +24,7 @@ object Incoming {
 
     /** The names taken; the manifest's path patterns match the same. */
     internal val SUFFIXES = listOf(
-        ".zip", ".7z", ".tar",
+        ".zip", ".7z", ".rar", ".r00", ".tar",
         ".tar.gz", ".tgz",
         ".tar.bz2", ".tbz2", ".tbz",
         ".tar.xz", ".txz",
@@ -50,6 +50,10 @@ object Incoming {
         "application/zip",
         "application/x-zip-compressed",
         "application/x-7z-compressed",
+        "application/vnd.rar",
+        "application/x-rar-compressed",
+        "application/x-rar",
+        "application/rar",
         "application/x-tar",
         "application/x-gtar",
         "application/x-compressed-tar",
@@ -92,10 +96,14 @@ object Incoming {
         return if (given.startsWith("file://")) R.string.share_file_path else R.string.share_unreadable
     }
 
-    /** A zip, 7z or tar archive by its name, or by its type when the name says nothing. */
+    /**
+     * A zip, 7z, RAR or tar archive by its name, or by its type when the name
+     * says nothing. A later RAR volume (`.r00`) is taken too: it opens the
+     * whole set through its folder, as a picked one does.
+     */
     fun supported(name: String, type: String?): Boolean {
         val lower = name.lowercase()
-        if (SUFFIXES.any { lower.endsWith(it) }) return true
+        if (SUFFIXES.any { lower.endsWith(it) } || isOldRarVolume(name)) return true
         val hasSuffix = lower.substringAfterLast('/').contains('.')
         return !hasSuffix && type?.lowercase() in TYPES
     }

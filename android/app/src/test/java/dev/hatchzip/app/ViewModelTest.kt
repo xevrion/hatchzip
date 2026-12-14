@@ -771,10 +771,15 @@ class ViewModelTest {
 
     @Test
     fun aPickedPartOfASplitSetAsksForItsFolder() = runTest(dispatcher) {
-        for (name in listOf("game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02")) {
+        for (
+            name in listOf(
+                "game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02",
+                "game.part1.rar", "game.part02.rar", "GAME.PART3.RAR", "game.r00", "game.R07", "game.s12",
+            )
+        ) {
             assertTrue(name, isSplitSetPart(name))
         }
-        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.part2.rar", "game.z001", "game.z00")) {
+        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.rar", "game.part.rar", ".r00", "game.z001", "game.z00")) {
             assertFalse(name, isSplitSetPart(name))
         }
         // Named like a split ZIP part no tool writes: said precisely.
@@ -899,6 +904,9 @@ class ViewModelTest {
         assertEquals("photos", OutputFolder.folderName("photos.zip"))
         assertEquals("backup", OutputFolder.folderName("backup.TAR.GZ"))
         assertEquals("notes.v2", OutputFolder.folderName("notes.v2.7z"))
+        assertEquals("game", OutputFolder.folderName("game.rar"))
+        assertEquals("game", OutputFolder.folderName("game.part1.rar"))
+        assertEquals("game", OutputFolder.folderName("game.PART02.RAR"))
         assertEquals(".zip", OutputFolder.folderName(".zip"))
         assertEquals("readme", OutputFolder.folderName("readme"))
         // Shared storage refuses these, and a name ending in a dot.

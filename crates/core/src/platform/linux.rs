@@ -6,10 +6,13 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+pub use super::unix::RAR_HELD;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::decode_rar_path;
 pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
+#[cfg(feature = "rar")]
+pub(crate) use super::unix::rar_descriptor;
 #[cfg(target_os = "linux")]
 pub use super::unix::{hold_exclusive, open_exclusive};
 // Android has its own, in `android.rs`.

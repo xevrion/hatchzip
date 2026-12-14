@@ -2278,6 +2278,17 @@ pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
     String::from_utf16(name).ok()
 }
 
+/// UnRAR opens archives only by path here: its descriptor hook is Unix only.
+pub const RAR_HELD: bool = false;
+
+/// UnRAR takes a volume handed over open only on Unix; on Windows every
+/// archive is opened by its path, so nothing asks for this.
+#[cfg(feature = "rar")]
+pub(crate) fn rar_descriptor(file: File) -> std::ffi::c_int {
+    drop(file);
+    -1
+}
+
 #[cfg(feature = "rar")]
 impl RarName {
     pub fn new(path: &Path) -> io::Result<Self> {

@@ -90,7 +90,7 @@
     <string name="home_hero_title">Packa upp utan extra utrymme</string>
     <string name="home_hero_description">Filerna flyttas från arkivet till en mapp medan arkivet krymper, så det använda utrymmet förblir ungefär detsamma.</string>
     <string name="home_how">Så fungerar det</string>
-    <string name="home_step_pick">Välj ett zip-, 7z- eller tar-arkiv.</string>
+    <string name="home_step_pick">Välj ett zip-, 7z-, rar- eller tar-arkiv.</string>
     <string name="home_step_check">Se hur mycket utrymme som behövs innan något ändras.</string>
     <string name="home_step_extract">Filerna kommer ut en i taget medan arkivet krymper, tills inget finns kvar av det.</string>
     <string name="check_compare_hatchzip">HatchZip behöver</string>
