@@ -377,7 +377,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut folders = Vec::new();
     let mut budget = MOST_DIRECTORY_BYTES;
     let mut found = Vec::new();
-    let mut udf_folders = Vec::new();
+    let mut udf_folders = Default::default();
     let mut names_from = None;
     let mut associated = false;
     // UDF gives the names where the image has it: on a Windows image the
@@ -1027,6 +1027,7 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
         len,
         &scan.udf_folders,
         &out,
+        keep,
     )?);
     let mut append = Vec::new();
     if scan.udf {
