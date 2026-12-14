@@ -64,15 +64,15 @@ struct BlockStream {
     /// points: the engine's checking walk, which the extracting walk from
     /// the same place is then held to.
     sums: Arc<Mutex<Option<sevenz_walk::Sums>>>,
-    /// Whether a walk measured the profile, checking every file on the way:
-    /// a BCJ2 block's, whose points fall in the output where only decoding
-    /// says.
-    measured: bool,
+    /// A BCJ2 block's profile as the engine's checking walk measured it:
+    /// where its points fall in the output only decoding says, so until
+    /// then `profile` is an upper bound worked out from the header.
+    measured: Arc<OnceLock<Profile>>,
 }
 
 impl SolidStream for BlockStream {
     fn profile(&self) -> &Profile {
-        &self.profile
+        self.measured.get().unwrap_or(&self.profile)
     }
 
     fn walk(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>> {
@@ -97,15 +97,19 @@ impl SolidStream for BlockStream {
         let walker = sevenz_walk::Walker::with_sides(reader, sides, self.block.clone(), from)?;
         Ok(Box::new(match checked {
             Some(sums) => walker.expecting(sums.ranges),
+            // The checking walk of a BCJ2 block also measures its profile.
+            None if self.block.bcj2.is_some() => walker
+                .recording(self.sums.clone())
+                .measuring(self.measured.clone(), began),
             None => walker.recording(self.sums.clone()),
         }))
     }
 
-    /// An LZMA2 block's profile is worked out from its header and chunk
-    /// map, with nothing decoded, so the engine checks it before freeing
-    /// any of it. A BCJ2 block's was measured by a walk that checked it.
+    /// Nothing decoded the block when it was opened: the profile is worked
+    /// out from its header and chunk map, so the engine checks it, walking
+    /// it to its end, before any of it is freed.
     fn verified(&self) -> bool {
-        self.measured
+        false
     }
 
     /// A BCJ2 block frees MAIN only, from MAIN's start. 7-Zip puts MAIN
@@ -1236,16 +1240,22 @@ impl Format for SevenZ {
             Err(why) => Restarts::Unmapped(why),
             // The packed data lies before the saved tail, so a reader
             // without one reads it, as the workers do.
-            Ok((s, at, _)) => match lzma2::map(
+            Ok((s, at, bcj2)) => match lzma2::map(
                 &mut self.storage.reader(None),
                 s.start + at.map_or(0, |p| p.packed),
                 s.len - at.map_or(0, |p| p.packed),
                 s.output - at.map_or(0, |p| p.output),
                 budget,
             ) {
+                // A BCJ2 block's spacing is MAIN's, and the output between
+                // two points holds at most all of CALL and JUMP on top.
                 Ok(map) if map.complete => Restarts::Mapped {
                     points: map.points.len() as u64 + u64::from(at.is_some()),
-                    widest: map.widest(),
+                    widest: match &bcj2 {
+                        Some(l) => (map.widest() + l.call.unpack + l.jump.unpack).min(l.size),
+                        None => map.widest(),
+                    },
+                    estimated: bcj2.is_some(),
                 },
                 Ok(map) => Restarts::Partial {
                     points: map.points.len() as u64 + u64::from(at.is_some()),
@@ -1368,7 +1378,16 @@ impl SevenZ {
         if files.iter().any(|f| f.item.size > 0 && f.crc.is_none()) {
             return None;
         }
-        let measured = bcj2.is_some();
+        // A BCJ2 block's points lie in MAIN; where they fall in the output
+        // is bounded from the header here, and measured exactly by the
+        // engine's checking walk before anything is freed.
+        let bound = bcj2.as_ref().map(|l| {
+            let targets = l.call.unpack.saturating_add(l.jump.unpack);
+            let from_out = resumed
+                .and_then(|r| sevenz_walk::point_of(r).ok())
+                .map_or(0, |p| p.tar_pos);
+            (targets, from.map(|p| (p, from_out)))
+        });
         let block = sevenz_walk::Block {
             start: s.start,
             len: s.len,
@@ -1381,24 +1400,16 @@ impl SevenZ {
             points,
             files,
         };
-        let mut stream = BlockStream {
+        let profile = match bound {
+            Some((targets, from)) => block.profile_bound(from, targets),
+            None => block.profile(from),
+        };
+        let stream = BlockStream {
             storage: self.storage.clone(),
-            profile: Profile::default(),
+            profile,
             block,
             sums: Arc::default(),
-            measured,
-        };
-        stream.profile = if measured {
-            // Where a BCJ2 point falls in the output takes decoding to
-            // know, so a walk measures it, checking every file as the
-            // engine's own check would and leaving what it read for the
-            // extracting walk to be held to. A block that does not walk to
-            // its end is not streamed.
-            let began = s.start.checked_add(at.packed)?;
-            let mut walk = stream.walk(resumed).ok()?;
-            sevenz_walk::profile_of(walk.as_mut(), began).ok()?
-        } else {
-            stream.block.profile(from)
+            measured: Arc::default(),
         };
         Some(stream)
     }
@@ -1963,6 +1974,7 @@ mod tests {
                     restarts: Restarts::Mapped {
                         points: outputs.len() as u64,
                         widest: map.widest(),
+                        estimated: false,
                     },
                 },
                 "{name}"
@@ -2560,7 +2572,7 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert!(matches!(
             all[0].restarts,
-            Restarts::Mapped { points: 2, widest } if widest == 1 << 20
+            Restarts::Mapped { points: 2, widest, estimated: false } if widest == 1 << 20
         ));
         assert!(job.large_block_restarts(&|| false).is_empty());
 

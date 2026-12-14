@@ -668,6 +668,10 @@ pub enum Restarts {
         /// The most output between two neighbouring places decoding can
         /// start at, the block's start and end included.
         widest: u64,
+        /// Whether `widest` is an upper bound, not a measure: a BCJ2 block's
+        /// points are found in MAIN, and how much output lies between them
+        /// takes decoding to know.
+        estimated: bool,
     },
     /// The walk was ended before the block's end ([`lzma2::Budget::until`]),
     /// so only the block's beginning is known. No spacing is given: the

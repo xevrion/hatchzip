@@ -24,7 +24,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
@@ -159,6 +159,82 @@ impl Block {
         p.gap = p.gap.max(disk - last);
         p.files = disk;
         p.links = links;
+        p
+    }
+}
+
+impl Block {
+    /// What [`profile`](Self::profile) gives, for a BCJ2 block, as upper
+    /// bounds worked out from the header alone: a point lies at an offset in
+    /// MAIN, and its output is that plus the targets BCJ2 put back before
+    /// it, which only decoding says exactly. Those are at least what they
+    /// were at the point the walk starts from (`from`: MAIN's point and its
+    /// output), and at most all of CALL and JUMP (`targets`). The files
+    /// written up to a point are counted at the most they can be, and a gap
+    /// from the least the point before can be to the most the next can be,
+    /// so the space check never counts on more freeing than a walk would
+    /// do. A point that could lie inside a link's target is left out of the
+    /// gaps, as the walk passes such a point over.
+    pub(super) fn profile_bound(&self, from: Option<(lzma2::Point, u64)>, targets: u64) -> Profile {
+        let (start, from_out) = from.unwrap_or((
+            lzma2::Point {
+                packed: 0,
+                output: 0,
+            },
+            0,
+        ));
+        let done = from_out.saturating_sub(start.output);
+        let pad = |n: u64| n.next_multiple_of(4096) - n;
+        // Each regular file's output range, and the targets of links.
+        let mut spans = Vec::new();
+        let mut inside_links = Vec::new();
+        let (mut begins, mut links) = (0u64, 0u64);
+        for f in &self.files {
+            let (b, e) = (begins, begins + f.item.size);
+            begins = e;
+            match f.item.kind {
+                Kind::File if e > from_out || (e == from_out && b == from_out) => {
+                    spans.push((b, e, f.item.size))
+                }
+                Kind::File => {}
+                _ => {
+                    links += f.item.size + pad(f.item.size);
+                    if e > b {
+                        inside_links.push((b, e));
+                    }
+                }
+            }
+        }
+        // What the files written up to output offset `o` take, counted from
+        // where the walk starts.
+        let disk = |o: u64| -> u64 {
+            spans
+                .iter()
+                .map(|&(b, e, size)| {
+                    let written = o.min(e).saturating_sub(b.max(from_out));
+                    written + if o >= e { pad(size) } else { 0 }
+                })
+                .sum()
+        };
+        let total = self.output;
+        let mut p = Profile {
+            files: disk(total),
+            links,
+            ..Profile::default()
+        };
+        let mut prev_low = from_out;
+        for q in self.points.iter().filter(|q| q.output > start.output) {
+            let low = (q.output + done).min(total);
+            let high = (q.output + targets).min(total).max(low);
+            let consumed = q.packed - start.packed;
+            p.lead = p.lead.max(disk(high) as i128 - consumed as i128);
+            let maybe_passed = inside_links.iter().any(|&(b, e)| low < e && high > b);
+            if !maybe_passed {
+                p.gap = p.gap.max(disk(high).saturating_sub(disk(prev_low)));
+                prev_low = low;
+            }
+        }
+        p.gap = p.gap.max(p.files.saturating_sub(disk(prev_low)));
         p
     }
 }
@@ -318,6 +394,43 @@ impl std::fmt::Display for WrongLength {
 
 impl std::error::Error for WrongLength {}
 
+/// What a walk measures as it goes, as `walk_scan` counts it for a
+/// compressed tar but with packed bytes counted from `began`, where the walk
+/// started and the first punch would start: the files in 4 KiB blocks, the
+/// links at their targets' size, and at every point it hands out, how far
+/// the files run ahead of the packed bytes before it.
+struct Meter {
+    began: u64,
+    p: Profile,
+    out: u64,
+    last: u64,
+}
+
+impl Meter {
+    fn new(began: u64) -> Self {
+        Self {
+            began,
+            p: Profile::default(),
+            out: 0,
+            last: 0,
+        }
+    }
+
+    fn point(&mut self, byte: u64) {
+        let consumed = byte.saturating_sub(self.began);
+        self.p.lead = self.p.lead.max(self.out as i128 - consumed as i128);
+        self.p.gap = self.p.gap.max(self.out - self.last);
+        self.last = self.out;
+    }
+
+    fn finish(&self) -> Profile {
+        let mut p = self.p.clone();
+        p.gap = p.gap.max(self.out - self.last);
+        p.files = self.out;
+        p
+    }
+}
+
 pub(super) struct Walker<R: Read> {
     decoder: Lzma2Reader<io::Take<Tally<R>>>,
     /// Where the walk began in the archive, and what it read up to each
@@ -349,6 +462,8 @@ pub(super) struct Walker<R: Read> {
     ended: bool,
     filter: Option<Filter>,
     bcj2: Option<Bcj2Source<R>>,
+    /// What the walk measures, and where it leaves that once it ends.
+    meter: Option<(Meter, Arc<OnceLock<Profile>>)>,
 }
 
 /// A side stream of a BCJ2 block as BCJ2 reads it: how much of it, with a
@@ -744,6 +859,7 @@ impl<R: Read + Seek> Walker<R> {
             ended: false,
             filter,
             bcj2,
+            meter: None,
         })
     }
 
@@ -751,6 +867,14 @@ impl<R: Read + Seek> Walker<R> {
     /// for a later walk from the same place to be checked against.
     pub(super) fn recording(mut self, store: Arc<Mutex<Option<Sums>>>) -> Self {
         self.store = Some(store);
+        self
+    }
+
+    /// A walk that measures the profile of what it walks, with packed bytes
+    /// counted from `began`, and leaves it in `sink` once it reaches the
+    /// end: see [`Meter`].
+    pub(super) fn measuring(mut self, sink: Arc<OnceLock<Profile>>, began: u64) -> Self {
+        self.meter = Some((Meter::new(began), sink));
         self
     }
 
@@ -997,9 +1121,13 @@ impl<R: Read + Seek> Walker<R> {
                     return Err(anyhow::Error::new(WrongChecksum))
                         .with_context(|| format!("checking '{}'", file.item.path.display()));
                 }
+                if let Some((m, _)) = &mut self.meter {
+                    m.out += file.item.size.next_multiple_of(4096) - file.item.size;
+                }
                 return Ok(Event::FileEnd);
             }
             if self.point_here()? {
+                self.meter_point();
                 return Ok(Event::Point);
             }
             let open = self.open.as_mut().expect("checked above");
@@ -1020,6 +1148,9 @@ impl<R: Read + Seek> Walker<R> {
             open.crc.update(&self.buf[..n]);
             open.left -= n as u64;
             self.out += n as u64;
+            if let Some((m, _)) = &mut self.meter {
+                m.out += n as u64;
+            }
             return Ok(Event::Data(&self.buf[..n]));
         }
 
@@ -1033,10 +1164,16 @@ impl<R: Read + Seek> Walker<R> {
                 if let Some(store) = &self.store {
                     *store.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.sums.clone());
                 }
+                if let Some((m, sink)) = &self.meter {
+                    // Only the first walk to the end sets it; a later one
+                    // from the same place measures the same.
+                    let _ = sink.set(m.finish());
+                }
             }
             return Ok(Event::End);
         }
         if self.point_here()? {
+            self.meter_point();
             return Ok(Event::Point);
         }
         let index = self.next_file;
@@ -1067,6 +1204,9 @@ impl<R: Read + Seek> Walker<R> {
                 let mut target = vec![0; item.size as usize];
                 self.read_exact_out(&mut target)?;
                 self.out += item.size;
+                if let Some((m, _)) = &mut self.meter {
+                    m.p.links += item.size.next_multiple_of(4096);
+                }
                 let crc = self.block.files[index].crc;
                 if crc.is_some_and(|crc| crc != crc32fast::hash(&target)) {
                     return Err(anyhow::Error::new(WrongChecksum))
@@ -1088,6 +1228,14 @@ impl<R: Read + Seek> Walker<R> {
                     done: 0,
                 })
             }
+        }
+    }
+
+    /// Counts the point just taken in what the walk measures.
+    fn meter_point(&mut self) {
+        let byte = self.point_byte();
+        if let (Some((m, _)), Some(byte)) = (&mut self.meter, byte) {
+            m.point(byte);
         }
     }
 
@@ -1198,33 +1346,28 @@ pub(super) fn first_left<'a>(
 
 /// What a walk measures to its end, as `walk_scan` counts it for a
 /// compressed tar but with packed bytes counted from `began`, where the
-/// walk started and the first punch would start. A BCJ2 block's profile is
-/// this, since where its points fall in the output takes decoding to know;
-/// tests check [`Block::profile`] against it.
+/// walk started and the first punch would start, as a checking walk's
+/// [`Meter`] measures it: for tests to check [`Block::profile`] and
+/// [`Block::profile_bound`] against.
+#[cfg(test)]
 pub(super) fn profile_of(w: &mut dyn SolidWalker, began: u64) -> Result<Profile> {
-    let mut p = Profile::default();
-    let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
+    let mut m = Meter::new(began);
+    let mut size = 0u64;
     loop {
         match w.next(BUF)? {
             Event::Entry { item, .. } if item.kind == Kind::File => size = item.size,
-            Event::Entry { item, .. } => p.links += item.size.next_multiple_of(4096),
-            Event::Data(d) => out += d.len() as u64,
-            Event::FileEnd => out += size.next_multiple_of(4096) - size,
+            Event::Entry { item, .. } => m.p.links += item.size.next_multiple_of(4096),
+            Event::Data(d) => m.out += d.len() as u64,
+            Event::FileEnd => m.out += size.next_multiple_of(4096) - size,
             Event::Point => {
-                let consumed = w
+                let byte = w
                     .point_byte()
-                    .ok_or_else(|| anyhow!("the 7z block's walk stopped outside a point"))?
-                    .saturating_sub(began);
-                p.lead = p.lead.max(out as i128 - consumed as i128);
-                p.gap = p.gap.max(out - last);
-                last = out;
+                    .ok_or_else(|| anyhow!("the 7z block's walk stopped outside a point"))?;
+                m.point(byte);
             }
-            Event::End => break,
+            Event::End => return Ok(m.finish()),
         }
     }
-    p.gap = p.gap.max(out - last);
-    p.files = out;
-    Ok(p)
 }
 
 /// [`profile_of`] as the tests compare it.

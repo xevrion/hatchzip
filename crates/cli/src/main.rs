@@ -941,14 +941,19 @@ fn solid_blocks(job: &Job, keep: bool) -> Option<Vec<json::CheckSolidBlock>> {
 /// stopped at the time limit is reported
 /// as searched in part: its count is of that part and no spacing is given.
 fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
+    // A BCJ2 block's spacing is a bound from its header, which says so.
     let spacing = |b: &BlockRestarts| match b.restarts {
         Restarts::Mapped {
             points: 1..,
             widest,
-        } => Some(widest),
+            estimated,
+        } => Some((widest, estimated)),
         _ => None,
     };
-    let apart = |widest: u64| format!("at most {} of output apart", human(widest));
+    let apart = |(widest, estimated): (u64, bool)| {
+        let about = if estimated { " (estimated)" } else { "" };
+        format!("at most {} of output apart{about}", human(widest))
+    };
     let what = match blocks {
         [] => return None,
         [block] => {
@@ -956,10 +961,11 @@ fn restart_note(blocks: &[BlockRestarts]) -> Option<String> {
                 Restarts::Mapped {
                     points: points @ 1..,
                     widest,
+                    estimated,
                 } => format!(
                     "has {}, {}",
                     count(points, "restart point", "restart points"),
-                    apart(widest)
+                    apart((widest, estimated))
                 ),
                 Restarts::Partial {
                     points: points @ 1..,
@@ -3560,6 +3566,7 @@ mod tests {
         let whole = Restarts::Mapped {
             points: 37,
             widest: 134_217_728,
+            estimated: false,
         };
         let part = |points, output| Restarts::Partial { points, output };
         assert!(restart_note(&[]).is_none());
@@ -3611,6 +3618,7 @@ mod tests {
         let none = Restarts::Mapped {
             points: 0,
             widest: 5_000_000_000,
+            estimated: false,
         };
         assert_eq!(
             note(&[whole, none, Restarts::Unmapped(Unmapped::Filter)]),
