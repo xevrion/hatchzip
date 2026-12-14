@@ -616,3 +616,208 @@ fn restoring_an_encrypted_zip_needs_the_password_to_check_files() {
         }
     }
 }
+
+// -- Saved passwords -----------------------------------------------------------
+
+/// A folder standing in for the system's password store; debug builds read
+/// it instead, so no test touches the real one.
+fn keychain(tmp: &Path) -> (&'static str, String) {
+    let dir = tmp.join("keychain");
+    ("HATCHZIP_FAKE_KEYCHAIN", dir.to_str().unwrap().to_string())
+}
+
+fn save(tmp: &Path, passwords: &[&str]) {
+    let (k, v) = keychain(tmp);
+    for p in passwords {
+        assert_ok(&hatchzip_input(
+            &["passwords", "add"],
+            &[(k, &v)],
+            &format!("{p}\n"),
+        ));
+    }
+}
+
+fn saved_count(tmp: &Path) -> String {
+    let (k, v) = keychain(tmp);
+    let run = hatchzip(&["passwords", "list", "--count"], &[(k, &v)]);
+    assert_ok(&run);
+    String::from_utf8_lossy(&run.stdout).trim().to_string()
+}
+
+/// A saved password opens AES and ZipCrypto ZIPs and a 7z with encrypted
+/// headers without a prompt, after the wrong ones before it are passed
+/// over quietly.
+#[test]
+fn saved_passwords_open_encrypted_archives_without_asking() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let a = build_zip(&folder(tmp.path(), "a"), &files, Crypto::Aes);
+    let b = build_zip(&folder(tmp.path(), "b"), &files, Crypto::Legacy);
+    let c = build_7z(&folder(tmp.path(), "c"), &files);
+    // The newest is tried first, so PW comes last.
+    save(tmp.path(), &[PW, "not this", "nor this"]);
+    let (k, v) = keychain(tmp.path());
+
+    let run = extract_several(&[&a, &b, &c], &["--saved-passwords"], &[ASK, (k, &v)], "");
+    assert_ok(&run);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(prompts(&run), 0, "{stderr}");
+    assert!(!stderr.contains("ncorrect"), "{stderr}");
+    for archive in [&a, &b, &c] {
+        assert_tree(&archive.with_file_name("locked"), &files);
+        assert_consumed(archive);
+    }
+}
+
+/// None of the saved passwords opens it: the prompt comes next, with no
+/// "Incorrect password" for guesses the person never made.
+#[test]
+fn a_saved_list_that_does_not_open_it_falls_back_to_the_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = build_zip(tmp.path(), &files, Crypto::Aes);
+    save(tmp.path(), &["wrong", "also wrong"]);
+    let (k, v) = keychain(tmp.path());
+
+    let run = extract_several(
+        &[&archive],
+        &["--saved-passwords"],
+        &[ASK, (k, &v)],
+        &format!("{PW}\n"),
+    );
+    assert_ok(&run);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(prompts(&run), 1, "{stderr}");
+    assert!(!stderr.contains("ncorrect"), "{stderr}");
+    assert_tree(&archive.with_file_name("locked"), &files);
+    assert_consumed(&archive);
+}
+
+/// Without a terminal to ask on, a saved list that does not open the
+/// archive ends with the password status, and nothing has changed.
+#[test]
+fn a_wrong_saved_list_without_a_prompt_exits_5_and_changes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let archive = build_7z(tmp.path(), &sample_files());
+    let before = fs::read(&archive).unwrap();
+    save(tmp.path(), &["wrong", "also wrong"]);
+    let (k, v) = keychain(tmp.path());
+
+    let run = extract_several(&[&archive], &["--saved-passwords"], &[(k, &v)], "");
+    assert_eq!(
+        run.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_untouched(&archive, &before);
+
+    // A wrong --password is followed by the list, which opens it.
+    save(tmp.path(), &[PW]);
+    let run = extract_several(
+        &[&archive],
+        &["--saved-passwords", "--password", "given"],
+        &[(k, &v)],
+        "",
+    );
+    assert_ok(&run);
+    assert_consumed(&archive);
+}
+
+/// The list is only read with --saved-passwords, so a script that never
+/// asked for it behaves the same as before.
+#[test]
+fn the_saved_list_is_not_used_unless_asked_for() {
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &sample_files(), Crypto::Aes);
+    let before = fs::read(&archive).unwrap();
+    save(tmp.path(), &[PW]);
+    let (k, v) = keychain(tmp.path());
+
+    let run = extract_several(&[&archive], &[], &[(k, &v)], "");
+    assert_eq!(run.status.code(), Some(5));
+    assert_untouched(&archive, &before);
+}
+
+/// list and test take the list too.
+#[test]
+fn list_and_test_take_saved_passwords() {
+    let tmp = TempDir::new().unwrap();
+    let archive = build_7z(tmp.path(), &sample_files());
+    save(tmp.path(), &[PW, "wrong"]);
+    let (k, v) = keychain(tmp.path());
+    let a = archive.to_str().unwrap();
+    for command in ["list", "test"] {
+        let run = hatchzip(&[command, a, "--saved-passwords"], &[(k, &v)]);
+        assert_ok(&run);
+        let run = hatchzip(&[command, a], &[(k, &v)]);
+        assert_eq!(run.status.code(), Some(5), "{command}");
+    }
+}
+
+/// Add, count, remove and clear, and no output ever holds a password.
+#[test]
+fn the_passwords_command_manages_the_list_and_never_prints_one() {
+    let tmp = TempDir::new().unwrap();
+    let (k, v) = keychain(tmp.path());
+    let env = [(k, v.as_str())];
+    let mut outputs = Vec::new();
+    let mut run = |args: &[&str], input: &str| {
+        let out = hatchzip_input(args, &env, input);
+        outputs.push(out.clone());
+        out
+    };
+
+    assert_eq!(saved_count(tmp.path()), "0");
+    assert_ok(&run(&["passwords", "add"], "first secret\n"));
+    assert_ok(&run(&["passwords", "add"], "second secret\r\n"));
+    let again = run(&["passwords", "add"], "first secret\n");
+    assert_ok(&again);
+    assert!(String::from_utf8_lossy(&again.stdout).contains("saved already"));
+    assert_eq!(saved_count(tmp.path()), "2");
+    let listed = run(&["passwords", "list"], "");
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout).trim(),
+        "2 passwords are saved."
+    );
+
+    let missing = run(&["passwords", "remove"], "never saved\n");
+    assert_eq!(missing.status.code(), Some(1));
+    assert_ok(&run(&["passwords", "remove"], "second secret\n"));
+    assert_eq!(saved_count(tmp.path()), "1");
+    assert_eq!(run(&["passwords", "add"], "\n").status.code(), Some(1));
+
+    let cleared = run(&["passwords", "clear"], "");
+    assert_ok(&cleared);
+    assert!(String::from_utf8_lossy(&cleared.stdout).contains("Removed 1 saved password."));
+    assert_eq!(saved_count(tmp.path()), "0");
+
+    for out in &outputs {
+        let text = [out.stdout.as_slice(), out.stderr.as_slice()].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert!(!text.contains("secret"), "{text}");
+    }
+}
+
+/// A list the program can't read is refused before anything is touched,
+/// with the way out in the message.
+#[test]
+fn a_damaged_saved_list_is_refused_before_anything_changes() {
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &sample_files(), Crypto::Aes);
+    let before = fs::read(&archive).unwrap();
+    let (k, v) = keychain(tmp.path());
+    fs::create_dir(&v).unwrap();
+    fs::write(Path::new(&v).join("saved-passwords"), "garbage").unwrap();
+
+    let run = extract_several(&[&archive], &["--saved-passwords"], &[(k, &v)], "");
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("hatchzip passwords clear"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_untouched(&archive, &before);
+    assert_ok(&hatchzip(&["passwords", "clear"], &[(k, &v)]));
+    assert_eq!(saved_count(tmp.path()), "0");
+}

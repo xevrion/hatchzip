@@ -720,6 +720,16 @@ For a restore into a folder that is in use: a restore killed after a commit, wit
 
 What only the archive's bytes show (overlapping ZIP entries, damage, a wrong password, each format's own refusals) is still checked when the archive is opened.
 
+## Saved passwords
+
+`hatchzip_core::saved` keeps the list of passwords the person chose to save, behind the core's `keychain` feature, which the command line and the desktop app turn on and Android does not. It changes nothing about how a password is proven: front ends hand the saved passwords one by one to the same `ask` callback `session::open_encrypted_noting` calls for a typed one, so each is checked by `Job::check_password` before the archive is touched, exactly as if it had been typed: a RAR 5 check value; for ZIP and 7z, up to 64 MiB of the smallest encrypted file decoded, after a 7z's encrypted header has opened with it; for RAR 4, the smallest encrypted file decoded whole. A wrong one costs that check and nothing else; nothing is written.
+
+The list is kept only in the system's password store, through `keyring-core` and one store crate per system, chosen in `platform/`: the login keychain on macOS (`apple-native-keyring-store`), Credential Manager on Windows (`windows-native-keyring-store`) and the Secret Service on Linux (`zbus-secret-service-keyring-store`, over the session D-Bus with the zbus the desktop app already has for accessibility; no libsecret or libdbus is linked). It is stored as JSON, `1` and a line feed in front, split into items of at most 2048 bytes, because a Windows credential holds 2560; the items are `saved-passwords`, `saved-passwords-1` and so on under the service `io.github.xevrion.hatchzip`, and a shorter list deletes the items it no longer needs. Nothing else is written: not the settings file, not the journal, not a log, and errors never quote what the store returned, since it can be the list. A list that does not parse is reported, never tried, and `hatchzip passwords clear` deletes it. The list holds up to 100 passwords of up to 1024 bytes.
+
+A Flatpak needs `--talk-name=org.freedesktop.secrets` and a snap the `password-manager-service` plug to reach the Secret Service; without them the store fails to open, and the error names the sandbox instead of saving anything. Debug builds read `HATCHZIP_FAKE_KEYCHAIN`, a folder standing in for the store, so the tests never touch a real one.
+
+On the command line, `--saved-passwords` reads the list once per command; for each archive the password given is tried, then each saved one, then the prompt, and a wrong saved password prints nothing. In the desktop app, `password::Asker` does the same for one run, and starts the list again for each archive the run opens. A password typed with "Remember this password" ticked is added only after the open reports that it worked (`Update::Unlocked`, or the password an open returns), so a mistyped one is never saved.
+
 ## Operating systems
 
 Everything that differs between systems lives in `crates/core/src/platform/`, one file per system:

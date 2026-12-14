@@ -225,6 +225,19 @@ pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
     }
 }
 
+/// Android keeps no saved password list; the app has its own prompt.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Err(keyring_core::Error::NotSupportedByStore(
+        "Android has no saved password list".into(),
+    ))
+}
+
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

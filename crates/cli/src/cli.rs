@@ -137,7 +137,9 @@ standard input with --password-stdin; only one of these can be given. The passwo
 verified on one file before the archive is modified. With several archives, a password \
 typed at the prompt is tried first on each next encrypted archive, and the prompt comes \
 back only if it does not open one. It is kept in memory only and never stored, so \
-resuming an interrupted extraction prompts again.";
+resuming an interrupted extraction prompts again. With --saved-passwords, the passwords \
+saved with `hatchzip passwords add` in the system's password store are tried before the \
+prompt, each checked the same way.";
 
 // Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
 // the command, then what it does from column 40, or on the next line when
@@ -172,6 +174,14 @@ Examples:
   hatchzip test a.zip b.7z c.tar.gz    Verify several archives, one after another
   hatchzip test secret.zip --password-file pw.txt
                                        Take the password from the first line of pw.txt";
+
+const PASSWORDS_EXAMPLES: &str = "\
+Examples:
+  hatchzip passwords add               Save a password, typed with hidden input
+  hatchzip passwords list --count      Print how many passwords are saved
+  hatchzip extract game.rar --saved-passwords
+                                       Try the saved passwords before asking for one
+  hatchzip passwords clear             Remove every saved password";
 
 const RESTORE_EXAMPLES: &str = "\
 Examples:
@@ -706,6 +716,19 @@ pub enum Command {
         )]
         finish: bool,
     },
+    /// Manage the saved passwords that --saved-passwords tries
+    #[command(
+        subcommand,
+        after_long_help = PASSWORDS_EXAMPLES,
+        long_about = "Manage the saved passwords that --saved-passwords tries.\n\n\
+            The list is kept in the system's password store: the login keychain on macOS, \
+            Credential Manager on Windows and the Secret Service (GNOME Keyring, KWallet) on \
+            Linux. It is never written to a file, and no command prints a saved password. \
+            The desktop app uses the same list, under Settings, Passwords.\n\n\
+            add and remove read the password with hidden input, or from the first line of \
+            standard input when it is not a terminal."
+    )]
+    Passwords(Passwords),
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES, long_about = "Print a shell completion script.\n\n\
         bash:        hatchzip completions bash > ~/.local/share/bash-completion/completions/hatchzip\n\
@@ -717,6 +740,24 @@ pub enum Command {
     #[command(after_long_help = MAN_EXAMPLES, long_about = "Print the man page in roff format.\n\n\
         hatchzip man > ~/.local/share/man/man1/hatchzip.1")]
     Man,
+}
+
+#[derive(Subcommand)]
+pub enum Passwords {
+    /// Save a password. Saving one already saved moves it to the front, where
+    /// it is tried first
+    Add,
+    /// Say how many passwords are saved. The passwords themselves are never
+    /// shown
+    List {
+        /// Print only the number
+        #[arg(long)]
+        count: bool,
+    },
+    /// Remove one saved password
+    Remove,
+    /// Remove every saved password
+    Clear,
 }
 
 #[derive(Args)]
@@ -792,6 +833,16 @@ pub struct Secret {
     /// clone and held in memory only.
     #[arg(skip)]
     pub typed: Rc<RefCell<Option<String>>>,
+    /// Try the passwords saved with `hatchzip passwords add` when an archive
+    /// needs one, before prompting. Each is checked on one encrypted file
+    /// before the archive is modified. Off unless given, so scripts behave
+    /// the same as before
+    #[arg(long)]
+    pub saved_passwords: bool,
+    /// The saved list, read once for the whole command when
+    /// --saved-passwords is given.
+    #[arg(skip)]
+    pub saved: Rc<Vec<String>>,
     /// How to read ZIP entry names that are not marked as UTF-8: cp437,
     /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251 or utf-8.
     /// Detected from the names when omitted. An interrupted extraction

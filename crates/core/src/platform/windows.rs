@@ -1727,6 +1727,21 @@ fn staged_target(part: &Path, text: &[u8]) -> io::Result<bool> {
 
 /// Makes a real link at `link` to the folder `target`, for tests, which
 /// fails without the rights [`create_symlink`] does without.
+/// Credential Manager, where the saved password list is kept.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        windows_native_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+/// Credential Manager is open to every program the person runs, packaged
+/// or not.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    None
+}
+
 #[cfg(test)]
 pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)

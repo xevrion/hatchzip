@@ -600,9 +600,13 @@ export component TaskButtons inherits FlexboxLayout {
 export component PasswordPrompt inherits Rectangle {
     in property <string> name;
     in property <bool> wrong;
-    callback ok(string);
+    // Saved passwords are on in Settings, so a typed one can join them.
+    in property <bool> can-remember;
+    // The password and whether to add it to the saved ones once it works.
+    callback ok(string, bool);
     callback cancel();
     property <bool> shown;
+    property <bool> remember;
 
     background: Theme.scrim;
     // The scrim and card fade in, so a large window doesn't flash dark.
@@ -654,13 +658,17 @@ export component PasswordPrompt inherits Rectangle {
                     input-type: password;
                     placeholder-text: @tr("Password");
                     accepted(text) => {
-                        root.ok(text);
+                        root.ok(text, root.remember);
                     }
                 }
                 if root.wrong: Text {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("Incorrect password.");
                     color: Theme.danger;
+                }
+                if root.can-remember: CheckBox {
+                    text: @tr("Remember this password");
+                    checked <=> root.remember;
                 }
                 FlexboxLayout {
                     flex-direction: Theme.flow;
@@ -677,7 +685,7 @@ export component PasswordPrompt inherits Rectangle {
                         text: @tr("OK");
                         primary: true;
                         clicked => {
-                            root.ok(input.text);
+                            root.ok(input.text, root.remember);
                         }
                     }
                 }

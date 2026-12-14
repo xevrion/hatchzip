@@ -20,8 +20,8 @@ use hatchzip_gui::args::{TaskArgs, TaskKind};
 use hatchzip_gui::backend::Drops;
 use hatchzip_gui::settings::Settings;
 use hatchzip_gui::{
-    EntryRow, MainWindow, Mode, PackPhase, Palette, Phase, PlanView, Screen, TaskView, TaskWindow,
-    main_window, task_window,
+    EntryRow, MainWindow, Mode, PackPhase, Palette, PasswordNotice, Phase, PlanView, Screen,
+    TaskView, TaskWindow, main_window, task_window,
 };
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use i_slint_core::accessibility::AccessibleStringProperty;
@@ -1431,7 +1431,9 @@ fn password_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(ui.get_password_name(), "northwind.zip");
     shot(ui.window(), &format!("{tag}-11-password"));
 
-    ui.invoke_password_ok("not it".into());
+    // Saved passwords are off, so the prompt doesn't offer to remember one.
+    assert!(!ui.get_password_can_remember());
+    ui.invoke_password_ok("not it".into(), false);
     assert!(
         !ui.get_password_shown(),
         "the prompt closes while it checks"
@@ -1443,7 +1445,7 @@ fn password_flow(scheme: ColorScheme, tag: &str) {
     });
     shot(ui.window(), &format!("{tag}-12-password-wrong"));
 
-    ui.invoke_password_ok(PASSWORD.into());
+    ui.invoke_password_ok(PASSWORD.into(), false);
     let w = ui.as_weak();
     wait_until("the archive to open", move || {
         let ui = w.unwrap();
@@ -2952,6 +2954,9 @@ fn windows_end_to_end() {
     // from the profile of whoever runs this.
     // SAFETY: no other thread exists yet in this one-test binary.
     unsafe { std::env::set_var("HATCHZIP_STATE_DIR", data.path().join("state")) };
+    // Saved passwords go to a folder, never the real keychain.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("HATCHZIP_FAKE_KEYCHAIN", data.path().join("keychain")) };
     let linux = std::env::consts::OS == "linux";
     if linux {
         // SAFETY: no other thread exists yet in this one-test binary.
@@ -3009,6 +3014,101 @@ fn windows_end_to_end() {
     nested_flow();
     nested_task_window_flow();
     support_line_flow();
+    saved_password_flow(data.path());
+}
+
+/// Saved passwords on: a password typed with "Remember this password" is
+/// saved only once it has opened the archive, and the next archive it
+/// opens opens without a prompt. Turned off, the prompt is back.
+fn saved_password_flow(data: &Path) {
+    use hatchzip_core::saved::SavedPasswords;
+    let saved = || SavedPasswords::system().unwrap().load().unwrap();
+    assert_eq!(saved(), Vec::<String>::new());
+    let on = Settings {
+        saved_passwords: true,
+        ..Settings::default()
+    };
+    let open = |dir: &Path, settings: Settings| {
+        let archive = make_zip_with(dir, Some(PASSWORD));
+        let drops = Drops::default();
+        let ui = main_window::build(Some(archive), &drops, settings, None).unwrap();
+        ui.window().set_size(LogicalSize::new(980.0, 660.0));
+        ui
+    };
+    let opened = |ui: &MainWindow| {
+        let w = ui.as_weak();
+        wait_until("the archive to open", move || {
+            let ui = w.unwrap();
+            ui.get_screen() == Screen::Opened && ui.get_plan().ready
+        });
+    };
+
+    let first = data.join("saved-first");
+    std::fs::create_dir(&first).unwrap();
+    let ui = open(&first, on.clone());
+    let w = ui.as_weak();
+    wait_until("the prompt", move || w.unwrap().get_password_shown());
+    assert!(ui.get_password_can_remember());
+    ui.show().unwrap();
+    shot(ui.window(), "saved-11-password-remember");
+    ui.invoke_password_ok("not it".into(), true);
+    let w = ui.as_weak();
+    wait_until("the prompt to come back", move || {
+        let ui = w.unwrap();
+        ui.get_password_shown() && ui.get_password_wrong()
+    });
+    ui.invoke_password_ok(PASSWORD.into(), true);
+    opened(&ui);
+    ui.hide().unwrap();
+    // The wrong guess was never saved.
+    assert_eq!(saved(), [PASSWORD]);
+
+    let second = data.join("saved-second");
+    std::fs::create_dir(&second).unwrap();
+    let ui = open(&second, on);
+    opened(&ui);
+    assert!(!ui.get_password_shown(), "asked despite the saved password");
+
+    // Settings, Passwords: the count, and Add and Remove against the store.
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().unwrap();
+    settings.set_section(3);
+    assert!(settings.get_saved_passwords());
+    let s = settings.as_weak();
+    wait_until("the count", move || {
+        let s = s.unwrap();
+        !s.get_passwords_busy() && s.get_saved_count_known() && s.get_saved_count() == 1
+    });
+    settings.invoke_add_password("another".into());
+    let s = settings.as_weak();
+    wait_until("the second password", move || {
+        let s = s.unwrap();
+        s.get_password_notice() == PasswordNotice::Saved && s.get_saved_count() == 2
+    });
+    shot(settings.window(), "saved-13-settings-passwords");
+    settings.invoke_remove_password("not saved".into());
+    let s = settings.as_weak();
+    wait_until("the refusal", move || {
+        s.unwrap().get_password_notice() == PasswordNotice::NotSaved
+    });
+    settings.invoke_remove_password("another".into());
+    let s = settings.as_weak();
+    wait_until("the removal", move || {
+        let s = s.unwrap();
+        s.get_password_notice() == PasswordNotice::Removed && s.get_saved_count() == 1
+    });
+    assert_eq!(saved(), [PASSWORD]);
+    settings.invoke_close_requested();
+    ui.hide().unwrap();
+
+    let third = data.join("saved-off");
+    std::fs::create_dir(&third).unwrap();
+    let ui = open(&third, Settings::default());
+    let w = ui.as_weak();
+    wait_until("the prompt", move || w.unwrap().get_password_shown());
+    ui.invoke_password_cancel();
+    ui.hide().unwrap();
+    SavedPasswords::system().unwrap().clear().unwrap();
 }
 
 fn press(ui: &MainWindow, key: Key) {
@@ -3954,7 +4054,7 @@ fn names_guards_flow() {
     (drops.on_drop.borrow().as_ref().unwrap())(locked.clone());
     let w = ui.as_weak();
     wait_until("the prompt", move || w.unwrap().get_password_shown());
-    ui.invoke_password_ok(PASSWORD.into());
+    ui.invoke_password_ok(PASSWORD.into(), false);
     let w = ui.as_weak();
     wait_until("the archive to open", move || {
         let ui = w.unwrap();

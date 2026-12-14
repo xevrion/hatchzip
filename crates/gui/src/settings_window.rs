@@ -6,9 +6,72 @@
 use slint::language::ColorScheme;
 use slint::{ModelRc, SharedString, VecModel};
 
+use hatchzip_core::saved::{Problem, SavedPasswords};
+
 use crate::settings::{AfterExtracting, Appearance, Destination, Existing, Settings};
 use crate::text::gb_text;
-use crate::{FileManager, SettingsWindow, locale, platform};
+use crate::{FileManager, PasswordNotice, SettingsWindow, locale, platform};
+
+/// What the Passwords section asks of the saved list.
+pub enum PasswordAction {
+    Add(String),
+    Remove(String),
+    Clear,
+    Count,
+}
+
+/// Does `action` on the list in `saved`, or the system's when `None`, and
+/// returns what to say and how many are saved now, `None` when the store
+/// could not be read. For a worker thread: the store may take a moment, or
+/// show the system's own prompt to unlock it.
+pub fn password_action(
+    action: PasswordAction,
+    saved: Option<SavedPasswords>,
+) -> (PasswordNotice, Option<usize>) {
+    let run = || -> hatchzip_core::saved::Result<(PasswordNotice, usize)> {
+        let list = match saved {
+            Some(list) => list,
+            None => SavedPasswords::system()?,
+        };
+        let notice = match action {
+            PasswordAction::Add(p) if list.add(&p)? => PasswordNotice::Saved,
+            PasswordAction::Add(_) => PasswordNotice::AlreadySaved,
+            PasswordAction::Remove(p) if list.remove(&p)? => PasswordNotice::Removed,
+            PasswordAction::Remove(_) => PasswordNotice::NotSaved,
+            PasswordAction::Clear => {
+                list.clear()?;
+                PasswordNotice::Cleared
+            }
+            PasswordAction::Count => PasswordNotice::None,
+        };
+        Ok((notice, list.count()?))
+    };
+    match run() {
+        Ok((notice, count)) => (notice, Some(count)),
+        Err(e) => (problem_notice(e.problem), None),
+    }
+}
+
+fn problem_notice(p: Problem) -> PasswordNotice {
+    match p {
+        Problem::Unavailable => PasswordNotice::Unavailable,
+        Problem::Sandboxed => PasswordNotice::Sandboxed,
+        Problem::Denied => PasswordNotice::Denied,
+        Problem::Damaged => PasswordNotice::Damaged,
+        Problem::Full => PasswordNotice::Full,
+        Problem::BadPassword => PasswordNotice::TooLong,
+    }
+}
+
+/// Shows the outcome of a [`password_action`].
+pub fn show_password_outcome(w: &SettingsWindow, notice: PasswordNotice, count: Option<usize>) {
+    w.set_passwords_busy(false);
+    w.set_password_notice(notice);
+    w.set_saved_count_known(count.is_some());
+    if let Some(n) = count {
+        w.set_saved_count(i32::try_from(n).unwrap_or(i32::MAX));
+    }
+}
 
 /// The palette's scheme for a choice. `Unknown` lets the style follow the
 /// system again, light or dark, as it does when nothing was ever set.
@@ -129,6 +192,7 @@ pub fn show_choices(w: &SettingsWindow, s: &Settings) {
             .into(),
     );
     w.set_existing_index(existing_index(s.existing_files));
+    w.set_saved_passwords(s.saved_passwords);
 }
 
 /// Fills a new window, or one whose settings were all reset.
@@ -171,6 +235,52 @@ mod tests {
         // Anything out of range is the default, never a panic.
         assert_eq!(appearance(-1), Appearance::System);
         assert_eq!(existing(9), Existing::Ask);
+    }
+
+    /// The Passwords section against a list in memory: what each button
+    /// says, and the count after it.
+    #[test]
+    fn password_actions_say_what_happened() {
+        use hatchzip_core::saved::{MemoryVault, Vault};
+        let vault = MemoryVault::default();
+        let list = || Some(SavedPasswords::with_vault(Box::new(vault.clone())));
+        let run = |a| password_action(a, list());
+
+        assert_eq!(run(PasswordAction::Count), (PasswordNotice::None, Some(0)));
+        assert_eq!(
+            run(PasswordAction::Add("one".into())),
+            (PasswordNotice::Saved, Some(1))
+        );
+        assert_eq!(
+            run(PasswordAction::Add("one".into())),
+            (PasswordNotice::AlreadySaved, Some(1))
+        );
+        assert_eq!(
+            run(PasswordAction::Add("two".into())),
+            (PasswordNotice::Saved, Some(2))
+        );
+        assert_eq!(
+            run(PasswordAction::Remove("three".into())),
+            (PasswordNotice::NotSaved, Some(2))
+        );
+        assert_eq!(
+            run(PasswordAction::Remove("one".into())),
+            (PasswordNotice::Removed, Some(1))
+        );
+        assert_eq!(
+            run(PasswordAction::Clear),
+            (PasswordNotice::Cleared, Some(0))
+        );
+        assert_eq!(
+            run(PasswordAction::Add("x".repeat(5000))),
+            (PasswordNotice::TooLong, None)
+        );
+        vault.set(0, b"junk").unwrap();
+        assert_eq!(run(PasswordAction::Count), (PasswordNotice::Damaged, None));
+        assert_eq!(
+            run(PasswordAction::Clear),
+            (PasswordNotice::Cleared, Some(0))
+        );
     }
 
     #[test]

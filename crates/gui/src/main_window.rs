@@ -95,14 +95,18 @@ impl PartSelection {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let mut asker = crate::password::Asker::new(&name);
         if paths.exists() {
             if let Some(state) = session::preview_relocated_volumes(
                 &paths,
                 &self.selected,
                 &mut self.password,
                 reads,
-                |wrong| crate::password::ask(&name, wrong),
+                |wrong| asker.ask(wrong),
             )? {
+                if let Some(p) = &self.password {
+                    asker.proven(p);
+                }
                 return Ok(loaded_state(state, name, self.password.clone()));
             }
             return load(&self.archive, &mut self.password, None, reads);
@@ -116,8 +120,11 @@ impl PartSelection {
             &mut self.password,
             self.names,
             reads,
-            |wrong| crate::password::ask(&name, wrong),
+            |wrong| asker.ask(wrong),
         )?;
+        if let Some(p) = &self.password {
+            asker.proven(p);
+        }
         Ok(loaded_state(state, name, self.password.clone()))
     }
 
@@ -189,6 +196,7 @@ fn load(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    let mut asker = crate::password::Asker::new(&file_name);
     let (state, used_password) = session::open_encrypted_noting(
         &primary,
         &paths,
@@ -200,12 +208,15 @@ fn load(
         session::Volumes::default(),
         reads,
         |wrong| {
-            let entered = crate::password::ask(&file_name, wrong);
+            let entered = asker.ask(wrong);
             *password = entered.clone();
             entered
         },
         |_, _| {},
     )?;
+    if let Some(p) = &used_password {
+        asker.proven(p);
+    }
     Ok(loaded_state(state, file_name, used_password))
 }
 
@@ -512,6 +523,7 @@ pub fn build(
     settings_file: Option<PathBuf>,
 ) -> Result<MainWindow> {
     let ui = MainWindow::new()?;
+    crate::password::set_try_saved(settings.saved_passwords);
     locale::apply(settings.language.as_deref());
     locale::style(ui.global::<Theme>());
     ui.set_keep_free(gb_text(settings.keep_free).into());
@@ -1677,6 +1689,9 @@ impl App {
                 );
                 wire_settings(&w);
                 *self.settings_window.borrow_mut() = Some(w.clone_strong());
+                if settings.saved_passwords {
+                    self.passwords(sw::PasswordAction::Count);
+                }
                 w
             }
         };
@@ -1689,9 +1704,38 @@ impl App {
         let mut settings = self.settings.borrow_mut();
         let before = settings.clone();
         f(&mut settings);
+        crate::password::set_try_saved(settings.saved_passwords);
         if let Some(file) = &self.settings_file {
             settings.save(&before, file);
         }
+    }
+
+    fn saved_passwords_toggled(&self, on: bool) {
+        self.change_settings(|s| s.saved_passwords = on);
+        if on {
+            self.passwords(sw::PasswordAction::Count);
+        } else if let Some(w) = self.settings_window.borrow().as_ref() {
+            // The list stays in the store, unused, until it is cleared or
+            // the setting is turned on again.
+            w.set_password_notice(crate::PasswordNotice::None);
+        }
+    }
+
+    /// Changes or counts the saved passwords off the UI thread, and shows
+    /// the outcome in the Settings window.
+    fn passwords(&self, action: sw::PasswordAction) {
+        if let Some(w) = self.settings_window.borrow().as_ref() {
+            w.set_passwords_busy(true);
+            w.set_password_notice(crate::PasswordNotice::None);
+        }
+        std::thread::spawn(move || {
+            let (notice, count) = sw::password_action(action, None);
+            post(move |app| {
+                if let Some(w) = app.settings_window.borrow().as_ref() {
+                    sw::show_password_outcome(w, notice, count);
+                }
+            });
+        });
     }
 
     /// The right-click switch, flipped in the main window or, with
@@ -2916,6 +2960,18 @@ fn wire_settings(w: &SettingsWindow) {
         let on = weak.upgrade().is_some_and(|w| w.get_shell_menu_on());
         with_app(|app| app.shell_menu_toggled(on, true));
     });
+    let weak = w.as_weak();
+    w.on_saved_passwords_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_saved_passwords());
+        with_app(|app| app.saved_passwords_toggled(on));
+    });
+    w.on_add_password(|p| {
+        with_app(|app| app.passwords(sw::PasswordAction::Add(p.to_string())));
+    });
+    w.on_remove_password(|p| {
+        with_app(|app| app.passwords(sw::PasswordAction::Remove(p.to_string())));
+    });
+    w.on_clear_passwords(|| with_app(|app| app.passwords(sw::PasswordAction::Clear)));
     w.on_show_settings_file(|| with_app(|app| app.show_settings_file()));
     w.on_reset(|| with_app(|app| app.reset_settings()));
     let weak = w.as_weak();

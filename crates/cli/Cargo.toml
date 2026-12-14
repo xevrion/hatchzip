@@ -12,7 +12,8 @@ keywords = ["zip", "extract", "archive", "unzip", "disk-space"]
 categories = ["command-line-utilities", "compression", "filesystem"]
 
 [dependencies]
-hatchzip-core.workspace = true
+# The saved password list, in the system's password store.
+hatchzip-core = { workspace = true, features = ["keychain"] }
 anstream = "1.0.0"
 anstyle = "1.0.14"
 anyhow.workspace = true
