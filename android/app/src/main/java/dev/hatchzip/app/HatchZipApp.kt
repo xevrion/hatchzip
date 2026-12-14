@@ -1,8 +1,10 @@
 package dev.hatchzip.app
 
 import android.app.Application
+import android.content.Context
 import android.media.MediaScannerConnection
 import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.ui.AppearanceStore
 import dev.hatchzip.app.ui.OrphanGrants
 import dev.hatchzip.app.ui.StartedRun
@@ -20,7 +22,7 @@ class HatchZipApp : Application() {
 
     val documents: Documents by lazy { Documents(contentResolver, grants) }
 
-    val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) }
+    val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) { queue.grantUris() } }
 
     val outputs: OutputFolder by lazy { OutputFolder(outputParent()) { File(it).exists() } }
 
@@ -40,7 +42,35 @@ class HatchZipApp : Application() {
             processScope,
             deleteEmptied = documents::deleteIfEmptied,
             scan = ::scan,
-        ) { ExtractionService.showEnd(this, it) }
+        ) { a ->
+            // A queue's runs say nothing each: the queue says how it went
+            // once it ends. A pause is said, since the queue stops there.
+            if (!queue.settled(a) || a.progress.state == RunState.Paused) ExtractionService.showEnd(this, a)
+        }
+    }
+
+    /** Several archives one after another (Pro), kept in a file across process death. */
+    val queue: QueueController by lazy {
+        QueueController(
+            engine,
+            grants,
+            documents,
+            outputs,
+            runs,
+            QueueStore(queueFile(this)),
+            Dispatchers.IO,
+            processScope,
+            startService = { ExtractionService.start(this) },
+        ) { ExtractionService.showQueueEnd(this, it) }
+    }
+
+    /**
+     * Pauses whatever is going, the queue with its run: Pause in the
+     * notification, Android's time limit, the service refused.
+     */
+    fun pause() {
+        queue.pause()
+        runs.pause()
     }
 
     /** Hands paths to the media scanner, so MediaStore matches what is on disk. */
@@ -59,3 +89,6 @@ class HatchZipApp : Application() {
         if (!ExtractionService.start(this)) runs.pause()
     }
 }
+
+/** The queue's file: with the run records, never backed up, since the grants it names stay on this phone. */
+internal fun queueFile(context: Context) = File(context.noBackupFilesDir, "queue.json")

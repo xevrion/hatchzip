@@ -175,4 +175,64 @@
     <string name="pro_failed">Google Play didn\'t answer. Check that the Play Store app is installed and signed in, then try again.</string>
     <string name="pro_nothing_to_restore">No HatchZip Pro purchase was found on the Google account signed in to Play.</string>
     <string name="pro_no_network">Google Play takes the payment. HatchZip still has no internet permission.</string>
+
+    <!-- Extracting several archives in a queue -->
+    <string name="queue_position">%1$d of %2$d</string>
+    <string name="queue_going_title">Extracting %1$d of %2$d</string>
+    <string name="queue_paused_title">Queue paused</string>
+    <string name="queue_finished_title">Queue finished</string>
+    <string name="queue_ready_text">HatchZip extracts them one after another, each in place into Download/HatchZip. One that needs a password or more space than there is, or that can\'t be extracted here, is skipped, and the queue goes on.</string>
+    <string name="queue_paused_text">Archives not started yet are untouched. Stop queue lets them go; a paused extraction stays on the start screen.</string>
+    <string name="queue_waiting">Waiting</string>
+    <string name="queue_opening">Checking the space</string>
+    <string name="queue_extracting">Extracting, %1$s</string>
+    <string name="queue_item_paused">Paused</string>
+    <string name="queue_extracted">Extracted</string>
+    <string name="queue_skip_not_archive">Skipped: not a zip, 7z or tar archive.</string>
+    <string name="queue_skip_split">Skipped: one part of a split archive. Pick a part on its own to extract the whole set.</string>
+    <string name="queue_skip_unreadable">Skipped: it could not be opened.</string>
+    <string name="queue_skip_password">Skipped: it is password protected. Pick it on its own to enter the password.</string>
+    <string name="queue_skip_no_space">Skipped: %1$s more free space is needed.</string>
+    <string name="queue_skip_names">Skipped: a name in it can\'t be used here. Pick it on its own to see which.</string>
+    <string name="queue_skip_refused">Skipped.</string>
+    <string name="queue_skip_stopped">Stopped. Continue or restore it from the start screen.</string>
+    <string name="queue_skip_ended">Continued or restored from the start screen.</string>
+    <string name="queue_stop">Stop queue</string>
+    <string name="queue_open">Open queue</string>
+    <string name="queue_pro_title">Several archives at once</string>
+    <string name="queue_pro_see">See Pro</string>
+    <string name="queue_busy">A queue is still unfinished. Continue it or stop it before picking several archives again.</string>
+    <string name="action_cancel">Cancel</string>
+    <plurals name="queue_ready_title">
+        <item quantity="one">%d archive</item>
+        <item quantity="other">%d archives</item>
+    </plurals>
+    <plurals name="queue_extract">
+        <item quantity="one">Extract %d archive</item>
+        <item quantity="other">Extract %d archives</item>
+    </plurals>
+    <plurals name="queue_left_out">
+        <item quantity="one">%d archive was left out: Android lets an app keep access to at most 512 files. Pick it in another queue once this one is done.</item>
+        <item quantity="other">%d archives were left out: Android lets an app keep access to at most 512 files. Pick them in another queue once this one is done.</item>
+    </plurals>
+    <plurals name="queue_count_extracted">
+        <item quantity="one">%d extracted</item>
+        <item quantity="other">%d extracted</item>
+    </plurals>
+    <plurals name="queue_count_skipped">
+        <item quantity="one">%d skipped</item>
+        <item quantity="other">%d skipped</item>
+    </plurals>
+    <plurals name="queue_end_extracted">
+        <item quantity="one">%d archive extracted.</item>
+        <item quantity="other">%d archives extracted.</item>
+    </plurals>
+    <plurals name="queue_end_skipped">
+        <item quantity="one">%d archive skipped. Open HatchZip to see why.</item>
+        <item quantity="other">%d archives skipped. Open HatchZip to see why.</item>
+    </plurals>
+    <plurals name="queue_pro_text">
+        <item quantity="one">You picked %d archive. Extracting several one after another is part of HatchZip Pro. One archive at a time stays free.</item>
+        <item quantity="other">You picked %d archives. Extracting several one after another is part of HatchZip Pro. One archive at a time stays free.</item>
+    </plurals>
 </resources>
