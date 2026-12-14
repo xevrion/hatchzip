@@ -435,8 +435,8 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     }
     if let Some(r) = &task.restore_result {
         let held = messages.invoke_restore_held(plural_count(r.entries), count(r.entries).into());
-        let mut message =
-            messages.invoke_restore_result(r.kept, held, r.output.display().to_string().into());
+        let output = r.output.display().to_string().into();
+        let mut message = messages.invoke_restore_result(r.kept, r.nothing_extracted, held, output);
         let n = |paths: &[PathBuf]| (plural_count(paths.len()), count(paths.len()).into());
         if !r.changed.is_empty() {
             let (k, number) = n(&r.changed);

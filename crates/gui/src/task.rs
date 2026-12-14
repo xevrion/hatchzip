@@ -48,6 +48,8 @@ pub struct RestoreResult {
     pub entries: usize,
     pub output: PathBuf,
     pub kept: bool,
+    /// See [`crate::work::Update::Restored`].
+    pub nothing_extracted: bool,
     pub set_aside: usize,
     /// Files left as they are, relative to `output`: see
     /// [`crate::work::Update::Restored`].
@@ -442,6 +444,7 @@ impl Task {
                 entries,
                 output,
                 kept,
+                nothing_extracted,
                 set_aside,
                 changed,
                 unchecked,
@@ -450,6 +453,7 @@ impl Task {
                     entries,
                     output: output.clone(),
                     kept,
+                    nothing_extracted,
                     set_aside,
                     changed,
                     unchecked,
@@ -464,7 +468,11 @@ impl Task {
                     1 => "the 1 entry".to_string(),
                     n => format!("the {} entries", count(n)),
                 };
-                let mut message = if kept {
+                let mut message = if nothing_extracted {
+                    "Extraction progress discarded. The archive was not modified, since \
+                     nothing had been extracted from it yet."
+                        .to_string()
+                } else if kept {
                     format!(
                         "Extraction progress discarded. The archive was not modified. \
                          Extracted files remain in {}.",
@@ -764,6 +772,7 @@ mod tests {
             entries: 12,
             output: "/games/game".into(),
             kept: false,
+            nothing_extracted: false,
             set_aside: 0,
             changed: Vec::new(),
             unchecked: Vec::new(),
@@ -782,6 +791,7 @@ mod tests {
             entries: 12,
             output: "/games/game".into(),
             kept: true,
+            nothing_extracted: false,
             set_aside: 0,
             changed: Vec::new(),
             unchecked: Vec::new(),
@@ -792,11 +802,35 @@ mod tests {
              remain in /games/game."
         );
 
+        // Stopped before anything was extracted: no files are left to point to.
+        for kept in [false, true] {
+            let mut t = Task::restore("game.zip");
+            t.apply(Update::Restored {
+                entries: 12,
+                output: "/games/game".into(),
+                kept,
+                nothing_extracted: true,
+                set_aside: 0,
+                changed: vec!["a.txt".into()],
+                unchecked: Vec::new(),
+            });
+            assert_eq!(
+                t.view.message,
+                format!(
+                    "Extraction progress discarded. The archive was not modified, since \
+                     nothing had been extracted from it yet. 1 file that changed after the \
+                     run was left as it is: {}.",
+                    Path::new("/games/game").join("a.txt").display()
+                )
+            );
+        }
+
         let mut t = Task::restore("game.zip");
         t.apply(Update::Restored {
             entries: 12,
             output: "/games/game".into(),
             kept: false,
+            nothing_extracted: false,
             set_aside: 2,
             changed: Vec::new(),
             unchecked: Vec::new(),
@@ -820,6 +854,7 @@ mod tests {
             entries: 12,
             output: "/games/game".into(),
             kept: true,
+            nothing_extracted: false,
             set_aside: 1,
             changed: vec!["a.txt".into()],
             unchecked: vec!["b.txt".into(), "c.txt".into()],
@@ -883,6 +918,7 @@ mod tests {
             entries: 12,
             output: "/games/game".into(),
             kept: false,
+            nothing_extracted: false,
             set_aside: 0,
             changed: Vec::new(),
             unchecked: Vec::new(),

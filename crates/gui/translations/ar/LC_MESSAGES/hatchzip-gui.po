@@ -448,6 +448,9 @@ msgstr[3] "{} عناصر"
 msgstr[4] "{} عنصرًا"
 msgstr[5] "{} عنصر"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "تم حذف تقدم الاستخراج. لم يُعدَّل الأرشيف، إذ لم يُستخرج منه شيء بعد."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "تم حذف تقدم الاستخراج. لم يُعدَّل الأرشيف. الملفات المستخرجة باقية في {}."
 

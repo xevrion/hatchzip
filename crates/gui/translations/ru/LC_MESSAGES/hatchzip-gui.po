@@ -424,6 +424,9 @@ msgstr[0] "{} неизвлечённый элемент"
 msgstr[1] "{} неизвлечённых элемента"
 msgstr[2] "{} неизвлечённых элементов"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Прогресс извлечения сброшен. Архив не был изменён, так как из него ещё ничего не было извлечено."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Прогресс извлечения сброшен. Архив не был изменён. Извлечённые файлы остаются в {}."
 

@@ -350,6 +350,14 @@ pub struct Journal {
     /// modified, and a desktop build never writes any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed: Vec<(PathBuf, String)>,
+    /// The folders this run creates, recorded before it creates any (see
+    /// [`crate::folders::made`]): the empty path for the output folder
+    /// itself, or the highest new folder of each branch inside it. A
+    /// restore removes those of them left empty, and no other folder. No
+    /// version of its own: a build without it never removes a folder, and
+    /// resumes and finishes the run as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1078,6 +1086,8 @@ pub struct Plan {
     pub leave_archive: bool,
     /// See [`Journal::renamed`].
     pub renamed: Vec<(PathBuf, String)>,
+    /// See [`Journal::made`].
+    pub made: Vec<PathBuf>,
 }
 
 /// Whether reading names as `names` needs [`NAMES_VERSION`]: CP437 is
@@ -1397,6 +1407,7 @@ impl Journal {
             leave_archive: plan.leave_archive,
             emptied: false,
             renamed: plan.renamed,
+            made: plan.made,
         };
         journal.save(paths)?;
         Ok(journal)

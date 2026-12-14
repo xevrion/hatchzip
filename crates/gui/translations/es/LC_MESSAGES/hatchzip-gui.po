@@ -420,6 +420,9 @@ msgid_plural "the {} entries"
 msgstr[0] "la única entrada"
 msgstr[1] "las {} entradas"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Se ha descartado el progreso de la extracción. El archivo no se ha modificado, ya que aún no se había extraído nada de él."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Se ha descartado el progreso de la extracción. El archivo no se ha modificado. Los ficheros extraídos permanecen en {}."
 

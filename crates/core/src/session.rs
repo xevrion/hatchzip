@@ -2358,6 +2358,9 @@ fn begin_with(
             both: only_found(&c.both),
         });
     let folders = crate::folders::of(&job.units, &output);
+    // Looked at before anything is created, and saved with the first
+    // journal, so a restore later knows which folders are the run's.
+    let made = crate::folders::made(&job.units, &output);
     let plan = Plan {
         format: job.format_name,
         tail_start: job.tail_start,
@@ -2373,6 +2376,7 @@ fn begin_with(
         names: job.name_encoding(),
         leave_archive,
         renamed: job.renamed.pairs(),
+        made,
     };
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.

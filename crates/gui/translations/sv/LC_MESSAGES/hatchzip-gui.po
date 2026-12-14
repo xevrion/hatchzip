@@ -420,6 +420,9 @@ msgid_plural "the {} entries"
 msgstr[0] "den post"
 msgstr[1] "de {} poster"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Det sparade uppackningsförloppet har tagits bort. Arkivet har inte ändrats, eftersom inget hade packats upp från det än."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Det sparade uppackningsförloppet har tagits bort. Arkivet har inte ändrats. De uppackade filerna finns kvar i {}."
 

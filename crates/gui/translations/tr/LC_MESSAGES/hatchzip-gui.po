@@ -417,6 +417,9 @@ msgid_plural "the {} entries"
 msgstr[0] "1 öğe"
 msgstr[1] "{} öğe"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Çıkarma iptal edildi. Arşivden henüz hiçbir şey çıkarılmadığı için arşive dokunulmadı."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Çıkarma iptal edildi. Arşive dokunulmadı. Çıkarılan dosyalar {} dizininde tutuldu."
 

@@ -2054,7 +2054,12 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
              of {name} was extracted to, and there were none."
         );
     }
-    if r.kept {
+    if r.nothing_extracted {
+        say!(
+            "{GOOD}Extraction progress discarded.{GOOD:#} {name} was not modified, since nothing \
+             had been extracted from it yet."
+        );
+    } else if r.kept {
         say!("{GOOD}Extraction progress discarded.{GOOD:#} {name} was kept and was not modified.");
     } else {
         say!(
@@ -2064,7 +2069,9 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
             entries(r.entries)
         );
     }
-    say!("Extracted files remain in {}.", shown_path(&r.output));
+    if !r.nothing_extracted {
+        say!("Extracted files remain in {}.", shown_path(&r.output));
+    }
     report_beside(&r.beside, &r.output);
     if !r.changed.is_empty() {
         let files = match r.changed.len() {

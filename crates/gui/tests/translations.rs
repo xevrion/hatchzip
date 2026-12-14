@@ -122,6 +122,7 @@ fn bundled_hindi_and_english_fallback() {
     assert_eq!(
         ui.global::<Messages>().invoke_restore_result(
             false,
+            false,
             ui.global::<Messages>().invoke_restore_held(1, "1".into()),
             "out".into()
         ),
@@ -151,6 +152,7 @@ fn bundled_hindi_and_english_fallback() {
     assert!(
         ui.global::<Messages>()
             .invoke_restore_result(
+                false,
                 false,
                 ui.global::<Messages>().invoke_restore_held(2, "2".into()),
                 "out".into()
@@ -419,6 +421,7 @@ fn bundled_hindi_and_english_fallback() {
     );
     assert_eq!(
         ui.global::<Messages>().invoke_restore_result(
+            false,
             false,
             ui.global::<Messages>().invoke_restore_held(2, "2".into()),
             "out".into()

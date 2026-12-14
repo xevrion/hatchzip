@@ -420,6 +420,9 @@ msgid_plural "the {} entries"
 msgstr[0] "1 प्रविष्टि"
 msgstr[1] "{} प्रविष्टियाँ"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "एक्सट्रैक्शन की प्रगति हटा दी गई। आर्काइव नहीं बदला गया, क्योंकि उसमें से अभी तक कुछ भी एक्सट्रैक्ट नहीं हुआ था।"
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "एक्सट्रैक्शन की प्रगति हटा दी गई। आर्काइव नहीं बदला गया। एक्सट्रैक्ट की गई फ़ाइलें {} में बनी रहेंगी।"
 

@@ -36,9 +36,11 @@
 //!    uses, and check it lists exactly the entries left. If not, undo.
 //! 8. If the extraction replaced files, move them back to the paths step 3
 //!    cleared, where nothing extracted holds them.
-//! 9. Delete the journal, then the saved tail. A journal without its tail
-//!    can't be loaded, so the journal goes first; a tail left behind by a
-//!    crash in between is never read again.
+//! 9. Remove the folders the run made (see [`Journal::made`]) that the
+//!    entries left need and that are empty now. No other folder is touched.
+//! 10. Delete the journal, then the saved tail. A journal without its tail
+//!     can't be loaded, so the journal goes first; a tail left behind by a
+//!     crash in between is never read again.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -67,6 +69,10 @@ pub struct Restored {
     /// The extraction kept the archive, so it was never changed and only
     /// the progress was discarded. The archive still holds every entry.
     pub kept: bool,
+    /// No entry had been extracted yet, so the archive was never changed
+    /// and nothing of it is in the output folder: the folders the run made
+    /// for its entries were removed again.
+    pub nothing_extracted: bool,
     /// Files the extraction replaced that stay in the replaced files folder
     /// (see [`crate::replace`]): the file extracted at their path is no
     /// longer in the archive, so it was not removed to make room.
@@ -468,11 +474,13 @@ fn restore_loaded(
     }
     let format = job.format_name;
     let left = left_in(&job);
+    let folders = crate::folders::needed(&job.units);
     drop(job);
     // Files extracted in place are the only copy of their entries now, so
     // a replaced file whose path one of them holds stays aside, unless the
     // person chose to keep it: then that file is moved beside it.
     let (set_aside, beside) = put_back(&mut journal, paths, None, &left)?;
+    remove_empty_folders(&folders, &journal);
     let damaged_list = engine::leave_damaged_list(&journal, &out);
 
     remove(&paths.journal)?;
@@ -495,6 +503,7 @@ fn restore_loaded(
         entries: expected.len(),
         output: out,
         kept: false,
+        nothing_extracted: untouched,
         set_aside,
         beside,
         damaged: journal.damaged,
@@ -523,6 +532,7 @@ fn discard(
         entries: 0,
         output: journal.output.clone(),
         kept: true,
+        nothing_extracted: false,
         set_aside: 0,
         beside: Vec::new(),
         damaged: journal.damaged.clone(),
@@ -534,6 +544,7 @@ fn discard(
     // and nothing else is left to do.
     let present = journal.archive_present();
     let mut ours = Vec::new();
+    let mut folders = Vec::new();
     if present {
         let out = journal.output.clone();
         let job = open_left(journal, tail.clone(), password, &primary, "discarded")?;
@@ -578,12 +589,15 @@ fn discard(
         restored.changed.sort();
         restored.unchecked.sort();
         ours = same.into_values().collect();
+        restored.nothing_extracted = journal.committed_len == job.storage.original_len();
+        folders = crate::folders::needed(&job.units);
     }
     // Without the archive, an extracted file may be the last copy, and
     // nothing is left to extract.
     let over = |to: &Path| crate::platform::path_identity(to).is_ok_and(|id| ours.contains(&id));
     let over: Option<&dyn Fn(&Path) -> bool> = present.then_some(&over);
     (restored.set_aside, restored.beside) = put_back(journal, paths, over, &HashSet::new())?;
+    remove_empty_folders(&folders, journal);
     restored.damaged_list = engine::leave_damaged_list(journal, &journal.output);
     paths.remove()?;
     Ok(restored)
@@ -697,6 +711,27 @@ fn fold(rel: &Path) -> String {
     #[cfg(windows)]
     let s = s.replace('\\', "/");
     fsutil::fold_name(&s)
+}
+
+/// Removes the folders the run made (see [`Journal::made`]) that the
+/// entries still in the archive need, deepest first, where they are empty
+/// now that the files a batch wrote without committing are gone, then the
+/// output folder itself if the run made it and it is empty. A folder that
+/// was there before the run stays, empty or not, and so does one holding
+/// anything and a link, whatever it points to. Failing to remove one is
+/// not worth failing a restore that already succeeded.
+fn remove_empty_folders(needed: &[PathBuf], journal: &Journal) {
+    let out = &journal.output;
+    let made = needed
+        .iter()
+        .filter(|d| crate::folders::is_made(d, &journal.made))
+        .map(|d| out.join(d));
+    let whole = journal.made.iter().any(|m| m.as_os_str().is_empty());
+    for dir in made.chain(whole.then(|| out.clone())) {
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
 }
 
 /// The paths of the entries `job` still holds, for [`put_back`].
