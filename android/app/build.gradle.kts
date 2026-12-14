@@ -84,6 +84,8 @@ android {
 // The engine bridge, crates/android, built by cargo-ndk into src/main/jniLibs
 // (ignored by git), where the APK picks it up. It needs cargo-ndk and an NDK
 // r28 or later in ANDROID_NDK_HOME; the unit and screenshot tests don't.
+// With RAR: UnRAR's C++ is compiled by the NDK's clang and linked with its
+// static libc++ (vendor/unrar-ng-sys/HATCHZIP.md).
 val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 val cargoNdk by tasks.registering(Exec::class) {
     description = "Builds libhatchzip_android.so for each ABI"
@@ -93,7 +95,7 @@ val cargoNdk by tasks.registering(Exec::class) {
             abis.flatMap { listOf("-t", it) } +
             listOf(
                 "-o", file("src/main/jniLibs").path,
-                "build", "--release", "--locked", "-p", "hatchzip-android",
+                "build", "--release", "--locked", "-p", "hatchzip-android", "--features", "rar",
             ),
     )
     // Aligned for 16 KB pages, which newer phones use. NDK r28 does this by

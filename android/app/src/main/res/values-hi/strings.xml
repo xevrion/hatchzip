@@ -90,7 +90,7 @@
     <string name="home_hero_title">बिना अतिरिक्त जगह के एक्सट्रैक्ट करें</string>
     <string name="home_hero_description">फ़ाइलें आर्काइव से एक फ़ोल्डर में जाती हैं और आर्काइव छोटा होता जाता है, इसलिए इस्तेमाल हुई जगह लगभग उतनी ही रहती है।</string>
     <string name="home_how">यह कैसे काम करता है</string>
-    <string name="home_step_pick">zip, 7z या tar आर्काइव चुनें।</string>
+    <string name="home_step_pick">zip, 7z, rar या tar आर्काइव चुनें।</string>
     <string name="home_step_check">कुछ भी बदलने से पहले देखें कि कितनी जगह चाहिए।</string>
     <string name="home_step_extract">फ़ाइलें एक-एक करके निकलती हैं और आर्काइव छोटा होता जाता है, जब तक उसमें कुछ नहीं बचता।</string>
     <string name="check_compare_hatchzip">HatchZip को चाहिए</string>

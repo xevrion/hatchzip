@@ -103,6 +103,14 @@ impl EmptiedVolumes {
         }
     }
 
+    fn has(&self, index: usize) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|&(i, _)| i == index)
+    }
+
     /// Each emptied volume's index in the set (1 for the second volume)
     /// and file number, in the order they were emptied.
     pub fn list(&self) -> Vec<(usize, u64)> {
@@ -948,6 +956,23 @@ impl Storage {
         self.identity
     }
 
+    /// A copy of the descriptor of volume `i` (0 for the first) of an
+    /// archive handed over open, for a decoder that reads it itself, as
+    /// UnRAR does. `None` for an archive opened by path; an error for a
+    /// volume that was not handed over, as when the app deleted it once an
+    /// earlier run emptied it. One emptied during this run is still its
+    /// descriptor, of an empty file, which no file still to extract reads.
+    #[cfg(feature = "rar")]
+    pub(super) fn held_volume(&self, i: usize) -> Option<io::Result<File>> {
+        if !self.held {
+            return None;
+        }
+        if i == 0 {
+            return Some(self.first().try_clone());
+        }
+        self.later_file(i)
+    }
+
     /// The identity of the first volume as the handle this run holds on it
     /// sees it, whatever its name names now.
     #[cfg(feature = "rar")]
@@ -1299,7 +1324,12 @@ impl Storage {
         let part = &self.parts[i];
         // A volume handed over open is emptied through its handle, never
         // deleted by a name, which may now be another file's. Whoever handed
-        // it over deletes the document (see `docs/android.md`).
+        // it over deletes the document (see `docs/android.md`), so one
+        // emptied already is left alone: Android's shared storage answers
+        // EIO to a cut through the handle of a document deleted since.
+        if self.held && self.emptied.has(i) {
+            return Ok(());
+        }
         if let Some(file) = self.later_file(i) {
             return match file {
                 Ok(f) => {
@@ -1713,10 +1743,12 @@ pub fn names_a_volume(path: &Path) -> bool {
 /// paths to look for: nothing on disk is looked at.
 ///
 /// `Ok(None)` when `picked` is a whole archive: not a numbered volume
-/// (`.7z.001`, `.zip.001`) or a split ZIP segment. A `.zip` counts only when
-/// its `.z01` is among `names`. RAR volumes are not looked for. A part
-/// missing before the last one found, or a split ZIP's `.zip`, is refused
-/// with the desktop's wording.
+/// (`.7z.001`, `.zip.001`), a split ZIP segment or a RAR volume
+/// (`.part1.rar`, `.r00`). A `.zip` counts only when its `.z01` is among
+/// `names`, and a plain `.rar` only when its `.r00` is. A part missing before
+/// the last one found, or a split ZIP's `.zip`, is refused with the
+/// desktop's wording. A RAR set's last volume says itself that none follow,
+/// so a set that ends early is found when its headers are read.
 pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<String>>> {
     let has = |n: &Path| names.iter().any(|x| Path::new(x) == n);
     let named = |p: &Path| p.to_string_lossy().into_owned();
@@ -1751,6 +1783,30 @@ pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<St
             );
         }
         parts.push(last);
+        return Ok(Some(parts.iter().map(|p| named(p)).collect()));
+    }
+    if let Some(rar) = rar_spelling(picked) {
+        let single = matches!(rar.style, RarStyle::Old)
+            && rar.index == 0
+            && !rar.volume(1).is_some_and(|p| has(&p));
+        if single {
+            return Ok(None);
+        }
+        let first = rar.first();
+        if !has(&first) {
+            return Err(super::MissingVolume::new(first).into());
+        }
+        let mut parts = vec![first];
+        while let Some(next) = rar.volume(parts.len()).filter(|p| has(p)) {
+            parts.push(next);
+        }
+        let beyond = names.iter().any(|n| {
+            rar_spelling(Path::new(n))
+                .is_some_and(|r| r.stem == rar.stem && r.same_style(&rar) && r.index >= parts.len())
+        });
+        if beyond && let Some(expected) = rar.volume(parts.len()) {
+            return Err(super::MissingVolume::new(expected).into());
+        }
         return Ok(Some(parts.iter().map(|p| named(p)).collect()));
     }
     let Some((base, width, _)) = split_suffix(picked) else {
@@ -2131,6 +2187,16 @@ impl RarSet {
             }
         }
         Some(PathBuf::from(name))
+    }
+
+    /// Whether `other` names its volumes the same way: both `.partN.rar`
+    /// with as many digits, or both `.rar`, `.r00`.
+    fn same_style(&self, other: &RarSet) -> bool {
+        match (&self.style, &other.style) {
+            (RarStyle::Part { width: a }, RarStyle::Part { width: b }) => a == b,
+            (RarStyle::Old, RarStyle::Old) => true,
+            _ => false,
+        }
     }
 
     fn has_volume(&self, index: usize) -> bool {
