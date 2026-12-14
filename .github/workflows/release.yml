@@ -192,11 +192,14 @@ jobs:
         if: env.SIGNER == 'signpath'
         shell: pwsh
         run: |
+          # Inno Setup pads these strings with spaces.
           $info = (Get-Item signing-programs/uninstaller.exe).VersionInfo
-          Write-Host "version $env:HATCHZIP_VERSION, uninstaller $($info.ProductName) $($info.ProductVersion)"
-          if (-not $info.ProductName -or -not $info.ProductVersion) { throw 'the uninstaller has no product name or version' }
-          "inno-product-name=$($info.ProductName)" >> $env:GITHUB_OUTPUT
-          "inno-product-version=$($info.ProductVersion)" >> $env:GITHUB_OUTPUT
+          $name = "$($info.ProductName)".Trim()
+          $version = "$($info.ProductVersion)".Trim()
+          Write-Host "version '$env:HATCHZIP_VERSION', uninstaller '$name' '$version'"
+          if (-not $name -or -not $version) { throw 'the uninstaller has no product name or version' }
+          "inno-product-name=$name" >> $env:GITHUB_OUTPUT
+          "inno-product-version=$version" >> $env:GITHUB_OUTPUT
       - id: unsigned-programs
         if: env.SIGNER == 'signpath'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
