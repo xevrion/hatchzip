@@ -13,6 +13,7 @@ mod raw;
 pub mod resumable;
 mod rpm;
 mod sevenz;
+mod sevenz_filter;
 mod sevenz_walk;
 pub mod storage;
 pub(crate) mod tar;
@@ -681,7 +682,8 @@ pub enum Restarts {
 pub enum Unmapped {
     /// LZMA, the method before LZMA2, has no chunks: it restarts nowhere.
     Lzma,
-    /// A filter (BCJ, ARM64, Delta) sits in front of the LZMA2 data.
+    /// A filter sits in front of the LZMA2 data that a restart cannot
+    /// carry: RISC-V, a BCJ filter given a start offset, or more than one.
     Filter,
     /// BCJ2 reads four packed streams at once.
     Bcj2,
