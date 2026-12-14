@@ -1857,10 +1857,12 @@ fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
             // of the set, not that the set ends here. Without this the
             // archive reads as cut short, and the format's message points
             // at its later parts or at salvage instead of the gap.
-            let resumes = (1..=GAP_LOOKAHEAD)
-                .any(|k| numbered(&base, width, parts.len() as u64 + 1 + k).exists());
-            if resumes {
-                return Err(super::MissingVolume::new(next).into());
+            if need_last {
+                let resumes = (1..=GAP_LOOKAHEAD)
+                    .any(|k| numbered(&base, width, parts.len() as u64 + 1 + k).exists());
+                if resumes {
+                    return Err(super::MissingVolume::new(next).into());
+                }
             }
             return Ok(parts);
         }
@@ -2746,5 +2748,29 @@ mod tests {
         let expected: crate::sha256::Sha256Sum = hex.parse().unwrap();
         crate::sha256::check_sha256(&storage, &expected, &|| false).unwrap();
         crate::sha256::check_sha256(&storage, &expected, &|| false).unwrap();
+    }
+
+    #[test]
+    fn open_present_opens_contiguous_prefix_past_a_missing_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("set.zip.001");
+        let p2 = dir.path().join("set.zip.002");
+        let p3 = dir.path().join("set.zip.003");
+        fs::write(&p1, b"part1").unwrap();
+        fs::write(&p3, b"part3").unwrap();
+
+        let err = match Storage::open(&p1, false) {
+            Ok(_) => panic!("normal open must refuse a missing middle volume"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(p2.as_path())
+        );
+
+        let present = Storage::open_present(&p1).unwrap();
+        assert_eq!(present.parts.len(), 1);
+        assert_eq!(present.original_len(), 5);
     }
 }
