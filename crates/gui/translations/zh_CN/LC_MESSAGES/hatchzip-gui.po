@@ -730,6 +730,9 @@ msgstr[0] "压缩包中有 {} 个条目已损坏，未能完整解压。"
 msgid "This list is saved in {}."
 msgstr "此列表已保存在 {} 中。"
 
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "损坏的数据位于分卷 {}，该分卷未被删除。"
+
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "压缩包中有条目已损坏，其数据无法解码。HatchZip 可以跳过损坏的条目继续：每个条目能解码的部分会以在原名后加 .damaged 的名称保存，其余条目照常解压。压缩包会保留，因此不会丢失任何内容。"
 

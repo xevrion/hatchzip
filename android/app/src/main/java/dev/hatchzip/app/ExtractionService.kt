@@ -78,6 +78,10 @@ class ExtractionService : Service() {
             return START_NOT_STICKY
         }
         holdWakeLock()
+        // The "paused" notice is out of date once a run goes on. Android 15
+        // and later also send BOOT_COMPLETED when the app is opened after a
+        // force stop, so the notice can appear with the app already open.
+        manager().cancel(BootReceiver.NOTIFICATION_ID)
         if (watching == null) {
             watching = scope.launch {
                 runs.state.collect { a ->
