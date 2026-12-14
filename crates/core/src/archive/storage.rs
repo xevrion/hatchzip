@@ -1374,6 +1374,24 @@ impl Storage {
         Ok(())
     }
 
+    /// Asks the system to start reading the joined archive's bytes `from`
+    /// to `to` into its cache, for a batch about to be decoded; see
+    /// [`platform::read_ahead`]. Reads nothing itself and changes nothing.
+    pub(crate) fn read_ahead(&self, from: u64, to: u64) {
+        for (i, p) in self.parts.iter().enumerate() {
+            let (start, end) = (from.max(p.start), to.min(p.start + p.len));
+            if start >= end {
+                continue;
+            }
+            let (at, len) = (start - p.start, end - start);
+            if i == 0 {
+                platform::read_ahead(&self.first(), at, len);
+            } else if let Ok(file) = self.later_file(i).unwrap_or_else(|| File::open(&p.path)) {
+                platform::read_ahead(&file, at, len);
+            }
+        }
+    }
+
     /// Checksums must see real EOF and read errors, even where the joined
     /// archive reader would fill a gap with zeros.
     pub(crate) fn checksum_reader(&self, index: usize) -> io::Result<impl Read + '_> {
@@ -2387,6 +2405,26 @@ mod tests {
         assert_eq!(&all[..100], &[1u8; 100]);
         assert_eq!(&all[100..], &[0u8; 100]);
         assert!(storage.reads().gaps.load(Ordering::Relaxed) > 0);
+    }
+
+    /// Reading ahead is a hint: across volumes, past the end and over a
+    /// volume that is gone, it fails nothing and changes no byte.
+    #[test]
+    fn reading_ahead_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.zip.001"), dir.path().join("a.zip.002"));
+        fs::write(&first, [1u8; 100]).unwrap();
+        fs::write(&second, [2u8; 100]).unwrap();
+        let storage = Storage::open(&first, false).unwrap();
+        storage.read_ahead(50, 150);
+        storage.read_ahead(0, u64::MAX);
+        storage.read_ahead(150, 50);
+        fs::remove_file(&second).unwrap();
+        storage.read_ahead(0, 200);
+        assert_eq!(fs::read(&first).unwrap(), [1u8; 100]);
+        let mut all = Vec::new();
+        storage.reader(None).read_to_end(&mut all).unwrap();
+        assert_eq!(&all[..100], &[1u8; 100]);
     }
 
     /// The first volume is read through the handle opened at the start, not

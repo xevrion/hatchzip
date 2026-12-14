@@ -1119,6 +1119,10 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
+/// Asks for `len` bytes at `offset` to be read into the cache ahead of
+/// use. Not done here: it was only measured on macOS (see `macos.rs`).
+pub fn read_ahead(_file: &File, _offset: u64, _len: u64) {}
+
 /// How much one unbuffered read of [`Uncached`] takes in, at least.
 const UNCACHED_CHUNK: usize = 1 << 20;
 

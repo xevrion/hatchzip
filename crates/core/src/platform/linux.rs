@@ -398,6 +398,10 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
+/// Asks for `len` bytes at `offset` to be read into the cache ahead of
+/// use. Not done here: it was only measured on macOS (see `macos.rs`).
+pub fn read_ahead(_file: &File, _offset: u64, _len: u64) {}
+
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
 /// read of them goes to the disk (see [`super::Uncached`]).
 /// `POSIX_FADV_DONTNEED` does it for one range of one file, without root, on

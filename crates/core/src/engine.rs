@@ -3660,6 +3660,10 @@ impl Run<'_> {
             // run's, so a batch there is never taken back: it stops as any
             // full disk does.
             let retry = end - next > 1 && !self.job.shared;
+            let lowest = batch.last().expect("batches are never empty").start;
+            self.job
+                .storage
+                .read_ahead(lowest, self.journal.committed_len);
             let extracted = match self.extract_batch(batch, &out) {
                 Err(e) if retry && is_disk_full(&e) && self.drop_batch(next, end, &out) => {
                     one_at_a_time = true;
